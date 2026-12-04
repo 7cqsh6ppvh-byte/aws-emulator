@@ -724,8 +724,8 @@ enum Change {
     DeleteBatch,
     /// `PutObjectTagging` — `s3:ObjectTagging:Put`.
     Tag,
-    /// `PutObjectRetention` — `s3:ObjectRetention:Put`, an event class EventBridge
-    /// publishes no detail-type for.
+    /// `PutObjectRetention` — `s3:ObjectRetention:Put`, published onto the bus as an
+    /// "Object Retention Updated".
     Retain,
 }
 
@@ -892,18 +892,15 @@ fn rows() -> Vec<Row> {
             expected_detail_type: Some("Object Deleted"),
         },
         Row {
-            case: "a retention, an event class EventBridge publishes no detail-type for",
+            case: "a retention placed on a lock-enabled object",
             configured_events: &["s3:ObjectRetention:Put"],
             filter_rules: &[],
-            // EventBridge delivery is ENABLED here and the bus must still stay empty: an
-            // Object Lock retention is a bucket event a configuration can name and not
-            // an event type EventBridge publishes.
             event_bridge: true,
             change: Change::Retain,
             key: "report.json",
             published_key: "report.json",
             expected_event_name: Some("ObjectRetention:Put"),
-            expected_detail_type: None,
+            expected_detail_type: Some("Object Retention Updated"),
         },
     ]
 }

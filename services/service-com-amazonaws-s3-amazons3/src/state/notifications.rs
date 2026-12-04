@@ -241,11 +241,13 @@ impl ObjectEventKind {
     ///
     /// The detail-types are the ones the EventBridge reference publishes for `aws.s3`
     /// ("Object Created", "Object Deleted", "Object Restore Initiated", "Object ACL
-    /// Updated", "Object Tags Added", "Object Tags Deleted" and the rest). An Object Lock
-    /// retention and an object annotation are among the bucket events a notification
-    /// configuration can name and NOT among the event types EventBridge publishes, so
-    /// their destinations are notified and the bus is not: publishing them under an
-    /// invented detail-type would be a rule no pattern could be written against.
+    /// Updated", "Object Tags Added", "Object Tags Deleted", "Object Retention Updated" and
+    /// the rest): an object change EventBridge names a detail-type for is published onto the
+    /// bus under THAT name, so a rule whose pattern names it reaches its targets. An object
+    /// annotation is the bucket event a notification configuration can name and EventBridge
+    /// names no detail-type for, so its destinations are notified and the bus is not:
+    /// publishing it under an invented detail-type would be a rule no pattern could be
+    /// written against.
     #[must_use]
     pub fn event_bridge_detail_type(self) -> Option<&'static str> {
         match self {
@@ -257,9 +259,14 @@ impl ObjectEventKind {
             Self::TaggingPut => Some("Object Tags Added"),
             Self::TaggingDelete => Some("Object Tags Deleted"),
             Self::AclPut => Some("Object ACL Updated"),
+            // The Object Lock retention a version carries having been placed or replaced,
+            // which is what a governance consumer subscribes to: the change is published for
+            // the version it was placed on, under the detail-type EventBridge names that
+            // change by.
+            Self::RetentionPut => Some("Object Retention Updated"),
             Self::RestoreInitiated => Some("Object Restore Initiated"),
             Self::RestoreCompleted => Some("Object Restore Completed"),
-            Self::RetentionPut | Self::AnnotationPut | Self::AnnotationDelete => None,
+            Self::AnnotationPut | Self::AnnotationDelete => None,
         }
     }
 
@@ -302,33 +309,69 @@ impl ObjectEventKind {
         }
     }
 
-    /// Whether this change PUBLISHES what the temporary copy of a restore is
-    /// ([`RestoreEventData`]): the COMPLETION does, and nothing else — the `glacierEventData`
-    /// container it travels in "is only visible for `s3:ObjectRestore:Completed` events"
-    /// (Amazon S3 User Guide, *Event message structure*), and the initiation is published
-    /// before there is a copy to state an expiry for.
+    /// Whether this change is a step of the RESTORE of an archived copy, which is what names
+    /// a SOURCE storage class ([`RestoreEventData`]): the initiation and the completion both
+    /// are, and no other change is — the class a copy is retrieved out of is a fact about a
+    /// restore, so nothing else states one.
     #[must_use]
-    fn publishes_restore_event_data(self) -> bool {
+    fn restores_archived_copy(self) -> bool {
+        matches!(self, Self::RestoreInitiated | Self::RestoreCompleted)
+    }
+
+    /// Whether this change states WHEN the temporary copy of a restore expires: the
+    /// COMPLETION does, and the initiation does not — it is published before there is a copy
+    /// to state an expiry for. The `glacierEventData` container a record carries that expiry
+    /// in "is only visible for `s3:ObjectRestore:Completed` events" (Amazon S3 User Guide,
+    /// *Event message structure*), so the same answer decides both renderings.
+    #[must_use]
+    fn publishes_restore_expiry(self) -> bool {
         matches!(self, Self::RestoreCompleted)
+    }
+
+    /// Whether this change states the OBJECT LOCK RETENTION the version now carries
+    /// ([`RetentionEventData`]): a change OF that retention does, and no other change does —
+    /// what a version is locked in is the subject of that event and a fact beside every other
+    /// one.
+    #[must_use]
+    fn changes_object_retention(self) -> bool {
+        matches!(self, Self::RetentionPut)
     }
 }
 
-/// What a record of a restore COMPLETION reports about the temporary copy the restore is of:
-/// when that copy expires and which storage class it was restored FROM.
+/// What an event of a restore reports about the temporary copy the restore is of: which
+/// storage class it is being retrieved out of and, once there IS a copy, when it expires.
 ///
 /// The two members `restoreEventData` carries (Amazon S3 User Guide, *Event message
 /// structure*): `lifecycleRestorationExpiryTime`, "the time, in ISO-8601 format, of restore
-/// expiry", and `lifecycleRestoreStorageClass`, the source storage class of the restore. Both
-/// are read off the version's own restore record ([`super::ObjectRestore`]) and its storage
-/// class, so a consumer is told when the copy it was notified about goes away and what it came
-/// out of.
+/// expiry", and `lifecycleRestoreStorageClass`, the source storage class of the restore — the
+/// same two facts the EventBridge detail of a restore event states as `restore-expiry-time`
+/// and `source-storage-class`. Both are read off the version's own restore record
+/// ([`super::ObjectRestore`]) and its storage class, so a consumer is told what the copy came
+/// out of and when it goes away.
 #[derive(Debug, Clone)]
 pub struct RestoreEventData {
     /// When Amazon S3 is scheduled to delete the temporary copy
-    /// ([`super::ObjectRestore::expires_at`]).
-    pub expires_at: SystemTime,
+    /// ([`super::ObjectRestore::expires_at`]), and `None` for an event published while there
+    /// is no copy yet ([`ObjectEventKind::publishes_restore_expiry`]).
+    pub expires_at: Option<SystemTime>,
     /// The storage class the version sits in, which is the class it is restored from.
     pub storage_class: String,
+}
+
+/// What an event of an Object Lock RETENTION change reports about the retention the version
+/// now carries: the mode it is locked in and the date that lock runs to.
+///
+/// The two members of the retention itself (`ObjectLockRetention$Mode`, "the Object Lock
+/// retention mode", and `ObjectLockRetention$RetainUntilDate`, "the date on which this Object
+/// Lock Retention will expire"), read off the version's own record
+/// ([`super::ObjectRetention`]) rather than off the request, so a consumer reacting to the
+/// change is told what the version is actually locked in now.
+#[derive(Debug, Clone)]
+pub struct RetentionEventData {
+    /// An `ObjectLockRetentionMode` value — the mode the version is locked in.
+    pub mode: String,
+    /// When the retention period runs to ([`super::ObjectRetention::retain_until`]).
+    pub retain_until: SystemTime,
 }
 
 /// One object change to notify about.
@@ -351,9 +394,13 @@ pub struct ObjectEvent {
     pub version_id: Option<String>,
     /// When the change happened.
     pub at: SystemTime,
-    /// What a restore COMPLETION reports about the copy it is of ([`RestoreEventData`]), and
-    /// `None` for every other change — which carries no available copy to report.
+    /// What an event of a RESTORE reports about the copy it is of ([`RestoreEventData`]), and
+    /// `None` for every other change — which retrieves no copy to report anything about.
     pub restore: Option<RestoreEventData>,
+    /// What an event of an Object Lock RETENTION change reports about the retention now in
+    /// force ([`RetentionEventData`]), and `None` for every other change — which changes no
+    /// retention to report.
+    pub retention: Option<RetentionEventData>,
 }
 
 impl ObjectEvent {
@@ -369,12 +416,14 @@ impl ObjectEvent {
             version_id: None,
             at: SystemTime::now(),
             restore: None,
+            retention: None,
         }
     }
 
     /// The same event, reporting the size, ETag and version id of the STORED object the
-    /// change left at the key — and, for a restore COMPLETION, what that version's restore
-    /// record says about the temporary copy ([`RestoreEventData`]).
+    /// change left at the key — and, for an event of a RESTORE or of an Object Lock
+    /// RETENTION, what that version's own record of it now says ([`RestoreEventData`],
+    /// [`RetentionEventData`]).
     #[must_use]
     pub fn of_object(mut self, object: &super::Object) -> Self {
         self.size = Some(i64::try_from(object.body.len()).unwrap_or(i64::MAX));
@@ -383,12 +432,25 @@ impl ObjectEvent {
         self.restore = object
             .restore
             .as_ref()
-            .filter(|_| self.kind.publishes_restore_event_data())
-            .and_then(|restore| {
-                Some(RestoreEventData {
-                    expires_at: restore.expires_at()?,
-                    storage_class: object.storage_class.clone(),
-                })
+            .filter(|_| self.kind.restores_archived_copy())
+            .map(|restore| RestoreEventData {
+                // The expiry of the copy is stated only once there is one to expire
+                // ([`ObjectEventKind::publishes_restore_expiry`]); the class it is retrieved
+                // out of is the version's own, which every step of the restore states.
+                expires_at: self
+                    .kind
+                    .publishes_restore_expiry()
+                    .then(|| restore.expires_at())
+                    .flatten(),
+                storage_class: object.storage_class.clone(),
+            });
+        self.retention = object
+            .retention
+            .as_ref()
+            .filter(|_| self.kind.changes_object_retention())
+            .map(|retention| RetentionEventData {
+                mode: retention.mode.clone(),
+                retain_until: retention.retain_until,
             });
         self
     }
@@ -977,12 +1039,18 @@ fn records_envelope(
     // `glacierEventData` key is only visible for `s3:ObjectRestore:Completed` events" (Amazon
     // S3 User Guide, *Event message structure*), and its one member `restoreEventData` states
     // when the temporary copy expires and which class it was restored from — the two facts a
-    // consumer of the completion needs to use the copy before it goes away. Only such an event
-    // carries the record at all ([`ObjectEventKind::publishes_restore_event_data`]).
-    if let Some(restore) = event.restore.as_ref() {
+    // consumer of the completion needs to use the copy before it goes away. The expiry is what
+    // only the completion holds ([`ObjectEventKind::publishes_restore_expiry`]), so no other
+    // record carries the container.
+    if let Some((restore, expires_at)) = event
+        .restore
+        .as_ref()
+        .filter(|_| event.kind.publishes_restore_expiry())
+        .and_then(|restore| restore.expires_at.map(|expires_at| (restore, expires_at)))
+    {
         record["glacierEventData"] = ::serde_json::json!({
             "restoreEventData": {
-                "lifecycleRestorationExpiryTime": event_instant(restore.expires_at),
+                "lifecycleRestorationExpiryTime": event_instant(expires_at),
                 "lifecycleRestoreStorageClass": restore.storage_class.clone(),
             },
         });
@@ -1029,14 +1097,28 @@ fn event_bridge_detail(
     if let Some(deletion_type) = event.kind.deletion_type() {
         detail["deletion-type"] = ::serde_json::json!(deletion_type);
     }
-    // What a restore COMPLETION's detail states about the temporary copy, under the names the
-    // EventBridge reference gives them for an `aws.s3` restore event: when the copy expires and
-    // the storage class it was restored from. Only the completion carries the record
-    // ([`ObjectEventKind::publishes_restore_event_data`]), so no event is published with an
-    // expiry for a copy that is not there yet.
+    // What the detail of a restore event states about the temporary copy, under the names the
+    // EventBridge reference gives them for an `aws.s3` restore event. The storage class the
+    // copy is being retrieved OUT OF is stated by every step of the restore — it is what tells
+    // a consumer which archive tier the object came from — while the expiry of the copy is
+    // stated once there is a copy to expire ([`ObjectEventKind::publishes_restore_expiry`]), so
+    // no event is published with an expiry for a copy that is not there yet.
     if let Some(restore) = event.restore.as_ref() {
-        detail["restore-expiry-time"] = ::serde_json::json!(event_instant(restore.expires_at));
         detail["source-storage-class"] = ::serde_json::json!(restore.storage_class.clone());
+        if let Some(expires_at) = restore.expires_at {
+            detail["restore-expiry-time"] = ::serde_json::json!(event_instant(expires_at));
+        }
+    }
+    // What the detail of a retention change states about the lock the version now carries: the
+    // mode it is locked in and the date that lock runs to, in the container the detail of that
+    // event class carries them in. A consumer reacting to the change is told what it changed
+    // TO without reading the version back — and the values come off the version's own record
+    // ([`RetentionEventData`]), so a change that removed the retention states none.
+    if let Some(retention) = event.retention.as_ref() {
+        detail["object-retention-event-data"] = ::serde_json::json!({
+            "mode": retention.mode.clone(),
+            "retain-until-date": event_instant(retention.retain_until),
+        });
     }
     detail
 }
