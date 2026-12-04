@@ -1078,11 +1078,20 @@ fn written_item(requested: &Json, operation: &str) -> Result<Json, String> {
 
 /// Every attribute value of a built call as DynamoDB's own WIRE form carries it.
 ///
-/// The one difference between the representation a resolver's request object writes and the
-/// one the service's input takes is the NUMBER: a request object carries it as the JSON number
-/// it is (`$util.dynamodb.toDynamoDB(3)` is `{"N": 3}`), and the wire form carries every
-/// number as text, so a number attribute and a number of a number set are written out as the
-/// text of that number wherever one appears in the call. Nothing else of the call is touched.
+/// Two types are written differently by the representation a resolver's request object carries
+/// and by the one the service's input takes, and each is converted wherever it appears in the
+/// call — at the top of an item, inside a map, inside a list, in a key, in a set and among the
+/// values an expression is parameterised with:
+///
+/// * the NUMBER, which a request object carries as the JSON number it is
+///   (`$util.dynamodb.toDynamoDB(3)` is `{"N": 3}`) while the wire form carries every number as
+///   text;
+/// * the NULL, which a request object marks with no content at all
+///   (`$util.dynamodb.toDynamoDB(null)` is `{"NULL": null}`) while the wire form states the
+///   marker itself (`AttributeValue$NULL` is a boolean), so an attribute value carrying
+///   nothing is one the service reads as naming no type at all.
+///
+/// Nothing else of the call is touched.
 fn wire_values(value: &Json) -> Json {
     match value {
         Json::Object(members) => Json::Object(
@@ -1091,6 +1100,7 @@ fn wire_values(value: &Json) -> Json {
                 .map(|(name, held)| {
                     let written = match (name.as_str(), held) {
                         (NUMBER, Json::Number(count)) => Json::String(count.to_string()),
+                        (NULL, Json::Null) => Json::Bool(true),
                         (NUMBER_SET, Json::Array(elements)) => Json::Array(
                             elements
                                 .iter()

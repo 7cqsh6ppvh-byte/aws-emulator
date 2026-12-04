@@ -13,15 +13,20 @@
 //! lets a client ask for the changes themselves instead of reading the whole table again.
 //!
 //! The records are keyed by two attributes of the delta table's own
-//! ([`PARTITION_ATTRIBUTE`], [`SORT_ATTRIBUTE`]), and the write that appends one shapes them:
+//! ([`PARTITION_ATTRIBUTE`], [`SORT_ATTRIBUTE`]): the partition names the base table and the day
+//! the change was made in, and the sort key the time of day, the item the change was made to and
+//! the version it made. The write that appends a record RESHAPES that pair:
 //!
 //! * `customPartitionKey` — "when enabled, this string value modifies the format of the `ds_sk`
-//!   and `ds_pk` records used by the delta sync table when versioning has been enabled", so the
-//!   partition a change is logged under is the one the write names rather than the base table;
+//!   and `ds_pk` records used by the delta sync table when versioning has been enabled": the
+//!   attribute it names moves out of the sort key and into the partition, as the VALUE the
+//!   changed item carries for it, so the changes of one of the caller's own partitions sit in one
+//!   partition of the log and are read straight out of it;
 //! * `populateIndexFields` — "a boolean value that, when enabled along with the
 //!   `customPartitionKey`, creates new entries for each record in the delta sync table,
 //!   specifically in the `gsi_ds_pk` and `gsi_ds_sk` columns", which is what a secondary index
-//!   over the log — the index a delta sync reads it through — is keyed by.
+//!   over the log — the index a delta sync reads it through — is keyed by: the whole day under
+//!   one partition, and the whole key of the changed item as one part of the sort key.
 //!
 //! The record carries the row the change LEFT beside those keys, because a sync answers the
 //! changed items themselves: the attributes the write left, the version it made, when it
@@ -63,6 +68,11 @@ const TIME_OF_DAY: &str = "%H:%M:%S%.3f";
 /// What separates the parts of one key.
 const KEY_SEPARATOR: &str = ":";
 
+/// What joins the values of a COMPOSITE key where they are written as ONE part of a key: the
+/// index's own sort key names the whole key of the item in a single part, so the two values are
+/// joined by this rather than separated like the parts around them.
+const INDEX_KEY_JOIN: &str = "#";
+
 /// The call that answers the base table's own key schema, and the members of its answer: which
 /// attributes a record names the item it logs by comes from the table rather than from a request.
 const DESCRIBE_TABLE_TARGET: &str = "DescribeTable";
@@ -92,24 +102,26 @@ pub(super) async fn appended(
         return Ok(());
     };
     let mut record = row.as_object().cloned().unwrap_or_default();
-    let partition = partitioned(asked.requested, asked.table);
-    let within = ordered(
-        changed_at,
-        key,
-        version,
-        &key_schema(context, asked.region, asked.table).await,
-    );
+    let schema = key_schema(context, asked.region, asked.table).await;
+    let sharded = sharded_by(asked.requested);
+    let shard = sharded.map(|named| shard(named, key));
     record.insert(
         PARTITION_ATTRIBUTE.to_string(),
-        json!({STRING: logged_partition(&partition, changed_at)}),
+        json!({STRING: logged_partition(asked.table, changed_at, shard.as_deref())}),
     );
-    record.insert(SORT_ATTRIBUTE.to_string(), json!({STRING: within.clone()}));
+    record.insert(
+        SORT_ATTRIBUTE.to_string(),
+        json!({STRING: ordered(changed_at, key, version, &schema, sharded)}),
+    );
     if indexed(asked.requested) {
         record.insert(
             INDEX_PARTITION_ATTRIBUTE.to_string(),
-            json!({STRING: logged_partition(asked.table, changed_at)}),
+            json!({STRING: logged_partition(asked.table, changed_at, None)}),
         );
-        record.insert(INDEX_SORT_ATTRIBUTE.to_string(), json!({STRING: within}));
+        record.insert(
+            INDEX_SORT_ATTRIBUTE.to_string(),
+            json!({STRING: indexed_order(changed_at, key, version, &schema)}),
+        );
     }
     if let Some(minutes) = Some(source.delta_sync_table_ttl).filter(|minutes| *minutes > 0) {
         record.insert(
@@ -134,16 +146,25 @@ fn logged_to<'a>(source: &Configured<'a>, base: &str) -> Option<&'a str> {
         .filter(|name| !name.is_empty() && *name != base.trim())
 }
 
-/// The partition a change is logged under: the one the write NAMES, and the base table for a
-/// write naming none.
-fn partitioned(requested: &Json, base: &str) -> String {
+/// The attribute of the changed item a write SHARDS its log by — "this string value modifies the
+/// format of the `ds_sk` and `ds_pk` records" — or `None` for a write naming none, whose changes
+/// are all logged under the base table's own partition.
+fn sharded_by(requested: &Json) -> Option<&str> {
     requested
         .get(CUSTOM_PARTITION_KEY_MEMBER)
         .and_then(Json::as_str)
         .map(str::trim)
         .filter(|named| !named.is_empty())
-        .unwrap_or(base)
-        .to_string()
+}
+
+/// The VALUE a sharded log's partition carries: what the changed item's key holds for the
+/// attribute `named`, so the records of one of the caller's own partitions sit together — and
+/// `named` itself for a write naming an attribute that key does not carry, which names a
+/// partition of its own rather than one of the item's values.
+fn shard(named: &str, key: &Json) -> String {
+    key.get(named)
+        .map(written_value)
+        .unwrap_or_else(|| named.to_string())
 }
 
 /// Whether this write asks for the index attributes to be written beside the record's own keys.
@@ -154,47 +175,104 @@ fn indexed(requested: &Json) -> bool {
         .unwrap_or(false)
 }
 
-/// The partition one record is held under: the partition the change belongs to and the day it
-/// was made in, so a sync reads a bounded set of partitions for the window it asks about.
-fn logged_partition(partition: &str, changed_at: i64) -> String {
-    format!(
-        "{partition}{KEY_SEPARATOR}{}",
-        written(changed_at, DAY)
-    )
+/// The partition one record is held under: the base table the change was made against and the
+/// day it was made in — so a sync reads a bounded set of partitions for the window it asks about
+/// — and, for a write that shards its log, the value it is sharded by, which is what lets a
+/// caller read the changes of one of its own partitions straight out of the log.
+fn logged_partition(base: &str, changed_at: i64, shard: Option<&str>) -> String {
+    let mut held = format!("{base}{KEY_SEPARATOR}{}", written(changed_at, DAY));
+    if let Some(shard) = shard {
+        held.push_str(KEY_SEPARATOR);
+        held.push_str(shard);
+    }
+    held
 }
 
 /// Where one record sits WITHIN its partition: the time of day the change was made at, the item
 /// it changed and the version it made — so two changes of one item, and two changes made in the
 /// same millisecond, are two records rather than one overwriting the other.
 ///
-/// The item is named by its KEY, written out in the order the base table's own key schema states
-/// it (`schema`) — the partition key first, then the sort key — so one item is named the same way
-/// whichever order a request object wrote its key attributes in. An attribute the schema does not
-/// name follows them, in its own name order.
-fn ordered(changed_at: i64, key: &Json, version: i64, schema: &[String]) -> String {
+/// The item is named by its KEY, whose values are written out innermost first — the sort key and
+/// then the partition key — so the records of one sort key read together within the partition.
+/// The value already held in the record's own partition is not written again: a write that shards
+/// its log by one attribute (`sharded`) carries that value in [`PARTITION_ATTRIBUTE`], so what is
+/// left here is the rest of the key, and nothing at all for a key of that one attribute.
+fn ordered(
+    changed_at: i64,
+    key: &Json,
+    version: i64,
+    schema: &[String],
+    sharded: Option<&str>,
+) -> String {
     let attributes = key.as_object().cloned().unwrap_or_default();
-    let mut named: Vec<&String> = schema
+    let mut named = addressed_by(&attributes, schema);
+    named.retain(|attribute| Some(*attribute) != sharded);
+    named.reverse();
+    written_key(changed_at, &values(&attributes, &named, KEY_SEPARATOR), version)
+}
+
+/// Where one record sits within the partition of the INDEX over the log, which is keyed by the
+/// whole key of the item a change was made to: the time of day, that key as ONE part — its values
+/// in the base table's own key schema order, joined by [`INDEX_KEY_JOIN`] — and the version.
+fn indexed_order(changed_at: i64, key: &Json, version: i64, schema: &[String]) -> String {
+    let attributes = key.as_object().cloned().unwrap_or_default();
+    let named = addressed_by(&attributes, schema);
+    written_key(
+        changed_at,
+        &values(&attributes, &named, INDEX_KEY_JOIN),
+        version,
+    )
+}
+
+/// One record's sort key: the time of day the change was made at, the item it names and the
+/// version it made. A key every value of which the record's own partition already carries names
+/// no item here, and the key is the time and the version alone.
+fn written_key(changed_at: i64, addressed: &str, version: i64) -> String {
+    let mut parts = vec![written(changed_at, TIME_OF_DAY)];
+    if !addressed.is_empty() {
+        parts.push(addressed.to_string());
+    }
+    parts.push(version.to_string());
+    parts.join(KEY_SEPARATOR)
+}
+
+/// The attributes an item's key addresses it by, in the order the base table's own key schema
+/// states them (`schema`) — the partition key first, then the sort key — so one item is named the
+/// same way whichever order a request object wrote its key attributes in. An attribute the schema
+/// does not name follows them, in the order the key itself states it.
+fn addressed_by<'a>(attributes: &'a JsonMap<String, Json>, schema: &'a [String]) -> Vec<&'a str> {
+    let mut named: Vec<&str> = schema
         .iter()
         .filter(|attribute| attributes.contains_key(attribute.as_str()))
+        .map(String::as_str)
         .collect();
     named.extend(
         attributes
             .keys()
-            .filter(|attribute| !schema.contains(attribute)),
+            .filter(|attribute| !schema.contains(attribute))
+            .map(String::as_str),
     );
-    let addressed = named
-        .into_iter()
-        .filter_map(|attribute| attributes.get(attribute))
-        .map(|value| match plain_value(value) {
-            Json::String(text) => text,
-            other => other.to_string(),
-        })
+    named
+}
+
+/// The values `named` names, written out as the text a key carries them as, separated by
+/// `separator`.
+fn values(attributes: &JsonMap<String, Json>, named: &[&str], separator: &str) -> String {
+    named
+        .iter()
+        .filter_map(|attribute| attributes.get(*attribute))
+        .map(written_value)
         .collect::<Vec<String>>()
-        .join(KEY_SEPARATOR);
-    format!(
-        "{}{KEY_SEPARATOR}{addressed}{KEY_SEPARATOR}{version}",
-        written(changed_at, TIME_OF_DAY)
-    )
+        .join(separator)
+}
+
+/// One attribute value as the TEXT a key written out of it carries: the plain value it holds,
+/// which is the text itself for a string attribute and the rendering of it for every other.
+fn written_value(value: &Json) -> String {
+    match plain_value(value) {
+        Json::String(text) => text,
+        other => other.to_string(),
+    }
 }
 
 /// Read the page a delta SYNC answers off the LOG rather than off the base table, where the
@@ -253,16 +331,17 @@ pub(super) fn synced(
     }
 }
 
-/// Narrow the records read to the ones logged under `partition`: a record's own partition is the
-/// partition the change belongs to and the day it was made in ([`logged_partition`]), so the
-/// records of that partition are the ones whose partition BEGINS with it.
+/// Narrow the records read to the ones logged under `partition`: a record's own partition names
+/// the base table, the day the change was made in and — for a change a write sharded its log by —
+/// the value it was sharded by ([`logged_partition`]), which is what "the partition key of the
+/// Base table" names, so the records of that partition are the ones whose own partition NAMES it.
 ///
 /// Conjoined with the selection the caller asked for, whose own expression is bracketed so one
 /// reading `a OR b` does not widen the page.
 fn narrowed(input: &mut JsonMap<String, Json>, partition: &str) {
     let name = format!("#{}Partition", versioned::PLACEHOLDER_PREFIX);
     let placeholder = format!(":{}Partition", versioned::PLACEHOLDER_PREFIX);
-    let term = format!("begins_with({name}, {placeholder})");
+    let term = format!("contains({name}, {placeholder})");
     let selection = match input.get(FILTER_EXPRESSION_INPUT).and_then(Json::as_str) {
         Some(stated) => format!("({stated}) AND {term}"),
         None => term,
@@ -283,7 +362,7 @@ fn narrowed(input: &mut JsonMap<String, Json>, partition: &str) {
         EXPRESSION_VALUES_INPUT,
         [(
             placeholder,
-            json!({STRING: format!("{partition}{KEY_SEPARATOR}")}),
+            json!({STRING: format!("{KEY_SEPARATOR}{partition}")}),
         )]
         .into_iter()
         .collect(),
@@ -374,63 +453,104 @@ mod tests {
         }
     }
 
-    /// RULE: the keys of one record carry the partition the write named — the base table where
-    /// it names none — the day and time of the change, the item it changed and the version it
-    /// made, so the records of two changes are two records.
+    /// RULE: a record's partition names the base table, the day the change was made in and —
+    /// where the write sharded its log — the value it sharded by; its sort key names the time of
+    /// day, the rest of the changed item's key innermost first and the version the change made.
     #[test]
-    fn a_records_keys_carry_the_partition_the_write_named() {
-        let key = json!({"id": {"S": "memo-a"}});
-        let rows: &[(&str, Json, &str)] = &[
-            ("no custom partition key", json!({}), "posts"),
-            (
-                "a custom partition key",
-                json!({CUSTOM_PARTITION_KEY_MEMBER: "ledger"}),
-                "ledger",
-            ),
-            (
-                "a blank custom partition key",
-                json!({CUSTOM_PARTITION_KEY_MEMBER: "   "}),
-                "posts",
-            ),
+    fn a_records_keys_name_the_table_the_day_the_item_and_the_version() {
+        // The moment every case is written at, and the day and time of day it falls in.
+        let at = 1_700_000_000_000;
+        let day = written(at, DAY);
+        let time = written(at, TIME_OF_DAY);
+        // The base table's own key schema: the partition key, then the sort key.
+        let schema = ["org".to_string(), "ticketId".to_string()];
+        let key = json!({"ticketId": {"S": "t-100"}, "org": {"S": "ops"}});
+
+        /// One case: what shapes the record's keys, and the two key texts it must carry.
+        struct Case<'a> {
+            case: &'a str,
+            requested: Json,
+            partition: String,
+            within: String,
+        }
+        let rows = vec![
+            Case {
+                case: "a write sharding its log by nothing",
+                requested: json!({}),
+                partition: format!("tickets:{day}"),
+                within: format!("{time}:t-100:ops:1"),
+            },
+            Case {
+                case: "a write sharding its log by the partition key of the item",
+                requested: json!({CUSTOM_PARTITION_KEY_MEMBER: "org"}),
+                partition: format!("tickets:{day}:ops"),
+                within: format!("{time}:t-100:1"),
+            },
+            Case {
+                case: "a write sharding its log by the sort key of the item",
+                requested: json!({CUSTOM_PARTITION_KEY_MEMBER: "ticketId"}),
+                partition: format!("tickets:{day}:t-100"),
+                within: format!("{time}:ops:1"),
+            },
+            Case {
+                case: "a write naming a partition the item carries no attribute for",
+                requested: json!({CUSTOM_PARTITION_KEY_MEMBER: "ledger"}),
+                partition: format!("tickets:{day}:ledger"),
+                within: format!("{time}:t-100:ops:1"),
+            },
+            Case {
+                case: "a write naming a blank partition, which shards by nothing",
+                requested: json!({CUSTOM_PARTITION_KEY_MEMBER: "   "}),
+                partition: format!("tickets:{day}"),
+                within: format!("{time}:t-100:ops:1"),
+            },
         ];
-        for (case, requested, want) in rows {
-            let partition = partitioned(requested, "posts");
+        for row in &rows {
+            let case = row.case;
+            let sharded = sharded_by(&row.requested);
+            let held = logged_partition("tickets", at, sharded.map(|named| shard(named, &key)).as_deref());
             assert_eq!(
-                partition, *want,
-                "case {case:?}: expected the partition {want:?}, got {partition:?}"
+                held, row.partition,
+                "case {case:?}: expected the partition {:?}, got {held:?}",
+                row.partition
             );
-            let held = logged_partition(&partition, 1_700_000_000_000);
-            assert!(
-                held.starts_with(&format!("{want}{KEY_SEPARATOR}")),
-                "case {case:?}: expected the record's partition to name {want:?}, got {held:?}"
+            let within = ordered(at, &key, 1, &schema, sharded);
+            assert_eq!(
+                within, row.within,
+                "case {case:?}: expected the sort key {:?}, got {within:?}",
+                row.within
             );
         }
-        let schema = ["id".to_string()];
-        let one = ordered(1_700_000_000_000, &key, 1, &schema);
-        let next = ordered(1_700_000_000_000, &key, 2, &schema);
+
+        // The index's own sort key names the WHOLE key of the item as one part, joined by `#`.
+        let indexed = indexed_order(at, &key, 1, &schema);
+        assert_eq!(
+            indexed,
+            format!("{time}:ops#t-100:1"),
+            "case the index's own sort key: got {indexed:?}"
+        );
+        // Two versions of one item are two records, and a key the partition already carries in
+        // full names no item in the sort key at all.
+        let one = ordered(at, &key, 1, &schema, None);
+        let next = ordered(at, &key, 2, &schema, None);
         assert_ne!(
             one, next,
             "two versions of one item must be two records: got {one:?} twice"
         );
-        assert!(
-            one.contains("memo-a"),
-            "a record names the item it changed: got {one:?}"
+        let single = json!({"id": {"S": "memo-a"}});
+        let whole = ordered(at, &single, 3, &["id".to_string()], Some("id"));
+        assert_eq!(
+            whole,
+            format!("{time}:3"),
+            "case a key the partition carries in full: got {whole:?}"
         );
-        // A composite key is written out in the table's OWN key schema order — the partition key
-        // and then the sort key — whatever order the request's key object named its attributes
-        // in, and whatever their names sort to.
-        let composite = json!({"org": {"S": "ops"}, "ticketId": {"S": "t-100"}});
-        let schema = ["ticketId".to_string(), "org".to_string()];
-        let keyed = ordered(1_700_000_000_000, &composite, 1, &schema);
-        assert!(
-            keyed.ends_with(":t-100:ops:1"),
-            "case a composite key: expected the key in schema order, got {keyed:?}"
-        );
-        let unknown = ordered(1_700_000_000_000, &composite, 1, &[]);
-        assert!(
-            unknown.ends_with(":ops:t-100:1"),
-            "case a schema that could not be read: expected the key in name order, got \
-             {unknown:?}"
+        // A schema that could not be read names the key attributes in the order the key itself
+        // states them, innermost first as every other record's sort key is written.
+        let unknown = ordered(at, &key, 1, &[], None);
+        assert_eq!(
+            unknown,
+            format!("{time}:ops:t-100:1"),
+            "case a schema that could not be read: got {unknown:?}"
         );
     }
 

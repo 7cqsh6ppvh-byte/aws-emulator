@@ -6,11 +6,11 @@
 //!
 //! Three rules are asserted here, each over a set of inputs rather than over one request:
 //!
-//! 1. a single-item write whose CONDITION did not hold reads as a SUCCESS exactly when the row
-//!    the key holds is the row the write would have left — modulo the attributes the condition
-//!    leaves out of that comparison, and with a key holding nothing being the row a delete asked
-//!    for — and is reported as the refusal the table answered when it is not
-//!    (`src/service/graphql_api/dynamodb/conditional.rs`);
+//! 1. a single-item write whose CONDITION did not hold reads as a SUCCESS exactly when the write
+//!    CARRIES the row it would have left and that row is the one the key already holds — modulo
+//!    the attributes the condition leaves out of the comparison — and is reported as the refusal
+//!    the table answered otherwise, a delete and an update among them, since neither carries such
+//!    a row (`src/service/graphql_api/dynamodb/conditional.rs`);
 //! 2. the row a versioned delete leaves in the base table is kept for the retention window the
 //!    data source states, and a window of NO minutes keeps it for no time at all, so the row is
 //!    removed outright and the change is observable only through the log
@@ -178,7 +178,7 @@ async fn a_failed_condition_reads_as_success_only_when_the_stored_row_is_the_one
             case: "the conditional delete of a key holding nothing",
             field: "release",
             variables: json!({"id": absent, "title": "gold"}),
-            refused: false,
+            refused: true,
             held_title: None,
         },
         Case {
@@ -302,12 +302,12 @@ async fn a_delta_sync_reads_the_changes_out_of_the_log() {
         vec!["t-synced".to_string()],
         "expected the page to carry the changes of the partition the sync names, got {body}"
     );
-    // The rows came from the LOG rather than from the base table, which holds no such attribute.
+    // The rows came from the LOG rather than from the base table, which holds no such attribute,
+    // and the record sits under the partition the write sharded its log by.
+    let partition = page["items"][0]["ds_pk"].as_str().unwrap_or_default();
     assert!(
-        page["items"][0]["ds_pk"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with(&format!("{CUSTOM_PARTITION}:")),
+        partition.starts_with(&format!("{TICKETS_TABLE}:"))
+            && partition.ends_with(&format!(":{CUSTOM_PARTITION}")),
         "expected the page to be read out of the log, got {body}"
     );
     assert!(
@@ -413,34 +413,36 @@ async fn a_versioned_delete_keeps_the_base_row_only_for_the_window_configured() 
 }
 
 /// RULE: every accepted write of a versioned data source appends one record to the delta sync
-/// table, keyed by the partition the write names, with the index attributes only where the write
-/// asks for them.
+/// table, keyed by the base table, the day of the change and the value the write shards its log
+/// by, with the index attributes only where the write asks for them.
 #[tokio::test]
 async fn every_accepted_write_appends_one_record_to_the_delta_log() {
     let suite = setup("logged").await;
 
-    /// One case: what it exercises, the mutation it drives, the ticket it writes, the partition
-    /// the record is expected under and whether it carries the index attributes.
+    /// One case: what it exercises, the mutation it drives, the ticket it writes, the value the
+    /// write shards its log by — where it shards it at all — and whether it carries the index
+    /// attributes.
     struct Case<'a> {
         case: &'a str,
         field: &'a str,
         ticket: &'a str,
-        partition: String,
+        shard: Option<&'a str>,
         indexed: bool,
     }
     let cases = [
         Case {
-            case: "a write naming no partition of its own",
+            case: "a write sharding its log by nothing",
             field: "fileTicket",
             ticket: "t-plain",
-            partition: TICKETS_TABLE.to_string(),
+            shard: None,
             indexed: false,
         },
         Case {
-            case: "a write naming its own partition and asking for the index attributes",
+            case: "a write sharding its log by one attribute of the item, asking for the index \
+                   attributes",
             field: "fileTicketPartitioned",
             ticket: "t-partitioned",
-            partition: CUSTOM_PARTITION.to_string(),
+            shard: Some(CUSTOM_PARTITION),
             indexed: true,
         },
     ];
@@ -464,19 +466,30 @@ async fn every_accepted_write_appends_one_record_to_the_delta_log() {
             "case {what:?}: expected one record per change, got {logged:?}"
         );
         let record = &logged[0];
-        let partition = record[LOG_PARTITION_KEY]["S"].as_str().unwrap_or_default();
-        assert!(
-            partition.starts_with(&format!("{}:", case.partition)),
-            "case {what:?}: expected the record under the partition {:?}, got {record}",
-            case.partition
+        // The day and the time of day the record's keys are written from are the moment the
+        // change itself carries, so the texts are asserted in full rather than by their shape.
+        let (day, time) = stamped_at(record);
+        let partition = match case.shard {
+            Some(shard) => format!("{TICKETS_TABLE}:{day}:{shard}"),
+            None => format!("{TICKETS_TABLE}:{day}"),
+        };
+        assert_eq!(
+            record[LOG_PARTITION_KEY]["S"].as_str(),
+            Some(partition.as_str()),
+            "case {what:?}: expected the record under the partition {partition:?}, got {record}"
         );
-        // The record names the item it changed by that item's KEY, written out as the base
-        // table's own key schema orders it — the partition key and then the sort key — and the
-        // version the change made.
-        let within = record[LOG_SORT_KEY]["S"].as_str().unwrap_or_default();
-        assert!(
-            within.ends_with(&format!("{}:{CUSTOM_PARTITION}:1", case.ticket)),
-            "case {what:?}: expected the record to name the item and its version, got {record}"
+        // Its sort key names the time of day, the rest of the changed item's KEY — innermost
+        // first, so the base table's sort key before its partition key — and the version the
+        // change made. The value the record's own partition already carries is not written
+        // again.
+        let within = match case.shard {
+            Some(_) => format!("{time}:{}:1", case.ticket),
+            None => format!("{time}:{CUSTOM_PARTITION}:{}:1", case.ticket),
+        };
+        assert_eq!(
+            record[LOG_SORT_KEY]["S"].as_str(),
+            Some(within.as_str()),
+            "case {what:?}: expected the sort key {within:?}, got {record}"
         );
         assert_eq!(
             record["title"]["S"].as_str(),
@@ -490,18 +503,19 @@ async fn every_accepted_write_appends_one_record_to_the_delta_log() {
             case.indexed
         );
         if case.indexed {
-            assert!(
-                record["gsi_ds_pk"]["S"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .starts_with(&format!("{TICKETS_TABLE}:")),
-                "case {what:?}: expected the index partition in the table's own format, got \
-                 {record}"
-            );
+            // The index holds the whole day under ONE partition, and names the whole key of the
+            // changed item as one part of its sort key.
+            let indexed_partition = format!("{TICKETS_TABLE}:{day}");
             assert_eq!(
-                record["gsi_ds_sk"], record[LOG_SORT_KEY],
-                "case {what:?}: expected the index to order the records as the log does, got \
-                 {record}"
+                record["gsi_ds_pk"]["S"].as_str(),
+                Some(indexed_partition.as_str()),
+                "case {what:?}: expected the index partition {indexed_partition:?}, got {record}"
+            );
+            let indexed_within = format!("{time}:{}#{CUSTOM_PARTITION}:1", case.ticket);
+            assert_eq!(
+                record["gsi_ds_sk"]["S"].as_str(),
+                Some(indexed_within.as_str()),
+                "case {what:?}: expected the index sort key {indexed_within:?}, got {record}"
             );
         }
     }
@@ -615,6 +629,21 @@ async fn a_pages_cursor_renders_nothing_stored_and_continues_the_selection() {
         1,
         "case a forged cursor: expected the selection to be refused, got {body}"
     );
+}
+
+/// The day and the time of day one record's keys are written from: the moment the change the
+/// record logs was made at, which the record carries itself.
+fn stamped_at(record: &Value) -> (String, String) {
+    let changed_at: i64 = record["_lastChangedAt"]["N"]
+        .as_str()
+        .and_then(|at| at.parse().ok())
+        .unwrap_or_else(|| panic!("a record carries the moment of its change, got {record}"));
+    let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(changed_at)
+        .unwrap_or_else(|| panic!("the moment of a change is a point in time, got {changed_at}"));
+    (
+        at.format("%Y-%m-%d").to_string(),
+        at.format("%H:%M:%S%.3f").to_string(),
+    )
 }
 
 /// The base64url rendering of `text`, which is what a cursor that rendered the stored key would
@@ -774,7 +803,11 @@ fn emulator() -> MultiServiceRouter {
 
 /// Create one table with the key schema `keyed` states, through DynamoDB's own API, and wait
 /// until that service first reports it `ACTIVE`.
-async fn create_table(router: &MultiServiceRouter, name: &str, keyed: &[(&str, &str)]) {
+///
+/// `pub(crate)`: the suite that asserts the delta record's key TEXTS over a wider set of base
+/// tables ([`crate::graphql_api_dynamodb_delta_log_key_texts`]) creates its own tables through
+/// this, so every suite of this topology creates a table one way.
+pub(crate) async fn create_table(router: &MultiServiceRouter, name: &str, keyed: &[(&str, &str)]) {
     let schema: Vec<Value> = keyed
         .iter()
         .map(|(attribute, kind)| json!({"AttributeName": attribute, "KeyType": kind}))
@@ -1076,8 +1109,8 @@ const FILE_TICKET: &str = r#"{
   "attributeValues": {"title": $util.dynamodb.toDynamoDBJson($ctx.args.title)}
 }"#;
 
-/// The same write, naming the partition its change is logged under and asking for the index
-/// attributes beside the record's own keys.
+/// The same write, naming the attribute of the item its change is logged under and asking for the
+/// index attributes beside the record's own keys.
 const FILE_TICKET_PARTITIONED: &str = r#"{
   "version": "2018-05-29",
   "operation": "PutItem",
@@ -1086,7 +1119,7 @@ const FILE_TICKET_PARTITIONED: &str = r#"{
     "org": $util.dynamodb.toDynamoDBJson($ctx.args.org)
   },
   "attributeValues": {"title": $util.dynamodb.toDynamoDBJson($ctx.args.title)},
-  "customPartitionKey": "ops",
+  "customPartitionKey": "org",
   "populateIndexFields": true
 }"#;
 

@@ -26,14 +26,14 @@
 //! too ([`versioned::system_attribute`]): they are not values the caller wrote, so what either
 //! row carries for them says nothing about whether the caller's write is already done.
 //!
-//! The comparison a DELETE is absorbed by is the same one read the other way round: the write
-//! asked for the row to be gone, so a key holding no row — or holding the tombstone a versioned
-//! delete left ([`versioned::tombstoned`]) — is that work already done, and the mutation is
-//! reported as the success it would have been.
+//! Only a write that CARRIES the row it would have left can be compared at all. A DELETE names
+//! no such row — it asks for whatever the key holds to be gone — so the state of that key says
+//! nothing about whether this caller's delete is the one that emptied it, and the refusal its own
+//! service answered stands.
 //!
 //! An UPDATE states its row as an expression in DynamoDB's own update language rather than
-//! carrying it, so there is no row to compare and its refusal stands as that service answered
-//! it.
+//! carrying it, so there is nothing to compare for it either, and its refusal stands the same
+//! way.
 //!
 //! A difference the comparison does find is still not the field's answer where the write names a
 //! handler for exactly this failure: a function the caller supplies decides what becomes of such
@@ -130,9 +130,10 @@ pub(super) async fn absorbed(
     if !condition_failed(&refusal) {
         return Err(refusal);
     }
-    // An update describes its row as an expression rather than carrying it, so there is nothing
-    // to compare it with.
-    if write == versioned::Write::Update {
+    // Only a write CARRYING the row it would have left has anything to compare: a delete names
+    // no row, and an update describes its row as an expression, so for both the refusal the
+    // table answered is what the field reports.
+    if write != versioned::Write::Put {
         return Err(refusal);
     }
     let Ok(addressed) = object(requested, KEY_MEMBER) else {
@@ -148,16 +149,6 @@ pub(super) async fn absorbed(
     };
     let absent = held.as_ref().is_none_or(versioned::tombstoned);
     match write {
-        // A delete asked for the row to be gone: a key holding none — or holding the tombstone a
-        // versioned delete left — is that removal already made, and a delete answers the row it
-        // removed, which is no row at all.
-        versioned::Write::Delete => {
-            if absent {
-                Ok(Json::Null)
-            } else {
-                Err(refusal)
-            }
-        }
         // A put carries the whole row it writes, so the row the key holds is compared with it.
         versioned::Write::Put => {
             let Some(held) = held.filter(|_| !absent) else {
@@ -170,7 +161,7 @@ pub(super) async fn absorbed(
                 Err(refusal)
             }
         }
-        versioned::Write::Update => Err(refusal),
+        versioned::Write::Delete | versioned::Write::Update => Err(refusal),
     }
 }
 
