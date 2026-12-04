@@ -14,10 +14,9 @@
 //! the rate is measured against, and the rate the limit reports in force. A rate
 //! inside the range of the limit the request identifies is stored there, whatever
 //! the account has provisioned for its other limits; the one rate the operation
-//! refuses as adjusting nothing is the rate the account provisioned for THAT
-//! limit, so the rate a read of a limit the account has provisioned nothing on
-//! leaves in force is still a writable rate for it; and a refusal stores nothing
-//! anywhere.
+//! refuses as adjusting nothing is the rate THAT limit is enforced at, so
+//! provisioning one limit neither blocks nor opens a write of another; and a
+//! refusal stores nothing anywhere.
 //!
 //! That scope is what the suites beside this one do not measure: each of them
 //! drives ONE limit per account, so none of them says whether writing one limit
@@ -52,13 +51,12 @@ use super::provisioned_limits::{
 };
 
 /// The rates this account has provisioned, limit by limit: a limit absent from
-/// the list has been provisioned nothing, so it reports no provisioned rate and
-/// stands at the rate it includes.
+/// the list has been provisioned nothing, so it stands at the rate it includes.
 type Provisioned<'a> = (&'a cognito_idp::state::ApiCategory, i32);
 
 /// Assert that EVERY limit of this account reports what its own history put in
-/// force: the rate a write stored for it, or no provisioned rate at all while
-/// the account has provisioned it nothing.
+/// force: the rate a write stored for it, or the rate it includes while the
+/// account has provisioned it nothing.
 async fn assert_account(router: &MultiServiceRouter, case: &str, provisioned: &[Provisioned<'_>]) {
     for category in cognito_idp::state::API_CATEGORIES {
         let expected = provisioned
@@ -78,13 +76,13 @@ async fn assert_account(router: &MultiServiceRouter, case: &str, provisioned: &[
 }
 
 #[tokio::test]
-async fn the_rate_each_limit_reports_is_written_back_on_an_account_holding_the_others() {
+async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() {
     // The apply a client reconciling the whole account runs: for each limit in
     // turn, read it and write back exactly the rate the read reported. The rate
-    // this operation refuses is the one the account provisioned for the limit the
-    // request identifies, so provisioning one limit leaves every other limit's
-    // reported rate a writable rate — the rows differ along how many other limits
-    // of this one account have already been written when the write goes in.
+    // this operation refuses is the one the limit the request identifies is
+    // enforced at, so each limit answers for its own rate however many other
+    // limits of this one account already hold one — the rows differ along how
+    // many other limits have already been written when the write goes in.
     let (router, engine) = router_and_engine();
     // A granted Service Quotas increase opens every limit's range, so each limit
     // can be left holding a rate of its OWN, above the rate it includes and
@@ -110,29 +108,19 @@ async fn the_rate_each_limit_reports_is_written_back_on_an_account_holding_the_o
         assert_eq!(
             reported,
             unprovisioned(category),
-            "case {case:?}: a limit this account has provisioned nothing on reports no \
-             provisioned rate, got {reported}"
+            "case {case:?}: a limit this account has provisioned nothing on is enforced at the \
+             rate it includes, got {reported}"
         );
         assert_eq!(
             observed, category.free_rate,
-            "case {case:?}: the rate such a read leaves in force is the one the limit includes, \
+            "case {case:?}: the rate such a read reports in force is the one the limit includes, \
              got {observed}"
         );
 
-        // The write the read's own answer asks for. It repeats no rate the
-        // account provisioned FOR THIS LIMIT, so it is stored and answered as the
-        // limit, however many other limits already hold a rate.
-        assert_stored(
-            &router,
-            &format!("{case} (the reported rate written back)"),
-            category,
-            observed,
-        )
-        .await;
-        provisioned.push((category, observed));
-
-        // And now that this limit holds that rate, the repeat adjusts nothing —
-        // the refusal belongs to this limit alone, and stores nothing anywhere.
+        // The write the read's own answer asks for. It is the rate THIS limit is
+        // enforced at, so it adjusts nothing — and the refusal belongs to this
+        // limit alone, storing nothing anywhere, however many other limits
+        // already hold a rate.
         let (status, payload) = provision(&router, category.name, observed).await;
         assert_eq!(
             (
@@ -141,19 +129,20 @@ async fn the_rate_each_limit_reports_is_written_back_on_an_account_holding_the_o
                 error_message(&payload).to_string()
             ),
             (400, "InvalidParameterException", already_in_force_message()),
-            "case {case:?}: repeating the rate this limit holds adjusts nothing, got {status} \
-             with {payload}"
+            "case {case:?}: writing back the rate this limit is enforced at adjusts nothing, got \
+             {status} with {payload}"
         );
         assert_account(
             &router,
-            &format!("{case} (after the repeat was refused)"),
+            &format!("{case} (after the write-back was refused)"),
             &provisioned,
         )
         .await;
 
         // Leave this limit holding a rate no other limit of the account holds,
         // strictly above the rate it includes, so the account-wide reads above
-        // compare distinct numbers rather than one default against another.
+        // compare distinct numbers rather than one default against another. That
+        // write is an adjustment of this limit, so it is stored.
         let step = i32::try_from(index).expect("the published category count fits an i32") + 1;
         let distinct = observed + step;
         assert_stored(
@@ -163,9 +152,7 @@ async fn the_rate_each_limit_reports_is_written_back_on_an_account_holding_the_o
             distinct,
         )
         .await;
-        if let Some(held) = provisioned.last_mut() {
-            held.1 = distinct;
-        }
+        provisioned.push((category, distinct));
     }
 
     assert_account(

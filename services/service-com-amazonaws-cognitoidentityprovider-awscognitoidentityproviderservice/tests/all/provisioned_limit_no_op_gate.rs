@@ -9,22 +9,22 @@
 //! account-level maximum limit in Service Quotas" (this service's model), so
 //! every rate from the limit's default rate — the one it reports as
 //! `FreeLimitValue`, "the rate included at no additional cost" — up to the
-//! account's Service Quotas ceiling is an accepted write, EXCEPT a rate this
-//! account has ALREADY PROVISIONED for that limit: that rate is the current
-//! provisioned limit, so asking for it adjusts nothing and is refused as a
-//! malformed parameter with a sentence that quotes no value back. A limit the
-//! account has provisioned nothing on holds no such rate and reports none — the
-//! rate in force there is the default rate, which Amazon Cognito enforces until
-//! the account provisions more — so every rate in the range is an accepted write
-//! there, the default rate included. A refused request stores nothing.
+//! account's Service Quotas ceiling is an accepted write, EXCEPT the rate the
+//! limit is ALREADY ENFORCED at: that rate is the current provisioned limit the
+//! limit reports, so asking for it adjusts nothing and is refused as a
+//! malformed parameter with a sentence that quotes no value back. On a limit the
+//! account has provisioned nothing on that rate is the default rate, which
+//! Amazon Cognito enforces until the account provisions more, so there too the
+//! gate fires on exactly the rate a read of the limit reports. A refused request
+//! stores nothing.
 //!
 //! The suite asserts that predicate as a MATRIX, so both directions of the gate
 //! are pinned in one place: the rows are every state the limit can be in before
 //! the probe (nothing provisioned, and each position of the range provisioned)
 //! crossed with every rate the probe can ask for (each position of the range),
 //! over every API category this account holds — whose default rates differ. A
-//! cell is refused exactly when the rate asked for is the rate the account has
-//! provisioned, and stored otherwise; every cell reads the limit back.
+//! cell is refused exactly when the rate asked for is the rate the limit is
+//! enforced at, and stored otherwise; every cell reads the limit back.
 //!
 //! The harness — the router that holds the account's quota state, the two calls,
 //! the rendering of a limit and the granted Service Quotas increase — is the one
@@ -46,16 +46,16 @@ use super::provisioned_limits::already_in_force_message;
 /// What this account has put in force for a limit before the probe runs.
 #[derive(Debug, Clone, Copy)]
 enum Standing {
-    /// Nothing: the account has adjusted this limit at all, so the limit reports
-    /// no provisioned rate and the rate in force is the category's default rate.
+    /// Nothing: the account has not adjusted this limit at all, so the limit is
+    /// enforced at — and reports — the category's default rate.
     Unadjusted,
     /// A rate this account provisioned, which the limit now reports in force.
     Provisioned(i32),
 }
 
 impl Standing {
-    /// The limit a read reports in this state: a rate the account provisioned
-    /// where it set one, and no provisioned rate at all where it set none.
+    /// The limit a read reports in this state: the rate the account provisioned
+    /// where it set one, and the rate the category includes where it set none.
     fn reported(self, category: &cognito_idp::state::ApiCategory) -> Value {
         match self {
             Self::Unadjusted => unprovisioned(category),
@@ -63,7 +63,17 @@ impl Standing {
         }
     }
 
-    /// The rate this account itself set, if any.
+    /// The rate the limit is ENFORCED at in this state, which is the rate a read
+    /// of it reports and the one rate the gate refuses.
+    fn enforced(self, category: &cognito_idp::state::ApiCategory) -> i32 {
+        match self {
+            Self::Unadjusted => category.free_rate,
+            Self::Provisioned(rate) => rate,
+        }
+    }
+
+    /// The rate this account itself set, if any — the write a row makes to bring
+    /// the limit into this state.
     fn provisioned(self) -> Option<i32> {
         match self {
             Self::Unadjusted => None,
@@ -110,8 +120,8 @@ async fn assert_stored(
     );
 }
 
-/// Assert that `requested` is refused as a rate the account has already
-/// provisioned and that the limit still reports `expected`.
+/// Assert that `requested` is refused as the rate the limit is already enforced
+/// at and that the limit still reports `expected`.
 async fn assert_refused(
     router: &MultiServiceRouter,
     case: &str,
@@ -127,7 +137,7 @@ async fn assert_refused(
             error_message(&payload).to_string()
         ),
         (400, "InvalidParameterException", already_in_force_message()),
-        "case {case:?}: asking for the rate the account has provisioned ({requested}) adjusts \
+        "case {case:?}: asking for the rate the limit is enforced at ({requested}) adjusts \
          nothing, got {status} with {payload}"
     );
     let reported = read_back(router, case, category.name).await;
@@ -138,7 +148,7 @@ async fn assert_refused(
 }
 
 #[tokio::test]
-async fn the_refusal_fires_exactly_on_a_request_for_the_rate_the_account_provisioned() {
+async fn the_refusal_fires_exactly_on_a_request_for_the_rate_the_limit_is_enforced_at() {
     for category in cognito_idp::state::API_CATEGORIES {
         // The account's range is opened by a granted Service Quotas increase —
         // the only thing that moves that ceiling — so that positions strictly
@@ -147,11 +157,16 @@ async fn the_refusal_fires_exactly_on_a_request_for_the_rate_the_account_provisi
         let range = positions(category.free_rate, ceiling);
 
         let mut standings = vec![Standing::Unadjusted];
-        // Every position of the range is a rate this account can really
-        // provision — the default rate included, since a limit nothing has
-        // adjusted has provisioned no rate for a write of it to repeat — so
-        // every one of them is a standing a row measures the probe against.
-        standings.extend(range.iter().map(|(_, rate)| Standing::Provisioned(*rate)));
+        // Every position of the range ABOVE the rate a fresh limit is enforced
+        // at is a rate this account can really provision, so every one of them
+        // is a standing a row measures the probe against; the default rate is
+        // not, because a limit standing there is already enforced at it.
+        standings.extend(
+            range
+                .iter()
+                .filter(|(_, rate)| *rate != category.free_rate)
+                .map(|(_, rate)| Standing::Provisioned(*rate)),
+        );
 
         for standing in standings {
             for (position, requested) in &range {
@@ -185,12 +200,10 @@ async fn the_refusal_fires_exactly_on_a_request_for_the_rate_the_account_provisi
                      {standing_reports}, got {reported}"
                 );
 
-                // The predicate itself: a request for the rate the account has
-                // PROVISIONED adjusts nothing and is refused; every other rate
-                // in the range moves the limit and is stored, including the
-                // default rate a limit nothing has adjusted reports, which the
-                // account has not provisioned.
-                if standing.provisioned() == Some(*requested) {
+                // The predicate itself: a request for the rate the limit is
+                // ENFORCED at adjusts nothing and is refused; every other rate
+                // in the range moves the limit and is stored.
+                if standing.enforced(category) == *requested {
                     assert_refused(&router, &case, category, *requested, &reported).await;
                 } else {
                     assert_stored(&router, &case, category, *requested).await;
@@ -202,12 +215,11 @@ async fn the_refusal_fires_exactly_on_a_request_for_the_rate_the_account_provisi
 
 #[tokio::test]
 async fn reading_the_limit_never_changes_which_rate_the_account_may_provision() {
-    // The gate reads the rate the account PROVISIONED, which a read does not
-    // create: reading the limit — any number of times — provisions nothing, so
-    // the limit still reports no provisioned rate afterwards, the default rate
-    // every read left in force is still an accepted write, and only the
-    // account's own write of it makes the request for it the one this operation
-    // refuses.
+    // The gate reads the rate the limit is ENFORCED at, which a read does not
+    // move: reading the limit — any number of times — provisions nothing, so the
+    // limit still reports the rate it includes as the rate in force, a request
+    // for that rate is still the one this operation refuses, and the rate above
+    // it is still an accepted write.
     const READS: usize = 3;
 
     for category in cognito_idp::state::API_CATEGORIES {
@@ -222,21 +234,18 @@ async fn reading_the_limit_never_changes_which_rate_the_account_may_provision() 
             let reported = read_back(&router, &format!("{case} (read {read})"), category.name).await;
             assert_eq!(
                 reported, unadjusted,
-                "case {case:?}: read {read} must report no provisioned rate, got {reported}"
+                "case {case:?}: read {read} must report the included rate in force, got {reported}"
             );
         }
 
-        // The reads provisioned nothing, so the default rate is still the
-        // account's first write of this limit and is stored.
-        assert_stored(&router, &case, category, category.free_rate).await;
-        // Now that the account holds that rate, asking for it again repeats its
-        // own value and is refused.
+        // The reads moved nothing, so the included rate is still the rate the
+        // limit is enforced at and a request for it still adjusts nothing.
         assert_refused(
             &router,
-            &format!("{case}, re-applied"),
+            &format!("{case}, the rate in force"),
             category,
             category.free_rate,
-            &rendered(category, category.free_rate),
+            &unadjusted,
         )
         .await;
         assert_stored(
@@ -244,6 +253,15 @@ async fn reading_the_limit_never_changes_which_rate_the_account_may_provision() 
             &format!("{case}, one step above the rate in force"),
             category,
             category.free_rate + 1,
+        )
+        .await;
+        // And the rate the write put in force is the one the gate now fires on.
+        assert_refused(
+            &router,
+            &format!("{case}, the raised rate re-applied"),
+            category,
+            category.free_rate + 1,
+            &rendered(category, category.free_rate + 1),
         )
         .await;
     }

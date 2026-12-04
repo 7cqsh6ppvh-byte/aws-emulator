@@ -179,14 +179,14 @@ pub mod ui_customization_wire;
 /// on the wire is wider than the snapshot declares, for the same reason and from
 /// the same overlay model. Not `@generated` either.
 pub mod client_auth_flow_wire;
-/// The account-level limit a limit operation answers with, whose provisioned rate
-/// AWS reports only for a limit the account has provisioned one for while the
-/// snapshot marks it `@required`, declared from the same overlay model. Not
-/// `@generated` either.
-pub mod limit_wire;
 /// One name for the whole set of declarations the two modules above generate from
 /// that overlay model.
 pub mod local_additions;
+/// The account-level limit the two limit operations answer with, declared from the
+/// model snapshot in its own module — beside the wire concerns of those two
+/// operations — rather than among the shapes several operations reach. Not
+/// `@generated`: a model update neither overwrites nor deletes it.
+pub mod limit_wire;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_custom_attributes_types::*;

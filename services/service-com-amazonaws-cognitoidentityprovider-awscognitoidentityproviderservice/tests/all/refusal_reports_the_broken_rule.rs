@@ -446,9 +446,9 @@ async fn a_definition_that_identifies_no_limit_is_a_bad_parameter() {
     let free = read["Limit"]["FreeLimitValue"].as_i64();
     assert_eq!(
         read["Limit"]["ProvisionedLimitValue"].as_i64(),
-        None,
-        "case \"a published category\": a limit nothing has provisioned reports its included \
-         rate and no provisioned rate, got {read}"
+        free,
+        "case \"a published category\": a limit nothing has provisioned is enforced at its \
+         included rate, got {read}"
     );
     assert!(
         free.is_some(),
@@ -487,7 +487,7 @@ async fn a_definition_that_identifies_no_limit_is_a_bad_parameter() {
     );
     assert_eq!(
         read_back["Limit"]["ProvisionedLimitValue"].as_i64(),
-        None,
+        free,
         "case \"a published category\": a refused update must store nothing, got {read_back}"
     );
 }

@@ -14,29 +14,6 @@
         "CreationDate": { "target": "com.amazonaws.cognitoidentityprovider#DateType" }
       }
     },
-    "com.amazonaws.cognitoidentityprovider#LimitType": {
-      "type": "structure",
-      "members": {
-        "LimitDefinition": {
-          "target": "com.amazonaws.cognitoidentityprovider#LimitDefinitionType",
-          "traits": { "smithy.api#required": {} }
-        },
-        "ProvisionedLimitValue": {
-          "target": "com.amazonaws.cognitoidentityprovider#IntegerType"
-        },
-        "FreeLimitValue": {
-          "target": "com.amazonaws.cognitoidentityprovider#IntegerType",
-          "traits": { "smithy.api#default": 0, "smithy.api#required": {} }
-        }
-      }
-    },
-    "com.amazonaws.cognitoidentityprovider#LimitDefinitionType": {
-      "type": "structure"
-    },
-    "com.amazonaws.cognitoidentityprovider#IntegerType": {
-      "type": "integer",
-      "traits": { "smithy.api#default": 0 }
-    },
     "com.amazonaws.cognitoidentityprovider#CreateUserPoolClientRequest": {
       "type": "structure",
       "traits": { "smithy.api#input": {} },

@@ -4,10 +4,9 @@
 //!
 //! Reports the limit this account holds for the API category a limit definition
 //! identifies: the rate the category includes at no additional cost, and the
-//! rate the account has PROVISIONED for it, which a previous
-//! `UpdateProvisionedLimit` stored. A limit the account has provisioned nothing
-//! on reports no provisioned rate, so the rate in force is the one the category
-//! includes until the account provisions more.
+//! rate Amazon Cognito currently ENFORCES for the account, which is the rate a
+//! previous `UpdateProvisionedLimit` provisioned, or the rate the category
+//! includes while the account has provisioned nothing.
 //!
 //! A PURE read: nothing about the account moves, so two calls in a row report
 //! the same limit, and a definition that identifies no limit this account holds

@@ -8,8 +8,7 @@
 //! enum values — and differs from it only where AWS's own wire does and
 //! `smithy-model/LOCAL-ADDITIONS.md` says so: one member on the hosted UI customization and
 //! one value on the app client's authentication-flow type, which the snapshot declares
-//! nowhere, and one member of the account-level limit that AWS reports only for a limit the
-//! account has provisioned a rate for, which the snapshot marks mandatory. Those
+//! nowhere. Those
 //! restatements are what the
 //! framework's validating walk enforces for the shapes declared from them, so a bound
 //! dropped, mistyped or renamed here — or a member the next snapshot adds and the overlay
@@ -17,10 +16,9 @@
 //! operations admit, with no wire test obliged to notice.
 //!
 //! The rows span what the rule generalises over: WHICH shape the overlay restates (two
-//! operation inputs, two reported structures, an enumerated type, and the strings, integers,
+//! operation inputs, one reported structure, an enumerated type, and the strings, integers,
 //! booleans, lists and structures those target) and WHAT it restates of each (every member,
-//! every member plus one local one, every member with one of them restated as the optional
-//! member the wire carries, every admissible value of an enumerated type, or — for a
+//! every member plus one local one, every admissible value of an enumerated type, or — for a
 //! structure reached only as a nested member, whose member list codegen takes from that
 //! shape's own Rust type — its type alone).
 //!
@@ -63,26 +61,12 @@ const RESTATED_WITH_LOCAL_MEMBERS: &[(&str, &str)] = &[
 
 /// The shapes the overlay restates WHOLE, adding nothing: the two app-client write inputs,
 /// which are declared from the overlay only so the member that targets the enumerated type
-/// above resolves to the local declaration of it, and the account-level limit, whose
-/// declaration is generated from the overlay. Every member the snapshot declares has to
+/// above resolves to the local declaration of it. Every member the snapshot declares has to
 /// be restated — one left out would stop being accepted at all — and none may be added.
 const RESTATED_WHOLE: &[&str] = &[
     "com.amazonaws.cognitoidentityprovider#CreateUserPoolClientRequest",
     "com.amazonaws.cognitoidentityprovider#UpdateUserPoolClientRequest",
-    "com.amazonaws.cognitoidentityprovider#LimitType",
 ];
-
-/// The members the overlay restates as the OPTIONAL members AWS's wire carries, each with
-/// the shape it belongs to: the provisioned rate of an account-level limit, which AWS
-/// reports only for a limit the account has provisioned a rate for, while the snapshot
-/// marks it `@required` with a `@default` — a declaration that leaves the state the
-/// account has provisioned nothing in no rendering at all
-/// (`smithy-model/LOCAL-ADDITIONS.md`). Everything else about such a member — its target
-/// and every constraint trait on it — must still be the snapshot's own.
-const RESTATED_AS_OPTIONAL: &[(&str, &str)] = &[(
-    "com.amazonaws.cognitoidentityprovider#LimitType",
-    "ProvisionedLimitValue",
-)];
 
 /// The `shapes` object of one model document.
 fn model_shapes(document: &str) -> Value {
@@ -145,32 +129,6 @@ fn local_member_of(shape_id: &str) -> Option<&'static str> {
         .map(|(_, member)| *member)
 }
 
-/// The member of `shape_id` the overlay restates as optional, or `None` for a shape whose
-/// members are all restated as the snapshot declares them.
-fn optional_member_of(shape_id: &str) -> Option<&'static str> {
-    RESTATED_AS_OPTIONAL
-        .iter()
-        .find(|(shape, _)| *shape == shape_id)
-        .map(|(_, member)| *member)
-}
-
-/// The traits `declaration` states WITHOUT the two that make a member's value mandatory on
-/// the wire (`@required` and `@default`), which is what a member restated as optional has to
-/// keep of the snapshot's declaration: every constraint, and no presence.
-fn traits_without_presence(declaration: &Value) -> Value {
-    let kept: Map<String, Value> = read_traits(declaration)
-        .into_iter()
-        .filter(|(trait_id, _)| {
-            trait_id != "smithy.api#required" && trait_id != "smithy.api#default"
-        })
-        .collect();
-    if kept.is_empty() {
-        Value::Null
-    } else {
-        Value::Object(kept)
-    }
-}
-
 /// The members `declared` states, as a map — empty for a shape that states none.
 fn members_of(declared: &Value) -> Map<String, Value> {
     declared["members"].as_object().cloned().unwrap_or_default()
@@ -220,22 +178,6 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_documented_divergences(
                 continue;
             }
             let modelled_member = &modelled_members[member];
-            // The one member AWS reports only in one of the limit's two states keeps the
-            // snapshot's target and every constraint on it, and states no presence.
-            if Some(member.as_str()) == optional_member_of(case) {
-                assert_eq!(
-                    restated_member["target"], modelled_member["target"],
-                    "case {case}: member {member} must target the shape the snapshot targets, \
-                     got {restated_member}"
-                );
-                assert_eq!(
-                    traits_of(restated_member),
-                    traits_without_presence(modelled_member),
-                    "case {case}: member {member} must keep every trait the snapshot states \
-                     for it but its presence, got {restated_member}"
-                );
-                continue;
-            }
             assert_eq!(
                 as_read(restated_member),
                 as_read(modelled_member),
@@ -320,23 +262,6 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_documented_divergences(
             !members_of(&snapshot[*shape_id]).contains_key(*local),
             "case {shape_id}: the snapshot now declares {local}, so the local declaration \
              should give way to the modelled one"
-        );
-    }
-    // And the member restated as optional is one the snapshot really does declare
-    // mandatory: were the snapshot refreshed without that presence, the modelled
-    // declaration would carry the wire AWS answers and the local one should give way to it.
-    for (shape_id, member) in RESTATED_AS_OPTIONAL {
-        assert!(
-            restated.contains_key(*shape_id),
-            "case {shape_id}: the overlay must restate the shape its local declaration is \
-             generated from"
-        );
-        let modelled_member = members_of(&snapshot[*shape_id])[*member].clone();
-        assert_ne!(
-            traits_of(&modelled_member),
-            traits_without_presence(&modelled_member),
-            "case {shape_id}: the snapshot no longer makes {member} mandatory, so the local \
-             declaration should give way to the modelled one"
         );
     }
 }
