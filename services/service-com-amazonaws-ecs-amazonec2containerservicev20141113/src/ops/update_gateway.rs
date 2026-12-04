@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateGateway
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateGateway`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Changes the configuration of ONE gateway of this account: every member the request names is
+//! written onto the stored record and every member it leaves out is left exactly as it was ("If
+//! you don't specify a value, the gateway's existing setting is unchanged"), so a read after
+//! this call reports the gateway the caller asked for
+//! ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::update_gateway`]).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateGateway::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The update is ASYNCHRONOUS — "the changes are applied to each load balancer the gateway
+//! manages, and the gateway reports a status of UPDATE_IN_PROGRESS until the update completes"
+//! — so this call answers `UPDATE_IN_PROGRESS` and the terminal `UPDATE_COMPLETE` is owed to the
+//! CLOCK, which is what a client polling `DescribeGateway` for a terminal update status reaches.
+//!
+//! A `gateway` this account resolves no gateway of its own for is refused the one sentence this
+//! surface publishes for a gateway it will not act on ([`crate::state::GatewayWireRefusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -127,9 +131,10 @@ pub enum UpdateGatewayErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::update_gateway::UpdateGatewayError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type UpdateGatewayError = crate::scaffolded::Scaffolded<UpdateGatewayErrorModeled>;
+/// (`crate::ops::update_gateway::UpdateGatewayError`). It carries the modeled enum, the
+/// scaffold wrapper around it, and this surface's own refusal of a gateway reference it will
+/// not act on ([`crate::state::GatewayWireRefusal`]), whose status the model does not state.
+pub type UpdateGatewayError = crate::state::GatewayRefusable<UpdateGatewayErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -137,7 +142,7 @@ pub type UpdateGatewayError = crate::scaffolded::Scaffolded<UpdateGatewayErrorMo
 /// this operation is implemented.
 impl From<UpdateGatewayErrorModeled> for UpdateGatewayError {
     fn from(modeled: UpdateGatewayErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::GatewayRefusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -177,18 +182,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateGateway` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateGatewayErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateGateway"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateGatewayErrorModeled::ServerException(ServerException {
+                message: Some("the ECS store is unavailable".to_string()),
+            })
+        })?;
+
+        // "The name or Amazon Resource Name (ARN) of the gateway to update": an ARN is a WHOLE
+        // identifier, Region and account included, so both segments are checked before the
+        // gateway it names is resolved ([`crate::state::request_arn_violation`]) — exactly as
+        // the read and the delete of a gateway check them.
+        if let Some(message) =
+            crate::state::request_arn_violation(ctx, Some(input.gateway.as_str()))
+        {
+            return Err(
+                UpdateGatewayErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        // The role Amazon ECS manages the gateway's infrastructure as. WHETHER the caller may
+        // hand it over is `iam:PassRole`, decided for this operation before the handler runs
+        // (`crate::service::pass_role`); what is left here is the member being present and
+        // naming no role at all, which the create of a gateway refuses the same way.
+        if input
+            .infrastructure_role_arn
+            .as_deref()
+            .is_some_and(|role| role.trim().is_empty())
+        {
+            return Err(
+                UpdateGatewayErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(crate::state::INFRASTRUCTURE_ROLE_BLANK_MESSAGE.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut guard = state.lock();
+        // Only the transitions the clock already made due, which were owed at this instant
+        // whether or not anybody called.
+        guard.advance_clock(now);
+
+        // The gateway as the update left it, reported off the stored record: the answer cannot
+        // name a gateway other than the one that was changed, and a reference this account
+        // resolves nothing for earns the refusal this surface publishes for it.
+        let updated = guard
+            .update_gateway(&input, now)
+            .ok_or_else(crate::state::GatewayWireRefusal::reference_denied)?;
+        Ok(UpdateGatewayOutput {
+            gateway_arn: Some(updated.arn),
+            name: Some(updated.name),
+            status: Some(updated.status),
+        })
     }
 }

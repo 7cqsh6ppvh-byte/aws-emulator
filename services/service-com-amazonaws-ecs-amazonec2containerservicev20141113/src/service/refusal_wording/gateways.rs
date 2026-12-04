@@ -89,10 +89,10 @@ const GATEWAY_ROUTE_ARN_INVALID_MESSAGE: &str = "The gateway route ARN is invali
 /// `AccessDeniedException$message` for an association of a gateway with a cluster that Amazon
 /// ECS will not act on: ONE sentence covering both a caller that may not and a gateway that is
 /// not there, so a refused call tells an unauthorized caller nothing about what the account
-/// holds. RECORDED behaviour.
-const GATEWAY_ASSOCIATION_DENIED_MESSAGE: &str = "You are not authorized to perform this \
-                                                  operation on the specified gateway, or it \
-                                                  does not exist.";
+/// holds. RECORDED behaviour, and the same sentence the gateway operations refuse a `gateway`
+/// reference they resolve nothing for with, so it is stated once beside the gateway state
+/// ([`crate::state::GATEWAY_REFERENCE_DENIED_MESSAGE`]).
+const GATEWAY_ASSOCIATION_DENIED_MESSAGE: &str = crate::state::GATEWAY_REFERENCE_DENIED_MESSAGE;
 
 /// `ServerException$message` for a create that hands Amazon ECS no infrastructure role: the
 /// fixed sentence of the retryable class. RECORDED behaviour.
@@ -107,8 +107,10 @@ const CROSS_ACCOUNT_PASS_ROLE_MESSAGE: &str = "Cross-account pass role is not al
 ///
 /// RECORDED behaviour: these refusals are answered in the 400 class, and not at the 403 the
 /// model pins on the shape (`smithy_query(query="operation",operation="CreateGateway")`),
-/// which is the status this service's IAM gate answers an action no policy allows with.
-const GATEWAY_ACCESS_DENIED_STATUS: u16 = 400;
+/// which is the status this service's IAM gate answers an action no policy allows with. Stated
+/// once beside the gateway refusals a HANDLER answers at that same status
+/// ([`crate::state::GATEWAY_ACCESS_DENIED_STATUS`]), so the two cannot drift apart.
+const GATEWAY_ACCESS_DENIED_STATUS: u16 = crate::state::GATEWAY_ACCESS_DENIED_STATUS;
 
 /// The refusal the gateway operation `operation` publishes for a member it requires and `req`
 /// leaves out, or `None` when the request carries every one of them (and for every operation

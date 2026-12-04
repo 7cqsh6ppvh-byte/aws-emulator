@@ -18,10 +18,10 @@
 //!    beside it are reported exactly as they were.
 //! 3. A delete the service will not carry out removes nothing: "Before you can delete a
 //!    gateway, deletion protection must be disabled", so a gateway whose own
-//!    `deletionProtection` is on is refused as the parameter that named it, and a reference
-//!    this account holds no gateway under — or one whose ARN names another Region or account —
-//!    is refused for what it is; after every one of them the gateway is still there, still
-//!    `ACTIVE`, and still listed.
+//!    `deletionProtection` is on is refused as the client action it is, and a reference this
+//!    account resolves no gateway of its own for — or one whose ARN names another Region or
+//!    account — is refused for what it is; after every one of them the gateway is still there,
+//!    still `ACTIVE`, and still listed.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door
 //! a client uses, so nothing reaches into the state struct and a response that is not computed
@@ -53,19 +53,34 @@ const EVERY_STATUS: [&str; 5] = [
     "DELETED",
 ];
 
-/// The fixed sentence a gateway this account holds none of is reported with.
+/// The fixed sentence the READ of a gateway this account holds none of is reported with.
 const GATEWAY_NOT_FOUND: &str = "Gateway not found.";
 
 /// The error code a missing gateway earns.
 const GATEWAY_NOT_FOUND_CODE: &str = "GatewayNotFoundException";
 
+/// The sentence the DELETE of a gateway this account deleted is refused with: the fixed text
+/// with the identifier the request addressed after it.
+fn delete_not_found(reference: &str) -> String {
+    format!("Gateway not found: {reference}")
+}
+
 /// The error code a parameter this call cannot act on earns.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
-/// The sentence a delete of a gateway whose deletion protection is still on is refused with:
-/// the rule as the operation's own model doc states it.
-const DELETION_PROTECTED: &str = "Before you can delete a gateway, deletion protection must be \
-                                  disabled.";
+/// The error code a client action this service will not carry out earns.
+const CLIENT_EXCEPTION: &str = "ClientException";
+
+/// The error code a gateway reference this account resolves nothing for earns.
+const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// The sentence a gateway reference this account resolves nothing for is refused with.
+const REFERENCE_DENIED: &str = "You are not authorized to perform this operation on the \
+                                specified gateway, or it does not exist.";
+
+/// The sentence a delete of a gateway whose deletion protection is still on is refused with.
+const DELETION_PROTECTED: &str = "Gateway has deletion protection enabled. Disable it before \
+                                  deleting.";
 
 /// How long a gateway name may be — `CreateGatewayRequest$name`: "The name must be unique
 /// within your account and can be up to 255 characters."
@@ -193,7 +208,10 @@ async fn a_delete_removes_the_gateway_it_names_in_the_call_that_answers() {
             .await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                (GATEWAY_NOT_FOUND_CODE, GATEWAY_NOT_FOUND),
+                (
+                    GATEWAY_NOT_FOUND_CODE,
+                    delete_not_found(&reference).as_str()
+                ),
                 "case {case:?}: expected a repeat of the delete to find nothing, got {code} with \
                  {message:?}"
             );
@@ -247,7 +265,6 @@ struct RefusalRow {
     code: &'static str,
     message: &'static str,
 }
-
 #[tokio::test]
 async fn a_delete_the_service_will_not_carry_out_removes_nothing() {
     const NAME: &str = "edge";
@@ -261,29 +278,29 @@ async fn a_delete_the_service_will_not_carry_out_removes_nothing() {
             case: "deletion protection left to its documented default",
             reference: Box::new(|name| name.to_string()),
             deletion_protection: None,
-            code: INVALID_PARAMETER,
+            code: CLIENT_EXCEPTION,
             message: DELETION_PROTECTED,
         },
         RefusalRow {
             case: "deletion protection asked for explicitly",
             reference: Box::new(|name| name.to_string()),
             deletion_protection: Some(true),
-            code: INVALID_PARAMETER,
+            code: CLIENT_EXCEPTION,
             message: DELETION_PROTECTED,
         },
         RefusalRow {
             case: "a protected gateway named by its ARN",
             reference: Box::new(gateway_arn),
             deletion_protection: Some(true),
-            code: INVALID_PARAMETER,
+            code: CLIENT_EXCEPTION,
             message: DELETION_PROTECTED,
         },
         RefusalRow {
             case: "a name this account holds no gateway under",
             reference: Box::new(|_| "nothing-holds-this".to_string()),
             deletion_protection: Some(false),
-            code: GATEWAY_NOT_FOUND_CODE,
-            message: GATEWAY_NOT_FOUND,
+            code: ACCESS_DENIED_CODE,
+            message: REFERENCE_DENIED,
         },
         RefusalRow {
             case: "an ARN naming another Region's gateway",

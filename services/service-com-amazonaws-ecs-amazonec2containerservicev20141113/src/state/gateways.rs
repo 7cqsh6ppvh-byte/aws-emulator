@@ -23,16 +23,19 @@
 //! gateway manages aren't created until a service in an associated cluster begins using the
 //! gateway", which is what [`GatewayRecord::allocated_albs`] counts.
 
+use ::std::time::{Duration, SystemTime};
+
 use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
     DescribeGatewayAlbConfiguration, DescribeGatewayConfiguration, Gateway, GatewayConfiguration,
     GatewayElbNetworkConfiguration, GatewaySummary, HostSharedAlbConfiguration, Tag,
+    UpdateGatewayConfiguration, UpdateGatewayInput,
 };
 
 use super::{
-    member_name_pattern_violation, ComAmazonawsEcsAmazonec2containerservicev20141113State,
-    ARN_NAMESPACE,
+    member_name_pattern_violation, reported_instant,
+    ComAmazonawsEcsAmazonec2containerservicev20141113State, ARN_NAMESPACE,
 };
 
 /// The resource-type segment a gateway's ARN carries.
@@ -45,6 +48,12 @@ pub const GATEWAY_NAME_MEMBER: &str = "name";
 /// How many gateways this emulator holds. EMULATOR-CHOSEN, so a caller cannot grow the
 /// in-memory store without limit — the figure [`super::MAX_CLUSTERS`] is chosen for.
 pub const MAX_GATEWAYS: usize = 64;
+
+/// How many DELETED gateways this emulator still remembers having held
+/// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::deleted_gateways`]). THIS NUMBER
+/// IS EMULATOR-CHOSEN, bounded like the gateways themselves, so a caller creating and deleting
+/// without end cannot grow the store without end.
+pub const MAX_DELETED_GATEWAYS: usize = MAX_GATEWAYS;
 
 /// How many gateway names ONE listing may filter by — `ListGatewaysRequest$names`: "You can
 /// specify up to 10 names."
@@ -65,6 +74,28 @@ pub const GATEWAY_ACTIVE: &str = "ACTIVE";
 /// delete is synchronous, so this is the status the DELETE itself reports and no read after it
 /// does: the gateway is gone, and reading it answers that it is not found.
 pub const GATEWAY_DELETED: &str = "DELETED";
+
+/// `GatewayStatus` of a gateway an accepted update is still being applied to —
+/// `UpdateGateway`: "UpdateGateway is an asynchronous operation: the changes are applied to
+/// each load balancer the gateway manages, and the gateway reports a status of
+/// UPDATE_IN_PROGRESS until the update completes", and `UpdateGatewayResponse$status`: "After
+/// a successful update request, the status is UPDATE_IN_PROGRESS."
+pub const GATEWAY_UPDATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
+
+/// `GatewayStatus` of a gateway whose update has been applied —
+/// `GatewayStatus$UPDATE_COMPLETE`: "The update to the gateway completed successfully." The
+/// terminal status of an update a client polls for.
+pub const GATEWAY_UPDATE_COMPLETE: &str = "UPDATE_COMPLETE";
+
+/// How long a gateway stays [`GATEWAY_UPDATE_IN_PROGRESS`] before the update it reports is
+/// complete.
+///
+/// EMULATOR-CHOSEN: the model states the lifecycle but no duration for it ("the changes are
+/// applied to each load balancer the gateway manages"), so this is the span of a transition the
+/// clock owes — long enough that a client calling straight after the update is answered about a
+/// gateway whose update is still under way. Stored as a due instant and compared, never slept
+/// on.
+pub const GATEWAY_UPDATE_SPAN: Duration = Duration::from_secs(3);
 
 /// The two `GatewayElbScheme` values, as the model spells them.
 pub const GATEWAY_SCHEME_INTERNET_FACING: &str = "internet-facing";
@@ -128,22 +159,51 @@ pub const GATEWAY_LISTENER_MESSAGE: &str = "The gateway supports only HTTPS at p
 /// service is ("Cluster not found.").
 pub const GATEWAY_NOT_FOUND_MESSAGE: &str = "Gateway not found.";
 
+/// `GatewayNotFoundException$message` for a DELETE that addresses a gateway this account held
+/// and has already deleted.
+///
+/// The template AWS words for that refusal: the fixed text with the identifier the request
+/// carried after it — as this service's other delete-time not-found refusals are worded
+/// ([`super::daemon_not_found_message`]) — because the gateway it names is not there to report
+/// anything else about, and the identifier is the only thing a client can match the refusal
+/// back to when it is deleting several gateways at once. The READS of a gateway state the
+/// class's own sentence instead ([`GATEWAY_NOT_FOUND_MESSAGE`]): the sentence belongs to the
+/// call that was refused, not to the store it looked in.
+pub fn gateway_not_found_message(reference: &str) -> String {
+    format!("Gateway not found: {}", reference.trim())
+}
+
+/// `AccessDeniedException$message` for a `gateway` reference this account resolves no gateway
+/// of its own for.
+///
+/// ONE sentence covering both a caller that may not act on the gateway and a gateway that is
+/// not there, so a refused call tells a caller nothing about what another account holds and a
+/// caller cannot probe for gateways it cannot see. RECORDED behaviour of this surface, and the
+/// same sentence it refuses an association of a gateway with a cluster with
+/// ([`crate::service::refusal_wording::gateways`]), which is why it is stated once here.
+pub const GATEWAY_REFERENCE_DENIED_MESSAGE: &str = "You are not authorized to perform this \
+                                                   operation on the specified gateway, or it \
+                                                   does not exist.";
+
 /// `InvalidParameterException$message` for a `CreateGateway` that repeats a name this account
 /// holds a gateway under while carrying no token saying it is the same create: the wording of
 /// the class for the creates of this service that take a `clientToken`
 /// ([`super::SERVICE_CREATION_NOT_IDEMPOTENT_MESSAGE`]), for the resource this one creates.
 pub const GATEWAY_CREATION_NOT_IDEMPOTENT_MESSAGE: &str = "Creation of gateway was not idempotent.";
 
-/// `InvalidParameterException$message` for a `DeleteGateway` of a gateway whose own deletion
-/// protection is still on.
+/// `ClientException$message` for a `DeleteGateway` of a gateway whose own deletion protection
+/// is still on.
 ///
-/// The MODEL states this precondition as one sentence on the operation itself — `DeleteGateway`:
-/// "Before you can delete a gateway, deletion protection must be disabled." — so the refusal is
-/// that sentence: the whole of it fixed text, naming nothing the request carried, since the
-/// gateway the caller named is the gateway it already holds and what it has to change is that
-/// gateway's own setting.
+/// The gateway carries one control that makes a delete fail safely —
+/// `Gateway$deletionProtection`: "Specifies whether deletion protection is enabled for the
+/// gateway" — and the model states the precondition on the operation itself ("Before you can
+/// delete a gateway, deletion protection must be disabled"). RECORDED wording of that refusal:
+/// the whole of it fixed text, naming nothing the request carried, since the gateway the caller
+/// named is the gateway it already holds and what it has to change is that gateway's own
+/// setting.
 pub const GATEWAY_DELETION_PROTECTED_MESSAGE: &str =
-    "Before you can delete a gateway, deletion protection must be disabled.";
+    "Gateway has deletion protection enabled. Disable it before deleting.";
+
 
 /// The ARN of a gateway: `arn:aws:ecs:<region>:<account>:gateway/<name>`.
 pub fn gateway_arn(region: &str, name: &str) -> String {
@@ -283,6 +343,14 @@ pub struct GatewayRecord {
     pub client_token: Option<String>,
     pub created_at: DateTime,
     pub updated_at: DateTime,
+    /// The instant the update an accepted `UpdateGateway` started is DUE to have been applied
+    /// to the load balancers the gateway manages ([`GATEWAY_UPDATE_SPAN`]), and `None` for a
+    /// gateway with no update under way.
+    ///
+    /// The update is ASYNCHRONOUS — "the gateway reports a status of UPDATE_IN_PROGRESS until
+    /// the update completes" — so the status the gateway reports is owed to the CLOCK, not to
+    /// the next caller ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::advance_gateways`]).
+    pub update_due_at: Option<SystemTime>,
     /// How many Application Load Balancers this gateway has allocated — `currentAlbCount`.
     /// ZERO until a service of an associated cluster uses the gateway: "The load balancers and
     /// other infrastructure that a gateway manages aren't created until a service in an
@@ -330,18 +398,22 @@ impl GatewayRecord {
     }
 }
 
-/// Why the DELETE of a gateway is refused before anything of it is removed — the two
+/// Why the DELETE of a gateway is refused before anything of it is removed — the three
 /// conditions
 /// [`ComAmazonawsEcsAmazonec2containerservicev20141113State::delete_gateway`] tells apart.
 ///
-/// Each is a different answer to the caller: one says there is no such gateway to delete, the
-/// other that the gateway is there and something about it has to be turned off first.
+/// Each is a different answer to the caller: the gateway is there and something about it has to
+/// be turned off first, this account held that gateway and has already deleted it, or the
+/// reference resolves to no gateway of this account at all — which this surface does not
+/// distinguish from a caller that may not see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayDeleteRefusal {
-    /// The reference names no gateway this account holds in this Region.
-    NotFound,
-    /// It names one whose own deletion protection is still on.
+    /// The reference names a gateway whose own deletion protection is still on.
     DeletionProtected,
+    /// It names a gateway this account held and whose delete has been carried out.
+    AlreadyDeleted,
+    /// It resolves to no gateway this account holds and none it has deleted.
+    Unresolvable,
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
@@ -352,6 +424,99 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         self.gateways.get(gateway_name_from_reference(reference))
     }
 
+    /// Whether `reference` names a gateway this account HELD and has deleted.
+    ///
+    /// What tells a reference to a gateway of this account that was deleted from a reference to
+    /// no gateway at all: once the record is gone the two are the same lookup
+    /// ([`Self::gateway`] resolves neither), and they are not the same request — one names a
+    /// resource whose lifecycle this account ended, the other names none.
+    pub fn gateway_was_deleted(&self, reference: &str) -> bool {
+        self.deleted_gateways
+            .contains_key(gateway_name_from_reference(reference))
+    }
+
+    /// Materialise the gateway transitions the clock has already made due, as of `now`: an
+    /// update that has been applied reports itself complete, whether or not anybody called to
+    /// look.
+    ///
+    /// "UpdateGateway is an asynchronous operation: ... the gateway reports a status of
+    /// UPDATE_IN_PROGRESS until the update completes", and the update completes one
+    /// [`GATEWAY_UPDATE_SPAN`] after the call that asked for it — so a client polling
+    /// `DescribeGateway` reaches the terminal `UPDATE_COMPLETE` the enum documents.
+    pub fn advance_gateways(&mut self, now: SystemTime) {
+        for gateway in self.gateways.values_mut() {
+            if let Some(due) = gateway.update_due_at {
+                if due <= now {
+                    gateway.update_due_at = None;
+                    gateway.status = GATEWAY_UPDATE_COMPLETE.to_string();
+                }
+            }
+        }
+    }
+
+    /// Apply the update `input` asks for to the gateway it names, handing back the record as
+    /// the update left it — or `None` when the reference resolves to no gateway of this
+    /// account.
+    ///
+    /// Every member the request names is written and every member it leaves out is left exactly
+    /// as it was ("If you don't specify a value, the gateway's existing setting is unchanged"),
+    /// and the gateway is left reporting the update as still being applied
+    /// ([`GATEWAY_UPDATE_IN_PROGRESS`]) with the instant that application falls due recorded on
+    /// it — the status is the CLOCK's from here ([`Self::advance_gateways`]).
+    ///
+    /// `accessType` is NOT touched: "The gateway derives this value from its scheme when you
+    /// create the gateway, and the value is immutable", and the update carries no scheme.
+    pub fn update_gateway(
+        &mut self,
+        input: &UpdateGatewayInput,
+        now: SystemTime,
+    ) -> Option<GatewayRecord> {
+        let name = gateway_name_from_reference(&input.gateway).to_string();
+        let gateway = self.gateways.get_mut(&name)?;
+        if let Some(role) = input.infrastructure_role_arn.clone() {
+            gateway.infrastructure_role_arn = role;
+        }
+        if let Some(protection) = input.deletion_protection {
+            gateway.deletion_protection = protection;
+        }
+        if let Some(propagate) = input.propagate_tags.clone() {
+            gateway.propagate_tags = propagate;
+        }
+        if let Some(UpdateGatewayConfiguration::hostSharedAlb(requested)) = &input.configuration {
+            let held = &mut gateway.configuration;
+            if let Some(network) = &requested.network_configuration {
+                // The one mutable member of the network configuration
+                // (`UpdateGatewayNetworkConfiguration`), written into the configuration the
+                // gateway already runs so the subnets and address family the create resolved
+                // are not lost by an update that names neither.
+                let mut running = held.network_configuration.clone().unwrap_or_default();
+                if let Some(group) = network.inbound_security_group.clone() {
+                    running.inbound_security_group = Some(group);
+                }
+                held.network_configuration = Some(running);
+            }
+            if let Some(max_alb_count) = requested.max_alb_count {
+                held.max_alb_count = Some(max_alb_count);
+            }
+            if let Some(web_acl_arn) = requested.web_acl_arn.clone() {
+                held.web_acl_arn = Some(web_acl_arn);
+            }
+            if let Some(access_logs) = requested.access_logs.clone() {
+                held.access_logs = Some(access_logs);
+            }
+            if let Some(http_desync) = requested.http_desync.clone() {
+                held.http_desync = Some(http_desync);
+            }
+            if let Some(rules) = requested.test_traffic_rules.clone() {
+                held.test_traffic_rules = Some(rules);
+            }
+        }
+        gateway.status = GATEWAY_UPDATE_IN_PROGRESS.to_string();
+        gateway.update_due_at = Some(now + GATEWAY_UPDATE_SPAN);
+        gateway.updated_at = reported_instant(now);
+        Some(gateway.clone())
+    }
+
     /// Carry out the DELETE of the gateway `reference` names, handing back the record it
     /// removed, or the reason the delete is refused with nothing removed.
     ///
@@ -359,7 +524,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// requests for it return a GatewayNotFoundException" — so the delete is not a status the
     /// clock later carries out: the record GOES in this call, which is what makes every later
     /// read of that name or ARN answer that there is no such gateway and what takes it out of
-    /// every listing.
+    /// every listing. What the account still holds about it is that the name was its own and
+    /// that gateway was deleted ([`Self::gateway_was_deleted`]), which is what the delete-time
+    /// refusals are told apart by.
     ///
     /// The documented preconditions are answered here rather than in the handler, so whatever
     /// else comes to delete a gateway meets the same ones. Deletion protection is the one this
@@ -371,20 +538,45 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     pub fn delete_gateway(
         &mut self,
         reference: &str,
+        now: SystemTime,
     ) -> Result<GatewayRecord, GatewayDeleteRefusal> {
         use ::std::collections::hash_map::Entry;
 
-        // ONE lookup decides all three answers, so the record the delete refuses over and the
-        // record it removes cannot be two different readings of this store.
-        match self
-            .gateways
-            .entry(gateway_name_from_reference(reference).to_string())
-        {
-            Entry::Vacant(_) => Err(GatewayDeleteRefusal::NotFound),
+        let name = gateway_name_from_reference(reference).to_string();
+        // ONE lookup decides every answer, so the record the delete refuses over and the record
+        // it removes cannot be two different readings of this store.
+        let removed = match self.gateways.entry(name.clone()) {
             Entry::Occupied(held) if held.get().deletion_protection => {
-                Err(GatewayDeleteRefusal::DeletionProtected)
+                return Err(GatewayDeleteRefusal::DeletionProtected)
             }
-            Entry::Occupied(held) => Ok(held.remove()),
+            Entry::Occupied(held) => held.remove(),
+            Entry::Vacant(_) if self.deleted_gateways.contains_key(&name) => {
+                return Err(GatewayDeleteRefusal::AlreadyDeleted)
+            }
+            Entry::Vacant(_) => return Err(GatewayDeleteRefusal::Unresolvable),
+        };
+        self.record_gateway_deleted(name, now);
+        Ok(removed)
+    }
+
+    /// Record that the delete of the gateway held under `name` has been CARRIED OUT, as of
+    /// `at`.
+    ///
+    /// Bounded by [`MAX_DELETED_GATEWAYS`]: once the bound is reached the entry whose delete was
+    /// carried out longest ago is dropped, because the newest deletes are the ones a client is
+    /// still making calls about.
+    fn record_gateway_deleted(&mut self, name: String, at: SystemTime) {
+        self.deleted_gateways.insert(name, at);
+        while self.deleted_gateways.len() > MAX_DELETED_GATEWAYS {
+            let Some(oldest) = self
+                .deleted_gateways
+                .iter()
+                .min_by_key(|(name, at)| (*at, name.as_str()))
+                .map(|(name, _)| name.clone())
+            else {
+                break;
+            };
+            self.deleted_gateways.remove(&oldest);
         }
     }
 }

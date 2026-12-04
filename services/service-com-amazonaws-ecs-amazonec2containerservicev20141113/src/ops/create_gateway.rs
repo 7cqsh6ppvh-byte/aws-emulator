@@ -299,6 +299,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: input.client_token.clone(),
             created_at,
             updated_at: created_at,
+            // Nothing is owed to the clock by a create: "CreateGateway is a synchronous
+            // operation", so no update of this gateway is being applied yet.
+            update_due_at: None,
             // "The load balancers and other infrastructure that a gateway manages aren't
             // created until a service in an associated cluster begins using the gateway."
             allocated_albs: 0,

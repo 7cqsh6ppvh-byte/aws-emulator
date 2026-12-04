@@ -412,6 +412,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // the record is gone — whether or not anybody called to look.
         self.express_gateway_services
             .retain(|_, service| service.removal_due_at.is_none_or(|due| due > now));
+        // The update an `UpdateGateway` accepted: once it is due the change has been applied to
+        // the load balancers the gateway manages, whether or not anybody called to look, so the
+        // gateway reports the update complete (see [`super::gateways`]).
+        self.advance_gateways(now);
         // The container-agent update `UpdateContainerAgent` accepted: once it is due the
         // agent has been updated, whether or not anybody called to look, so the instance
         // reports the version it was brought to and the terminal stage of the update.

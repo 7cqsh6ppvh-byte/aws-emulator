@@ -736,6 +736,11 @@ pub use fargate_features::*;
 mod gateways;
 pub use gateways::*;
 
+/// The gateway refusal whose status this service's own model does not state, and the error
+/// channel a gateway operation carries it on.
+mod gateway_wire_refusals;
+pub use gateway_wire_refusals::*;
+
 /// The CONTAINER INSTANCE record one registration of a machine into a cluster holds, and
 /// the field set a read of it is gated by.
 mod container_instance_records;
@@ -4795,6 +4800,17 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// cluster ("The name must be unique within your account"), so the name is the whole key
     /// — exactly as a cluster's name is its own.
     pub gateways: HashMap<String, GatewayRecord>,
+    /// `gatewayName` -> the instant the DELETE of that gateway was carried out, for the
+    /// gateways this account has deleted.
+    ///
+    /// The delete takes the gateway's own record away, so this is what the account still holds
+    /// about it: that the name was its own and that gateway was deleted
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::gateway_was_deleted`]) — which
+    /// is what tells a reference to a gateway this account ended the life of from a reference
+    /// that resolves to no gateway of this account at all. Bounded like the gateways themselves
+    /// ([`MAX_DELETED_GATEWAYS`]), so a caller creating and deleting without end cannot grow
+    /// the store without end.
+    pub deleted_gateways: BTreeMap<String, SystemTime>,
     /// `(principalArn, settingName)` -> the account setting value stored for that ONE
     /// principal by `PutAccountSetting`. An entry here shadows the account-wide default
     /// for that principal alone (`ListAccountSettings$effectiveSettings`: "the account

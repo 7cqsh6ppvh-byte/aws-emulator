@@ -8,11 +8,18 @@
 //! DELETED"), and every later read or listing answers about a gateway this account no longer
 //! holds.
 //!
-//! The delete is refused with nothing removed when the gateway is not there
-//! (`GatewayNotFoundException`, the sentence of that class) and when its own deletion
-//! protection is still on ("Before you can delete a gateway, deletion protection must be
-//! disabled"), which is the `gateway` the request named being one this call cannot act on
-//! (`InvalidParameterException`).
+//! The delete is refused with NOTHING removed in three cases, each a different answer to the
+//! caller: the gateway's own deletion protection is still on ("Before you can delete a gateway,
+//! deletion protection must be disabled"), which is the one control a client has to make a
+//! mis-scoped delete fail safely, so the gateway survives and the refusal says what to turn off
+//! (`ClientException`); the request addresses a gateway this account held and has already
+//! deleted, which is what the operation's own doc states the answer for, naming the identifier
+//! it could not act on (`GatewayNotFoundException`); and the request addresses a reference this
+//! account resolves no gateway of its own for, which this surface refuses with the one sentence
+//! it publishes for a gateway it will not act on — deliberately conflating "you may not" with
+//! "there is none", so a caller cannot probe for gateways it cannot see
+//! (`AccessDeniedException`, at the status this surface answers one with,
+//! [`crate::state::GatewayWireRefusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -115,9 +122,10 @@ pub enum DeleteGatewayErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::delete_gateway::DeleteGatewayError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DeleteGatewayError = crate::scaffolded::Scaffolded<DeleteGatewayErrorModeled>;
+/// (`crate::ops::delete_gateway::DeleteGatewayError`). It carries the modeled enum, the
+/// scaffold wrapper around it, and this surface's own refusal of a gateway reference it will
+/// not act on ([`crate::state::GatewayWireRefusal`]), whose status the model does not state.
+pub type DeleteGatewayError = crate::state::GatewayRefusable<DeleteGatewayErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -125,7 +133,7 @@ pub type DeleteGatewayError = crate::scaffolded::Scaffolded<DeleteGatewayErrorMo
 /// this operation is implemented.
 impl From<DeleteGatewayErrorModeled> for DeleteGatewayError {
     fn from(modeled: DeleteGatewayErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::GatewayRefusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -193,25 +201,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(now);
 
         // The delete is SYNCHRONOUS, so the gateway is gone when this answers: the store
-        // reports what it removed, or the condition that stopped it removing anything.
-        let deleted = guard.delete_gateway(&input.gateway).map_err(|refusal| {
-            match refusal {
-                crate::state::GatewayDeleteRefusal::NotFound => {
-                    DeleteGatewayErrorModeled::GatewayNotFoundException(GatewayNotFoundException {
-                        message: Some(crate::state::GATEWAY_NOT_FOUND_MESSAGE.to_string()),
-                    })
-                }
-                crate::state::GatewayDeleteRefusal::DeletionProtected => {
-                    DeleteGatewayErrorModeled::InvalidParameterException(
-                        InvalidParameterException {
+        // reports what it removed, or the condition that stopped it removing anything — and
+        // every one of those conditions is decided from the store BEFORE anything is removed.
+        let deleted = guard
+            .delete_gateway(&input.gateway, now)
+            .map_err(|refusal| -> Self::Error {
+                match refusal {
+                    // The gateway is there and the one setting that blocks its delete is still
+                    // on: the client action this service states as such
+                    // (`ClientException`: "These errors are usually caused by a client
+                    // action"), and the gateway stands.
+                    crate::state::GatewayDeleteRefusal::DeletionProtected => {
+                        DeleteGatewayErrorModeled::ClientException(ClientException {
                             message: Some(
                                 crate::state::GATEWAY_DELETION_PROTECTED_MESSAGE.to_string(),
                             ),
-                        },
-                    )
+                        })
+                        .into()
+                    }
+                    // A gateway of this account whose delete has already been carried out:
+                    // "After you delete a gateway, subsequent requests for it return a
+                    // GatewayNotFoundException", naming the identifier this call could not act
+                    // on.
+                    crate::state::GatewayDeleteRefusal::AlreadyDeleted => {
+                        DeleteGatewayErrorModeled::GatewayNotFoundException(
+                            GatewayNotFoundException {
+                                message: Some(crate::state::gateway_not_found_message(
+                                    &input.gateway,
+                                )),
+                            },
+                        )
+                        .into()
+                    }
+                    // A reference this account resolves no gateway of its own for: the one
+                    // refusal this surface publishes for a gateway it will not act on, which
+                    // says no more to a caller that may not see it than to one naming a gateway
+                    // that was never there.
+                    crate::state::GatewayDeleteRefusal::Unresolvable => {
+                        crate::state::GatewayWireRefusal::reference_denied().into()
+                    }
                 }
-            }
-        })?;
+            })?;
 
         // The gateway the store removed, reported in the status a carried-out delete leaves it
         // in — the record's own identity, so the answer cannot name a gateway other than the
