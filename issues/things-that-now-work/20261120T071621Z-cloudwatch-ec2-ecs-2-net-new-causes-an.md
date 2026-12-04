@@ -45,3 +45,37 @@ Cause 2 — cloudwatch__ec2__ecs.managed-scaling-target-capacity-above-100-rejec
 Cause 1: Create a cluster, a launch template from the ECS-optimized AMI and an ASG, create a capacity provider over that ASG with managedScaling ENABLED and associate it to the cluster. RegisterTaskDefinition(requiresCompatibilities=['EC2'], networkMode='bridge', cpu='256', memory='256', containerDefinitions=[{name:'app', image:'public.ecr.aws/docker/library/busybox:1.36', essential:true, cpu:256, memory:256, command:['sh','-c','sleep 3600']}]). RunTask it through the capacity provider, wait for a container instance to register ACTIVE, then DescribeTasks the task. AWS: lastStatus RUNNING, containerInstanceArn == the registered instance. Emulator: lastStatus STOPPED with stopCode EssentialContainerExited.
 
 Cause 2: With the same cluster/ASG/capacity provider (managedScaling {status ENABLED, targetCapacity 100}) associated to the cluster, (a) DescribePolicies on the ASG and DescribeAlarms on the policy's alarms — AWS shows one TargetTrackingScaling policy at TargetValue 100 and an AlarmHigh at Threshold 100 on AWS/ECS/ManagedScaling CapacityProviderReservation; (b) UpdateCapacityProvider(targetCapacity=80) and re-read — both become 80; (c) UpdateCapacityProvider(targetCapacity=101) — AWS refuses 400 ClientException with the fixed range message and leaves the provider at 80 with updateStatus UPDATE_COMPLETE. On the emulator step (a) never becomes true, so the scenario is cut off before (c).
+
+## Resolution note
+
+Cause 1 is served: an EC2-launch-type task whose essential container runs a command that does
+not terminate comes up on the capacity Amazon ECS acquires for it and STAYS `RUNNING`, with the
+container instance it was placed on — no `EssentialContainerExited` stop is synthesized for it.
+`core/router/tests/all/ecs_managed_scaling_wiring_over_a_group_holding_hosts.rs` drives that
+rule end to end over the assembled emulator (an empty Auto Scaling group, a provider whose
+managed scaling is on, `RunTask` through it, the host Amazon ECS acquires, the task still
+running at the end of the scenario). The replayed unit of this check now gets past its task
+assertions and fails later, on the VALUE of the `AWS/ECS` reservation series, which is the
+separate open report
+`20261203T013225Z-cloudwatch-ec2-ecs-aws-ecs-cpureservation-and-memoryreservation.md` — it
+carries exactly that failure key.
+
+Cause 2's behaviour is served in full, and the same suite pins every step the Evidence above
+names, over an estate built through each owning service's own API: the AWS IAM instance
+profile, the ECS-optimized AMI AWS Systems Manager publishes, the launch template, an Auto
+Scaling group bound by the ARN that service minted for it, the group's hosts registered as the
+cluster's `ACTIVE` container instances, then exactly one Amazon ECS-owned
+`TargetTrackingScaling` policy on that group over `AWS/ECS/ManagedScaling`
+`CapacityProviderReservation` (dimensions `{CapacityProviderName, ClusterName}`) at the
+provider's `targetCapacity`, the `AlarmHigh` (`GreaterThanThreshold`) grading that series
+against the same value and executing that policy, an in-range `UpdateCapacityProvider` moving
+the policy, the alarm and the provider (which settles `UPDATE_COMPLETE`), and a
+`targetCapacity` outside the published 1..100 range refused with HTTP 400 `ClientException` and
+AWS's own sentence, leaving the provider, the policy, the alarm and the capacity exactly as they
+stood.
+
+The recorded check of cause 2 is still cut off by its own 60 s budget inside its `_wiring()`
+helper, which the recording does not expose, so the step it waits on beyond the policy, the
+alarm, the re-target and the refusal is unknown — the same conclusion the earlier report of
+this check recorded (`20261115T034057Z-cloudwatch-ec2-ecs-the-ecs-managed-scaling-target.md`).
+No call of the scenario is refused or withheld by the emulator.
