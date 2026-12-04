@@ -42,7 +42,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 15] = [
     (
         "Business continuity and recovery",
         "Disaster recovery",
-        "Backup restoration testing",
+        "Fault tolerance and redundancy",
     ),
     (
         "Data protection",

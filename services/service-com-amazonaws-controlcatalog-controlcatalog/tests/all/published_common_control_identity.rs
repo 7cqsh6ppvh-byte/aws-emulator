@@ -19,9 +19,10 @@
 //! Each test is a TABLE rather than one entry picked by hand. The rows span the
 //! objectives whose published sets the catalog records, and differ in the SIZE of that
 //! set (two, three, four, five and seven common controls) and in the domain that owns it
-//! (asset management, secure development lifecycle and change management, data
-//! protection); the per-entry rows additionally cover an entry published under an objective
-//! whose whole set is not recorded, and every page size the set is walked with.
+//! (asset management, business continuity and recovery, secure development lifecycle and
+//! change management, data protection); the per-entry rows additionally cover an entry
+//! published under an objective whose whole set is not recorded, and every page size the
+//! set is walked with.
 
 use std::collections::BTreeSet;
 
@@ -61,9 +62,13 @@ const ASSET_MANAGEMENT_ID: &str = "d4msesd9vvmzmmuvlv06m92uq";
 const DATA_PROTECTION: &str = "Data protection";
 /// The published identifier of that domain.
 const DATA_PROTECTION_ID: &str = "884eyhr622uy73h6i1mjb9lfb";
+/// The name of the domain the continuity and recovery objectives below belong to.
+const BUSINESS_CONTINUITY_AND_RECOVERY: &str = "Business continuity and recovery";
+/// The published identifier of that domain.
+const BUSINESS_CONTINUITY_AND_RECOVERY_ID: &str = "33mjpzadrlwo1by3c1012ai5i";
 
 /// The objectives whose whole published common-control set the catalog records, spanning
-/// set sizes from two to seven and three different owning domains.
+/// set sizes from two to seven and four different owning domains.
 ///
 /// The ARN SET of each row is the rule under test, and every identifier below is the
 /// catalog's own. A row's `Name` values are the names the catalog publishes where this
@@ -74,13 +79,18 @@ const DATA_PROTECTION_ID: &str = "884eyhr622uy73h6i1mjb9lfb";
 /// processes", "Asset valuation", "Asset sensitivity", "Asset criticality", "Asset
 /// classification and categorization", "Asset labeling", "Inventory of authorized assets
 /// and automated discovery", "Asset inventory reconciliation and audit", "Unauthorized
-/// asset management", "Asset tracking", "Asset loss prevention, recovery, and response",
+/// asset management", "Asset tracking", "Asset inventory analysis and reporting", "Asset
+/// status tracking", "Asset ownership", "Asset loss prevention, recovery, and response",
 /// "Asset damage prevention and response", "Asset security incident response", "Data
-/// classification" and "Monitoring for sensitive data" — and otherwise the entry's subject
-/// written in the library's voice (as `src/state/published_ontology.rs`'s header records);
-/// for the latter the name assertion pins the catalog against its own table rather than
-/// against the publication, which is why the set, paging and filtered-versus-unfiltered
-/// assertions are what carry this suite.
+/// classification", "Monitoring for sensitive data", "Emergency planning", "Emergency
+/// communications systems", "Emergency training", "Disaster recovery and planning", "High
+/// availability architecture", "Fault tolerance and redundancy", "Business continuity and
+/// planning", "Business impact analysis" and "Backup and recovery procedures" — and
+/// otherwise the entry's subject written in the library's voice (as
+/// `src/state/published_ontology.rs`'s header records); for the latter the name assertion
+/// pins the catalog against its own table rather than against the publication, which is
+/// why the set, paging and filtered-versus-unfiltered assertions are what carry this
+/// suite.
 const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
     PublishedObjective {
         identifier: "5ve4jodybrg8wnky75fp50sbf",
@@ -177,13 +187,13 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
                 "Asset inventory reconciliation and audit",
             ),
             ("c0qrxhefhmxkbq22tiejp3enn", "Unauthorized asset management"),
-            ("1tejgq26c0djpzgskw31uscm4", "Asset analysis and reporting"),
-            ("5u2qgwuw3z1y0lrof60yf6264", "Asset tracking"),
             (
-                "ec1fxlvgtcxlf2nzremqcca7r",
-                "Asset decommissioning and inventory removal",
+                "1tejgq26c0djpzgskw31uscm4",
+                "Asset inventory analysis and reporting",
             ),
-            ("eg1hxxu2e77a7w2wv79quwaxl", "Software inventory management"),
+            ("5u2qgwuw3z1y0lrof60yf6264", "Asset tracking"),
+            ("ec1fxlvgtcxlf2nzremqcca7r", "Asset status tracking"),
+            ("eg1hxxu2e77a7w2wv79quwaxl", "Asset ownership"),
         ],
     },
     // The objective the catalog publishes under the data protection domain for the
@@ -201,6 +211,52 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
             ("6tf0qav5855yz3g2lqn9dajnp", "Monitoring for sensitive data"),
             ("epec2gl08tc9h34eje10vywyo", "Data access control"),
             ("k4b8tmnadiv915jzngfb56ck", "Data sharing approval"),
+        ],
+    },
+    // The three objectives the catalog publishes under the business continuity and
+    // recovery domain, with the common controls published under each: the crisis and
+    // emergency set under the three names the catalog publishes for it and the two
+    // remaining identifiers it publishes for that objective, and the recovery and
+    // continuity sets under the catalog's own names.
+    PublishedObjective {
+        identifier: "3s5p8yvz8hb972himz4wdvag5",
+        name: "Crisis and emergency management",
+        domain_identifier: BUSINESS_CONTINUITY_AND_RECOVERY_ID,
+        domain_name: BUSINESS_CONTINUITY_AND_RECOVERY,
+        common_controls: &[
+            ("7s3t061xlrf2pg0ku4uc9ies2", "Emergency planning"),
+            ("v4vb6zir7567vnkcna9ioze", "Emergency communications systems"),
+            ("djyqf4shcydocdojrlplpu7jj", "Emergency training"),
+            ("4jj2lwgcq96fupk1uakercj4k", "Emergency contact maintenance"),
+            (
+                "f23qb01nmegwilcco67p4dv7k",
+                "Emergency evacuation and standby operation",
+            ),
+        ],
+    },
+    PublishedObjective {
+        identifier: "8fub2rjbldjmrseky5zqny6b0",
+        name: "Disaster recovery",
+        domain_identifier: BUSINESS_CONTINUITY_AND_RECOVERY_ID,
+        domain_name: BUSINESS_CONTINUITY_AND_RECOVERY,
+        common_controls: &[
+            ("44eolncpedpd3w78z60ick63v", "Disaster recovery and planning"),
+            ("23cq38u90eg87yoc8ctsc25qv", "High availability architecture"),
+            ("dchokxd0zjgz3nmih9mal12jw", "Fault tolerance and redundancy"),
+        ],
+    },
+    PublishedObjective {
+        identifier: "9l3arklghxiyc6ehiknf70gti",
+        name: "Business continuity",
+        domain_identifier: BUSINESS_CONTINUITY_AND_RECOVERY_ID,
+        domain_name: BUSINESS_CONTINUITY_AND_RECOVERY,
+        common_controls: &[
+            (
+                "3rcyajov1qp7dmyuxhty4la9z",
+                "Business continuity and planning",
+            ),
+            ("4ac15bmhrj54hzbgrl8dq36go", "Business impact analysis"),
+            ("5nzyjix1vm9734750ghlfxew7", "Backup and recovery procedures"),
         ],
     },
 ];

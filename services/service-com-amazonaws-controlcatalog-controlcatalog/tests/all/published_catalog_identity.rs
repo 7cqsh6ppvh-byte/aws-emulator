@@ -558,18 +558,38 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         ),
     },
     // The library names this record by the identifier below and publishes the paragraph
-    // recorded with it; its NAME is the entry's subject in the library's voice, which is
-    // all an entry whose published name this crate does not have can be served with (as
-    // `src/state/published_ontology.rs`'s header records).
+    // recorded with it, under the name it publishes for that identifier.
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "1tejgq26c0djpzgskw31uscm4",
-        name: "Asset analysis and reporting",
+        name: "Asset inventory analysis and reporting",
         domain: Some(ASSET_MANAGEMENT),
         description: Some(
             "Regularly analyze hardware and software assets to assess criticality, usage, \
              value, and other key metrics. Generate comprehensive reports on the asset \
              inventory.",
+        ),
+    },
+    // The two further records the library publishes under the asset-inventory objective,
+    // each with the name and paragraph it publishes for THAT identifier.
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "ec1fxlvgtcxlf2nzremqcca7r",
+        name: "Asset status tracking",
+        domain: Some(ASSET_MANAGEMENT),
+        description: Some(
+            "Track and monitor asset status, including whether they are operational, in \
+             maintenance, or out of service.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "eg1hxxu2e77a7w2wv79quwaxl",
+        name: "Asset ownership",
+        domain: Some(ASSET_MANAGEMENT),
+        description: Some(
+            "Define asset owners, including who has responsibility for managing each \
+             asset.",
         ),
     },
     PublishedEntry {
@@ -649,6 +669,73 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
             "Define and implement procedures for identifying, assessing, and responding \
              to asset-related security incidents..",
         ),
+    },
+    // The common controls the catalog publishes under the three objectives of the business
+    // continuity and recovery domain, each under the name it publishes for that
+    // identifier. A recorded `ListCommonControls` page names them without quoting their
+    // paragraphs, so no paragraph is written here for them.
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "7s3t061xlrf2pg0ku4uc9ies2",
+        name: "Emergency planning",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "v4vb6zir7567vnkcna9ioze",
+        name: "Emergency communications systems",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "djyqf4shcydocdojrlplpu7jj",
+        name: "Emergency training",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "44eolncpedpd3w78z60ick63v",
+        name: "Disaster recovery and planning",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "23cq38u90eg87yoc8ctsc25qv",
+        name: "High availability architecture",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "dchokxd0zjgz3nmih9mal12jw",
+        name: "Fault tolerance and redundancy",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "3rcyajov1qp7dmyuxhty4la9z",
+        name: "Business continuity and planning",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "4ac15bmhrj54hzbgrl8dq36go",
+        name: "Business impact analysis",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "5nzyjix1vm9734750ghlfxew7",
+        name: "Backup and recovery procedures",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
     },
 ];
 

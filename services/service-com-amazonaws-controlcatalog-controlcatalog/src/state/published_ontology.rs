@@ -114,14 +114,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Unauthorized asset management",
                         "Take appropriate actions to identify and resolve unauthorized assets within the network environment on a periodic and consistent basis. Appropriate actions include, but are not limited to, removing the asset from the network, quarantining the asset, or denying connectivity to the asset.",
                     ),
-                    // The library's paragraph for this identifier is the periodic analysis
-                    // and reporting of the inventoried assets, so that is the record served
-                    // under it; its name is this entry's subject written in the library's
-                    // voice, which is all an entry whose published name this crate does not
-                    // have can be served with.
+                    // The record the library names by this identifier is the periodic
+                    // analysis and reporting of the inventoried assets, under the library's
+                    // own name and paragraph.
                     (
-                        "asset-analysis-and-reporting",
-                        "Asset analysis and reporting",
+                        "asset-inventory-analysis-and-reporting",
+                        "Asset inventory analysis and reporting",
                         "Regularly analyze hardware and software assets to assess criticality, usage, value, and other key metrics. Generate comprehensive reports on the asset inventory.",
                     ),
                     (
@@ -129,15 +127,20 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Asset tracking",
                         "Track all physical and digital assets to ensure proper use and protection. Monitor status of digital assets like systems, devices, software, applications, and data throughout their lifecycle. Use real-time location tracking for physical assets through technologies like GPS and RFID where possible.",
                     ),
+                    // Each record below is served under the identifier the library names it
+                    // by (recorded in PUBLISHED_CATALOG_IDENTIFIERS below), carrying the
+                    // library's own name and paragraph for THAT record: the identifier is
+                    // what a client joins on, so the text keyed to it is the text the
+                    // library publishes under it and not a neighbouring record's.
                     (
-                        "asset-decommissioning-and-inventory-removal",
-                        "Asset decommissioning and inventory removal",
-                        "Remove an asset from the inventory when it is decommissioned, and record when it left service.",
+                        "asset-status-tracking",
+                        "Asset status tracking",
+                        "Track and monitor asset status, including whether they are operational, in maintenance, or out of service.",
                     ),
                     (
-                        "software-inventory-management",
-                        "Software inventory management",
-                        "Maintain an inventory of the software installed on the assets the inventory holds.",
+                        "asset-ownership",
+                        "Asset ownership",
+                        "Define asset owners, including who has responsibility for managing each asset.",
                     ),
                 ],
             ),
@@ -296,26 +299,33 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 "crisis-and-emergency-management",
                 "Crisis and emergency management",
                 "This control objective focuses on the development and maintenance of plans and procedures to mitigate the effects of and recover from a crisis or emergency, and ensure that critical business functions can continue.",
+                // The five common controls the library publishes under this objective, each
+                // under the identifier it names that record by (recorded in
+                // PUBLISHED_CATALOG_IDENTIFIERS below). The first three carry the library's
+                // own published names; the other two are served under the remaining
+                // identifiers the library publishes for this objective with their subject
+                // written in the library's voice, which is all an entry whose published
+                // wording this crate does not have can be served with.
                 &[
                     (
-                        "emergency-response-plan",
-                        "Emergency response plan",
-                        "Maintain a plan that names the roles, steps and authorities for responding to an emergency.",
+                        "emergency-planning",
+                        "Emergency planning",
+                        "Develop, document, and maintain plans and procedures for responding to an emergency, including the roles, responsibilities, and actions each response calls for.",
                     ),
                     (
-                        "crisis-communication",
-                        "Crisis communication",
-                        "Maintain the channels and messages for informing staff, customers and authorities during a crisis.",
+                        "emergency-communications-systems",
+                        "Emergency communications systems",
+                        "Provide and maintain the systems that alert and inform personnel, customers, and authorities during an emergency.",
+                    ),
+                    (
+                        "emergency-training",
+                        "Emergency training",
+                        "Train personnel on the emergency plan, including evacuation routes, assembly points, and the responsibilities their role carries during an emergency.",
                     ),
                     (
                         "emergency-contact-maintenance",
                         "Emergency contact maintenance",
                         "Keep the contact details of responders, suppliers and authorities current.",
-                    ),
-                    (
-                        "emergency-response-exercise",
-                        "Emergency response exercise",
-                        "Exercise the emergency response plan and record what the exercise found.",
                     ),
                     (
                         "emergency-evacuation-and-standby-operation",
@@ -333,26 +343,26 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 "disaster-recovery",
                 "Disaster recovery",
                 "This control objective focuses on the steps and technologies necessary to recover critical information resources in the event of a natural disaster, security event and/or incident, and/or system outage and ensure critical business functions can continue.",
+                // The three common controls the library publishes under this objective, each
+                // under the identifier it names that record by (recorded in
+                // PUBLISHED_CATALOG_IDENTIFIERS below) and under the library's own name: the
+                // planning of a recovery, and the two architectural properties that let a
+                // workload survive the loss of what it runs on.
                 &[
                     (
-                        "back-up-data-on-a-defined-schedule",
-                        "Back up data on a defined schedule",
-                        "Copy data to a separate, restorable location on a schedule.",
+                        "disaster-recovery-and-planning",
+                        "Disaster recovery and planning",
+                        "Develop, document, and test plans for recovering critical information resources after a natural disaster, a security event or incident, or a system outage.",
                     ),
                     (
-                        "backup-restoration-testing",
-                        "Backup restoration testing",
-                        "Restore from backup on a schedule, to prove the backup is usable.",
+                        "high-availability-architecture",
+                        "High availability architecture",
+                        "Architect critical workloads so that they keep serving when a component, an Availability Zone, or a Region they depend on becomes unavailable.",
                     ),
                     (
-                        "offsite-backup-storage",
-                        "Offsite backup storage",
-                        "Hold a copy of each backup in a location independent of the system it protects.",
-                    ),
-                    (
-                        "backup-encryption",
-                        "Backup encryption",
-                        "Encrypt backups, so that a copy held outside the system cannot be read.",
+                        "fault-tolerance-and-redundancy",
+                        "Fault tolerance and redundancy",
+                        "Provision redundant components and capacity, so that the failure of any one of them does not interrupt a critical business function.",
                     ),
                 ],
             ),
@@ -364,26 +374,26 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 "business-continuity",
                 "Business continuity",
                 "This control objective focuses on developing and maintaining plans, procedures, and protocols that support an organization's ability to recover critical business functions in the event of a disruption, including backup and recovery and business impact analysis.",
+                // The three common controls the library publishes under this objective, each
+                // under the identifier it names that record by (recorded in
+                // PUBLISHED_CATALOG_IDENTIFIERS below) and under the library's own name: the
+                // continuity plan itself, the analysis its priorities come from, and the
+                // backup and recovery this objective's published paragraph names.
                 &[
+                    (
+                        "business-continuity-and-planning",
+                        "Business continuity and planning",
+                        "Develop, document, and maintain business continuity plans and procedures that keep critical business functions operating through a disruption.",
+                    ),
                     (
                         "business-impact-analysis",
                         "Business impact analysis",
-                        "Identify the processes a disruption would affect and the loss their downtime would cause.",
+                        "Identify the business processes a disruption would affect, and the impact and loss their downtime would cause.",
                     ),
                     (
-                        "recovery-objective-definition",
-                        "Recovery objective definition",
-                        "Define a recovery time and a recovery point objective for each service in scope.",
-                    ),
-                    (
-                        "continuity-plan-testing",
-                        "Continuity plan testing",
-                        "Test the continuity plan and feed the findings back into it.",
-                    ),
-                    (
-                        "redundant-capacity-provisioning",
-                        "Redundant capacity provisioning",
-                        "Provision capacity in more than one location, so that losing one does not stop the service.",
+                        "backup-and-recovery-procedures",
+                        "Backup and recovery procedures",
+                        "Define, document, and test procedures for backing up data and systems on a defined schedule and for restoring them from those copies.",
                     ),
                 ],
             ),
@@ -1509,22 +1519,20 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "asset-analysis-and-reporting",
+        "asset-inventory-analysis-and-reporting",
         "1tejgq26c0djpzgskw31uscm4",
     ),
     (COMMON_CONTROL, "asset-tracking", "5u2qgwuw3z1y0lrof60yf6264"),
     // The two entries below are served under the identifiers the catalog publishes for
-    // this objective while their NAME and DESCRIPTION are this table's own voice, as the
-    // module header allows for an entry whose published wording this crate does not have:
-    // the identifier is what a client joins on.
+    // them, each carrying the library's own name and paragraph for THAT identifier.
     (
         COMMON_CONTROL,
-        "asset-decommissioning-and-inventory-removal",
+        "asset-status-tracking",
         "ec1fxlvgtcxlf2nzremqcca7r",
     ),
     (
         COMMON_CONTROL,
-        "software-inventory-management",
+        "asset-ownership",
         "eg1hxxu2e77a7w2wv79quwaxl",
     ),
     // The common controls published under the `asset-classification` objective.
@@ -1637,6 +1645,66 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         COMMON_CONTROL,
         "development-testing",
         "blplx8cx7l3qy5jd6eryax5e7",
+    ),
+    // The five common controls published under the `crisis-and-emergency-management`
+    // objective: the first three under the library's own names, the last two under the
+    // remaining identifiers it publishes for this objective.
+    (
+        COMMON_CONTROL,
+        "emergency-planning",
+        "7s3t061xlrf2pg0ku4uc9ies2",
+    ),
+    (
+        COMMON_CONTROL,
+        "emergency-communications-systems",
+        "v4vb6zir7567vnkcna9ioze",
+    ),
+    (
+        COMMON_CONTROL,
+        "emergency-training",
+        "djyqf4shcydocdojrlplpu7jj",
+    ),
+    (
+        COMMON_CONTROL,
+        "emergency-contact-maintenance",
+        "4jj2lwgcq96fupk1uakercj4k",
+    ),
+    (
+        COMMON_CONTROL,
+        "emergency-evacuation-and-standby-operation",
+        "f23qb01nmegwilcco67p4dv7k",
+    ),
+    // The three common controls published under the `disaster-recovery` objective.
+    (
+        COMMON_CONTROL,
+        "disaster-recovery-and-planning",
+        "44eolncpedpd3w78z60ick63v",
+    ),
+    (
+        COMMON_CONTROL,
+        "high-availability-architecture",
+        "23cq38u90eg87yoc8ctsc25qv",
+    ),
+    (
+        COMMON_CONTROL,
+        "fault-tolerance-and-redundancy",
+        "dchokxd0zjgz3nmih9mal12jw",
+    ),
+    // The three common controls published under the `business-continuity` objective.
+    (
+        COMMON_CONTROL,
+        "business-continuity-and-planning",
+        "3rcyajov1qp7dmyuxhty4la9z",
+    ),
+    (
+        COMMON_CONTROL,
+        "business-impact-analysis",
+        "4ac15bmhrj54hzbgrl8dq36go",
+    ),
+    (
+        COMMON_CONTROL,
+        "backup-and-recovery-procedures",
+        "5nzyjix1vm9734750ghlfxew7",
     ),
 ];
 
