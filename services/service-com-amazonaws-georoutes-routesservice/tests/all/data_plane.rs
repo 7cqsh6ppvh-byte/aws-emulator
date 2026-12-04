@@ -649,8 +649,8 @@ async fn matrix_cells_the_network_cannot_route_carry_the_error_code_for_why() {
                         "case {case:?}: cell {index} must report {code}, got {cell:?}"
                     );
                     assert_eq!(
-                        (int(cell, "Distance", case), int(cell, "Duration", case)),
-                        (0, 0),
+                        (cell.get("Distance"), cell.get("Duration")),
+                        (None, None),
                         "case {case:?}: cell {index} was not routed, so it carries no metrics, got {cell:?}"
                     );
                 }
@@ -747,12 +747,205 @@ async fn a_cell_outside_the_routing_boundary_carries_the_unqualified_code() {
                 cell["Error"], json!("OutOfBounds"),
                 "case {case:?}: a boundary rejection is not attributed to one endpoint, got {cell:?}"
             );
+            assert_eq!(
+                (cell.get("Distance"), cell.get("Duration")),
+                (None, None),
+                "case {case:?}: a rejected cell was not routed, so it carries no metrics, got {cell:?}"
+            );
         }
         assert_eq!(
             answer["ErrorCount"], json!(out_of_bounds),
             "case {case:?}: ErrorCount counts the rejected cells, got {:?}",
             answer["ErrorCount"]
         );
+    }
+}
+
+/// A cell carries the COST of its pair or the REASON there is none, never both: an entry
+/// that reports a `RouteMatrixErrorCode` puts neither `Distance` nor `Duration` on the
+/// wire, and an entry that was routed puts both. The two members are modelled `@required`
+/// with `@default 0` (`smithy_query(query="shape",shape="RouteMatrixEntry")`), so what this
+/// pins is that the default is NOT written for a pair no route was calculated for: 0 is a
+/// cost a routed cell may carry, so a client that ranks the pairs by cost would otherwise
+/// select an unroutable pair as the cheapest one — which the last assertion of each case
+/// checks directly.
+///
+/// The decision is per ENTRY, so the rows span what that generalises over: the refusal
+/// reason (the boundary, no road between the pair, an endpoint the network cannot match,
+/// neither endpoint matched), the matrix shape, whether every cell or only some are
+/// refused, WHICH cells are refused (the same positions submitted in two different orders,
+/// so the refusals land in different cells), a routed cell whose cost genuinely IS zero,
+/// and the travel mode.
+#[tokio::test]
+async fn a_cell_carries_either_both_costs_or_an_error_code_and_never_the_defaulted_zeros() {
+    let router = routes_service();
+    let near_vancouver = json!({ "Geometry": { "Circle": { "Center": VANCOUVER, "Radius": 5_000.0 } } });
+
+    // name, travel mode, routing boundary, origins, destinations, the error code expected
+    // of each cell in row-major order (`None` for a cell that must be routed).
+    type EntryCase = (
+        &'static str,
+        &'static str,
+        Option<Value>,
+        Vec<[f64; 2]>,
+        Vec<[f64; 2]>,
+        Vec<Option<&'static str>>,
+    );
+    let cases: [EntryCase; 8] = [
+        (
+            "every pair outside the boundary, 2x3",
+            "Car",
+            Some(near_vancouver.clone()),
+            vec![KANSAS, DENVER],
+            vec![SEATTLE, PORTLAND, SAN_FRANCISCO],
+            vec![Some("OutOfBounds"); 6],
+        ),
+        (
+            "one pair inside the boundary, the rest outside, 2x2",
+            "Car",
+            Some(near_vancouver),
+            vec![VANCOUVER, DENVER],
+            vec![VANCOUVER, SEATTLE],
+            vec![None, Some("OutOfBounds"), Some("OutOfBounds"), Some("OutOfBounds")],
+        ),
+        (
+            "routed and unroutable pairs interleaved, 2x3",
+            "Car",
+            None,
+            vec![SEATTLE, HONOLULU],
+            vec![PORTLAND, HONOLULU_EAST, SAN_FRANCISCO],
+            vec![None, Some("NoRoute"), None, Some("NoRoute"), None, Some("NoRoute")],
+        ),
+        (
+            "the same pairs with the destinations submitted in another order",
+            "Car",
+            None,
+            vec![SEATTLE, HONOLULU],
+            vec![HONOLULU_EAST, PORTLAND, SAN_FRANCISCO],
+            vec![Some("NoRoute"), None, None, None, Some("NoRoute"), Some("NoRoute")],
+        ),
+        (
+            "the same pairs with the origins submitted in another order",
+            "Truck",
+            None,
+            vec![HONOLULU, SEATTLE],
+            vec![PORTLAND, HONOLULU_EAST, SAN_FRANCISCO],
+            vec![Some("NoRoute"), None, Some("NoRoute"), None, Some("NoRoute"), None],
+        ),
+        (
+            "an origin the network cannot match, 1x2",
+            "Car",
+            None,
+            vec![PACIFIC],
+            vec![SEATTLE, ATLANTIC],
+            vec![Some("NoMatchOrigin"), Some("NoMatch")],
+        ),
+        (
+            "a destination the network cannot match, 2x1",
+            "Pedestrian",
+            None,
+            vec![SEATTLE, PORTLAND],
+            vec![MEDITERRANEAN],
+            vec![Some("NoMatchDestination"), Some("NoMatchDestination")],
+        ),
+        (
+            "every cell routed, 1x2",
+            "Scooter",
+            None,
+            vec![VANCOUVER],
+            vec![SEATTLE, PORTLAND],
+            vec![None, None],
+        ),
+    ];
+
+    for (case, travel_mode, boundary, origins, destinations, expected) in cases {
+        let mut body = json!({
+            "Origins": origins.iter().map(|position| json!({ "Position": position })).collect::<Vec<Value>>(),
+            "Destinations": destinations.iter().map(|position| json!({ "Position": position })).collect::<Vec<Value>>(),
+            "TravelMode": travel_mode,
+        });
+        if let Some(boundary) = boundary {
+            body["RoutingBoundary"] = boundary;
+        }
+        let (status, answer, _) = post(&router, MATRIX, &body).await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+
+        let matrix = answer["RouteMatrix"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: RouteMatrix is required, got {answer:?}"));
+        let cells: Vec<&Value> = matrix
+            .iter()
+            .flat_map(|row| row.as_array().map(Vec::as_slice).unwrap_or_default())
+            .collect();
+        assert_eq!(
+            cells.len(), expected.len(),
+            "case {case:?}: one cell per pair, got {matrix:?}"
+        );
+        for ((cell, expected), index) in cells.iter().zip(&expected).zip(0..) {
+            match expected {
+                Some(code) => {
+                    assert_eq!(
+                        cell["Error"], json!(code),
+                        "case {case:?}: cell {index} must report {code}, got {cell:?}"
+                    );
+                    assert_eq!(
+                        (cell.get("Distance"), cell.get("Duration")),
+                        (None, None),
+                        "case {case:?}: cell {index} had no route calculated, so neither cost is \
+                         reported for it, got {cell:?}"
+                    );
+                }
+                None => {
+                    assert!(
+                        cell["Error"].is_null(),
+                        "case {case:?}: cell {index} must be routed, got {cell:?}"
+                    );
+                    // A pair whose two endpoints are one place is routed at no cost, which
+                    // is the reason the defaulted zeros cannot stand in for a refusal: 0 is
+                    // a cost a routed cell reports, so the members' PRESENCE is what tells
+                    // the two apart.
+                    let one_place = origins[index / destinations.len()] == destinations[index % destinations.len()];
+                    let (distance, duration) = (int(cell, "Distance", case), int(cell, "Duration", case));
+                    if one_place {
+                        assert_eq!(
+                            (distance, duration), (0, 0),
+                            "case {case:?}: cell {index} is a pair of one place, so it reports both \
+                             costs as zero, got {cell:?}"
+                        );
+                    } else {
+                        assert!(
+                            distance > 0 && duration > 0,
+                            "case {case:?}: cell {index} carries the computed costs, got {cell:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            answer["ErrorCount"],
+            json!(expected.iter().filter(|cell| cell.is_some()).count()),
+            "case {case:?}: ErrorCount is the number of cells carrying an error, got {:?} in {matrix:?}",
+            answer["ErrorCount"]
+        );
+        // The consequence a client sees: taking the cheapest cell of the matrix over the
+        // costs that are on the wire can only select a pair that was routed.
+        let cheapest = cells
+            .iter()
+            .enumerate()
+            .filter_map(|(index, cell)| cell.get("Distance").and_then(Value::as_i64).map(|cost| (cost, index)))
+            .min();
+        match cheapest {
+            Some((cost, index)) => assert!(
+                expected[index].is_none(),
+                "case {case:?}: the cheapest cell on the wire ({cost} m at cell {index}) must be \
+                 a routed pair, got {:?}",
+                cells[index]
+            ),
+            None => assert!(
+                expected.iter().all(Option::is_some),
+                "case {case:?}: a matrix with a routed cell reports a cost somewhere, got {matrix:?}"
+            ),
+        }
     }
 }
 

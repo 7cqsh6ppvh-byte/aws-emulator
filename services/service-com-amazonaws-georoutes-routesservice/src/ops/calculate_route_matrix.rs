@@ -8,7 +8,11 @@
 //! `(Origins[i], Destinations[j])` report the same distance and duration.
 //!
 //! A pair the network cannot answer carries a `RouteMatrixErrorCode` instead of metrics,
-//! and `ErrorCount` is the number of entries that carry one:
+//! and `ErrorCount` is the number of entries that carry one. "Instead of" is literal: an
+//! entry that carries an error code had no route calculated, so it reports neither
+//! `Distance` nor `Duration` — not the modelled default of either ([`refused`]). The
+//! decision is per ENTRY, so a matrix mixing routed and refused pairs reports the costs of
+//! the routed ones beside the bare codes of the refused ones:
 //!
 //! * outside the routing boundary — `OutOfBounds`. The boundary bounds the AREA the
 //!   matrix is computed in, equally for an origin and for a destination, so a containment
@@ -408,11 +412,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         }
                     };
                     if let Some(code) = error {
-                        row.push(RouteMatrixEntry {
-                            distance: 0,
-                            duration: 0,
-                            error: Some(code.to_string()),
-                        });
+                        row.push(refused(code));
                         continue;
                     }
                     let route = state.compute_route(&[*origin, *destination], traveller, objective, 0);
@@ -420,16 +420,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // pair the whole way: there is no route, and reporting one would be
                     // metrics for travel that cannot be made.
                     if !route.connected {
-                        row.push(RouteMatrixEntry {
-                            distance: 0,
-                            duration: 0,
-                            error: Some(NO_ROUTE.to_string()),
-                        });
+                        row.push(refused(NO_ROUTE));
                         continue;
                     }
                     row.push(RouteMatrixEntry {
-                        distance: route.distance_m,
-                        duration: route.duration_s,
+                        distance: Some(route.distance_m),
+                        duration: Some(route.duration_s),
                         error: None,
                     });
                 }
@@ -456,6 +452,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             route_matrix,
             routing_boundary: reported_boundary,
         })
+    }
+}
+
+/// The entry for a pair that was NOT routed: the `RouteMatrixErrorCode` for why, and
+/// neither of the two costs.
+///
+/// `Error` is "the error code that occurred during calculation of the route", so no route
+/// was calculated for this pair and there is no distance and no duration of travel to
+/// report. Both members are modelled `@required` with `@default 0`, but a cost that was
+/// never computed is not a cost of zero: `0` is a value a routed cell can legitimately
+/// carry, so writing the default here would make every refused pair read as the cheapest
+/// cell of the matrix to a client that ranks the pairs by cost. The absence of the two
+/// members is what identifies the refusal, cell by cell
+/// ([`super::types::RouteMatrixEntry`]).
+fn refused(code: &str) -> RouteMatrixEntry {
+    RouteMatrixEntry {
+        distance: None,
+        duration: None,
+        error: Some(code.to_string()),
     }
 }
 

@@ -1371,8 +1371,9 @@ async fn matrix_entries_outside_the_routing_boundary_carry_an_error() {
                 "case {case:?}: expected the error code {code}, got {entry:?}"
             );
             assert_eq!(
-                int(entry, "Distance", case), 0,
-                "case {case:?}: an unroutable entry carries no distance, got {entry:?}"
+                (entry.get("Distance"), entry.get("Duration")),
+                (None, None),
+                "case {case:?}: an unroutable entry carries neither cost, got {entry:?}"
             );
         }
     }

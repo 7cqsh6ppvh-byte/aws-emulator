@@ -229,11 +229,118 @@ pub struct CalculateRouteMatrixOutput {
     pub routing_boundary: RouteMatrixBoundary,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.georoutes#RouteMatrixEntry")]
+/// One cell of the matrix: what travelling one origin/destination pair costs, or the code
+/// for why that pair was not routed.
+///
+/// A cell carries the COST of a pair or the REASON there is none, never both. `Error` is
+/// "the error code that occurred during calculation of the route", so an entry carrying one
+/// had no route calculated for it — and a cost of travel that was never computed is not a
+/// cost of zero: `0` is a value a routed cell can legitimately report, and reporting it for
+/// a refused pair makes that pair the cheapest cell of the matrix for any client that ranks
+/// the pairs by cost. So `Distance` and `Duration` are held as `Option` here and written
+/// only for the cell that has them.
+///
+/// WHY THIS SHAPE IS NOT DERIVED. `Distance` and `Duration` are modelled `@required` with
+/// `@default 0`, and `#[smithy_macros::smithy(shape = ...)]` admits such a member only as a
+/// bare field, whose generated serializer writes it on EVERY entry — the default included.
+/// This block therefore emits by hand what that derive emits for the shape: one member
+/// schema per member at the member's own index, the struct `SCHEMA` naming them in that
+/// order, the `<STRUCT>_SCHEMA` static, and the `SerializableStruct` /
+/// `DeserializableStruct` pair. The constraint traits the derive also captures are
+/// deliberately absent: the validating walk runs on operation INPUTS, and this structure is
+/// reached only by `CalculateRouteMatrixResponse`.
 #[derive(Debug, Clone, Default)]
 pub struct RouteMatrixEntry {
-    pub distance: i64,
-    pub duration: i64,
+    /// `Distance`: metres of travel, for a cell that was routed.
+    pub distance: Option<i64>,
+    /// `Duration`: seconds of travel, for a cell that was routed.
+    pub duration: Option<i64>,
+    /// `Error`: a `RouteMatrixErrorCode`, for a cell that was not.
     pub error: Option<String>,
+}
+
+#[allow(non_upper_case_globals)]
+impl RouteMatrixEntry {
+    const SHAPE_ID: &'static str = "com.amazonaws.georoutes#RouteMatrixEntry";
+    const NAMESPACE: &'static str = "com.amazonaws.georoutes";
+
+    pub const M_DISTANCE: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.georoutes#RouteMatrixEntry$Distance",
+            Self::NAMESPACE,
+            "Distance",
+        ),
+        ::aws_smithy_schema::ShapeType::Long,
+        "Distance",
+        0,
+    );
+    pub const M_DURATION: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.georoutes#RouteMatrixEntry$Duration",
+            Self::NAMESPACE,
+            "Duration",
+        ),
+        ::aws_smithy_schema::ShapeType::Long,
+        "Duration",
+        1,
+    );
+    pub const M_ERROR: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.georoutes#RouteMatrixEntry$Error",
+            Self::NAMESPACE,
+            "Error",
+        ),
+        ::aws_smithy_schema::ShapeType::String,
+        "Error",
+        2,
+    );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            Self::SHAPE_ID,
+            Self::NAMESPACE,
+            "RouteMatrixEntry",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[&Self::M_DISTANCE, &Self::M_DURATION, &Self::M_ERROR],
+    );
+}
+
+pub static ROUTE_MATRIX_ENTRY_SCHEMA: &::aws_smithy_schema::Schema = &RouteMatrixEntry::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for RouteMatrixEntry {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        if let Some(distance) = self.distance {
+            s.write_long(&Self::M_DISTANCE, distance)?;
+        }
+        if let Some(duration) = self.duration {
+            s.write_long(&Self::M_DURATION, duration)?;
+        }
+        if let Some(error) = self.error.as_ref() {
+            s.write_string(&Self::M_ERROR, error.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for RouteMatrixEntry {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out = Self::default();
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => out.distance = Some(d.read_long(&Self::M_DISTANCE)?),
+                Some(1) => out.duration = Some(d.read_long(&Self::M_DURATION)?),
+                Some(2) => out.error = Some(d.read_string(&Self::M_ERROR)?),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
 }
 
