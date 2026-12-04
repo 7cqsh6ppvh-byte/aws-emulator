@@ -27,6 +27,11 @@
 //! account, the form of the ids, the deleted schedule's interval and its position among
 //! the data set's schedules.
 //!
+//! The last suite reads the same rule off the MODEL rather than off a list written here:
+//! the intervals and the refresh types a schedule may name are the members of the model's
+//! own enums, so it drives the generated catalogs — every pair of them — and states that
+//! the value set a refusal lists is those enums too.
+//!
 //! The other half of that rule is what a delete removes when its path identifies no
 //! schedule of the caller's account: nothing. Those rows span an account id outside the
 //! shape the model constrains it to, an account holding no data set, a data set the
@@ -1577,4 +1582,204 @@ async fn a_delete_frees_one_place_in_the_data_sets_allowance() {
             "case {name}: after the delete and the create the list expected {expected_ids:?}, got {listed:?}"
         );
     }
+}
+
+/// Values no member of the model's `RefreshInterval` enum names: one plausible interval
+/// the enum does not carry, and two misspellings of one it does (the wrong case, and a
+/// separator it does not use).
+const NOT_REFRESH_INTERVALS: &[&str] = &["YEARLY", "minute15", "MINUTE_15"];
+
+/// Values no member of the model's `IngestionType` enum names, which is what
+/// `RefreshSchedule$RefreshType` targets: the wrong case, a truncation and a kind of
+/// refresh the enum does not carry.
+const NOT_REFRESH_TYPES: &[&str] = &["full_refresh", "FULL", "PARTIAL_REFRESH"];
+
+/// The intervals and the refresh types a schedule may name are the members of the model's
+/// own enums, so this row set is the GENERATED catalogs rather than a copy of them frozen
+/// in this file: a revision of the model that adds a member is exercised here without an
+/// edit, and one that renames or drops a member fails here instead of silently going
+/// untested.
+///
+/// The rule each pair is held to is the one `CreateRefreshSchedule` applies: a schedule on
+/// an interval the model supports for incremental refreshes only is refused for every
+/// other refresh type, and every other pair is accepted and read back. Each pair goes on
+/// a data set of its own, so no other allowance is what answers.
+#[tokio::test]
+async fn every_interval_and_refresh_type_the_model_declares_follows_the_documented_rule() {
+    use service_com_amazonaws_quicksight_quicksight_20180401::ops::types as qs_types;
+
+    use super::data_source_data_set_lifecycle::{
+        refused_enum_value_set, sorted_catalog, ENUM_CONSTRAINT,
+    };
+
+    let harness = Harness::new();
+
+    assert!(
+        qs_types::REFRESH_INTERVAL_VALUES.len() > 1,
+        "the RefreshInterval catalog must name more than one interval, got {:?}",
+        qs_types::REFRESH_INTERVAL_VALUES
+    );
+    assert!(
+        qs_types::INGESTION_TYPE_VALUES.len() > 1,
+        "the IngestionType catalog must name more than one refresh type, got {:?}",
+        qs_types::INGESTION_TYPE_VALUES
+    );
+
+    for &interval in qs_types::REFRESH_INTERVAL_VALUES {
+        for &refresh_type in qs_types::INGESTION_TYPE_VALUES {
+            let case = format!("{interval} as {refresh_type}");
+            let data_set_id = format!(
+                "{}-{}",
+                interval.to_lowercase(),
+                refresh_type.to_lowercase()
+            );
+            data_set_fixture(&harness, ACCOUNT, &data_set_id).await;
+
+            let mut frequency = json!({ "Interval": interval });
+            if let Some(day) = refresh_on_day(interval) {
+                frequency["RefreshOnDay"] = day;
+            }
+            let (status, body) = create_schedule(
+                &harness,
+                ACCOUNT,
+                &data_set_id,
+                json!({
+                    "ScheduleId": "only",
+                    "RefreshType": refresh_type,
+                    "ScheduleFrequency": frequency,
+                }),
+            )
+            .await;
+
+            // The sub-30-minute intervals refresh a window of rows rather than the whole
+            // data set, so the model supports them for an incremental refresh alone.
+            let refused = qs_state::INCREMENTAL_ONLY_REFRESH_INTERVALS.contains(&interval)
+                && refresh_type != qs_state::INGESTION_TYPE_INCREMENTAL_REFRESH;
+            if refused {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected 400, got {status} with body {body}"
+                );
+                assert_eq!(
+                    body["__type"],
+                    json!("InvalidParameterValueException"),
+                    "case {case:?}: expected InvalidParameterValueException, got {body}"
+                );
+                assert_eq!(
+                    body["Message"],
+                    json!(format!(
+                        "The {interval} interval is only supported for incremental refreshes."
+                    )),
+                    "case {case:?}: the refusal must name the interval it is about, got {body}"
+                );
+                continue;
+            }
+
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} with body {body}"
+            );
+            let (status, body) = describe_schedule(&harness, ACCOUNT, &data_set_id, "only").await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: describe expected 200, got {status} with body {body}"
+            );
+            assert_eq!(
+                body["RefreshSchedule"]["RefreshType"],
+                json!(refresh_type),
+                "case {case:?}: the read must report the refresh type the create carried, \
+                 got {body}"
+            );
+            assert_eq!(
+                body["RefreshSchedule"]["ScheduleFrequency"]["Interval"],
+                json!(interval),
+                "case {case:?}: the read must report the interval the create carried, got {body}"
+            );
+        }
+    }
+
+    // A value outside either catalog names no interval and no refresh type, and the value
+    // set each refusal lists is the model's own enum.
+    data_set_fixture(&harness, ACCOUNT, "outside-the-catalogs").await;
+    let expected_intervals = sorted_catalog(qs_types::REFRESH_INTERVAL_VALUES);
+    for &interval in NOT_REFRESH_INTERVALS {
+        let (status, body) = create_schedule(
+            &harness,
+            ACCOUNT,
+            "outside-the-catalogs",
+            json!({
+                "ScheduleId": "outside",
+                "RefreshType": "FULL_REFRESH",
+                "ScheduleFrequency": { "Interval": interval },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case interval {interval:?}: expected 400, got {status} with body {body}"
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("Value at 'schedule.scheduleFrequency.interval'")
+                && message.contains(ENUM_CONSTRAINT),
+            "case interval {interval:?}: the refusal must name the member it is about, got \
+             {message:?}"
+        );
+        assert_eq!(
+            refused_enum_value_set(&body),
+            expected_intervals,
+            "case interval {interval:?}: the refused value set must be the model's own enum, \
+             got {message:?}"
+        );
+    }
+    let expected_refresh_types = sorted_catalog(qs_types::INGESTION_TYPE_VALUES);
+    for &refresh_type in NOT_REFRESH_TYPES {
+        let (status, body) = create_schedule(
+            &harness,
+            ACCOUNT,
+            "outside-the-catalogs",
+            json!({
+                "ScheduleId": "outside",
+                "RefreshType": refresh_type,
+                "ScheduleFrequency": { "Interval": "DAILY" },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case refresh type {refresh_type:?}: expected 400, got {status} with body {body}"
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("Value at 'schedule.refreshType'")
+                && message.contains(ENUM_CONSTRAINT),
+            "case refresh type {refresh_type:?}: the refusal must name the member it is \
+             about, got {message:?}"
+        );
+        assert_eq!(
+            refused_enum_value_set(&body),
+            expected_refresh_types,
+            "case refresh type {refresh_type:?}: the refused value set must be the model's \
+             own enum, got {message:?}"
+        );
+    }
+
+    // Nothing of either refusal is stored: the data set they were addressed at still
+    // holds no schedule.
+    let (status, body) = harness
+        .call(
+            "GET",
+            &format!("/accounts/{ACCOUNT}/data-sets/outside-the-catalogs/refresh-schedules"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the listing expected 200, got {status} with body {body}"
+    );
+    assert_eq!(
+        body["RefreshSchedules"],
+        json!([]),
+        "a refused create must store nothing, got {body}"
+    );
 }

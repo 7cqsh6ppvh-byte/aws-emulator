@@ -22,6 +22,11 @@
 //! is not the create: an accepted `UpdateFolder` writes the `Name` it submitted to that
 //! stored record, so the next `DescribeFolder` reports it and nothing else about the
 //! folder moves.
+//!
+//! The last suite reads the membership half of that rule off the MODEL rather than off a
+//! list written here: the kinds of asset a folder can hold are the members of the model's
+//! `MemberType` enum, so it drives the generated catalog and states that the value set a
+//! refusal lists is that enum too.
 
 use serde_json::{json, Value};
 
@@ -1814,4 +1819,154 @@ async fn a_membership_belongs_to_one_folder_of_one_account() {
         Vec::new(),
         "a folder created under the id of a deleted one starts empty: {body}"
     );
+}
+
+/// Values no member of the model's `MemberType` enum names: the wrong case, a separator
+/// the enum does not use, a plural, and a kind of asset QuickSight has but this enum does
+/// not carry.
+const NOT_MEMBER_TYPES: &[&str] = &["dataset", "DATA_SET", "ANALYSES", "KNOWLEDGE_BASE"];
+
+/// The kinds of asset a folder can hold are the members of the model's `MemberType` enum,
+/// so this row set is the GENERATED catalog rather than a copy of it frozen in this file:
+/// a revision of the model that adds a member is exercised here without an edit, and one
+/// that renames or drops a member fails here instead of silently going untested.
+///
+/// The rule: a membership is addressed by the kind of asset its `MemberType` names, so
+/// every member of that enum addresses a membership — each with an address of its own,
+/// since the kind is part of the member's ARN — and a value outside the enum names no kind
+/// of asset, so the membership calls refuse it with `InvalidParameterValueException`
+/// naming the whole catalog.
+#[tokio::test]
+async fn every_member_type_the_model_declares_addresses_a_member_and_nothing_else_does() {
+    use service_com_amazonaws_quicksight_quicksight_20180401::ops::types as qs_types;
+
+    use super::data_source_data_set_lifecycle::{
+        refused_enum_value_set, sorted_catalog, ENUM_CONSTRAINT,
+    };
+
+    let harness = Harness::new();
+    let (status, body) =
+        create_folder(&harness, ACCOUNT, MEMBER_FOLDER, json!({ "Name": "Reports" })).await;
+    assert_eq!(
+        status, 200,
+        "the folder expected 200, got {status} with {body}"
+    );
+
+    assert!(
+        qs_types::MEMBER_TYPE_VALUES.len() > 1,
+        "the MemberType catalog must name more than one kind of asset, got {:?}",
+        qs_types::MEMBER_TYPE_VALUES
+    );
+
+    for &member_type in qs_types::MEMBER_TYPE_VALUES {
+        let member_id = format!("asset-{}", member_type.to_lowercase());
+        let (status, body) =
+            add_folder_member(&harness, ACCOUNT, MEMBER_FOLDER, member_type, &member_id).await;
+        assert_eq!(
+            status, 200,
+            "case {member_type:?}: the add expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            body["FolderMember"]["MemberType"],
+            json!(member_type),
+            "case {member_type:?}: the response must report the kind the call named: {body}"
+        );
+        assert_eq!(
+            body["FolderMember"]["MemberId"],
+            json!(member_id),
+            "case {member_type:?}: the response must report the id the call named: {body}"
+        );
+    }
+
+    // The listing answers from the stored memberships: one per kind the catalog names.
+    let (status, body) = list_folder_members(&harness, ACCOUNT, MEMBER_FOLDER, "").await;
+    assert_eq!(status, 200, "the listing expected 200, got {status} with {body}");
+    let reported = reported_members(&body);
+    assert_eq!(
+        reported.len(),
+        qs_types::MEMBER_TYPE_VALUES.len(),
+        "the folder must hold one member per kind the catalog names, got {reported:?}"
+    );
+
+    // A member's ARN is the ADDRESS of the asset it names, so it is scoped to the
+    // account and the region and ends in the member's own id.
+    let prefix = format!("arn:aws:quicksight:{REGION}:{ACCOUNT}:");
+    let mut kinds: Vec<&str> = Vec::new();
+    for (member_id, member_arn) in &reported {
+        assert!(
+            member_arn.starts_with(&prefix),
+            "case {member_id:?}: the member ARN must be scoped to {prefix:?}, got \
+             {member_arn:?}"
+        );
+        assert!(
+            member_arn.ends_with(&format!("/{member_id}")),
+            "case {member_id:?}: the member ARN must end in the member's id, got {member_arn:?}"
+        );
+        kinds.push(
+            member_arn
+                .rsplit_once('/')
+                .map(|(kind, _)| kind)
+                .unwrap_or(member_arn.as_str()),
+        );
+    }
+    // One kind, one address: no two kinds share the ARN prefix that names them.
+    let mut distinct = kinds.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        kinds.len(),
+        "each kind the catalog names must have an address of its own, got {kinds:?}"
+    );
+
+    // And each membership is removable through the same address it was added at.
+    for &member_type in qs_types::MEMBER_TYPE_VALUES {
+        let member_id = format!("asset-{}", member_type.to_lowercase());
+        let (status, body) =
+            remove_folder_member(&harness, ACCOUNT, MEMBER_FOLDER, member_type, &member_id).await;
+        assert_eq!(
+            status, 200,
+            "case {member_type:?}: the remove expected 200, got {status} with {body}"
+        );
+    }
+
+    // A value outside the catalog names no kind of asset, on either membership call, and
+    // the value set the refusal lists is the model's own enum.
+    let expected_catalog = sorted_catalog(qs_types::MEMBER_TYPE_VALUES);
+    for &member_type in NOT_MEMBER_TYPES {
+        for (call, status_and_body) in [
+            (
+                "add",
+                add_folder_member(&harness, ACCOUNT, MEMBER_FOLDER, member_type, "asset-1").await,
+            ),
+            (
+                "remove",
+                remove_folder_member(&harness, ACCOUNT, MEMBER_FOLDER, member_type, "asset-1")
+                    .await,
+            ),
+        ] {
+            let (status, body) = status_and_body;
+            assert_eq!(
+                status, 400,
+                "case {member_type:?} on {call}: expected 400, got {status} with {body}"
+            );
+            assert_eq!(
+                body["__type"],
+                json!("ValidationException"),
+                "case {member_type:?} on {call}: expected ValidationException, got {body}"
+            );
+            let message = body["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains("Value at 'memberType'") && message.contains(ENUM_CONSTRAINT),
+                "case {member_type:?} on {call}: the refusal must name the member it is \
+                 about, got {message:?}"
+            );
+            assert_eq!(
+                refused_enum_value_set(&body),
+                expected_catalog,
+                "case {member_type:?} on {call}: the refused value set must be the model's \
+                 own enum, got {message:?}"
+            );
+        }
+    }
 }

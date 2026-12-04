@@ -11,6 +11,11 @@
 //! read, list and delete answers from that stored record — so each case varies the
 //! inputs the rule generalises over (the source kind, the import mode, the physical
 //! table kind, the page size, the account) rather than re-running one recorded call.
+//!
+//! The last suite reads the import-mode half of that rule off the MODEL rather than off a
+//! list written here: the modes a data set may be held in are the members of the model's
+//! `DataSetImportMode` enum, so it drives the generated catalog and states that the value
+//! set a refusal lists is that enum too.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -2095,6 +2100,143 @@ async fn the_manual_refresh_allowance_bounds_one_data_sets_refreshes_per_24_hour
         assert_eq!(
             status, 200,
             "case {edition}: once the period has passed the refresh is allowed, got {status} with {body}"
+        );
+    }
+}
+
+/// Values no member of the model's `DataSetImportMode` enum names: the wrong case, a
+/// spelling without the separator the enum uses, and a mode the enum does not carry.
+const NOT_IMPORT_MODES: &[&str] = &["spice", "DIRECTQUERY", "SPICE_CAPACITY"];
+
+/// The member path a validation refusal names, for a request member whose value is no
+/// member of the enum the model targets it at.
+///
+/// `pub(crate)` because every suite that drives a modelled enum over the wire reads the
+/// same refusal; the wording is the framework's, rendered from the model.
+pub(crate) const ENUM_CONSTRAINT: &str =
+    "failed to satisfy constraint: Member must satisfy enum value set:";
+
+/// The enum value set a validation refusal lists, as a sorted set.
+///
+/// The refusal is rendered from the model's own enum, so this set is what the generated
+/// catalog a handler reads must agree with — comparing the two is how a suite states that
+/// the values an operation accepts are the model's rather than a list frozen anywhere.
+///
+/// `pub(crate)` for the same reason as [`ENUM_CONSTRAINT`].
+pub(crate) fn refused_enum_value_set(body: &Value) -> Vec<String> {
+    let message = body["message"].as_str().unwrap_or_default();
+    let listed = message
+        .rsplit_once('[')
+        .map(|(_, tail)| tail)
+        .unwrap_or_default();
+    let listed = listed.strip_suffix(']').unwrap_or(listed);
+    let mut values: Vec<String> = listed
+        .split(", ")
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect();
+    values.sort();
+    values
+}
+
+/// `catalog` as a sorted set, so it can be compared with [`refused_enum_value_set`].
+pub(crate) fn sorted_catalog(catalog: &[&str]) -> Vec<String> {
+    let mut values: Vec<String> = catalog.iter().map(|value| (*value).to_string()).collect();
+    values.sort();
+    values
+}
+
+/// The import modes a data set may be held in are the members of the model's
+/// `DataSetImportMode` enum, so this row set is the GENERATED catalog rather than a copy
+/// of it frozen in this file: a revision of the model that adds a member is exercised here
+/// without an edit, and one that renames or drops a member fails here instead of silently
+/// going untested.
+///
+/// The rule: `CreateDataSet` accepts exactly the members of that enum — each is stored and
+/// reported back by `DescribeDataSet` — and refuses anything else with
+/// `InvalidParameterValueException` naming the whole catalog.
+#[tokio::test]
+async fn every_import_mode_the_model_declares_is_accepted_and_nothing_else_is() {
+    use service_com_amazonaws_quicksight_quicksight_20180401::ops::types as qs_types;
+
+    let harness = Harness::new();
+    let arn = harness
+        .data_source_fixture(ACCOUNT, "ds-import-modes", "ATHENA")
+        .await;
+
+    assert!(
+        qs_types::DATA_SET_IMPORT_MODE_VALUES.len() > 1,
+        "the DataSetImportMode catalog must name more than one mode, got {:?}",
+        qs_types::DATA_SET_IMPORT_MODE_VALUES
+    );
+
+    for &import_mode in qs_types::DATA_SET_IMPORT_MODE_VALUES {
+        let id = format!("dset-{}", import_mode.to_lowercase());
+        let (status, body) = harness
+            .create_data_set(
+                ACCOUNT,
+                &id,
+                "Sales",
+                import_mode,
+                relational_table_map(&arn),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {import_mode:?}: create expected 200, got {status} with {body}"
+        );
+
+        let (status, body) = harness.describe_data_set(ACCOUNT, &id).await;
+        assert_eq!(
+            status, 200,
+            "case {import_mode:?}: describe expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            body["DataSet"]["ImportMode"],
+            json!(import_mode),
+            "case {import_mode:?}: the read must report the mode the create carried: {body}"
+        );
+    }
+
+    let expected_catalog = sorted_catalog(qs_types::DATA_SET_IMPORT_MODE_VALUES);
+    for &import_mode in NOT_IMPORT_MODES {
+        let (status, body) = harness
+            .create_data_set(
+                ACCOUNT,
+                "dset-outside-the-catalog",
+                "Sales",
+                import_mode,
+                relational_table_map(&arn),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {import_mode:?}: expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            body["__type"],
+            json!("ValidationException"),
+            "case {import_mode:?}: expected ValidationException, got {body}"
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("Value at 'importMode'") && message.contains(ENUM_CONSTRAINT),
+            "case {import_mode:?}: the refusal must name the member it is about, got \
+             {message:?}"
+        );
+        assert_eq!(
+            refused_enum_value_set(&body),
+            expected_catalog,
+            "case {import_mode:?}: the refused value set must be the model's own enum, got \
+             {message:?}"
+        );
+
+        let (status, body) = harness
+            .describe_data_set(ACCOUNT, "dset-outside-the-catalog")
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {import_mode:?}: a refused create must store nothing, got {status} with {body}"
         );
     }
 }
