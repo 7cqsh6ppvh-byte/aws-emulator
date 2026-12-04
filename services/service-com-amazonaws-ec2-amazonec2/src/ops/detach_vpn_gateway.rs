@@ -223,14 +223,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
         if let Some(attachment) = live {
             attachment.state = Some(ATTACHMENT_STATE_DETACHED.to_string());
+            // A virtual private gateway propagates its routes to a route table only while it
+            // is attached to the VPC that table routes for, so the attachment this call takes
+            // down leaves no propagation behind claiming a path that is no longer there: the
+            // records go the one way a propagation ever leaves the store.
+            store.forget_vgw_route_propagations(&input.vpn_gateway_id, &input.vpc_id);
             return Ok(DetachVpnGatewayOutput);
         }
         // No attachment of this VPC is in force. Either this gateway attached it and a detach
         // has already taken it down — the request asks for the state the attachment is
         // already in, so it is served and nothing is written — or the gateway never attached
         // this VPC at all, which is what `InvalidAttachment.NotFound` names.
-        if attachments
-            .iter()
+        if store
+            .vpn_gateways
+            .get(&input.vpn_gateway_id)
+            .into_iter()
+            .flat_map(|record| record.view.vpc_attachments.iter().flatten())
             .any(|attachment| attachment.vpc_id.as_deref() == Some(input.vpc_id.as_str()))
         {
             return Ok(DetachVpnGatewayOutput);

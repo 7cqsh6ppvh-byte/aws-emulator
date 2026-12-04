@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisableVgwRoutePropagation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisableVgwRoutePropagation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisableVgwRoutePropagation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Disables a virtual private gateway (VGW) from propagating routes to a specified route
+//! table of a VPC": the mirror of `EnableVgwRoutePropagation`, taking the propagation record
+//! off the table's own `PropagatingVgws` — the one record of a propagation and what
+//! `DescribeRouteTables` reports — so the table stops reporting the gateway the moment this
+//! call answers.
+//!
+//! The pair is resolved by the rule the enable is held to, propagation running over the
+//! attachment: a gateway the request names that is not attached to the VPC the named route
+//! table routes for is refused and nothing is written. Propagation is one flag per (gateway,
+//! table) pair, so a disable of a pair that does not propagate asks for the state it is
+//! already in.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +153,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisableVgwRoutePropagation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisableVgwRoutePropagationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisableVgwRoutePropagation"))
+        use crate::state;
+
+        // `ctx` carries request metadata only; both ends of the propagation are named by id
+        // and resolved against the store the engine on `self` holds.
+        let _ = ctx;
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // Whether the gateway attaches the table's network is a question about the CURRENT
+        // states, so a move the clock already owed is applied before it is asked: the move was
+        // due at that instant whether or not anybody called.
+        store.materialize_due_transitions();
+
+        // The pair the request names, resolved through the one rule this operation and
+        // `EnableVgwRoutePropagation` share: both parameters present, both ids known, and the
+        // gateway attached to the VPC the named route table routes for.
+        state::require_vgw_route_propagation_pair(
+            &store,
+            &input.gateway_id,
+            &input.route_table_id,
+        )?;
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation" (`DryRun`): a question about the
+        // CALLER, answered once the request's ids have been resolved and before anything is
+        // written — the order the sibling enable answers it in, the two writes of this pair.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // The propagation record itself, taken away: a pair that does not propagate is already
+        // in the state this call asks for, so nothing is written for it and the table's
+        // propagating set is left as it stands.
+        store.disable_vgw_route_propagation(&input.route_table_id, &input.gateway_id);
+        Ok(DisableVgwRoutePropagationOutput)
     }
 }

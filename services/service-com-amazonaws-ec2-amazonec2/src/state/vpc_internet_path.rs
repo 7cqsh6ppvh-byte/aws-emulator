@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use super::{tag_list_bytes, ComAmazonawsEc2Amazonec2State, PendingStateMove,
     MAX_STORED_RECORDS_PER_STORE};
-use crate::ops::types::{InternetGateway, InternetGatewayAttachment, Route,
+use crate::ops::types::{InternetGateway, InternetGatewayAttachment, PropagatingVgw, Route,
     RouteTable, RouteTableAssociation, RouteTableAssociationState, Tag};
 use crate::scaffolded::Scaffolded;
 
@@ -371,15 +371,20 @@ pub fn network_already_has_internet_gateway<E>(vpc_id: &str) -> Scaffolded<E> {
     ))
 }
 
-/// Refuse a detach of a pair that is not attached: HTTP 400 [`GATEWAY_NOT_ATTACHED`], the
-/// mirror of [`resource_already_attached`] — a detach of a gateway this network does not have
-/// cannot answer as though it had removed an attachment, and the message names the pair the
-/// request sent, whichever side of it is not the one that holds.
-pub fn resource_not_attached<E>(internet_gateway_id: &str, vpc_id: &str) -> Scaffolded<E> {
+/// Refuse a request that needs the gateway `gateway_id` and the network `vpc_id` to be
+/// attached to each other while they are not: HTTP 400 [`GATEWAY_NOT_ATTACHED`], the mirror
+/// of [`resource_already_attached`] — a detach of a gateway this network does not have cannot
+/// answer as though it had removed an attachment, and the message names the pair the request
+/// sent, whichever side of it is not the one that holds.
+///
+/// The one sentence this crate spells for that code with a PAIR in it, so the internet
+/// gateway a detach names and the virtual private gateway a route-propagation request names
+/// ([`require_vgw_route_propagation_pair`]) are refused in the same words.
+pub fn resource_not_attached<E>(gateway_id: &str, vpc_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         GATEWAY_NOT_ATTACHED,
         400,
-        format!("resource {internet_gateway_id} is not attached to network {vpc_id}"),
+        format!("resource {gateway_id} is not attached to network {vpc_id}"),
     )
 }
 
@@ -1173,20 +1178,11 @@ impl ComAmazonawsEc2Amazonec2State {
         if self.internet_gateways.contains_key(gateway_id) {
             return self.internet_gateway_attached_vpc(gateway_id).as_deref() == Some(vpc_id);
         }
-        if let Some(record) = self.vpn_gateways.get(gateway_id) {
+        if self.vpn_gateways.contains_key(gateway_id) {
             // An attachment a detach has taken down attaches nothing — `AttachVpnGateway` may
             // attach the VPC again — so a route through that gateway carries no traffic any
-            // more. `VpcAttachment$State` carries the same `AttachmentStatus` members an
-            // interface's attachment does ([`super::ATTACHMENT_STATUS_DETACHED`]).
-            return record
-                .view
-                .vpc_attachments
-                .iter()
-                .flatten()
-                .any(|attachment| {
-                    attachment.vpc_id.as_deref() == Some(vpc_id)
-                        && attachment.state.as_deref() != Some(super::ATTACHMENT_STATUS_DETACHED)
-                });
+            // more, asked through the one predicate that reads such an attachment.
+            return self.vpn_gateway_attaches_vpc(gateway_id, vpc_id);
         }
         self.vpc_endpoints
             .get(gateway_id)
@@ -1901,6 +1897,166 @@ impl ComAmazonawsEc2Amazonec2State {
             })
             .sum()
     }
+
+    /// Whether the virtual private gateway `vpn_gateway_id` attaches the VPC `vpc_id` right
+    /// now.
+    ///
+    /// The ONE place a virtual private gateway's attachment is read off
+    /// `VpnGateway$VpcAttachments` — the only record of one — so the route state a describe
+    /// derives, the propagation rule a VGW route-propagation request is held to and any later
+    /// reader of that attachment cannot disagree about which VPC a gateway carries. An entry a
+    /// detach has taken down attaches nothing: `VpcAttachment$State` carries the same
+    /// `AttachmentStatus` members an interface's attachment does
+    /// ([`super::ATTACHMENT_STATUS_DETACHED`]).
+    ///
+    /// `false` for a gateway the account does not hold, which attaches nothing.
+    pub fn vpn_gateway_attaches_vpc(&self, vpn_gateway_id: &str, vpc_id: &str) -> bool {
+        self.vpn_gateways
+            .get(vpn_gateway_id)
+            .is_some_and(|record| {
+                record
+                    .view
+                    .vpc_attachments
+                    .iter()
+                    .flatten()
+                    .any(|attachment| {
+                        attachment.vpc_id.as_deref() == Some(vpc_id)
+                            && attachment.state.as_deref()
+                                != Some(super::ATTACHMENT_STATUS_DETACHED)
+                    })
+            })
+    }
+
+    /// Whether the virtual private gateway `gateway_id` propagates its routes to the route
+    /// table `route_table_id`.
+    ///
+    /// Read off the table's own `PropagatingVgws` — "any virtual private gateway (VGW)
+    /// propagating routes" (`RouteTable$PropagatingVgws`), the one record of a propagation and
+    /// what `DescribeRouteTables` reports — so the enable, the disable and the read cannot
+    /// disagree about which pairs propagate.
+    pub fn route_table_propagates_vgw(&self, route_table_id: &str, gateway_id: &str) -> bool {
+        self.route_tables
+            .get(route_table_id)
+            .into_iter()
+            .flat_map(|route_table| route_table.propagating_vgws.iter().flatten())
+            .any(|propagating| propagating.gateway_id.as_deref() == Some(gateway_id))
+    }
+
+    /// Record that the virtual private gateway `gateway_id` propagates its routes to the route
+    /// table `route_table_id`, and answer whether the record was added.
+    ///
+    /// The one WRITER of a `RouteTable$PropagatingVgws` entry, so what
+    /// `EnableVgwRoutePropagation` stores is what every reader of that member reports. A pair
+    /// that already propagates holds that entry already — propagation is one flag per pair, so
+    /// there is nothing to add and no second entry is written. Both sides of the pair are ids
+    /// this service minted, so the record holds no caller-chosen bytes to charge against the
+    /// store's byte budget, exactly as a gateway attachment holds none.
+    ///
+    /// `false`, with nothing written, for a table the store does not hold.
+    pub fn enable_vgw_route_propagation(&mut self, route_table_id: &str, gateway_id: &str) -> bool {
+        if self.route_table_propagates_vgw(route_table_id, gateway_id) {
+            return false;
+        }
+        let Some(route_table) = self.route_tables.get_mut(route_table_id) else {
+            return false;
+        };
+        route_table
+            .propagating_vgws
+            .get_or_insert_with(Vec::new)
+            .push(PropagatingVgw {
+                gateway_id: Some(gateway_id.to_string()),
+            });
+        true
+    }
+
+    /// Take away the record that the virtual private gateway `gateway_id` propagates its
+    /// routes to the route table `route_table_id`, and answer whether one was taken.
+    ///
+    /// The mirror of [`Self::enable_vgw_route_propagation`] and the one REMOVER of such an
+    /// entry: a pair that no longer propagates is not a propagation the table reports, so what
+    /// goes is the entry naming this gateway and nothing else. A table left propagating
+    /// nothing keeps the present and EMPTY set a table that never propagated is reported with,
+    /// the way a gateway left with no attachment keeps its empty attachment set.
+    ///
+    /// `false`, with nothing written, for a table the store does not hold or one this gateway
+    /// does not propagate to.
+    pub fn disable_vgw_route_propagation(&mut self, route_table_id: &str, gateway_id: &str) -> bool {
+        let Some(propagating_vgws) = self
+            .route_tables
+            .get_mut(route_table_id)
+            .and_then(|route_table| route_table.propagating_vgws.as_mut())
+        else {
+            return false;
+        };
+        let held = propagating_vgws.len();
+        propagating_vgws.retain(|propagating| propagating.gateway_id.as_deref() != Some(gateway_id));
+        held != propagating_vgws.len()
+    }
+
+    /// Take away every propagation the virtual private gateway `gateway_id` holds into a route
+    /// table of the VPC `vpc_id`, and answer how many were taken.
+    ///
+    /// What the end of an attachment owes: a gateway propagates its routes to a table only
+    /// while it is attached to the network that table routes for
+    /// ([`require_vgw_route_propagation_pair`]), so an attachment that is taken down leaves no
+    /// propagation behind claiming a path that is no longer there. Removed through
+    /// [`Self::disable_vgw_route_propagation`], so a propagation leaves the store ONE way
+    /// whether the caller asked for the disable or took the attachment away.
+    pub fn forget_vgw_route_propagations(&mut self, gateway_id: &str, vpc_id: &str) -> usize {
+        let route_table_ids: Vec<String> = self
+            .route_tables
+            .iter()
+            .filter(|(_, route_table)| route_table.vpc_id.as_deref() == Some(vpc_id))
+            .map(|(route_table_id, _)| route_table_id.clone())
+            .collect();
+        route_table_ids
+            .iter()
+            .filter(|route_table_id| self.disable_vgw_route_propagation(route_table_id, gateway_id))
+            .count()
+    }
+}
+
+/// Resolve the (virtual private gateway, route table) pair a VGW route-propagation request
+/// names, answering the VPC the propagation runs over, or refuse it.
+///
+/// The ONE place the rule `EnableVgwRoutePropagation` and `DisableVgwRoutePropagation` share
+/// is written, so the two writes of one propagation cannot disagree about which pairs exist:
+///
+/// * both ids are `@required` but modelled `clientOptional`, so one the request did not carry
+///   arrives as an empty string and is EC2's `MissingParameter` rather than an id to look up;
+/// * the gateway must be one the account holds, a malformed id being told from an unknown one
+///   by the crate's one resolver for that lookup
+///   ([`ComAmazonawsEc2Amazonec2State::require_vpn_gateway`]);
+/// * the route table must be one the account holds, or there is nothing to propagate into
+///   ([`invalid_route_table_id_not_found`]);
+/// * "the virtual private gateway must be attached to the same VPC that the routing tables are
+///   associated with" (`EnableVgwRoutePropagationRequest$GatewayId`) — the attachment is the
+///   path propagated routes arrive over, so a pair that is not attached is refused with the
+///   code EC2 gives a gateway and a network that are not attached to each other
+///   ([`resource_not_attached`]).
+///
+/// Nothing here writes, so a caller can ask the question before its `DryRun` arm and refuse a
+/// dry run that would not have succeeded with the reason it would have failed for.
+pub fn require_vgw_route_propagation_pair<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    gateway_id: &str,
+    route_table_id: &str,
+) -> Result<String, Scaffolded<E>> {
+    for (parameter, value) in [("gatewayId", gateway_id), ("routeTableId", route_table_id)] {
+        if value.is_empty() {
+            return Err(super::missing_parameter(format!(
+                "The request must contain the parameter {parameter}"
+            )));
+        }
+    }
+    store.require_vpn_gateway(gateway_id)?;
+    let Some(vpc_id) = store.vpc_of_route_table(route_table_id).map(str::to_string) else {
+        return Err(invalid_route_table_id_not_found(route_table_id));
+    };
+    if !store.vpn_gateway_attaches_vpc(gateway_id, &vpc_id) {
+        return Err(resource_not_attached(gateway_id, &vpc_id));
+    }
+    Ok(vpc_id)
 }
 
 impl ComAmazonawsEc2Amazonec2State {
