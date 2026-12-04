@@ -218,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let status = package.status.clone();
             let model_approval_status = package.model_approval_status.clone();
             let registration_type = package.registration_type.clone();
-            let own_specification = package.inference_specification.clone();
+            let own_specification = package.reported_inference_specification();
             let source_algorithm = package
                 .source_algorithm_specification
                 .as_ref()
@@ -241,22 +241,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // algorithm registry when it holds that algorithm.
             //
             // A package with neither holds no specification to report, and the member is
-            // OMITTED for it rather than filled with an empty one: `Containers` is
-            // `@required` on `InferenceSpecification` and bounded `@length(min: 1,
-            // max: 15)`, so a specification carrying none is not a value this API can
-            // answer with, and a caller reading the first container of a member that is
-            // present would find nothing where the model promises an entry. A batch read
-            // still reports the package it was asked about — only the member nothing
-            // produced is absent.
-            let inference_specification = own_specification
-                .or_else(|| {
-                    let named = source_algorithm?;
-                    store
-                        .algorithms
-                        .get(crate::state::name_from_arn_or_name(&named))
-                        .and_then(|algorithm| algorithm.inference_specification.clone())
-                })
-                .filter(|specification| !specification.containers.is_empty());
+            // OMITTED for it rather than filled with an empty one — the rule both reads
+            // above apply through `crate::state::reportable_inference_specification`, so
+            // this summary and `DescribeModelPackage` report one record the same way. A
+            // batch read still reports the package it was asked about; only the member
+            // nothing produced is absent.
+            let inference_specification = own_specification.or_else(|| {
+                let named = source_algorithm?;
+                store
+                    .algorithms
+                    .get(crate::state::name_from_arn_or_name(&named))
+                    .and_then(|algorithm| algorithm.reported_inference_specification())
+            });
 
             summaries.insert(
                 requested.clone(),

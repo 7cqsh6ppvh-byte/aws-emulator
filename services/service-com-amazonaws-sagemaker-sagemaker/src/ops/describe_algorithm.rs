@@ -177,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             algorithm_description: algorithm.description.clone(),
             creation_time: crate::state::timestamp(algorithm.creation_time),
             training_specification: algorithm.training_specification.clone(),
-            inference_specification: algorithm.inference_specification.clone(),
+            inference_specification: algorithm.reported_inference_specification(),
             validation_specification: algorithm.validation_specification.clone(),
             algorithm_status: algorithm.status.clone(),
             algorithm_status_details: algorithm.status_details(),

@@ -328,7 +328,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             model_package_arn: package.arn.clone(),
             model_package_description: package.description.clone(),
             creation_time: crate::state::timestamp(package.creation_time),
-            inference_specification: package.inference_specification.clone(),
+            inference_specification: package.reported_inference_specification(),
             source_algorithm_specification: package.source_algorithm_specification.clone(),
             validation_specification: package.validation_specification.clone(),
             model_package_status: package.status.clone(),

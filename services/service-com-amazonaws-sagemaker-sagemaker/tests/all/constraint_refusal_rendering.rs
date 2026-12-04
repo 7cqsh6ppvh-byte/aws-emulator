@@ -23,21 +23,13 @@
 use serde_json::{json, Value};
 
 use crate::inference_deployment_lifecycle::{error_code, message, Emulator, ACCOUNT};
-use crate::rejection_fidelity::{clause, pattern_requirement, violations};
+use crate::rejection_fidelity::{
+    clause, length_at_least, length_at_most, pattern_requirement, violations,
+};
 
 /// The `ValidationException` envelope around exactly one clause, as this service words it.
 fn one_violation(stated: &str) -> String {
     violations(&[stated.to_string()])
-}
-
-/// The requirement a collection shorter than its modelled minimum fails.
-fn length_at_least(minimum: usize) -> String {
-    format!("Member must have length greater than or equal to {minimum}")
-}
-
-/// The requirement a collection longer than its modelled maximum fails.
-fn length_at_most(maximum: usize) -> String {
-    format!("Member must have length less than or equal to {maximum}")
 }
 
 /// A `StopInferenceExperiment` body naming `name`, with `extra`'s members written over it.

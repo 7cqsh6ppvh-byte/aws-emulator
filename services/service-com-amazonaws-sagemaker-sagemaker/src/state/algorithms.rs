@@ -118,6 +118,14 @@ impl Algorithm {
         false
     }
 
+    /// The `InferenceSpecification` a read-back of this algorithm reports — including the
+    /// read-back of a model package registered FROM it, which reports the algorithm's
+    /// specification as its own. See [`super::reportable_inference_specification`] for the
+    /// rule it follows.
+    pub fn reported_inference_specification(&self) -> Option<InferenceSpecification> {
+        super::reportable_inference_specification(self.inference_specification.as_ref())
+    }
+
     /// Whether the algorithm has reached a status nothing leaves on its own, i.e. its
     /// registration has settled — [`STATUS_COMPLETED`] for an algorithm with nothing to
     /// validate, [`ALGORITHM_STATUS_FAILED`] for one whose create asked for validation

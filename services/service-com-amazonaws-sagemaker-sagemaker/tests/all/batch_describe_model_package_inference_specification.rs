@@ -30,7 +30,7 @@ use service_com_amazonaws_sagemaker_sagemaker::state;
 use crate::model_package_registry::{container, expected_arn, str_field, Emulator};
 
 /// An `InferenceSpecification` carrying `containers` containers.
-fn inference_specification(containers: usize) -> Value {
+pub(crate) fn inference_specification(containers: usize) -> Value {
     let containers: Vec<Value> = (0..containers)
         .map(|index| container(&format!("123.dkr.ecr.us-east-1.amazonaws.com/image{index}:1")))
         .collect();
@@ -77,7 +77,7 @@ fn summary(output: &Value, case: &str, arn: &str) -> Value {
 /// How many containers a summary's `InferenceSpecification` carries, or `None` when the
 /// member is absent. Panics when the member is present but malformed, which is the shape
 /// the rule forbids.
-fn reported_containers(case: &str, summary: &Value) -> Option<usize> {
+pub(crate) fn reported_containers(case: &str, summary: &Value) -> Option<usize> {
     let specification = summary.get("InferenceSpecification")?;
     let containers = specification
         .get("Containers")

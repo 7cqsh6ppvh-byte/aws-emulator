@@ -62,6 +62,18 @@ pub(crate) fn pattern_requirement(reported: &str) -> String {
     format!("Member must satisfy regular expression pattern: {reported}")
 }
 
+/// The requirement a collection shorter than its modelled `@length` minimum fails. Shared
+/// with the suites that assert such a refusal's wording.
+pub(crate) fn length_at_least(minimum: usize) -> String {
+    format!("Member must have length greater than or equal to {minimum}")
+}
+
+/// The requirement a collection longer than its modelled `@length` maximum fails. Shared
+/// for the same reason as [`length_at_least`].
+pub(crate) fn length_at_most(maximum: usize) -> String {
+    format!("Member must have length less than or equal to {maximum}")
+}
+
 /// A `arn:aws:sagemaker:<region>:<account>:<kind>/<name>` ARN, as this service mints one.
 fn arn(region: &str, kind: &str, name: &str) -> String {
     format!("arn:aws:sagemaker:{region}:{ACCOUNT}:{kind}/{name}")

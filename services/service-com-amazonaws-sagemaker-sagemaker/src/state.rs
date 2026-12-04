@@ -2804,6 +2804,13 @@ impl ModelPackage {
         model_package_key(&self.name, self.version)
     }
 
+    /// The `InferenceSpecification` a read-back of this package reports: the stored
+    /// specification when it holds at least one container, and no member at all
+    /// otherwise. See [`reportable_inference_specification`] for the rule.
+    pub fn reported_inference_specification(&self) -> Option<InferenceSpecification> {
+        reportable_inference_specification(self.inference_specification.as_ref())
+    }
+
     /// Whether `token` has already applied an update to this package, i.e. this call is a
     /// retry of one this record has seen.
     pub fn update_token_applied(&self, token: &str) -> bool {
@@ -2874,6 +2881,27 @@ impl ModelPackage {
             image_scan_statuses: Some(Vec::new()),
         }
     }
+}
+
+/// An `InferenceSpecification` as a response may carry it: the stored value when it holds
+/// at least one container, and nothing at all otherwise.
+///
+/// `InferenceSpecification$Containers` is `@required` and bounded `@length(min: 1, max: 15)`
+/// (`smithy_query(query="shape",shape="InferenceSpecification")`), so a specification
+/// carrying no container is outside the modelled range and is not a value this API can
+/// answer with: a record holding none reports NO specification rather than a degenerate one
+/// whose `Containers` list is zero-length, which a caller branching on the member's presence
+/// and then reading its first container would find empty where the model promises an entry.
+///
+/// Every read-back that projects such a member off a stored record goes through here, so
+/// the single-resource read, the batch read and the search projection all report one record
+/// the same way.
+pub fn reportable_inference_specification(
+    stored: Option<&InferenceSpecification>,
+) -> Option<InferenceSpecification> {
+    stored
+        .filter(|specification| !specification.containers.is_empty())
+        .cloned()
 }
 
 /// The store key (and ARN resource part) of a model package: `name` on its own for an
