@@ -2791,3 +2791,210 @@ async fn an_endpoint_request_before_a_channel_is_active_is_refused_as_in_use() {
         }
     }
 }
+
+/// The media-storage configuration `DescribeMediaStorageConfiguration` reports for
+/// `channel_arn`, as the pair a caller branches on: its `Status`, and the `StreamARN` it
+/// names while there is a mapping.
+async fn media_storage_configuration(
+    router: &MultiServiceRouter,
+    channel_arn: &str,
+) -> (String, Option<String>) {
+    let answer = call(
+        router,
+        "/describeMediaStorageConfiguration",
+        serde_json::json!({ "ChannelARN": channel_arn }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "DescribeMediaStorageConfiguration failed with {:?}",
+        answer.body
+    );
+    let configuration = &answer.body["MediaStorageConfiguration"];
+    (
+        configuration["Status"].as_str().unwrap_or_default().to_string(),
+        configuration["StreamARN"].as_str().map(str::to_string),
+    )
+}
+
+/// The ARNs `DescribeMappedResourceConfiguration` reports for `stream_arn` — the STREAM
+/// side of the one mapping, read back so a refusal that silently dropped it is caught
+/// there too.
+async fn mapped_resource_arns(router: &MultiServiceRouter, stream_arn: &str) -> Vec<String> {
+    let answer = call(
+        router,
+        "/describeMappedResourceConfiguration",
+        serde_json::json!({ "StreamARN": stream_arn }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "DescribeMappedResourceConfiguration failed with {:?}",
+        answer.body
+    );
+    answer.body["MappedResourceConfigurationList"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item["ARN"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// RULE: `UpdateMediaStorageConfiguration` is served only while the signaling channel its
+/// `ChannelARN` names is in `ACTIVE` status — whichever `Status` the configuration it
+/// carries sets — because the channel is as much an input of the condition the modeled
+/// `ResourceInUseException` (HTTP 400) is documented for as the stream is ("if the
+/// provided input StreamARN or ChannelARN is not in Active status … The DescribeStream or
+/// DescribeSignalingChannel API to determine the status of the resource"), and a refused
+/// call leaves the mapping both sides report exactly as it was.
+///
+/// The rows differ along the channel's status (every value of the modeled `Status` enum,
+/// so the one served status is shown against each of the others) and the FORM of the
+/// call: enabling into a retaining stream, disabling with no `StreamARN`, and disabling
+/// while naming one the form does not need. The configuration each row starts from is the
+/// enabled mapping, so a disabling row refused in a transient status would be visible as
+/// a dropped mapping on the channel side and on the stream side alike.
+#[tokio::test]
+async fn a_media_storage_update_is_served_only_while_the_channel_is_active() {
+    let (engine, router) = harness_with_engine();
+
+    let channel = "media-storage-state-gate";
+    let channel_arn = create_channel(&router, channel).await;
+    let stream = "media-storage-state-gate-stream";
+    let stream_arn = create_stream(&router, stream, 24).await;
+    wait_until_stream_active(&router, stream).await;
+    wait_until_active(&router, channel).await;
+
+    // (case, the configuration the call carries, the pair the channel reports once a
+    // served call has written it)
+    let forms: Vec<(&str, serde_json::Value, (&str, bool))> = vec![
+        (
+            "enable storage into a retaining stream",
+            serde_json::json!({ "Status": "ENABLED", "StreamARN": stream_arn.clone() }),
+            ("ENABLED", true),
+        ),
+        (
+            "disable storage, naming no stream",
+            serde_json::json!({ "Status": "DISABLED" }),
+            ("DISABLED", false),
+        ),
+        (
+            "disable storage, naming a stream the disabling form does not need",
+            serde_json::json!({ "Status": "DISABLED", "StreamARN": stream_arn.clone() }),
+            ("DISABLED", false),
+        ),
+    ];
+
+    for status in kvs::ops::types::STATUS_VALUES {
+        for (case, configuration, (expected_status, expected_mapped)) in &forms {
+            // Every row starts from the same place: an ACTIVE channel whose media is
+            // stored in the stream, which is the state a dropped mapping would show in.
+            set_channel_status(&engine, channel, "ACTIVE");
+            let answer = call(
+                &router,
+                "/updateMediaStorageConfiguration",
+                serde_json::json!({
+                    "ChannelARN": channel_arn.clone(),
+                    "MediaStorageConfiguration": {
+                        "Status": "ENABLED", "StreamARN": stream_arn.clone()
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?} on a channel in {status}: the mapping the row starts from \
+                 must be written, got {} {:?}",
+                answer.status, answer.body
+            );
+
+            set_channel_status(&engine, channel, status);
+            let before = media_storage_configuration(&router, &channel_arn).await;
+            let answer = call(
+                &router,
+                "/updateMediaStorageConfiguration",
+                serde_json::json!({
+                    "ChannelARN": channel_arn.clone(),
+                    "MediaStorageConfiguration": configuration.clone()
+                }),
+            )
+            .await;
+
+            if *status == "ACTIVE" {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?} on a channel in {status}: expected HTTP 200, got {} {:?}",
+                    answer.status, answer.body
+                );
+                let after = media_storage_configuration(&router, &channel_arn).await;
+                let expected = (
+                    (*expected_status).to_string(),
+                    expected_mapped.then(|| stream_arn.clone()),
+                );
+                assert_eq!(
+                    after, expected,
+                    "case {case:?} on a channel in {status}: expected the configuration \
+                     {expected:?} to read back, got {after:?}"
+                );
+                let mapped = mapped_resource_arns(&router, &stream_arn).await;
+                let expected_arns: Vec<String> = expected_mapped
+                    .then(|| vec![channel_arn.clone()])
+                    .unwrap_or_default();
+                assert_eq!(
+                    mapped, expected_arns,
+                    "case {case:?} on a channel in {status}: expected the stream side to \
+                     report {expected_arns:?}, got {mapped:?}"
+                );
+            } else {
+                assert_eq!(
+                    (answer.status, answer.error_code().as_str()),
+                    (400, "ResourceInUseException"),
+                    "case {case:?} on a channel in {status}: expected HTTP 400 \
+                     ResourceInUseException, got {} {:?}",
+                    answer.status,
+                    answer.body
+                );
+                let actual = answer.message();
+                assert_eq!(
+                    actual,
+                    kvs::state::MEDIA_STORAGE_IN_USE_MESSAGE,
+                    "case {case:?} on a channel in {status}: expected Message {:?}, got \
+                     {actual:?}",
+                    kvs::state::MEDIA_STORAGE_IN_USE_MESSAGE
+                );
+                assert_eq!(
+                    answer.error_type, "ResourceInUseException",
+                    "case {case:?} on a channel in {status}: a restJson1 error names its \
+                     shape in x-amzn-errortype, got {:?}",
+                    answer.error_type
+                );
+
+                // The refusal wrote nothing: both sides of the mapping still report the
+                // one the row started from.
+                let after = media_storage_configuration(&router, &channel_arn).await;
+                assert_eq!(
+                    after, before,
+                    "case {case:?} on a channel in {status}: a refused update must change \
+                     nothing, expected {before:?}, got {after:?}"
+                );
+                let mapped = mapped_resource_arns(&router, &stream_arn).await;
+                assert_eq!(
+                    mapped,
+                    vec![channel_arn.clone()],
+                    "case {case:?} on a channel in {status}: a refused update must keep the \
+                     stream's mapping, got {mapped:?}"
+                );
+            }
+
+            // The update writes the configuration, never the channel's own status, so the
+            // status a row set is the status the next caller reads.
+            let info = describe_channel(&router, channel).await;
+            assert_eq!(
+                info["ChannelStatus"], *status,
+                "case {case:?} on a channel in {status}: the stored status must be left \
+                 alone, got {info:?}"
+            );
+        }
+    }
+}

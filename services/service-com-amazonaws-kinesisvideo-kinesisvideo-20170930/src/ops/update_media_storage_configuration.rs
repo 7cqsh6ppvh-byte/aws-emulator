@@ -192,6 +192,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is modeled for: the stream its media is already stored in, if any.
         let channel_mapped_stream_arn = channel.mapped_stream_arn().map(str::to_string);
 
+        // The state gate on the channel, applied BEFORE the two forms divide: the
+        // refusal `ResourceInUseException` is modeled for names this operation's own
+        // input ARN as well as the stream's ("if the provided input StreamARN or
+        // ChannelARN is not in Active status"), and the configuration's `Status` is not
+        // part of that condition — a channel in any other status is already carrying an
+        // asynchronous change of its own, so neither recording a mapping on it nor
+        // dropping the one it holds is served. Read through the record's own
+        // `is_active`, so this operation and every other reader of a channel's
+        // availability state the rule once.
+        if !channel_active {
+            return Err(
+                UpdateMediaStorageConfigurationErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::MEDIA_STORAGE_IN_USE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let enabling = input.media_storage_configuration.status
             == crate::state::MEDIA_STORAGE_ENABLED;
 
@@ -243,15 +263,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
 
-            // Either resource must be ACTIVE, and the stream must not already hold
-            // another channel's media: both are the cases `ResourceInUseException` is
-            // modeled for ("already mapped to a different Kinesis Video Stream
-            // resource, or if the provided input StreamARN or ChannelARN is not in
-            // Active status"), and both carry that class's one fixed sentence — which
-            // names neither resource, so this refusal discloses nothing of the store.
-            // The status is read through each record's own `is_active`, so this
-            // operation and the readers of a channel's availability state the rule once.
-            if !stream.is_active() || !channel_active {
+            // The stream must be ACTIVE, and it must not already hold another channel's
+            // media: both are the cases `ResourceInUseException` is modeled for
+            // ("already mapped to a different Kinesis Video Stream resource, or if the
+            // provided input StreamARN or ChannelARN is not in Active status"), and both
+            // carry that class's one fixed sentence — which names neither resource, so
+            // this refusal discloses nothing of the store. The channel half of the same
+            // condition is gated above, where it covers both forms of the call.
+            if !stream.is_active() {
                 return Err(
                     UpdateMediaStorageConfigurationErrorModeled::ResourceInUseException(
                         ResourceInUseException {
