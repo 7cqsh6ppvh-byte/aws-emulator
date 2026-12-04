@@ -776,10 +776,9 @@ const REPORTED_DECIMALS: i32 = 6;
 /// An amount as a reported `AWSCost` / `ProformaCost` / `Margin` / `MarginPercentage`
 /// string carries one: a decimal rounded to [`REPORTED_DECIMALS`] places.
 pub fn reported_amount(value: f64) -> String {
-    let scale = 10f64.powi(REPORTED_DECIMALS);
     // Adding zero normalises a negative zero (a credit cancelling a fee) to the one
     // amount it is, so no row reports `-0`.
-    let rounded = (value * scale).round() / scale + 0.0;
+    let rounded = round_to_decimal_places(value, REPORTED_DECIMALS) + 0.0;
     format!("{rounded}")
 }
 
@@ -4652,15 +4651,44 @@ pub const MAX_PRICING_RULES_PER_PRICING_PLAN: usize = 30;
 /// reports is untouched.
 pub const MAX_ENDED_PRICING_RULE_ASSOCIATIONS_PER_PRICING_PLAN: usize = 100;
 
-/// `ModifierPercentage` as the service stores it: "Your entry will be rounded to
-/// the nearest 2 decimal places." (the member's own documentation), so the value
-/// a later read reports is the rounded one rather than whatever precision the
-/// request carried.
+/// How many decimal places a stored `ModifierPercentage` keeps: "Your entry will be
+/// rounded to the nearest 2 decimal places." (the member's own documentation).
+const MODIFIER_PERCENTAGE_DECIMALS: i32 = 2;
+
+/// `ModifierPercentage` as the service stores it, rounded to
+/// [`MODIFIER_PERCENTAGE_DECIMALS`] places, so the value a later read reports is the
+/// rounded one rather than whatever precision the request carried.
+///
+/// The member is modelled `double` with `@range(min: 0)` and NO maximum, so an entry
+/// may be of any finite magnitude the type holds; what [`round_to_decimal_places`]
+/// reports for one is that entry, never a value outside the type's finite range.
 pub fn round_modifier_percentage(value: f64) -> f64 {
-    if value.is_finite() {
-        (value * 100.0).round() / 100.0
-    } else {
+    round_to_decimal_places(value, MODIFIER_PERCENTAGE_DECIMALS)
+}
+
+/// `value` rounded to `places` decimal places — the value at that precision nearest
+/// to the one handed in, which for every finite entry is itself a finite value.
+///
+/// Rounding a `double` to a decimal place scales it by a power of ten, rounds the
+/// product to a whole number and scales it back, which says something only while that
+/// product still has a fraction to drop. Once the product reaches `2^53` it has none:
+/// adjacent `f64` values at that magnitude are whole numbers apart, further apart than
+/// the precision being asked for, so the entry already IS the nearest value at that
+/// precision — and past `f64::MAX / 10^places` the product is not a number at all, so
+/// the scaling would answer with an infinity for an entry that is nowhere near one.
+/// Both of those magnitudes, and a non-finite entry itself, are reported unchanged;
+/// only an entry the scaling can actually round goes through it.
+pub fn round_to_decimal_places(value: f64, places: i32) -> f64 {
+    /// The magnitude at and above which an `f64` carries no fractional part, so there
+    /// is nothing for the rounding step below to drop.
+    const NO_FRACTION_ABOVE: f64 = (1u64 << f64::MANTISSA_DIGITS) as f64;
+
+    let scale = 10f64.powi(places);
+    let scaled = value * scale;
+    if !scaled.is_finite() || scaled.abs() >= NO_FRACTION_ABOVE {
         value
+    } else {
+        scaled.round() / scale
     }
 }
 
