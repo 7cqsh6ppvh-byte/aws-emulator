@@ -887,9 +887,10 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         self.events.retain(|_, event| event.at >= cutoff);
     }
 
-    /// Materialise every change the clock owes a user group: the removal of a
-    /// group whose deletion has fallen due, and then the status (with the
-    /// membership change) of every group still there.
+    /// Materialise every change the clock owes a user group: the removals the
+    /// clock has carried through among the resources a user group is ATTACHED to,
+    /// then the removal of a group whose own deletion has fallen due, and then the
+    /// status (with the membership change) of every group still there.
     ///
     /// `DeleteUserGroup` answers with the group in [`STATUS_DELETING`] — a
     /// non-terminal status — and the clock owes its removal
@@ -897,7 +898,18 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     /// this is where that change is made, which is why a reporting operation may
     /// make it. The event the deletion is was recorded by the call that asked for
     /// it, so nothing is logged here.
+    ///
+    /// The attached resources are settled here for the same reason, and because
+    /// the removal of one is owed by the CLOCK as well: a user group reports the
+    /// replication groups and the serverless caches it is associated to, and the
+    /// gate on `DeleteUserGroup` is held by exactly those associations — so
+    /// whichever call arrives first once such a removal is due has to resolve the
+    /// resource to nothing, including a call that is only about the user group.
+    /// Otherwise this surface would report, and be held by, a resource the reads
+    /// that own it already refuse.
     pub fn settle_user_groups(&mut self, now: SystemTime) {
+        self.purge_deleted_replication_groups(now);
+        self.purge_deleted_serverless_caches(now);
         self.user_groups
             .retain(|_, group| group.pending_removal.is_none_or(|due| now < due));
         for group in self.user_groups.values_mut() {
@@ -932,33 +944,60 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             .map(|group| group.replication_group_id.clone())
             .collect();
         for key in due {
-            let Some(group) = self.replication_groups.remove(&key) else {
-                continue;
-            };
-            // Only the members this delete took: a primary the delete RETAINED
-            // was taken out of the group's membership and left behind as a
-            // standalone cluster by the call itself, so it is not here.
-            for member in group.member_clusters() {
-                self.cache_clusters.remove(&member);
-                // The socket that member was served on closes with it: dropping
-                // the handle closes the port and severs every connection on it,
-                // so nothing keeps answering for a node that is gone. The delete
-                // that began the teardown closed them too, and closing one twice
-                // is the same as closing it once.
-                close_cache_cluster_data_plane(self, &member, Some(&key));
+            self.remove_replication_group(&key);
+        }
+    }
+
+    /// Take the replication group `key` out of this store, with everything that
+    /// belongs to it and every record that reported it: the member CLUSTERS it is
+    /// made of, the sockets those members were served on, the Global datastore
+    /// membership it held, and the user-group associations that named it.
+    ///
+    /// The ONE place a replication group ceases to exist, so no caller can take a
+    /// group out of the store and leave a record behind that still reports it —
+    /// which is what the association on a user group would be: a resource that is
+    /// gone is gone from every read of this account, and from every gate that was
+    /// held by it. Does nothing for a key this store holds no group for, so a
+    /// second removal of one group is the same as the first.
+    pub fn remove_replication_group(&mut self, key: &str) {
+        let Some(group) = self.replication_groups.remove(key) else {
+            return;
+        };
+        // Only the members this group still holds: a primary a delete RETAINED
+        // was taken out of the group's membership and left behind as a
+        // standalone cluster by the call itself, so it is not here.
+        for member in group.member_clusters() {
+            self.cache_clusters.remove(&member);
+            // The socket that member was served on closes with it: dropping
+            // the handle closes the port and severs every connection on it,
+            // so nothing keeps answering for a node that is gone. The delete
+            // that began the teardown closed them too, and closing one twice
+            // is the same as closing it once.
+            close_cache_cluster_data_plane(self, &member, Some(key));
+        }
+        // A Global datastore cannot report a member that no longer exists.
+        if let Some(global_key) = group
+            .global_replication_group_id
+            .as_ref()
+            .map(|id| id.to_ascii_lowercase())
+        {
+            if let Some(datastore) = self.global_replication_groups.get_mut(&global_key) {
+                datastore
+                    .members
+                    .retain(|member| !member.replication_group_id.eq_ignore_ascii_case(key));
             }
-            // A Global datastore cannot report a member that no longer exists.
-            if let Some(global_key) = group
-                .global_replication_group_id
-                .as_ref()
-                .map(|id| id.to_ascii_lowercase())
-            {
-                if let Some(datastore) = self.global_replication_groups.get_mut(&global_key) {
-                    datastore
-                        .members
-                        .retain(|member| !member.replication_group_id.eq_ignore_ascii_case(&key));
-                }
-            }
+        }
+        // And neither can a user group: `UserGroup$ReplicationGroups` is "the
+        // replication groups that the user group is associated to", so a group
+        // that has ceased to exist leaves that list with it — the same rule
+        // [`Self::purge_deleted_serverless_caches`] follows for the other
+        // resource a user group is attached to. It is also what the gate on
+        // `DeleteUserGroup` reads, so a user group is no longer held back by an
+        // association with a replication group the account does not have.
+        for user_group in self.user_groups.values_mut() {
+            user_group
+                .replication_group_ids
+                .retain(|associated| !associated.eq_ignore_ascii_case(key));
         }
     }
 

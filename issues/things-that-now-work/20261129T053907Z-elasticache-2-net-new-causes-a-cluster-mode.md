@@ -81,3 +81,54 @@ Cause 2 (check elasticache.e2e-user-group-access-revocation-flow):
 5. ModifyUserGroup(UserGroupId=<ug>, UserIdsToRemove=[<user>]) and poll DescribeUserGroups until Status 'active' with <user> absent, and DescribeReplicationGroups until Status 'available'. Confirm the identical AUTH is now refused by the engine.
 6. ModifyUserGroup(UserGroupId=<ug>, UserIdsToAdd=[<user>]); poll until Status 'active' with <user> present and the group 'available'; confirm the identical AUTH succeeds again.
 7. Re-replay both checks: they must reach and grade these assertions instead of timing out or succeeding where AWS refuses.
+
+## What was fixed, and what still diverges
+
+Cause 1's filed symptom is no longer produced on this checkout: the teardown a
+`DeleteReplicationGroup` begins ends on the service's own clock — the group, its member cache
+clusters and the sockets they were served on all go, after which `DescribeReplicationGroups` for
+that id answers HTTP 404 `ReplicationGroupNotFound` with `ReplicationGroup <id> not found.` and the
+identifier is free again. `tests/all/replication_group_teardown_completes.rs` pins that over one,
+two and three node groups, in and out of the account's VPC, with and without
+`RetainPrimaryCluster`, and over every operation that resolves a group or one of its member
+clusters by identity.
+
+What was still missing of that same rule, and is what this change fixes: a replication group whose
+removal the clock had carried through was left reported by — and HOLDING — every RBAC user group it
+was attached to. `DescribeUserGroups` kept listing a replication group the account no longer had in
+`UserGroup$ReplicationGroups`, and `DeleteUserGroup` kept refusing it 400 `InvalidUserGroupState`
+for that gone group, with no call left that could ever free it. A replication group now leaves this
+store through one removal that also takes its member clusters, their data-plane sockets, its Global
+datastore membership and its user-group associations, and `DeleteGlobalReplicationGroup` (which
+takes a primary it is not asked to retain) goes through that same removal.
+`tests/all/user_group_associations_end_with_the_resource.rs` drives it over an unpartitioned group,
+a cluster-mode group of three shards, a group attached by a later `ModifyReplicationGroup`, a group
+taken away with its Global datastore, and a serverless cache. And because that removal is owed by
+the CLOCK rather than by a reader, the user-group surfaces materialise it themselves: a client that
+polls `DescribeUserGroups`, or retries `DeleteUserGroup`, and touches no replication-group
+operation at all is the first caller to resolve the torn-down resource to nothing.
+
+Cause 2's control plane and data plane were already correct on this checkout and are pinned end to
+end by `tests/all/rbac_revocation_flow.rs`: every call of the flow answers 200, each status reaches
+its terminal value on the FIRST read taken once the span the clock owes has passed, an accepted
+attach is reported in `ReplicationGroups[].UserGroupIds`, a user-group membership change leaves the
+attached replication group `available` throughout, and on the published
+`NodeGroups[0].PrimaryEndpoint` over TLS a member's `AUTH` is accepted, refused `WRONGPASS` once the
+group no longer holds the member, and accepted again once it does.
+
+STILL DIVERGING, recorded rather than claimed fixed: both checks are still killed or cut short in
+the replay harness, for reasons no answer of this service changes.
+
+* `elasticache.e2e-user-group-access-revocation-flow` ends at the harness's 60 s per-check budget.
+  The check's own waits poll on 20 s, 20 s, 15 s and 15 s intervals, and a caller acting straight
+  after a create or a modify is answered the transient status — which other elasticache checks and
+  this crate's suites require — so the client spends about 70 s in its own sleeps whatever it is
+  answered, while this service's convergence is one ~3 s span per transition and no handler sleeps
+  for one. The same arithmetic was measured and recorded by
+  `20261118T103812Z-elasticache-2-net-new-causes-the-snapshot-restore.md`.
+* `elasticache.elasticache-cluster-mode-slot-routing-moved-and-crossslot` now aborts EARLIER than
+  the post-delete read this issue was filed about: at its shard fan-out assertion
+  (`assert len(by_ip) == _N_SHARDS`), because the three shard members are published at the one
+  address the core's listener is bound on. That cause, and that replay key, belong to the open
+  issue `20261130T013826Z-elasticache-cluster-mode-replication-group-is-one-backend.md`; nothing in
+  this change touches the data-plane addressing it is about.

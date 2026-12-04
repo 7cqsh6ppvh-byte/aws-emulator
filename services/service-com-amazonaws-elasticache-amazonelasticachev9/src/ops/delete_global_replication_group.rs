@@ -239,30 +239,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .remove(&key)
             .map(|group| group.to_modeled(true));
         if let Some(id) = primary {
-            match store.replication_groups.get(&id) {
+            match input.retain_primary_replication_group {
                 // A retained primary keeps existing and simply stops belonging
-                // to a datastore; one that is not retained goes with the
-                // datastore — and so do the member CLUSTERS it is made of,
-                // because a replication group's members are real clusters in
-                // this store (see
-                // `crate::state::ComAmazonawsElasticacheAmazonelasticachev9State::set_shard_replica_count`),
-                // and leaving them behind would have `DescribeCacheClusters`
-                // reporting clusters whose `ReplicationGroupId` resolves to
-                // nothing.
-                Some(group) if !input.retain_primary_replication_group => {
-                    let members = group.member_clusters();
-                    for cluster_id in members {
-                        store.cache_clusters.remove(&cluster_id);
-                    }
-                    store.replication_groups.remove(&id);
-                }
-                Some(_) => {
+                // to a datastore.
+                true => {
                     if let Some(replication_group) = store.replication_groups.get_mut(&id) {
                         replication_group.global_replication_group_id = None;
                         replication_group.global_member_role = None;
                     }
                 }
-                None => {}
+                // One that is not retained goes with the datastore — and so do
+                // the member CLUSTERS it is made of, because a replication
+                // group's members are real clusters in this store (see
+                // `crate::state::ComAmazonawsElasticacheAmazonelasticachev9State::set_shard_replica_count`),
+                // and leaving them behind would have `DescribeCacheClusters`
+                // reporting clusters whose `ReplicationGroupId` resolves to
+                // nothing. Taken out through the one removal every replication
+                // group leaves this store by
+                // (`crate::state::ComAmazonawsElasticacheAmazonelasticachev9State::remove_replication_group`),
+                // so the sockets its members were served on close with them and
+                // no user group is left reporting — or held back by — a group
+                // the account no longer has.
+                false => store.remove_replication_group(&id),
             }
         }
         // The store's guard is given back before the account's VPC inventory is
