@@ -20,7 +20,10 @@
 //! 2. because all three are rendered from the one stored group, they agree — and reading a
 //!    group changes nothing a later reader or lister sees;
 //! 3. the value is per group, not a constant: a listing over groups on both stacks reports
-//!    each row from its own group.
+//!    each row from its own group;
+//! 4. it is the STORED group's own stack, and only a create names a generation, so no write
+//!    this service offers after the create — an update, a tag write, a collection joining
+//!    the group — moves what any representation of it reports.
 //!
 //! The table spans what rule 1 generalises over: every `ServerlessGeneration` member plus
 //! the omitted case, crossed with both `StandbyReplicas` members, capacity limits whole /
@@ -270,6 +273,188 @@ async fn a_listing_over_both_storage_stacks_reports_each_row_from_its_own_group(
         reported.contains(&true) && reported.contains(&false),
         "case mixed listing: the rows must distinguish the two storage stacks, got {reported:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Rule 1, continued: the stack is the STORED group's own, so no write this service offers
+// after the create moves what a representation reports.
+// ---------------------------------------------------------------------------
+
+/// A write this service offers around a stored collection group. Only the create takes a
+/// `generation`: `UpdateCollectionGroup` takes `id`, `description`, `capacityLimits` and
+/// `clientToken`, and the tag writes take a `resourceArn` with tags or tag keys
+/// (`smithy_query(query="operation",
+/// operation="CreateCollectionGroup,UpdateCollectionGroup,TagResource,UntagResource")`), so
+/// none of them may move the storage stack the group sits on.
+#[derive(Debug, Clone, Copy)]
+enum WriteAfterCreate {
+    /// Nothing written after the create: the base row of the table.
+    Nothing,
+    /// An update writing a description.
+    Description,
+    /// An update writing capacity limits.
+    CapacityLimits,
+    /// A tag written onto the group.
+    Tagged,
+    /// A tag written onto the group and then removed again.
+    Untagged,
+    /// A collection joining the group, so the count its representations report moves.
+    CollectionJoins,
+}
+
+/// Apply `write` to the group `id`/`arn`, named `name`, asserting each call was accepted.
+async fn write_after_create(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    write: WriteAfterCreate,
+    id: &str,
+    arn: &str,
+    name: &str,
+) {
+    match write {
+        WriteAfterCreate::Nothing => {}
+        WriteAfterCreate::Description => {
+            accepted(
+                router,
+                "UpdateCollectionGroup",
+                json!({ "id": id, "description": "written after the create" }),
+            )
+            .await;
+        }
+        WriteAfterCreate::CapacityLimits => {
+            accepted(
+                router,
+                "UpdateCollectionGroup",
+                json!({
+                    "id": id,
+                    "capacityLimits": {
+                        "minSearchCapacityInOCU": 2.0,
+                        "maxSearchCapacityInOCU": 8.0,
+                    },
+                }),
+            )
+            .await;
+        }
+        WriteAfterCreate::Tagged => {
+            accepted(
+                router,
+                "TagResource",
+                json!({ "resourceArn": arn, "tags": [{ "key": "stack", "value": "untouched" }] }),
+            )
+            .await;
+        }
+        WriteAfterCreate::Untagged => {
+            accepted(
+                router,
+                "TagResource",
+                json!({ "resourceArn": arn, "tags": [{ "key": "stack", "value": "untouched" }] }),
+            )
+            .await;
+            accepted(
+                router,
+                "UntagResource",
+                json!({ "resourceArn": arn, "tagKeys": ["stack"] }),
+            )
+            .await;
+        }
+        WriteAfterCreate::CollectionJoins => {
+            // A collection's encryption setting has to come from somewhere, and this case
+            // is about the group it joins, so it carries the AWS-owned key.
+            accepted(
+                router,
+                "CreateCollection",
+                json!({
+                    "name": format!("joined-{name}"),
+                    "collectionGroupName": name,
+                    "encryptionConfig": { "aWSOwnedKey": true },
+                }),
+            )
+            .await;
+        }
+    }
+}
+
+/// Call `operation` with `body`, asserting it was accepted.
+async fn accepted(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    operation: &str,
+    body: Value,
+) {
+    let case = body.to_string();
+    let (status, code, answer) = call(router, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "case {operation}({case}): expected 200, got {status} {code} with {answer}"
+    );
+}
+
+#[tokio::test]
+async fn no_write_after_the_create_moves_the_storage_stack_a_representation_reports() {
+    let router = emulator();
+
+    // `ServerlessGeneration` is `CLASSIC | NEXTGEN` (`smithy_query(query="shape",
+    // shape="ServerlessGeneration")` -> `values`); `None` is the omitted case, which leaves
+    // the group on the generation a create that names none stores.
+    let generations: [Option<&str>; 3] = [
+        None,
+        Some(SERVERLESS_GENERATION_CLASSIC),
+        Some(SERVERLESS_GENERATION_NEXTGEN),
+    ];
+    let writes = [
+        WriteAfterCreate::Nothing,
+        WriteAfterCreate::Description,
+        WriteAfterCreate::CapacityLimits,
+        WriteAfterCreate::Tagged,
+        WriteAfterCreate::Untagged,
+        WriteAfterCreate::CollectionJoins,
+    ];
+
+    // (id, the label of the row, the stack the group was created on).
+    let mut stored: Vec<(String, String, bool)> = Vec::new();
+    for (write_index, write) in writes.into_iter().enumerate() {
+        for (generation_index, generation) in generations.into_iter().enumerate() {
+            let name = format!("written-group-{write_index}-{generation_index}");
+            let label = format!("generation={generation:?} write={write:?}");
+            let expected_v2_enabled = generation == Some(SERVERLESS_GENERATION_NEXTGEN);
+            let expected = expected_storage_configuration(expected_v2_enabled);
+
+            let mut body = json!({ "name": &name, "standbyReplicas": "ENABLED" });
+            if let Some(generation) = generation {
+                body["generation"] = json!(generation);
+            }
+            let created = create_group(&router, "us-east-1", body).await;
+            let id = text(&created, "id");
+            assert_eq!(
+                at(&created, "storageConfiguration"),
+                &expected,
+                "case {label}: the create detail must report {expected}, got {created}"
+            );
+
+            write_after_create(&router, write, &id, &text(&created, "arn"), &name).await;
+
+            let read =
+                detail_at(&batch_get(&router, "us-east-1", json!({ "ids": [&id] })).await, 0);
+            assert_eq!(
+                at(&read, "storageConfiguration"),
+                &expected,
+                "case {label}: the write cannot move the group's storage stack, so the read \
+                 must still report {expected}, got {read}"
+            );
+
+            stored.push((id, label, expected_v2_enabled));
+        }
+    }
+
+    // And one listing over every written group reports each row from its own group.
+    let rows = list_all_summaries(&router).await;
+    for (id, label, expected_v2_enabled) in &stored {
+        let row = row_for(&rows, id);
+        assert_eq!(
+            at(row, "storageConfiguration"),
+            &expected_storage_configuration(*expected_v2_enabled),
+            "case {label}: the listing row must report the storage stack the read reported, \
+             got {row}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
