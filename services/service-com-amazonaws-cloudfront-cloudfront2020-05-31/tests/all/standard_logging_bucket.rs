@@ -548,7 +548,9 @@ async fn an_update_that_turns_standard_logging_on_is_judged_the_same_way() {
             &emulator.router,
             "PUT",
             &format!("/{API_VERSION}/distribution/{id}/config"),
-            Some(&row.config(&reference, true)),
+            Some(&crate::distribution_lifecycle::complete_behavior_flags(
+                &row.config(&reference, true),
+            )),
             Some(&etag),
         )
         .await;

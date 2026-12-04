@@ -808,6 +808,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // The same completeness rule, over every cache behaviour of the submitted
+            // configuration: a boolean flag the create supplies and the submitted document
+            // leaves out is a member the caller has left out of a document that replaces the
+            // stored one whole, so the write is refused naming that member and the stored
+            // behaviours are left exactly as they were
+            // (`crate::state::behavior_flag_not_stated`).
+            if let Some(member) =
+                crate::state::behavior_flag_not_stated(&input.distribution_config)
+            {
+                return Err(UpdateDistributionErrorModeled::InvalidArgument(InvalidArgument {
+                    message: Some(crate::state::missing_behavior_flag_message(member)),
+                })
+                .into());
+            }
+
             // A distribution a flat-rate pricing plan is bought over keeps the web ACL in
             // front of it: the plan is sold over that pair, so an update that would clear
             // the association or point it at another web ACL is refused for as long as a

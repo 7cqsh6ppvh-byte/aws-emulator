@@ -205,11 +205,13 @@ async fn attach_policy(
         router,
         "PUT",
         &format!("/{API_VERSION}/distribution/{}/config", distribution.id),
-        Some(&distribution_xml(
-            &distribution.reference,
-            response_headers_policy,
-            Some(policy),
-            false,
+        Some(&crate::distribution_lifecycle::complete_behavior_flags(
+            &distribution_xml(
+                &distribution.reference,
+                response_headers_policy,
+                Some(policy),
+                false,
+            ),
         )),
         Some(&distribution.etag),
     )

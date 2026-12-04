@@ -942,6 +942,13 @@ fn distribution_config_members(
         })?;
     refuse_unapplied_members(declared, "DistributionConfig", DISTRIBUTION_CONFIG_MEMBERS)?;
     refuse_unrenderable_members(properties, "DistributionConfig", 0)?;
+    // The boolean flags the API demands of every cache behaviour of a configuration being
+    // WRITTEN are supplied here, for the same reason `PriceClass` is
+    // ([`supplied_config_member`]): the resource type publishes each of them as optional, so a
+    // declaration that states none describes a behaviour the handler has to complete rather
+    // than a document the service would refuse ([`completed_behavior_flags`]).
+    let completed = completed_behavior_flags(declared);
+    let declared = &completed;
     let mut rendered = xml_leaf("CallerReference", &caller_reference(resource, propagated));
     for member in DISTRIBUTION_CONFIG_MEMBERS {
         let Some(value) = declared.get(*member).filter(|value| !value.is_null()) else {
@@ -980,6 +987,59 @@ fn supplied_config_member(member: &str, declared: &Map<String, Value>) -> Option
             Some(DEFAULT_PRICE_CLASS)
         }
         _ => None,
+    }
+}
+
+/// The declared configuration with every cache behaviour's boolean FLAGS stated: the
+/// declaration's own members, plus, on the default cache behaviour and each `CacheBehaviors`
+/// item that states none of them, the value the behaviour runs under when a template names
+/// none.
+///
+/// The API demands them of a configuration being WRITTEN — an update submits the
+/// configuration whole, so a flag the behaviour carries and the document leaves out is
+/// refused ("The parameter `<member>` flag is missing.") rather than defaulted — while the
+/// resource type publishes both as optional properties. So the handler states them, exactly
+/// as it states `PriceClass` ([`supplied_config_member`]) and a custom origin's ports
+/// ([`DEFAULT_CUSTOM_ORIGIN_PORTS`]). Both are off for a behaviour that asked for neither:
+/// `SmoothStreaming` is "whether you want to distribute media files in the Microsoft Smooth
+/// Streaming format" and `Compress` "whether you want CloudFront to automatically compress
+/// certain files for this cache behavior".
+///
+/// `SmoothStreaming` "only supports standard distributions. You can't specify this field for
+/// multi-tenant distributions", so it is stated for exactly the configurations that serve
+/// traffic of their own — a `tenant-only` one is complete without it, and carrying it would be
+/// refused ([`declares_a_multi_tenant_distribution`]).
+fn completed_behavior_flags(declared: &Map<String, Value>) -> Map<String, Value> {
+    let multi_tenant = declares_a_multi_tenant_distribution(declared);
+    let mut completed = declared.clone();
+    if let Some(behavior) = completed
+        .get_mut("DefaultCacheBehavior")
+        .and_then(Value::as_object_mut)
+    {
+        state_behavior_flags(behavior, multi_tenant);
+    }
+    if let Some(behaviors) = completed
+        .get_mut("CacheBehaviors")
+        .and_then(Value::as_array_mut)
+    {
+        for behavior in behaviors.iter_mut().filter_map(Value::as_object_mut) {
+            state_behavior_flags(behavior, multi_tenant);
+        }
+    }
+    completed
+}
+
+/// State on ONE declared cache behaviour each boolean flag it does not state, as
+/// [`completed_behavior_flags`] describes.
+fn state_behavior_flags(behavior: &mut Map<String, Value>, multi_tenant: bool) {
+    let mut flags: Vec<&str> = vec!["Compress"];
+    if !multi_tenant {
+        flags.push("SmoothStreaming");
+    }
+    for flag in flags {
+        if behavior.get(flag).filter(|value| !value.is_null()).is_none() {
+            behavior.insert(flag.to_string(), Value::Bool(false));
+        }
     }
 }
 

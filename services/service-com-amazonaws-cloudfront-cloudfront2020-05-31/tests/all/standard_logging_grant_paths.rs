@@ -214,13 +214,17 @@ async fn create_with_tags(emulator: &Emulator, config: &str) -> Answer {
     .await
 }
 
-/// `UpdateDistribution` on `id`, under the version `etag`.
+/// `UpdateDistribution` on `id`, under the version `etag`. The document is COMPLETED the way
+/// a full-replace update has to be
+/// ([`crate::distribution_lifecycle::complete_behavior_flags`]).
 async fn update(emulator: &Emulator, id: &str, config: &str, etag: &str) -> Answer {
     call(
         &emulator.router,
         "PUT",
         &format!("/{API_VERSION}/distribution/{id}/config"),
-        Some(config),
+        Some(&crate::distribution_lifecycle::complete_behavior_flags(
+            config,
+        )),
         Some(etag),
     )
     .await

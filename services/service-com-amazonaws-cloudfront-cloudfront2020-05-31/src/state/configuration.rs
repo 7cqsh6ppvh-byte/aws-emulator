@@ -218,6 +218,9 @@ pub(super) struct BehaviorLists<'a> {
     /// Whether the behaviour states `SmoothStreaming`, one of the members documented as
     /// supported only on a standard distribution.
     pub(super) states_smooth_streaming: bool,
+    /// Whether the behaviour states `Compress`, the other boolean flag the service supplies
+    /// a default for ([`BehaviorLists::flag_not_stated`]).
+    pub(super) states_compress: bool,
     /// Whether the behaviour states each of the three deprecated per-behaviour TTLs, which
     /// carry the same note: `MinTTL`, `DefaultTTL` and `MaxTTL`, in that order.
     pub(super) states_ttls: [bool; 3],
@@ -232,6 +235,7 @@ impl<'a> From<&'a DefaultCacheBehavior> for BehaviorLists<'a> {
             lambda_function_associations: behavior.lambda_function_associations.as_ref(),
             function_associations: behavior.function_associations.as_ref(),
             forwarded_values: behavior.forwarded_values.as_ref(),
+            states_compress: behavior.compress.is_some(),
             states_smooth_streaming: behavior.smooth_streaming.is_some(),
             states_ttls: [
                 behavior.min_ttl.is_some(),
@@ -251,6 +255,7 @@ impl<'a> From<&'a CacheBehavior> for BehaviorLists<'a> {
             lambda_function_associations: behavior.lambda_function_associations.as_ref(),
             function_associations: behavior.function_associations.as_ref(),
             forwarded_values: behavior.forwarded_values.as_ref(),
+            states_compress: behavior.compress.is_some(),
             states_smooth_streaming: behavior.smooth_streaming.is_some(),
             states_ttls: [
                 behavior.min_ttl.is_some(),
@@ -286,6 +291,25 @@ impl BehaviorLists<'_> {
             .is_some_and(|signers| signers.quantity > 0 || items_len(&signers.items) > 0)
         {
             return Some("TrustedSigners");
+        }
+        None
+    }
+
+    /// The first boolean FLAG this behaviour does not state, or `None` when it states every
+    /// one of them. See [`behavior_flag_not_stated`] for the rule and the member list.
+    ///
+    /// `multi_tenant` says which KIND of distribution the behaviour belongs to, for the same
+    /// reason [`resolve_distribution_config`] reads it: `SmoothStreaming` is no member of a
+    /// multi-tenant distribution's behaviour at all, so one is never demanded of it.
+    ///
+    /// The members are read in the order the model declares them on the behaviour, so a
+    /// behaviour that states none of them is told about the first one it left out.
+    pub(super) fn flag_not_stated(&self, multi_tenant: bool) -> Option<&'static str> {
+        if !multi_tenant && !self.states_smooth_streaming {
+            return Some("SmoothStreaming");
+        }
+        if !self.states_compress {
+            return Some("Compress");
         }
         None
     }
@@ -863,6 +887,42 @@ pub(super) fn behavior_views(config: &DistributionConfig) -> Vec<BehaviorLists<'
         }
     }
     out
+}
+
+/// The sentence CloudFront refuses a FULL-REPLACE update whose cache behaviour leaves out a
+/// boolean flag with, on the wire.
+///
+/// The only variable part is the member's own name, as the model declares it; nothing else of
+/// the request reaches the sentence, so every refusal of the same member reads the same.
+pub fn missing_behavior_flag_message(member: &str) -> String {
+    format!("The parameter {member} flag is missing.")
+}
+
+/// The first boolean FLAG a submitted `DistributionConfig`'s cache behaviours leaves out, or
+/// `None` when every behaviour of it states each one — the rule a FULL-REPLACE update of a
+/// distribution is admitted by.
+///
+/// A create submits the configuration a distribution is to be created under and the service
+/// SUPPLIES what it left out ([`resolve_distribution_config`] materialises `SmoothStreaming`
+/// and `Compress` on every behaviour, the two boolean flags a behaviour carries). An UPDATE
+/// submits the configuration the distribution is to hold WHOLE — "the distribution
+/// configuration information for your distribution", read back member for member by
+/// `GetDistributionConfig` — so a flag the resource carries and the submitted document does
+/// not is a member the caller has left out rather than one the service fills in again, and the
+/// write is refused naming it ([`missing_behavior_flag_message`]). It is the same completeness
+/// rule [`illegal_update_missing_price_class`] states over the configuration's own
+/// `PriceClass`, applied to every behaviour of it: the default cache behaviour first, then the
+/// ordered ones ([`behavior_views`]), each read in the order the model declares its members
+/// ([`BehaviorLists::flag_not_stated`]).
+///
+/// `SmoothStreaming` "only supports standard distributions. You can't specify this field for
+/// multi-tenant distributions", so it is demanded of exactly the behaviours that have it — the
+/// ones the service supplies it for — while `Compress` is a member of either kind.
+pub fn behavior_flag_not_stated(config: &DistributionConfig) -> Option<&'static str> {
+    let multi_tenant = is_multi_tenant(config);
+    behavior_views(config)
+        .iter()
+        .find_map(|behavior| behavior.flag_not_stated(multi_tenant))
 }
 
 /// The modelled `InconsistentQuantities` message for the first list wrapper in `config`

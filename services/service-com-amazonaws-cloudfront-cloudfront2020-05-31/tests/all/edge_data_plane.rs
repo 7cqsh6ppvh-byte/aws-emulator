@@ -675,7 +675,11 @@ async fn an_origin_request_that_would_return_to_the_edge_is_refused() {
     )
     .await;
     let etag = read.header("etag").to_string();
-    let looping = config("edge-loop", &domain, CACHING_DISABLED);
+    let looping = crate::distribution_lifecycle::complete_behavior_flags(&config(
+        "edge-loop",
+        &domain,
+        CACHING_DISABLED,
+    ));
     let updated = call(
         &router,
         "PUT",
@@ -717,8 +721,10 @@ async fn a_disabled_distribution_accepts_no_viewer_request() {
     )
     .await;
     let etag = read.header("etag").to_string();
-    let disabled = config("edge-disabled", SERVED_ORIGIN, CACHING_DISABLED)
-        .replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>");
+    let disabled = crate::distribution_lifecycle::complete_behavior_flags(
+        &config("edge-disabled", SERVED_ORIGIN, CACHING_DISABLED)
+            .replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>"),
+    );
     let updated = call(
         &router,
         "PUT",

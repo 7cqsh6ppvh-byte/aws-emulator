@@ -180,7 +180,10 @@ async fn held_lock_token(router: &MultiServiceRouter, web_acl: &WebAcl) -> Optio
 /// The `DistributionConfig` a row submits: a disabled distribution over one custom origin,
 /// naming `web_acl_id` when the row states one.
 ///
-/// `PriceClass` is stated because an update submits the configuration WHOLE, and `Enabled` is
+/// `PriceClass` is stated because an update submits the configuration WHOLE — and so are the
+/// behaviour's two boolean flags, for the same reason: a flag the create supplies and a
+/// full-replace update leaves out is refused ("The parameter `<member>` flag is missing.").
+/// `Enabled` is
 /// `false` so a row that ends the naming by deleting the distribution can: "the specified
 /// CloudFront distribution is not disabled" is what a delete of an enabled one earns.
 fn config_xml(caller_reference: &str, web_acl_id: &str) -> String {
@@ -193,7 +196,9 @@ fn config_xml(caller_reference: &str, web_acl_id: &str) -> String {
          <OriginProtocolPolicy>https-only</OriginProtocolPolicy></CustomOriginConfig>\
          </Origin></Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <SmoothStreaming>false</SmoothStreaming><Compress>false</Compress>\
+         </DefaultCacheBehavior>\
          <Comment>{caller_reference}</Comment><Enabled>false</Enabled>\
          <PriceClass>PriceClass_All</PriceClass>\
          <WebACLId>{web_acl_id}</WebACLId>\

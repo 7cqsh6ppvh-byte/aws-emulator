@@ -83,7 +83,8 @@ fn emulator() -> MultiServiceRouter {
 /// `WebACLId` it names, so what one write differs from another in is the association alone.
 ///
 /// `PriceClass` is stated because an update submits the configuration WHOLE — a member the
-/// stored record carries and the document leaves out is a modification CloudFront refuses.
+/// stored record carries and the document leaves out is a modification CloudFront refuses —
+/// and the behaviour's two boolean flags are stated for the same reason.
 fn config_xml(caller_reference: &str, web_acl_id: &str) -> String {
     format!(
         "<DistributionConfig xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
@@ -92,7 +93,9 @@ fn config_xml(caller_reference: &str, web_acl_id: &str) -> String {
          <Origin><Id>primary</Id><DomainName>a.example.com</DomainName></Origin>\
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <SmoothStreaming>false</SmoothStreaming><Compress>false</Compress>\
+         </DefaultCacheBehavior>\
          <Comment>{caller_reference}</Comment><Enabled>false</Enabled>\
          <PriceClass>PriceClass_All</PriceClass>\
          <WebACLId>{web_acl_id}</WebACLId>\

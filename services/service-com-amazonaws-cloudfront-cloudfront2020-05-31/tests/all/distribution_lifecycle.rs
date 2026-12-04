@@ -62,6 +62,65 @@ pub(crate) const ACCOUNT_ID: &str = "000000000000";
 /// This service's API version, which every route and `Location` is under.
 pub(crate) const API_VERSION: &str = "2020-05-31";
 
+/// The submitted `DistributionConfig` document with every cache behaviour's boolean FLAGS
+/// stated: the document as written, plus `<SmoothStreaming>false</SmoothStreaming>` and
+/// `<Compress>false</Compress>` on each `DefaultCacheBehavior` and `CacheBehavior` element
+/// that states neither.
+///
+/// An update submits the configuration the distribution is to hold WHOLE, so it has to carry
+/// the members a create leaves to the service: the configuration's own `PriceClass`
+/// ([`Config::update_xml`] states that one) and each behaviour's two boolean flags
+/// (`crate::state::behavior_flag_not_stated`). A suite that varies something else therefore
+/// sends its create-shaped document through here rather than restating the flags in every
+/// row, exactly as it leaves the price class to `update_xml`. The flags are stated OFF, which
+/// is the value the create supplies, so the configuration the update writes is the one the
+/// create stored.
+///
+/// A flag a document already states is left exactly as it is, and `SmoothStreaming` is
+/// stated only on a STANDARD distribution's behaviours: the member "only supports standard
+/// distributions. You can't specify this field for multi-tenant distributions", so a
+/// multi-tenant configuration is complete without it and is refused for stating it.
+///
+/// `crate::update_behavior_flag_completeness` is the suite that states the rule itself; it
+/// drives the route directly, so nothing completes the documents it submits.
+pub(crate) fn complete_behavior_flags(config: &str) -> String {
+    let multi_tenant = config.contains("<ConnectionMode>tenant-only</ConnectionMode>")
+        || config.contains("<TenantConfig>");
+    let mut out = String::with_capacity(config.len());
+    let mut rest = config;
+    loop {
+        let next = ["</DefaultCacheBehavior>", "</CacheBehavior>"]
+            .into_iter()
+            .filter_map(|tag| rest.find(tag).map(|at| (at, tag)))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, tag)) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        let (head, tail) = rest.split_at(at);
+        let opening = if tag == "</CacheBehavior>" {
+            "<CacheBehavior>"
+        } else {
+            "<DefaultCacheBehavior>"
+        };
+        // The element's own content, so a flag another behaviour states does not count as
+        // this one's.
+        let stated = head
+            .rfind(opening)
+            .map(|from| &head[from..])
+            .unwrap_or(head);
+        out.push_str(head);
+        if !multi_tenant && !stated.contains("<SmoothStreaming>") {
+            out.push_str("<SmoothStreaming>false</SmoothStreaming>");
+        }
+        if !stated.contains("<Compress>") {
+            out.push_str("<Compress>false</Compress>");
+        }
+        out.push_str(tag);
+        rest = &tail[tag.len()..];
+    }
+}
+
 /// One emulator: a router carrying this service, over one shared engine.
 ///
 /// The account's own Service Quotas is mounted on the SAME engine, because what this service
@@ -507,6 +566,8 @@ pub(crate) async fn get_distribution(router: &MultiServiceRouter, id: &str) -> A
     .await
 }
 
+/// `UpdateDistribution`: the submitted configuration, COMPLETED the way a full-replace
+/// update has to be ([`complete_behavior_flags`]), under the version `if_match`.
 pub(crate) async fn update_distribution(
     router: &MultiServiceRouter,
     id: &str,
@@ -517,7 +578,7 @@ pub(crate) async fn update_distribution(
         router,
         "PUT",
         &format!("/{API_VERSION}/distribution/{id}/config"),
-        Some(config),
+        Some(&complete_behavior_flags(config)),
         if_match,
     )
     .await
@@ -676,16 +737,19 @@ impl Config {
     /// The `DistributionConfig` XML a client sends to UPDATE a distribution to this
     /// configuration.
     ///
-    /// An update submits the configuration WHOLE, so the document states the price class
-    /// even where the row leaves the member out of the create: a configuration that names
-    /// none is complete for a create, which resolves it, and incomplete for an update, which
-    /// is refused.
+    /// An update submits the configuration WHOLE, so the document states the members a
+    /// create leaves to the service — the price class, and each cache behaviour's boolean
+    /// flags ([`complete_behavior_flags`]) — even where the row leaves them out of the
+    /// create: a configuration that names none is complete for a create, which resolves
+    /// them, and incomplete for an update, which is refused.
     pub(crate) fn update_xml(&self) -> String {
-        Config {
-            price_class: Some(self.price_class.unwrap_or(DEFAULT_PRICE_CLASS)),
-            ..self.clone()
-        }
-        .xml()
+        complete_behavior_flags(
+            &Config {
+                price_class: Some(self.price_class.unwrap_or(DEFAULT_PRICE_CLASS)),
+                ..self.clone()
+            }
+            .xml(),
+        )
     }
 
     /// Assert that `config` — a `DistributionConfig` element the emulator answered with
