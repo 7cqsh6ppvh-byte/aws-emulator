@@ -143,6 +143,16 @@ fn ambiguous_role_resolution_required(role_mapping_type: &str) -> String {
     format!("AmbiguousRoleResolution must be specified for {role_mapping_type}")
 }
 
+/// How AWS words the refusal of a role mapping carrying more rules than one identity
+/// provider may be given ([`crate::state::MAX_RULES_PER_IDENTITY_PROVIDER`]). The LIMIT is
+/// the sentence's only variable part: the rest is fixed text, so the refusal names neither
+/// the provider the mapping is keyed by, nor the member the rules arrived in, nor how many
+/// the request carried — a count and a provider:client key the caller already holds and
+/// which a refusal has no reason to repeat back.
+fn rules_per_provider_exceeded(limit: usize) -> String {
+    format!("The number of rules in the request exceeded {limit}.")
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -493,11 +503,8 @@ fn validated_role_mappings(
         }
         if let Some(configuration) = &mapping.rules_configuration {
             if configuration.rules.len() > crate::state::MAX_RULES_PER_IDENTITY_PROVIDER {
-                return Err(invalid_parameter(format!(
-                    "RoleMappings['{provider}'].RulesConfiguration.Rules carries {} rules: at \
-                     most {} rules can be specified per identity provider.",
-                    configuration.rules.len(),
-                    crate::state::MAX_RULES_PER_IDENTITY_PROVIDER
+                return Err(invalid_parameter(rules_per_provider_exceeded(
+                    crate::state::MAX_RULES_PER_IDENTITY_PROVIDER,
                 )));
             }
             // A role a RULE resolves to is as much a role this pool would be passed as one

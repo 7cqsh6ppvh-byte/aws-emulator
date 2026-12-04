@@ -50,8 +50,9 @@ const MAPPED_PROVIDERS: [&str; 5] = [
 const MATCH_TYPES: [&str; 4] = ["Contains", "Equals", "NotEqual", "StartsWith"];
 
 /// A `RulesConfiguration.Rules` list of `count` rules, each naming its own role and
-/// cycling through every modelled match type.
-fn rules(count: usize) -> Value {
+/// cycling through every modelled match type. `pub(crate)` so a sibling suite in this test
+/// target builds a rules list the same way rather than keeping a second copy of it.
+pub(crate) fn rules(count: usize) -> Value {
     Value::Array(
         (0..count)
             .map(|position| {
