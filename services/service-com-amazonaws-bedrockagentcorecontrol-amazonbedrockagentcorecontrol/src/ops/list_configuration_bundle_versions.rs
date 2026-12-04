@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListConfigurationBundleVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListConfigurationBundleVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListConfigurationBundleVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the version history [`crate::state`] holds for ONE configuration
+//! bundle — the commits `CreateConfigurationBundle` and every later
+//! `UpdateConfigurationBundle` appended to it — narrowed to the versions the
+//! request's `filter` admits, in commit order, cut into pages of at most
+//! `maxResults` entries that resume exactly where the previous page ended.
+//!
+//! A version is addressed only through the bundle that holds it, so a `bundleId`
+//! this account holds no bundle for is the family's modelled 404 rather than an
+//! empty page. The operation is `@readonly`: it writes nothing a later caller
+//! can see.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +165,127 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListConfigurationBundleVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListConfigurationBundleVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListConfigurationBundleVersions"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListConfigurationBundleVersionsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the configuration bundle store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let store = state.lock();
+
+        // A version is addressed through the bundle it was committed to, so an
+        // id naming no stored bundle is the family's modelled 404 rather than an
+        // empty page.
+        let record = store
+            .configuration_bundles
+            .get(&input.bundle_id)
+            .ok_or_else(|| {
+                ListConfigurationBundleVersionsErrorModeled::ResourceNotFoundException(
+                    crate::state::configuration_bundle_not_found(),
+                )
+            })?;
+
+        // The token is opaque on the wire: it carries the key the previous page
+        // ended on, hex-encoded, and the next page starts strictly after it.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListConfigurationBundleVersionsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: "nextToken is not a token this service issued".to_string(),
+                        reason: "FieldValidationFailed".to_string(),
+                        field_list: Some(vec![ValidationExceptionField {
+                            name: "nextToken".to_string(),
+                            message: "must be a nextToken returned by a previous \
+                                      ListConfigurationBundleVersions call"
+                                .to_string(),
+                        }]),
+                    },
+                )
+            })?),
+        };
+
+        // The versions of one bundle are held in commit order, so the page walks
+        // them by that order — the same ascending-key rule every listing of this
+        // service pages by, with the commit's position in the history
+        // zero-padded in the key so the tenth commit follows the ninth rather
+        // than the first.
+        let versions: ::std::collections::BTreeMap<String, ConfigurationBundleVersionSummary> =
+            admitted(record.versions(), input.filter.as_ref())
+                .into_iter()
+                .map(|(position, version)| {
+                    (format!("{position:010}"), record.version_summary(version))
+                })
+                .collect();
+        let page_size = crate::state::page_size(input.max_results, MAX_PAGE_SIZE);
+        let (versions, next_token) =
+            crate::state::page_over(&versions, resume_after.as_deref(), page_size, |summary| {
+                Some(summary.clone())
+            });
+
+        Ok(ListConfigurationBundleVersionsOutput {
+            versions,
+            next_token,
+        })
     }
+}
+
+/// The modeled upper bound of `maxResults` (range 1..100), used as the page size
+/// when the caller names none.
+const MAX_PAGE_SIZE: i32 = 100;
+
+// The opaque `nextToken` codec is `crate::state`'s
+// (`encode_page_token`/`decode_page_token`): every `@paginated` listing in this
+// service issues and reads the same token form.
+
+/// The versions of one bundle a `VersionFilter` admits, each paired with its
+/// position in the bundle's commit history — which is the key the page resumes
+/// on, and is stable for a given history however the filter narrows it.
+///
+/// Every member of the filter NARROWS the history, and the members combine:
+/// `branchName` keeps the commits on that branch, `createdByName` the commits
+/// whose creation source carries that name, and `latestPerBranch` — "When true,
+/// returns only the latest version for each branch. When false or not specified,
+/// returns all versions. Can be combined with `branchName` to get the latest
+/// version for a specific branch" — keeps, of the commits the other members
+/// left, the last one on each branch they appear on.
+fn admitted<'a>(
+    versions: &'a [crate::state::ConfigurationBundleVersionRecord],
+    filter: Option<&VersionFilter>,
+) -> Vec<(usize, &'a crate::state::ConfigurationBundleVersionRecord)> {
+    let mut admitted: Vec<(usize, &crate::state::ConfigurationBundleVersionRecord)> = versions
+        .iter()
+        .enumerate()
+        .filter(|(_, version)| {
+            filter.is_none_or(|filter| {
+                filter
+                    .branch_name
+                    .as_ref()
+                    .is_none_or(|branch| version.branch_name == *branch)
+                    && filter.created_by_name.as_ref().is_none_or(|name| {
+                        version
+                            .created_by
+                            .as_ref()
+                            .is_some_and(|source| source.name == *name)
+                    })
+            })
+        })
+        .collect();
+
+    if filter.is_some_and(|filter| filter.latest_per_branch.unwrap_or(false)) {
+        // The last commit on a branch is the one furthest along the history, so
+        // a branch's latest version is the highest position it holds.
+        let mut latest: ::std::collections::BTreeMap<&str, usize> =
+            ::std::collections::BTreeMap::new();
+        for (position, version) in &admitted {
+            latest.insert(version.branch_name.as_str(), *position);
+        }
+        admitted.retain(|(position, version)| {
+            latest.get(version.branch_name.as_str()) == Some(position)
+        });
+    }
+
+    admitted
 }

@@ -9,7 +9,9 @@
 //! disagree about a resource's status, name or instants.
 
 use super::*;
-use crate::ops::types::{BrowserSummary, ConfigurationBundleSummary, MemorySummary};
+use crate::ops::types::{
+    BrowserSummary, ConfigurationBundleSummary, ConfigurationBundleVersionSummary, MemorySummary,
+};
 
 /// `ResourceType` values, which a listing filters on: the resources the
 /// SERVICE provides in every account, and the ones this account created. The
@@ -55,6 +57,28 @@ impl ConfigurationBundleRecord {
                 .last()
                 .and_then(|version| version.description.clone()),
             created_at: Some(timestamp(self.created_at)),
+        }
+    }
+
+    /// One VERSION of this bundle as `ListConfigurationBundleVersions` reports
+    /// it: the members `ConfigurationBundleVersionSummary` declares, every one
+    /// of them off the same stored commit [`Self::version_output`] renders, so
+    /// the listing and the read of a version cannot disagree about its lineage
+    /// or the instant it was committed.
+    ///
+    /// `versionCreatedAt` is "The timestamp when this version was created",
+    /// which belongs to the COMMIT — never the instant the bundle itself was
+    /// created or last updated.
+    pub fn version_summary(
+        &self,
+        version: &ConfigurationBundleVersionRecord,
+    ) -> ConfigurationBundleVersionSummary {
+        ConfigurationBundleVersionSummary {
+            bundle_arn: self.bundle_arn.clone(),
+            bundle_id: self.bundle_id.clone(),
+            version_id: version.version_id.clone(),
+            lineage_metadata: Some(version.lineage_metadata()),
+            version_created_at: timestamp(version.created_at),
         }
     }
 }
