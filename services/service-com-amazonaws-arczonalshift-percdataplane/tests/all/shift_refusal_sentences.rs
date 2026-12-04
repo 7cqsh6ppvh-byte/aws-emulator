@@ -75,7 +75,10 @@ fn refusal_message(
 
 /// Assert `message` carries none of the values the request or the store held, which is
 /// what makes the sentence the class's rather than this request's.
-fn states_nothing_of(case: &str, message: &str, values: &[&str]) {
+///
+/// Shared with the sibling suites that pin a refusal's wording, so the same assertion is
+/// written once for the whole test binary.
+pub(crate) fn states_nothing_of(case: &str, message: &str, values: &[&str]) {
     for value in values {
         assert!(
             !message.contains(value),

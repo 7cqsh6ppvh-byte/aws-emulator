@@ -42,13 +42,14 @@ use service_com_amazonaws_arczonalshift_percdataplane::ops::types::{
     CONFLICT_EXCEPTION_REASON_VALUES, ZONAL_SHIFT_STATUS_VALUES,
 };
 use service_com_amazonaws_arczonalshift_percdataplane::state::{
-    window_contains, ACTIVE_ZONAL_SHIFT_EXISTS_MESSAGE, INVALID_AVAILABILITY_ZONE_MESSAGE,
+    window_contains, ACTIVE_ZONAL_SHIFT_EXISTS_MESSAGE,
     MANAGED_RESOURCE_NOT_FOUND_MESSAGE, PRACTICE_CONFIGURATION_MISSING_MESSAGE,
     PRACTICE_CONFIGURATION_MISSING_REASON, PRACTICE_IN_BLOCKED_DATES_MESSAGE,
     PRACTICE_IN_BLOCKED_DATES_REASON, PRACTICE_IN_BLOCKED_WINDOWS_MESSAGE,
     PRACTICE_IN_BLOCKED_WINDOWS_REASON,
     PRACTICE_OUTSIDE_ALLOWED_WINDOWS_MESSAGE, PRACTICE_OUTSIDE_ALLOWED_WINDOWS_REASON,
-    PRACTICE_RUN_EXPIRY_WINDOW, UNSUPPORTED_AZ_REASON, ZONAL_SHIFT_ALREADY_EXISTS_REASON,
+    PRACTICE_RUN_EXPIRY_WINDOW, PRACTICE_RUN_UNSUPPORTED_AZ_MESSAGE, UNSUPPORTED_AZ_REASON,
+    ZONAL_SHIFT_ALREADY_EXISTS_REASON,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -546,21 +547,21 @@ async fn an_unheld_target_or_an_undeployed_zone_is_refused() {
             &resource,
             &other_zone,
             400,
-            Some(INVALID_AVAILABILITY_ZONE_MESSAGE),
+            Some(PRACTICE_RUN_UNSUPPORTED_AZ_MESSAGE),
         ),
         (
             "a zone of another Region",
             &resource,
             "usw2-az1",
             400,
-            Some(INVALID_AVAILABILITY_ZONE_MESSAGE),
+            Some(PRACTICE_RUN_UNSUPPORTED_AZ_MESSAGE),
         ),
         (
             "the resource's own zone in upper case",
             &resource,
             "USE1-AZ1",
             400,
-            Some(INVALID_AVAILABILITY_ZONE_MESSAGE),
+            Some(PRACTICE_RUN_UNSUPPORTED_AZ_MESSAGE),
         ),
     ];
     for (case, identifier, away_from, expected_status, expected_message) in rows {

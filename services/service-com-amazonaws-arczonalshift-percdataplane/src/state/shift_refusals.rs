@@ -7,10 +7,10 @@
 //! running, a resource that already has a shift, a zone the resource is not deployed in,
 //! a length of time a shift cannot be active for — and ARC states each of those classes
 //! as ONE sentence that is a property of the CLASS: the same words for every shift, every
-//! resource, every caller and every operation that reaches the class. A refusal therefore
-//! carries nothing of the request or of the store — no shift id, no resource ARN, no
-//! status token, no rejected value — and the identifiers a client needs are the modelled
-//! members that carry them (`ConflictException$reason`,
+//! resource and every caller that reaches the class through these operations. A refusal
+//! therefore carries nothing of the request or of the store — no shift id, no resource
+//! ARN, no status token, no rejected value — and the identifiers a client needs are the
+//! modelled members that carry them (`ConflictException$reason`,
 //! `ConflictException$zonalShiftId`, `ValidationException$reason`), not text spliced into
 //! the sentence.
 //!
@@ -49,13 +49,15 @@ pub const ACTIVE_ZONAL_SHIFT_EXISTS_MESSAGE: &str =
 /// (`smithy_query(query="shape", shape="ConflictExceptionReason")`).
 pub const ZONAL_SHIFT_ALREADY_EXISTS_REASON: &str = "ZonalShiftAlreadyExists";
 
-/// The message ARC answers when `awayFrom` does not name an Availability Zone the
-/// resource is deployed in.
+/// The message ARC answers a TRAFFIC SHIFT start with when `awayFrom` does not name an
+/// Availability Zone the resource is deployed in.
 ///
-/// One sentence for the whole class, with no variable part: the zone the request asked to
-/// move traffic away from is not restated, and neither is the resource or the set of zones
-/// it is deployed in — which is also what keeps a refusal from describing a resource's
-/// deployment to a caller.
+/// One sentence with no variable part: the zone the request asked to move traffic away
+/// from is not restated, and neither is the resource or the set of zones it is deployed in
+/// — which is also what keeps a refusal from describing a resource's deployment to a
+/// caller. The practice-run start words the same class as its own sentence
+/// (`crate::state::PRACTICE_RUN_UNSUPPORTED_AZ_MESSAGE`), both carrying the one
+/// `ValidationExceptionReason` below.
 pub const INVALID_AVAILABILITY_ZONE_MESSAGE: &str = "Invalid availability zone.";
 
 /// The `ValidationExceptionReason` the model names for a zone the resource is not
@@ -106,8 +108,8 @@ pub fn active_zonal_shift_exists(held_zonal_shift_id: &str) -> ConflictException
     }
 }
 
-/// The refusal a caller gets for an `awayFrom` that is not one of the resource's
-/// Availability Zones.
+/// The refusal a TRAFFIC SHIFT start gets for an `awayFrom` that is not one of the
+/// resource's Availability Zones.
 #[must_use]
 pub fn invalid_availability_zone() -> ValidationException {
     ValidationException {

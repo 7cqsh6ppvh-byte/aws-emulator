@@ -118,6 +118,36 @@ pub const PRACTICE_OUTSIDE_ALLOWED_WINDOWS_MESSAGE: &str =
 /// The `ConflictExceptionReason` the model names for that blocker.
 pub const PRACTICE_OUTSIDE_ALLOWED_WINDOWS_REASON: &str = "PracticeOutsideAllowedWindows";
 
+/// The message ARC answers when `awayFrom` names an Availability Zone the resource is
+/// not managed for.
+///
+/// A practice run moves traffic away from a zone ARC manages the resource's weights for,
+/// so a zone of the Region the resource is not deployed in is not a malformed value but a
+/// zone this resource has nothing to shift away from — and ARC states that in a sentence
+/// of its OWN, distinct from the one a customer-initiated traffic shift answers for the
+/// same class ([`super::INVALID_AVAILABILITY_ZONE_MESSAGE`]): each operation words the
+/// class as it states it. Fixed text in full, with no variable part — the zone asked for,
+/// the resource, and the zones it IS managed for all stay out, which is also what keeps a
+/// refusal from describing a resource's deployment to a caller. The class a client
+/// branches on is the modelled `ValidationException$reason`, carried beside it.
+pub const PRACTICE_RUN_UNSUPPORTED_AZ_MESSAGE: &str = "Cannot start a zonal shift away from \
+     the requested availability zone because the resource is not managed for it.";
+
+/// The refusal a caller gets for starting a practice run away from a zone the resource is
+/// not managed for.
+///
+/// The reason is the one the model names for a zone that exists but is not one a shift can
+/// be moved away from (`super::UNSUPPORTED_AZ_REASON`), which the model marks
+/// `@required` — the same reason the traffic-shift start carries, the sentence being what
+/// differs.
+#[must_use]
+pub fn practice_run_unsupported_availability_zone() -> ValidationException {
+    ValidationException {
+        message: PRACTICE_RUN_UNSUPPORTED_AZ_MESSAGE.to_string(),
+        reason: super::UNSUPPORTED_AZ_REASON.to_string(),
+    }
+}
+
 /// The message ARC answers when the shift a practice-run cancel names is a zonal shift
 /// of another kind, up to the shift type it ends with.
 ///

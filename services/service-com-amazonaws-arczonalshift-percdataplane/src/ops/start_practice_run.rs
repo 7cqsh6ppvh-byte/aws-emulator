@@ -106,8 +106,8 @@
 use super::types::*;
 use crate::state::{
     active_zonal_shift_exists, alarms_in_alarm_state, az_group_id, identifier_not_attributable,
-    invalid_availability_zone, names_a_resource_arn, practice_run_blocker,
-    practice_run_configuration_missing, practice_run_expiry_time, ShiftType, ZonalShift,
+    names_a_resource_arn, practice_run_blocker, practice_run_configuration_missing,
+    practice_run_expiry_time, practice_run_unsupported_availability_zone, ShiftType, ZonalShift,
     ZonalShiftStatus,
 };
 use std::time::SystemTime;
@@ -231,12 +231,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .resolved_resource(&published, &input.resource_identifier)
                 .map_err(StartPracticeRunErrorModeled::ResourceNotFoundException)?;
 
-            // Traffic can only be moved away from a zone the resource is deployed in.
-            // The refusal is the one sentence ARC states for the class, held with the
-            // others.
+            // Traffic can only be moved away from a zone the resource is managed for,
+            // which is one it is deployed in. The refusal is the one sentence ARC states
+            // for the class AS THIS OPERATION states it — a practice run's own, not the
+            // one a traffic-shift start answers — held with the others.
             if !resource.availability_zones.contains(&input.away_from) {
                 return Err(StartPracticeRunErrorModeled::ValidationException(
-                    invalid_availability_zone(),
+                    practice_run_unsupported_availability_zone(),
                 )
                 .into());
             }
