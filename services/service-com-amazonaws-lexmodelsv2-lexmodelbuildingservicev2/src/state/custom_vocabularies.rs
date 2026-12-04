@@ -5,10 +5,12 @@
 //!
 //! `StartImport` with a `customVocabularyImportSpecification` "starts importing a custom
 //! vocabulary" into one locale of a bot's draft version, and the archive it reads carries
-//! that vocabulary as a delimited file ([`CUSTOM_VOCABULARY_FILE`]) whose rows are the
-//! phrases. So an import that completes leaves the phrases behind: the records written here
-//! are what `ListCustomVocabularyItems` serves and what
-//! `DescribeCustomVocabularyMetadata` reports the status of.
+//! that vocabulary as the document [`CUSTOM_VOCABULARY_FILE`] names, whose entries are the
+//! phrases ([`custom_vocabulary_rows`]). An archive of a BOT or of a BOT LOCALE carries the
+//! same document for each locale that has one, so an import of either leaves those phrases
+//! behind too (`super::imported_resources`). The records written here are what
+//! `ListCustomVocabularyItems` serves and what `DescribeCustomVocabularyMetadata` reports the
+//! status of.
 //!
 //! A locale's vocabulary starts [`CUSTOM_VOCABULARY_STATUS_IMPORTING`] — "the status of a
 //! custom vocabulary Amazon Lex is importing" — and the
@@ -35,10 +37,21 @@
 use super::*;
 use crate::ops::types::{CustomVocabularyItem, FailedCustomVocabularyItem};
 
-/// The file inside an uploaded archive that carries a locale's custom vocabulary: the
-/// tab-separated file Amazon Lex documents a custom vocabulary as being prepared and
-/// exported as, one row per phrase under a header row naming the columns.
-pub const CUSTOM_VOCABULARY_FILE: &str = "CustomVocabulary.tsv";
+/// The file inside an archive that carries a locale's custom vocabulary: the document this
+/// service writes the locale's phrases to, beside the other definition documents of the
+/// tree.
+///
+/// What is READ is wider than what is written — a document stating the phrases as JSON under
+/// [`CUSTOM_VOCABULARY_ITEMS_MEMBER`], and the tab-separated file Amazon Lex documents a
+/// custom vocabulary as being prepared and exported as, are both the phrases of a locale
+/// ([`custom_vocabulary_rows`]) — and so is the NAME the document carries
+/// (`super::import_archive`).
+pub const CUSTOM_VOCABULARY_FILE: &str = "CustomVocabulary.json";
+
+/// The member a custom-vocabulary document states its phrases under, which is the member the
+/// modelled custom-vocabulary reads of this API answer them in
+/// (`smithy_query(query="operation",operation="ListCustomVocabularyItems")`).
+pub const CUSTOM_VOCABULARY_ITEMS_MEMBER: &str = "customVocabularyItems";
 
 /// `CustomVocabularyStatus` members this crate names. The full modelled set is
 /// `smithy_query(query="shape",shape="CustomVocabularyStatus")`:
@@ -222,6 +235,23 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         Some(vocabulary)
     }
 
+    /// The custom vocabulary of one locale as it is HELD — `None` when the locale holds
+    /// none.
+    ///
+    /// The reader for a caller that only asks whether the locale has one, and for the
+    /// phrases it holds, neither of which a due status transition changes; a caller that
+    /// REPORTS the status reads it through [`Self::settled_custom_vocabulary`] instead.
+    #[must_use]
+    pub fn custom_vocabulary(
+        &self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+    ) -> Option<&CustomVocabulary> {
+        self.custom_vocabularies
+            .get(&bot_locale_key(bot_id, bot_version, locale_id))
+    }
+
     /// Remove the items `item_ids` names, in that order, from the custom vocabulary of one
     /// locale, and answer what each entry did — `None` when the locale holds no custom
     /// vocabulary at all, which is the resource the request named not existing.
@@ -317,27 +347,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             Some(held) if appending => held.items.clone(),
             _ => Vec::new(),
         };
-        // The phrases held are kept in a set beside the items, so admitting one row costs
-        // one lookup rather than a walk of everything admitted before it.
-        let mut phrases: ::std::collections::HashSet<String> =
-            items.iter().map(|item| item.phrase.clone()).collect();
-        for row in rows {
-            if !phrases.insert(row.phrase.clone()) {
-                continue;
-            }
-            if items.len() >= CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA {
-                return Err(vec![custom_vocabulary_quota_reason(
-                    &specification.locale_id,
-                )]);
-            }
-            let item_id = self.mint_custom_vocabulary_item_id(&items);
-            items.push(CustomVocabularyItem {
-                item_id,
-                phrase: row.phrase.clone(),
-                weight: row.weight,
-                display_as: row.display_as.clone(),
-            });
-        }
+        self.extend_custom_vocabulary_items(&mut items, rows, &specification.locale_id)?;
         let vocabulary = CustomVocabulary::imported(
             &specification.bot_id,
             &specification.bot_version,
@@ -352,7 +362,50 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         self.custom_vocabularies.insert(key, vocabulary);
         Ok(imported)
     }
+
+    /// Add the phrases `rows` state to `items`, each under an `itemId` minted here, and
+    /// answer the reasons an import of them cannot be applied.
+    ///
+    /// ONE place decides what the phrases of an uploaded file become, so an import of a
+    /// locale's vocabulary and an import of the whole bot that carries it hold the same
+    /// rule: a phrase the items already carry is held once rather than twice, and a file
+    /// carrying more phrases than one locale's vocabulary holds
+    /// ([`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`]) reports the quota with nothing
+    /// written, because the caller never has the records this built.
+    pub fn extend_custom_vocabulary_items(
+        &mut self,
+        items: &mut Vec<CustomVocabularyItem>,
+        rows: &[CustomVocabularyRow],
+        locale_id: &str,
+    ) -> Result<(), Vec<String>> {
+        // The phrases held are kept in a set beside the items, so admitting one row costs
+        // one lookup rather than a walk of everything admitted before it.
+        let mut phrases: ::std::collections::HashSet<String> =
+            items.iter().map(|item| item.phrase.clone()).collect();
+        for row in rows {
+            if !phrases.insert(row.phrase.clone()) {
+                continue;
+            }
+            if items.len() >= CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA {
+                return Err(vec![custom_vocabulary_quota_reason(locale_id)]);
+            }
+            let item_id = self.mint_custom_vocabulary_item_id(items);
+            items.push(CustomVocabularyItem {
+                item_id,
+                phrase: row.phrase.clone(),
+                weight: row.weight,
+                display_as: row.display_as.clone(),
+            });
+        }
+        Ok(())
+    }
 }
+
+/// The weights the modelled `CustomVocabularyItem` carries
+/// (`smithy_query(query="shape",shape="CustomVocabularyItem")` states the range 0..3 on its
+/// `weight` member), stated once so both forms a vocabulary document arrives in read a weight
+/// the same way: a value outside it is no weight this API carries.
+const CUSTOM_VOCABULARY_WEIGHTS: ::std::ops::RangeInclusive<i32> = 0..=3;
 
 /// One row of the custom-vocabulary file an archive carries: the phrase, the weight it was
 /// given and how it is displayed.
@@ -419,18 +472,28 @@ impl CustomVocabularyRefused {
     }
 }
 
-/// The phrases the tab-separated custom-vocabulary file `text` carries, in the order it
-/// lays them out, or why it could not be read.
+/// The phrases the custom-vocabulary document `text` states, in the order it lays them out,
+/// or why it could not be read.
 ///
-/// The file's first row names the columns — the phrase, its weight and what it is displayed
-/// as — which is how Amazon Lex documents a custom vocabulary to be prepared, and the names
-/// are matched case-insensitively and ignoring anything that is not a letter or a digit, so
-/// a header written `DisplayAs`, `display as` or `Display-As` is the same column. A file
-/// whose first row names none of them carries no header, and every one of its rows is a
-/// phrase read by position: the phrase, then the weight, then what it is displayed as.
+/// Two forms are read, because a locale's vocabulary travels in both. A JSON document states
+/// its phrases under [`CUSTOM_VOCABULARY_ITEMS_MEMBER`], each with the phrase, the weight it
+/// was given and what it is displayed as, which is how the archives of this API carry one and
+/// how the modelled reads answer one. Anything else is read as the DELIMITED file Amazon Lex
+/// documents a custom vocabulary to be prepared as, described below.
+///
+/// The delimited file's first row names the columns — the phrase, its weight and what it is
+/// displayed as — and the names are matched case-insensitively and ignoring anything that is
+/// not a letter or a digit, so a header written `DisplayAs`, `display as` or `Display-As` is
+/// the same column. A file whose first row names none of them carries no header, and every
+/// one of its rows is a phrase read by position: the phrase, then the weight, then what it is
+/// displayed as.
 ///
 /// A row whose phrase is blank is no phrase and is skipped; a weight outside the modelled
 /// range 0..3 is not a weight this API carries and is left absent rather than clamped.
+///
+/// The DELIMITER is read off the file rather than assumed: a custom vocabulary is documented
+/// as tab-separated, and a row separated by commas is read on commas, so a file prepared
+/// either way states the same phrases.
 ///
 /// BOUNDED in every direction a caller's file can grow — its rows
 /// ([`MAX_CUSTOM_VOCABULARY_ROWS`]), its width ([`MAX_CUSTOM_VOCABULARY_COLUMNS`]) and the
@@ -441,8 +504,11 @@ impl CustomVocabularyRefused {
 pub fn custom_vocabulary_rows(
     text: &str,
 ) -> Result<Vec<CustomVocabularyRow>, CustomVocabularyRefused> {
+    if let Some(stated) = json_custom_vocabulary_rows(text) {
+        return stated;
+    }
     let mut reader = ::csv::ReaderBuilder::new()
-        .delimiter(b'\t')
+        .delimiter(custom_vocabulary_delimiter(text))
         .flexible(true)
         .has_headers(false)
         .from_reader(text.as_bytes());
@@ -504,12 +570,78 @@ pub fn custom_vocabulary_rows(
             // rather than inventing or clamping a number.
             weight: cell(at.1)
                 .and_then(|weight| weight.parse::<i32>().ok())
-                .filter(|weight| (0..=3).contains(weight)),
+                .filter(|weight| CUSTOM_VOCABULARY_WEIGHTS.contains(weight)),
             display_as: cell(at.2),
             phrase,
         });
     }
     Ok(rows)
+}
+
+/// The phrases a JSON custom-vocabulary document states, or `None` where `text` is no such
+/// document — in which case it is read as the delimited file it is.
+///
+/// The phrases are the list under [`CUSTOM_VOCABULARY_ITEMS_MEMBER`], or the document itself
+/// where it IS that list. Each entry states the phrase, and may state the weight it was given
+/// and what it is displayed as; an entry stating no phrase states no phrase of a vocabulary
+/// and is left out, and a weight outside the modelled range 0..3 is left absent rather than
+/// clamped, exactly as in a delimited file.
+///
+/// BOUNDED by the phrases one locale's vocabulary holds ([`MAX_CUSTOM_VOCABULARY_ROWS`]),
+/// charged before the entries are read.
+fn json_custom_vocabulary_rows(
+    text: &str,
+) -> Option<Result<Vec<CustomVocabularyRow>, CustomVocabularyRefused>> {
+    let document: ::serde_json::Value = ::serde_json::from_str(text).ok()?;
+    let stated = document
+        .get(CUSTOM_VOCABULARY_ITEMS_MEMBER)
+        .unwrap_or(&document)
+        .as_array()?;
+    if stated.len() > MAX_CUSTOM_VOCABULARY_ROWS {
+        return Some(Err(CustomVocabularyRefused::TooManyPhrases));
+    }
+    let rows = stated
+        .iter()
+        .filter_map(|item| {
+            let phrase = item
+                .get("phrase")
+                .and_then(::serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|phrase| !phrase.is_empty())?;
+            Some(CustomVocabularyRow {
+                phrase: phrase.to_string(),
+                weight: item
+                    .get("weight")
+                    .and_then(::serde_json::Value::as_i64)
+                    .and_then(|weight| i32::try_from(weight).ok())
+                    .filter(|weight| CUSTOM_VOCABULARY_WEIGHTS.contains(weight)),
+                display_as: item
+                    .get("displayAs")
+                    .and_then(::serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|display_as| !display_as.is_empty())
+                    .map(ToString::to_string),
+            })
+        })
+        .collect();
+    Some(Ok(rows))
+}
+
+/// The delimiter the custom-vocabulary file `text` separates its columns with.
+///
+/// Read off the first row that carries anything: the tab a custom vocabulary is documented
+/// as separated by where that row has one, the comma where it has that instead, and the tab
+/// for a file of one column, which either reading states the same way.
+fn custom_vocabulary_delimiter(text: &str) -> u8 {
+    let first = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    if !first.contains('\t') && first.contains(',') {
+        b','
+    } else {
+        b'\t'
+    }
 }
 
 /// Why an import under [`MERGE_STRATEGY_FAIL_ON_CONFLICT`] failed: the locale already holds

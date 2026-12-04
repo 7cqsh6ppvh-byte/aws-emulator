@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteImport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteImport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteImport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the import job [`crate::state`] holds under the `importId` the request path
+//! names, and reports the status of that deletion.
+//!
+//! What is removed is the JOB's own record: "removes a previous import and the associated
+//! file stored in an S3 bucket", and the resources that import CREATED are not part of it —
+//! a bot, a locale or a custom vocabulary an import left behind outlives the record of the
+//! import that made it, exactly as a bot outlives the call that created it.
+//!
+//! An `importId` no stored job carries is the resource the request path names not being
+//! there, which this operation answers through the modelled `PreconditionFailedException`
+//! (HTTP 412): it declares no `ResourceNotFoundException` at all. An id whose job this
+//! operation has already removed is one of those, so a second delete of it is refused the
+//! same way.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +157,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteImport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteImportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteImport"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteImportErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // The record is marked deleted, and with it every later read of the id:
+        // `DescribeImport` resolves on nothing and `ListImports` no longer returns the job,
+        // which is what the modelled status of the deletion says will happen. What the
+        // import CREATED stays, because those are resources of their own.
+        let now = ::std::time::SystemTime::now();
+        let Some(removed) = store.delete_import(&input.import_id, now) else {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::IMPORT_LABEL,
+                &[("id", &input.import_id)],
+            )));
+        };
+
+        Ok(DeleteImportOutput {
+            import_id: Some(removed.import_id),
+            import_status: Some(removed.import_status),
+        })
     }
+}
+
+/// Refuse the request with the modelled `PreconditionFailedException` (HTTP 412): the
+/// resource the request path names is not one this control plane holds, and this
+/// operation models no `ResourceNotFoundException` to report it with — the same channel
+/// `DeleteExport` and the other deletes of this service answer that case through.
+fn missing(message: String) -> DeleteImportError {
+    DeleteImportErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(message),
+    })
+    .into()
 }

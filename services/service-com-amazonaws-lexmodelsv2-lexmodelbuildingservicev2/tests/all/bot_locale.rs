@@ -19,6 +19,9 @@
 //!   published bound, is refused and stores nothing;
 //! * a locale id already defined on that bot version is refused as a conflict, and the
 //!   stored locale is left alone;
+//! * a create or a build whose PARENT this control plane does not hold is refused with the
+//!   one fixed sentence this service states for a parent that did not resolve, whatever the
+//!   kind of parent and whatever identified it;
 //! * a locale belongs to one version of one bot: no other triple reads it, and deleting
 //!   the bot takes its locales with it.
 
@@ -567,4 +570,98 @@ async fn a_locale_is_reachable_only_under_its_own_bot_version_and_id() {
         status, 404,
         "a deleted bot's locale must be gone, got {status} {response:?}"
     );
+}
+
+/// An operation that creates or builds a resource INSIDE another refuses a request whose
+/// parent this control plane does not hold with the modelled `PreconditionFailedException`
+/// (HTTP 412) and the one fixed sentence this service states for that condition — the same
+/// text whatever the kind of parent and whatever identified it, with no part of it taken
+/// from the request.
+///
+/// The rows differ in WHICH operation and WHICH missing parent: the bot a locale or a
+/// version hangs off, and the locale an intent, a slot type or a build hangs off, including
+/// a bot that WAS there and was deleted.
+#[tokio::test]
+async fn a_create_inside_a_parent_this_service_does_not_hold_states_one_sentence() {
+    let router = emulator();
+    let bot_id = host_bot(&router, "ParentWordingBot").await;
+    let (status, _) = call(
+        &router,
+        "PUT",
+        &locales_uri(&bot_id, "DRAFT"),
+        Some(locale_body("en_US", 0.4, json!({}))),
+    )
+    .await;
+    assert_eq!(status, 202, "the locale to create resources in must exist");
+
+    // A bot of the modelled `Id` shape (len 10..10, pattern `^[0-9a-zA-Z]+$`) nothing was
+    // created under, and one that was created and deleted: both are bots this control plane
+    // does not hold.
+    let uncreated = "Zq7Lm4Xb2P";
+    let deleted = host_bot(&router, "DeletedParentWordingBot").await;
+    let (status, _) = call(&router, "DELETE", &format!("/bots/{deleted}"), None).await;
+    assert_eq!(status, 202, "deleting the second bot must succeed");
+
+    let rows: Vec<(&str, &str, String, Option<Value>)> = vec![
+        (
+            "a locale inside a bot nothing created",
+            "PUT",
+            locales_uri(uncreated, "DRAFT"),
+            Some(locale_body("en_US", 0.5, json!({}))),
+        ),
+        (
+            "a locale inside a bot that was deleted",
+            "PUT",
+            locales_uri(&deleted, "DRAFT"),
+            Some(locale_body("en_US", 0.5, json!({}))),
+        ),
+        (
+            "a version of a bot nothing created",
+            "PUT",
+            format!("/bots/{uncreated}/botversions"),
+            Some(json!({
+                "botVersionLocaleSpecification": {
+                    "DRAFT": { "sourceBotVersion": "DRAFT" },
+                },
+            })),
+        ),
+        (
+            "an intent inside a locale that bot has not got",
+            "PUT",
+            format!("{}/intents", locale_uri(&bot_id, "DRAFT", "nl_NL")),
+            Some(json!({ "intentName": "OrderFlowers" })),
+        ),
+        (
+            "a slot type inside a locale that bot has not got",
+            "PUT",
+            format!("{}/slottypes", locale_uri(&bot_id, "DRAFT", "nl_NL")),
+            Some(json!({ "slotTypeName": "FlowerType" })),
+        ),
+        (
+            "a build of a locale that bot has not got",
+            "POST",
+            locale_uri(&bot_id, "DRAFT", "nl_NL"),
+            None,
+        ),
+    ];
+
+    for (case, method, uri, body) in rows {
+        let (status, refused) = call(&router, method, &uri, body).await;
+        assert_eq!(
+            status, 412,
+            "case {case:?}: expected the request to be refused with 412, got {status} \
+             {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "PreconditionFailedException",
+            "case {case:?}: expected PreconditionFailedException, got {refused:?}"
+        );
+        assert_eq!(
+            text(&refused, "message"),
+            state::PARENT_RESOURCE_NOT_FOUND_MESSAGE,
+            "case {case:?}: expected this service's one parent-missing sentence, got \
+             {refused:?}"
+        );
+    }
 }

@@ -177,16 +177,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        let Some(import) = store.settled_import(&input.import_id) else {
-            return Err(DescribeImportErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    // The sentence the service states for an `importId` no import exists
-                    // under, which is this read's own rather than the crate-wide one the
-                    // bot-scoped reads state.
-                    message: Some(crate::state::IMPORT_NOT_FOUND_MESSAGE.to_string()),
-                },
-            )
-            .into());
+        let found = store.settled_import(&input.import_id);
+        // A job this service DELETED is read as the resource this control plane no longer
+        // holds; an `importId` it never recorded one under is read as the import this read
+        // cannot find, which is this read's own sentence rather than the crate-wide one.
+        let import = match found {
+            Some(import) if !import.deleted() => import,
+            found => {
+                let message = if found.is_some() {
+                    crate::state::RESOURCE_NOT_FOUND_MESSAGE
+                } else {
+                    crate::state::IMPORT_NOT_FOUND_MESSAGE
+                };
+                return Err(DescribeImportErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into());
+            }
         };
 
         Ok(DescribeImportOutput {

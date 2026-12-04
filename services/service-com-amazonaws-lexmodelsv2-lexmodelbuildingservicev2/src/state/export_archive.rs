@@ -8,7 +8,10 @@
 //! holds for the resource the job names: the bot, the locales of the version exported,
 //! the intents of each locale, the slots of each intent and the locale's custom slot
 //! types. Nothing is read from outside this store, so what a download hands out is the
-//! definition a read of those resources reports.
+//! definition a read of those resources reports. The custom vocabulary of an exported
+//! locale travels with it, as the delimited file a custom vocabulary is prepared and
+//! exported as ([`CUSTOM_VOCABULARY_FILE`]), which is what lets an import of the archive
+//! create that vocabulary again (see [`super::import_archive`]).
 //!
 //! The archive is assembled by the call that records the job, which is what makes it a
 //! SNAPSHOT: a later change to the bot does not reach a job already submitted, exactly as
@@ -44,6 +47,7 @@ use ::aws_smithy_schema_server::json::JsonCodec;
 use ::serde_json::{json, Map, Value};
 
 use super::*;
+use crate::ops::types::CustomVocabularyItem;
 
 /// One file of an archive: where it sits in the tree, and the definition it carries.
 #[derive(Debug, Clone)]
@@ -194,8 +198,8 @@ pub const EXPORT_ARCHIVE_PATH_SEGMENT: &str = "lexv2-export-archives";
 /// The suffix an archive object's path ends in — the zip archive it addresses.
 const EXPORT_ARCHIVE_PATH_SUFFIX: &str = ".zip";
 
-/// The resource an archive is assembled from: one version of one bot, or one locale of
-/// that version.
+/// The resource an archive is assembled from: one version of one bot, one locale of that
+/// version, or the custom vocabulary of such a locale.
 ///
 /// Built by `CreateExport` once the `resourceSpecification` has resolved against the store,
 /// so an archive is only ever assembled for a resource that was there to export.
@@ -205,6 +209,9 @@ pub struct ExportedBotResource {
     pub bot_version: String,
     /// The one locale exported, or `None` for an export of the whole bot version.
     pub locale_id: Option<String>,
+    /// Whether what was exported is the locale's CUSTOM VOCABULARY rather than the locale
+    /// itself: such an archive carries that vocabulary and no definition beside it.
+    pub custom_vocabulary: bool,
 }
 
 impl ExportedBotResource {
@@ -215,6 +222,7 @@ impl ExportedBotResource {
             bot_id: bot_id.to_string(),
             bot_version: bot_version.to_string(),
             locale_id: None,
+            custom_vocabulary: false,
         }
     }
 
@@ -227,12 +235,22 @@ impl ExportedBotResource {
         }
     }
 
+    /// An export of the custom vocabulary of one such locale.
+    #[must_use]
+    pub fn custom_vocabulary(bot_id: &str, bot_version: &str, locale_id: &str) -> Self {
+        Self {
+            custom_vocabulary: true,
+            ..Self::locale(bot_id, bot_version, locale_id)
+        }
+    }
+
     /// The kind of resource this is, as the `ExportResourceType` filter of `ListExports`
-    /// names it — the same two values a stored job reports through
-    /// [`Export::resource_type`].
+    /// names it — the same values a stored job reports through [`Export::resource_type`].
     #[must_use]
     pub fn resource_type(&self) -> &'static str {
-        if self.locale_id.is_some() {
+        if self.custom_vocabulary {
+            EXPORT_RESOURCE_TYPE_CUSTOM_VOCABULARY
+        } else if self.locale_id.is_some() {
             EXPORT_RESOURCE_TYPE_BOT_LOCALE
         } else {
             EXPORT_RESOURCE_TYPE_BOT
@@ -274,7 +292,8 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         )?;
         // An export of the whole bot version carries the bot's own definition; an export
         // of ONE locale is "only the definition of a single bot locale", so it carries
-        // that locale's subtree and not the bot's definition.
+        // that locale's subtree and not the bot's definition; and an export of a locale's
+        // custom vocabulary carries that vocabulary alone.
         if exported.locale_id.is_none() {
             files.add(
                 format!("{root}/{BOT_DEFINITION_FILE}"),
@@ -284,6 +303,24 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         for locale in self.exported_locales(exported) {
             let locale_root =
                 format!("{root}/{BOT_LOCALES_DIRECTORY}/{}", path_segment(&locale.locale_id));
+            // The locale's CUSTOM VOCABULARY is part of the locale, so an archive of the
+            // locale — and of the bot it belongs to — carries the phrases it holds, as one
+            // more definition document of the tree. That is what makes the round trip whole:
+            // an import of this archive creates the vocabulary again (see
+            // [`super::imported_resources`]).
+            if let Some(vocabulary) = self.custom_vocabularies.get(&bot_locale_key(
+                &exported.bot_id,
+                &exported.bot_version,
+                &locale.locale_id,
+            )) {
+                files.add(
+                    format!("{locale_root}/{CUSTOM_VOCABULARY_FILE}"),
+                    &custom_vocabulary_definition(&vocabulary.items),
+                )?;
+            }
+            if exported.custom_vocabulary {
+                continue;
+            }
             files.add(
                 format!("{locale_root}/{BOT_LOCALE_DEFINITION_FILE}"),
                 &bot_locale_definition(locale),
@@ -535,6 +572,29 @@ fn bot_locale_definition(locale: &BotLocale) -> Value {
         locale.speech_detection_sensitivity.as_ref(),
     );
     Value::Object(definition)
+}
+
+/// The custom vocabulary of one locale, as the archive writes it: the phrases the locale
+/// holds, under the member a custom-vocabulary document states them in.
+///
+/// The ids the phrases carry HERE are not part of the definition — an import mints its own,
+/// exactly as it does for every other resource of an archive — so what travels is each
+/// phrase, the weight it was given and what it is displayed as. A phrase the locale holds
+/// neither for leaves that member out rather than stating a value this API does not carry.
+fn custom_vocabulary_definition(items: &[CustomVocabularyItem]) -> Value {
+    let phrases: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            let mut phrase = Map::new();
+            phrase.insert("phrase".to_string(), json!(item.phrase));
+            if let Some(weight) = item.weight {
+                phrase.insert("weight".to_string(), json!(weight));
+            }
+            insert_text(&mut phrase, "displayAs", item.display_as.as_ref());
+            Value::Object(phrase)
+        })
+        .collect();
+    json!({ CUSTOM_VOCABULARY_ITEMS_MEMBER: phrases })
 }
 
 /// One intent's definition, under the same contract as [`bot_definition`].

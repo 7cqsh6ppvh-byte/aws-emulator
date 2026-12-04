@@ -149,7 +149,7 @@ async fn layers(router: &MultiServiceRouter, pass: &str) -> Vec<Answered> {
         Answered {
             case: "an operation nobody has written yet",
             method: "POST",
-            uri: "/imports".to_string(),
+            uri: locales_uri(&bot_id, "DRAFT"),
             body: Some(json!({})),
             status: 501,
         },

@@ -245,14 +245,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // "You must add a locale to a bot before you can add intents and slot types to
-        // the bot" — so the bot the locale is added to has to exist first.
+        // the bot" — so the bot the locale is added to has to exist first. A locale is
+        // created INSIDE that bot, so a bot this control plane does not hold is the parent
+        // resource that did not resolve, which this service states with its one fixed
+        // sentence for that condition — the same one `CreateBotVersion`, `BuildBotLocale`,
+        // `CreateIntent`, `CreateSlotType` and `CreateSlot` state, carrying no part of the
+        // request.
         if !store.bots.contains_key(&input.bot_id) {
             return Err(CreateBotLocaleErrorModeled::PreconditionFailedException(
                 PreconditionFailedException {
-                    message: Some(format!(
-                        "Bot {} does not exist; check the botId and try again",
-                        input.bot_id
-                    )),
+                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());

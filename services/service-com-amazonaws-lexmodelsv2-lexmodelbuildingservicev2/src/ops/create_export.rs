@@ -387,11 +387,11 @@ const EXPORT_SPECIFICATION_MEMBERS: [&str; 4] = [
 /// identifier the message names is the first one that failed to resolve rather than the
 /// innermost one the request happened to carry.
 ///
-/// Two of the four resources a specification may name are ones nothing in this service
-/// creates: no operation stores a test set, and none stores a custom vocabulary for a
-/// locale (the operations over both are still scaffolds), so an export of one resolves on
-/// nothing and is refused naming it. When this service starts holding either, the check
-/// becomes a lookup in that state, exactly as the bot, version and locale legs are.
+/// A test set is the one resource a specification may name that an export does not
+/// resolve against a stored record of this slice: the sets an import creates are held
+/// beside it, so an export of one resolves on nothing and is refused naming it. Every
+/// other leg — the bot, the version, the locale and the locale's custom vocabulary — is a
+/// lookup in the records this control plane holds.
 fn resolved(
     store: &crate::state::ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State,
     exported: &Exported<'_>,
@@ -431,13 +431,23 @@ fn resolved(
             &[("id", locale_id)],
         ));
     }
-    // The locale is there; a custom vocabulary of it is not, because this service holds
-    // no custom vocabulary at all. The locale is what identifies one, since a custom
-    // vocabulary has no id of its own.
+    // The locale is there; whether it holds a custom vocabulary is what decides an export
+    // of ONE, since a custom vocabulary has no id of its own — the locale is what
+    // identifies it.
     if matches!(exported, Exported::CustomVocabulary(_)) {
-        return Err(crate::state::request_path_resource_missing(
-            crate::state::EXPORTED_CUSTOM_VOCABULARY_LABEL,
-            &[("locale id", locale_id)],
+        if store
+            .custom_vocabulary(bot_id, bot_version, locale_id)
+            .is_none()
+        {
+            return Err(crate::state::request_path_resource_missing(
+                crate::state::EXPORTED_CUSTOM_VOCABULARY_LABEL,
+                &[("locale id", locale_id)],
+            ));
+        }
+        return Ok(crate::state::ExportedBotResource::custom_vocabulary(
+            bot_id,
+            bot_version,
+            locale_id,
         ));
     }
     Ok(crate::state::ExportedBotResource::locale(

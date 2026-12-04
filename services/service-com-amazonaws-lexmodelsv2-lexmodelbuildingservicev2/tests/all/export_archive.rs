@@ -58,6 +58,20 @@
 //!   itself stays, and no other locale's vocabulary is touched;
 //! * a path this store holds no custom vocabulary under is refused as the resource it is not,
 //!   and removes nothing.
+//!
+//! The JOBS those imports recorded are the last section, for the same reason: `ListImports`
+//! and `DeleteImport` are read and written through the import plumbing above.
+//!
+//! * `ListImports` is built from the stored jobs — scoped by the bot, bot version and locale
+//!   the request names, filtered by the kind of resource an import is of, ordered by the one
+//!   sortable attribute and paged on `maxResults`/`nextToken` — and a bot nothing was
+//!   imported for simply has no imports;
+//! * `DeleteImport` takes a job out of every listing and every read while the resources that
+//!   import created stay, and an `importId` no job carries is refused as the resource the
+//!   request path names;
+//! * neither operation refuses anything else: a value outside a modelled enum, a page size
+//!   outside the modelled range and a token this service never issued are each the modelled
+//!   `ValidationException`.
 
 use std::io::{Cursor, Read};
 use std::time::{Duration, Instant};
@@ -3250,5 +3264,456 @@ async fn a_vocabulary_batch_delete_touches_only_the_locale_its_path_names() {
         (status, left),
         (200, elsewhere),
         "the same locale of another bot must keep every item"
+    );
+}
+
+// --- the listing and the deletion of the import jobs themselves --------------------------
+
+/// A `botId` of the modelled `Id` shape (len 10..10, pattern `^[0-9a-zA-Z]+$`) that nothing
+/// was ever created under, which is also an `importId` no job was recorded under.
+const UNCREATED_ID: &str = "Zq7Lm4Xb2P";
+
+/// List imports with `body` as the request, assert the listing was served and answer it.
+async fn list_imports(router: &MultiServiceRouter, case: &str, body: &Value) -> Value {
+    let (status, listed) = call(router, "POST", IMPORTS_URI, Some(body.clone())).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected ListImports to answer 200, got {status} {listed:?}"
+    );
+    listed
+}
+
+/// Every `importId` a listing returned, in the order it returned them.
+fn listed_import_ids(listed: &Value) -> Vec<String> {
+    member(listed, "importSummaries")
+        .as_array()
+        .map(|entries| entries.iter().map(|entry| text(entry, "importId")).collect())
+        .unwrap_or_default()
+}
+
+/// Start one import, assert it was accepted and answer the completed job's record.
+async fn completed_import(
+    router: &MultiServiceRouter,
+    case: &str,
+    import_id: &str,
+    specification: Value,
+    merge_strategy: &str,
+) -> Value {
+    let (status, started) = start_import(router, import_id, specification, merge_strategy).await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: expected StartImport to answer 202, got {status} {started:?}"
+    );
+    let described = settled_import(router, case, import_id).await;
+    assert_eq!(
+        (
+            text(&described, "importStatus"),
+            member(&described, "failureReasons"),
+        ),
+        (state::IMPORT_STATUS_COMPLETED.to_string(), Value::Null),
+        "case {case:?}: an import that was applied must complete without a reason for a \
+         failure that did not happen, got {described:?}"
+    );
+    described
+}
+
+/// `ListImports` is built from the import jobs this store holds — scoped by the identifiers
+/// the request names, filtered by the kind of resource an import is of, ordered by the one
+/// sortable attribute and paged — and a `DeleteImport` takes a job out of it while leaving
+/// what that import created behind.
+///
+/// The rows differ along what the rule generalises over: which identifiers scope the
+/// listing, and which kind of resource the filter admits.
+#[tokio::test]
+async fn the_import_jobs_of_a_bot_are_listed_scoped_filtered_and_paged() {
+    let router = emulator();
+    let case = "the imports of one bot";
+    let host = fixture(&router, "ListedImportsBot").await;
+
+    // Nothing has been imported yet, and this operation models no error for that: the
+    // listing is the imports the store holds, which is none.
+    let empty = list_imports(&router, "before any import", &json!({})).await;
+    assert_eq!(
+        listed_import_ids(&empty),
+        Vec::<String>::new(),
+        "an account that imported nothing has no imports to list, got {empty:?}"
+    );
+
+    // One import of each kind this surface records for a bot: the locale, the locale's
+    // custom vocabulary, and a whole bot of its own, each out of an archive this service
+    // itself wrote.
+    let locale_archive = exported_archive(
+        &router,
+        case,
+        json!({
+            "botLocaleExportSpecification": {
+                "botId": &host.bot_id,
+                "botVersion": "DRAFT",
+                "localeId": FILLED_LOCALE,
+            },
+        }),
+    )
+    .await;
+    let locale_job = uploaded_archive(&router, case, &locale_archive).await;
+    completed_import(
+        &router,
+        case,
+        &locale_job,
+        locale_import(&host.bot_id, FILLED_LOCALE),
+        state::MERGE_STRATEGY_OVERWRITE,
+    )
+    .await;
+
+    let vocabulary_job = uploaded_archive(
+        &router,
+        case,
+        &vocabulary_archive("Phrase\tWeight\nListed\t1\n"),
+    )
+    .await;
+    completed_import(
+        &router,
+        case,
+        &vocabulary_job,
+        vocabulary_import(&host.bot_id, FILLED_LOCALE),
+        state::MERGE_STRATEGY_OVERWRITE,
+    )
+    .await;
+
+    let bot_archive = exported_archive(
+        &router,
+        case,
+        json!({ "botExportSpecification": { "botId": &host.bot_id, "botVersion": "DRAFT" } }),
+    )
+    .await;
+    let bot_job = uploaded_archive(&router, case, &bot_archive).await;
+    let imported = completed_import(
+        &router,
+        case,
+        &bot_job,
+        bot_import("ListedImportsTarget"),
+        state::MERGE_STRATEGY_OVERWRITE,
+    )
+    .await;
+    let imported_bot = text(&imported, "importedResourceId");
+
+    let rows: Vec<(&str, Value, Vec<String>)> = vec![
+        (
+            "every import of this account",
+            json!({}),
+            vec![
+                locale_job.clone(),
+                vocabulary_job.clone(),
+                bot_job.clone(),
+            ],
+        ),
+        (
+            "the imports of the host bot's draft version",
+            json!({ "botId": &host.bot_id, "botVersion": "DRAFT" }),
+            vec![locale_job.clone(), vocabulary_job.clone()],
+        ),
+        (
+            "the imports of the bot the bot import created",
+            json!({ "botId": &imported_bot, "botVersion": "DRAFT" }),
+            vec![bot_job.clone()],
+        ),
+        (
+            "the imports of one locale of the host bot",
+            json!({ "botId": &host.bot_id, "localeId": FILLED_LOCALE }),
+            vec![locale_job.clone(), vocabulary_job.clone()],
+        ),
+        (
+            "the imports of a locale nothing was imported into",
+            json!({ "botId": &host.bot_id, "localeId": BARE_LOCALE }),
+            Vec::new(),
+        ),
+        (
+            "the imports of a bot nothing was imported for",
+            json!({ "botId": UNCREATED_ID, "botVersion": "DRAFT" }),
+            Vec::new(),
+        ),
+        (
+            "the imports of a bot locale, by the kind of resource",
+            json!({
+                "filters": [{
+                    "name": "ImportResourceType",
+                    "operator": "EQ",
+                    "values": [state::IMPORT_RESOURCE_TYPE_BOT_LOCALE],
+                }],
+            }),
+            vec![locale_job.clone()],
+        ),
+        (
+            "the imports whose kind contains a word, by the same filter",
+            json!({
+                "filters": [{
+                    "name": "ImportResourceType",
+                    "operator": "CO",
+                    "values": ["Vocabulary"],
+                }],
+            }),
+            vec![vocabulary_job.clone()],
+        ),
+    ];
+
+    for (row, request, expected) in rows {
+        let listed = list_imports(&router, row, &request).await;
+        assert_eq!(
+            listed_import_ids(&listed),
+            expected,
+            "case {row:?}: expected exactly the imports in scope, got {listed:?}"
+        );
+        for scoped in ["botId", "botVersion", "localeId"] {
+            assert_eq!(
+                member(&listed, scoped),
+                member(&request, scoped),
+                "case {row:?}: the listing must report the {scoped} the request named, got \
+                 {listed:?}"
+            );
+        }
+    }
+
+    // Every summary is the stored job, member for member.
+    let listed = list_imports(&router, case, &json!({ "botId": &host.bot_id })).await;
+    let summary = member(&listed, "importSummaries")
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| text(entry, "importId") == vocabulary_job)
+                .cloned()
+        })
+        .unwrap_or(Value::Null);
+    assert_eq!(
+        (
+            text(&summary, "importStatus"),
+            text(&summary, "mergeStrategy"),
+            text(&summary, "importedResourceType"),
+            text(&summary, "importedResourceId"),
+            text(&summary, "importedResourceName"),
+        ),
+        (
+            state::IMPORT_STATUS_COMPLETED.to_string(),
+            state::MERGE_STRATEGY_OVERWRITE.to_string(),
+            state::IMPORT_RESOURCE_TYPE_CUSTOM_VOCABULARY.to_string(),
+            host.bot_id.clone(),
+            FILLED_LOCALE.to_string(),
+        ),
+        "the summary of an import must report the job that was recorded, got {summary:?}"
+    );
+    assert!(
+        summary.get("creationDateTime").is_some() && summary.get("lastUpdatedDateTime").is_some(),
+        "the summary must report when the import was created and last updated, got {summary:?}"
+    );
+
+    // Descending order is the ascending order reversed, and paging one entry at a time walks
+    // the same listing exactly once.
+    let ascending = listed_import_ids(&list_imports(&router, case, &json!({})).await);
+    let descending = listed_import_ids(
+        &list_imports(
+            &router,
+            case,
+            &json!({ "sortBy": { "attribute": "LastUpdatedDateTime", "order": "Descending" } }),
+        )
+        .await,
+    );
+    let mut reversed = ascending.clone();
+    reversed.reverse();
+    assert_eq!(
+        descending, reversed,
+        "a descending listing must be the ascending one reversed, got {descending:?}"
+    );
+
+    let mut paged: Vec<String> = Vec::new();
+    let mut next_token = Value::Null;
+    loop {
+        let mut request = json!({ "maxResults": 1 });
+        if let Some(token) = next_token.as_str() {
+            request["nextToken"] = json!(token);
+        }
+        let page = list_imports(&router, "one import per page", &request).await;
+        let ids = listed_import_ids(&page);
+        assert!(
+            ids.len() <= 1,
+            "a page must hold at most the maxResults asked for, got {page:?}"
+        );
+        paged.extend(ids);
+        next_token = member(&page, "nextToken");
+        if next_token.as_str().is_none() {
+            break;
+        }
+        assert!(
+            paged.len() <= ascending.len(),
+            "the paging must terminate, got {paged:?}"
+        );
+    }
+    assert_eq!(
+        paged, ascending,
+        "paging must walk the whole listing exactly once, got {paged:?}"
+    );
+
+    // A deleted import is no longer one of the bot's imports; the locale that import created
+    // is a resource of its own and stays.
+    let (status, deleted) = call(
+        &router,
+        "DELETE",
+        &format!("{IMPORTS_URI}/{locale_job}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, text(&deleted, "importStatus"), text(&deleted, "importId")),
+        (
+            202,
+            state::IMPORT_STATUS_DELETING.to_string(),
+            locale_job.clone()
+        ),
+        "expected DeleteImport to answer 202 deleting the job it was given, got {status} \
+         {deleted:?}"
+    );
+    let listed = list_imports(&router, case, &json!({ "botId": &host.bot_id })).await;
+    assert_eq!(
+        listed_import_ids(&listed),
+        vec![vocabulary_job.clone()],
+        "a deleted import must no longer be listed, got {listed:?}"
+    );
+    let (status, described) = call(
+        &router,
+        "GET",
+        &locale_uri(&host.bot_id, "DRAFT", FILLED_LOCALE),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the locale the deleted import created must stay, got {status} {described:?}"
+    );
+
+    // A read of the job this service DELETED states the sentence it gives a resource it no
+    // longer holds, while an id it never recorded a job under keeps the import read's own.
+    for (row, import_id, expected) in [
+        (
+            "the import this call deleted",
+            locale_job.as_str(),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "an importId no job was ever recorded under",
+            UNCREATED_ID,
+            state::IMPORT_NOT_FOUND_MESSAGE,
+        ),
+    ] {
+        let (status, refused) =
+            call(&router, "GET", &format!("{IMPORTS_URI}/{import_id}"), None).await;
+        assert_eq!(
+            (status, error_code(&refused), text(&refused, "message")),
+            (
+                404,
+                "ResourceNotFoundException",
+                expected.to_string()
+            ),
+            "case {row:?}: expected the 404 this read states for it, got {status} {refused:?}"
+        );
+    }
+}
+
+/// `ListImports` and `DeleteImport` refuse what they model a refusal for, and nothing else:
+/// a sort attribute, a sort order, a filter name, a filter operator and a continuation token
+/// outside what they admit are each the modelled `ValidationException` (HTTP 400), the page
+/// size is served at both published bounds and refused outside them, and a `DeleteImport` of
+/// an id no job carries is the modelled `PreconditionFailedException` (HTTP 412).
+#[tokio::test]
+async fn the_import_listing_refuses_only_what_it_models_a_refusal_for() {
+    let router = emulator();
+
+    // The rows differ in WHICH member carries a value the operation does not admit.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a sort attribute the model does not declare",
+            json!({ "sortBy": { "attribute": "ImportStatus", "order": "Ascending" } }),
+        ),
+        (
+            "a sort order the model does not declare",
+            json!({ "sortBy": { "attribute": "LastUpdatedDateTime", "order": "Newest" } }),
+        ),
+        (
+            "a filter name the model does not declare",
+            json!({
+                "filters": [{ "name": "ImportStatus", "operator": "EQ", "values": ["Completed"] }],
+            }),
+        ),
+        (
+            "a filter operator the model does not declare",
+            json!({
+                "filters": [{
+                    "name": "ImportResourceType",
+                    "operator": "NE",
+                    "values": [state::IMPORT_RESOURCE_TYPE_BOT],
+                }],
+            }),
+        ),
+        (
+            "a continuation token this operation never issued",
+            json!({ "nextToken": "not-a-token" }),
+        ),
+    ];
+
+    for (case, request) in rows {
+        let (status, refused) = call(&router, "POST", IMPORTS_URI, Some(request.clone())).await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (400, "ValidationException"),
+            "case {case:?}: expected ListImports to refuse with the modelled 400, got {status} \
+             {refused:?}"
+        );
+    }
+
+    // The page size carries the modelled range 1..1000, so the rows are both published
+    // bounds and one past each.
+    for (case, max_results, expected) in [
+        ("the published minimum page size", 1, 200),
+        ("the published maximum page size", 1000, 200),
+        ("one below the published minimum", 0, 400),
+        ("one above the published maximum", 1001, 400),
+    ] {
+        let (status, answered) = call(
+            &router,
+            "POST",
+            IMPORTS_URI,
+            Some(json!({ "maxResults": max_results })),
+        )
+        .await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected HTTP {expected} for maxResults {max_results}, got {status} \
+             {answered:?}"
+        );
+    }
+
+    // A delete of an id no job carries names the resource the request path carried, which is
+    // the sentence this service states for one, and models no `ResourceNotFoundException`.
+    // The sentence is stated here as the wire text a client branches on, so a drift of the
+    // template away from what the service words this refusal with fails here too.
+    let (status, refused) = call(
+        &router,
+        "DELETE",
+        &format!("{IMPORTS_URI}/{UNCREATED_ID}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&refused), text(&refused, "message")),
+        (
+            412,
+            "PreconditionFailedException",
+            format!("Import with id {UNCREATED_ID} in the request path does not exist.")
+        ),
+        "expected DeleteImport to refuse an unknown id with the modelled 412 and this \
+         service's request-path sentence, got {status} {refused:?}"
+    );
+    assert_eq!(
+        text(&refused, "message"),
+        state::request_path_resource_missing(state::IMPORT_LABEL, &[("id", UNCREATED_ID)]),
+        "the sentence must be the one this crate words a missing request-path resource with, \
+         got {refused:?}"
     );
 }

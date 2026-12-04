@@ -19,9 +19,11 @@
 //! — so an archive this emulator exported is an archive it imports, which is the round trip
 //! AWS documents importing and exporting bots as. Reading it yields the DEFINITION
 //! DOCUMENTS; what those documents become in the store is
-//! [`super::imported_resources`]. An archive of a locale's CUSTOM VOCABULARY carries that
-//! vocabulary as a delimited file instead ([`CUSTOM_VOCABULARY_FILE`]), which is read as the
-//! phrases it states (see [`super::custom_vocabularies`]).
+//! [`super::imported_resources`]. The CUSTOM VOCABULARY of a locale travels in that tree as a
+//! delimited file instead ([`CUSTOM_VOCABULARY_FILE`]), read as the phrases it states (see
+//! [`super::custom_vocabularies`]): an archive of a vocabulary alone carries just that file,
+//! and an archive of a bot or a bot locale carries it inside the directory of the locale it
+//! belongs to, so an import of either creates the vocabulary beside the locale.
 //!
 //! Reading is BOUNDED, because the bytes come from a caller: at most
 //! [`IMPORT_ARCHIVE_MAX_FILES`] entries are visited and at most
@@ -300,9 +302,11 @@ impl ImportArchiveRefused {
 #[derive(Debug, Clone, Default)]
 pub struct ImportArchive {
     files: BTreeMap<String, Value>,
-    /// The text of the custom-vocabulary file the archive carries
-    /// ([`CUSTOM_VOCABULARY_FILE`]), where it carries one.
-    vocabulary: Option<String>,
+    /// The text of every custom-vocabulary file the archive carries
+    /// ([`CUSTOM_VOCABULARY_FILE`]), keyed by its path in the tree — the path is what tells
+    /// WHICH locale's subtree a vocabulary sits in, so an archive of a bot with a
+    /// vocabulary per locale imports each into the locale that carries it.
+    vocabularies: BTreeMap<String, String>,
 }
 
 /// One definition the archive carries: where it sits in the tree, and the document itself.
@@ -389,7 +393,7 @@ impl ImportArchive {
             return Err(ImportArchiveRefused::TooManyFiles);
         }
         let mut files = BTreeMap::new();
-        let mut vocabulary = None;
+        let mut vocabularies = BTreeMap::new();
         let mut bytes_left = IMPORT_ARCHIVE_MAX_BYTES;
         for index in 0..archive.len() {
             let Ok(entry) = archive.by_index(index) else {
@@ -415,10 +419,9 @@ impl ImportArchive {
                 .checked_sub(document.len())
                 .ok_or(ImportArchiveRefused::TooLarge)?;
             // The custom vocabulary is a DELIMITED document, so it is kept as the text it
-            // is rather than parsed as JSON; the first one the archive carries is the
-            // locale's.
+            // is rather than parsed as JSON, under the path it sits at.
             if vocabulary_file {
-                vocabulary = vocabulary.or(Some(document));
+                vocabularies.insert(name, document);
                 continue;
             }
             let Ok(parsed) = ::serde_json::from_str::<Value>(&document) else {
@@ -428,23 +431,59 @@ impl ImportArchive {
                 files.insert(name, parsed);
             }
         }
-        if files.is_empty() && vocabulary.is_none() {
+        if files.is_empty() && vocabularies.is_empty() {
             return Err(ImportArchiveRefused::NoDefinition);
         }
-        Ok(Self { files, vocabulary })
+        Ok(Self {
+            files,
+            vocabularies,
+        })
     }
 
     /// The phrases the custom-vocabulary file the archive carries states, or why they could
-    /// not be read — which, for an archive of a bot or a bot locale, is that it carries no
-    /// such file at all.
+    /// not be read — which, for an archive of a bot or a bot locale that carries no such
+    /// file, is that it carries none at all.
+    ///
+    /// It is the file an import of a CUSTOM VOCABULARY reads, which is an import of the one
+    /// vocabulary the archive carries, wherever in the tree it sits.
     ///
     /// Bounded where it is read (`super::custom_vocabularies::custom_vocabulary_rows`).
     pub fn custom_vocabulary(&self) -> Result<Vec<CustomVocabularyRow>, CustomVocabularyRefused> {
         let text = self
-            .vocabulary
-            .as_deref()
+            .vocabularies
+            .values()
+            .next()
             .ok_or(CustomVocabularyRefused::Absent)?;
         super::custom_vocabularies::custom_vocabulary_rows(text)
+    }
+
+    /// The phrases the custom vocabulary of ONE locale of the archive states, or `None`
+    /// where the archive carries no vocabulary for that locale — the inner `Result` being
+    /// why the file it does carry could not be read.
+    ///
+    /// The vocabulary of a locale sits INSIDE that locale's own subtree, wherever in it and
+    /// under whatever name ([`is_custom_vocabulary_file`]), which is where an export of a bot
+    /// or of a locale writes it. An archive that carries exactly one locale and one such
+    /// file carries that locale's vocabulary wherever the file sits, which is the same
+    /// reading an import of a single locale gives the locale definition itself.
+    #[must_use]
+    pub fn locale_custom_vocabulary(
+        &self,
+        locale: &ArchivedDefinition<'_>,
+    ) -> Option<Result<Vec<CustomVocabularyRow>, CustomVocabularyRefused>> {
+        let subtree = format!("{}/", locale.root);
+        let text = self
+            .vocabularies
+            .iter()
+            .find(|(path, _)| path.starts_with(&subtree))
+            .map(|(_, text)| text)
+            .or_else(|| {
+                let single_locale = self.rooted(BOT_LOCALE_DEFINITION_FILE).len() == 1;
+                (single_locale && self.vocabularies.len() == 1)
+                    .then(|| self.vocabularies.values().next())
+                    .flatten()
+            })?;
+        Some(super::custom_vocabularies::custom_vocabulary_rows(text))
     }
 
     /// The bot definition the archive carries, and the root directory it sits in — `None`
@@ -529,8 +568,39 @@ fn is_definition_file(name: &str) -> bool {
         .any(|file| name.rsplit('/').next() == Some(*file))
 }
 
-/// Whether an archive entry is the custom-vocabulary file of a locale
-/// ([`CUSTOM_VOCABULARY_FILE`]), wherever in the tree it sits.
+/// Whether an archive entry is the custom-vocabulary document of a locale.
+///
+/// This service WRITES one canonical name ([`CUSTOM_VOCABULARY_FILE`]) and READS the entry
+/// by what it IS rather than by that spelling: a document whose own name states the custom
+/// vocabulary, whatever case or punctuation separates the words and whatever extension such a
+/// delimited or JSON file is prepared under, wherever in the tree it sits — or one held in a
+/// directory of that name, which is where an archive that gives the vocabulary a directory of
+/// its own puts it. Reading it liberally is what lets an archive prepared elsewhere import
+/// here, while one written here is written one way. The DELIMITER is read off the file as well
+/// (`super::custom_vocabularies::custom_vocabulary_rows`), never off its name.
+///
+/// A DEFINITION document is never one of these, whatever directory holds it: an archive names
+/// a bot's directory after the bot ([`super::export_archive`]), and a bot, a locale or an
+/// intent may legitimately be called after the custom vocabulary, so the directory's name
+/// decides only for an entry that is not one of the definition documents of the tree.
 fn is_custom_vocabulary_file(name: &str) -> bool {
-    name.rsplit('/').next() == Some(CUSTOM_VOCABULARY_FILE)
+    let mut segments = name.rsplit('/');
+    let file = segments.next().unwrap_or_default();
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    if names_a_custom_vocabulary(stem) {
+        return true;
+    }
+    !is_definition_file(name) && segments.next().is_some_and(names_a_custom_vocabulary)
+}
+
+/// Whether a path segment names the custom vocabulary, read without case and without
+/// anything that is not a letter or a digit — so `CustomVocabulary`, `custom_vocabulary` and
+/// `Custom-Vocabulary` are one name.
+fn names_a_custom_vocabulary(segment: &str) -> bool {
+    let words: String = segment
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .flat_map(char::to_lowercase)
+        .collect();
+    words == "customvocabulary"
 }

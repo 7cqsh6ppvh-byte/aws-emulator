@@ -913,6 +913,10 @@ pub const EXPORTED_TEST_SET_LABEL: &str = "Test set";
 /// [`request_path_resource_missing`].
 pub const EXPORT_LABEL: &str = "Export";
 
+/// How it names an import job itself there — the resource `DeleteImport` names by id. See
+/// [`request_path_resource_missing`].
+pub const IMPORT_LABEL: &str = "Import";
+
 /// How it names a custom slot type there — the resource `DeleteSlotType` names by id in
 /// its request path. See [`request_path_resource_missing`].
 pub const SLOT_TYPE_PATH_LABEL: &str = "Slot type";
@@ -1974,6 +1978,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .retain(|_, slot_type| !slot_type.is_in_locale(bot_id, bot_version, locale_id));
         self.slots
             .retain(|_, slot| !slot.is_in_locale(bot_id, bot_version, locale_id));
+        // The custom vocabulary is defined inside the locale as well, so it goes with it.
+        self.custom_vocabularies
+            .remove(&bot_locale_key(bot_id, bot_version, locale_id));
         Some(removed)
     }
 
@@ -1982,6 +1989,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     pub fn remove_bot_locales(&mut self, bot_id: &str) -> usize {
         let before = self.bot_locales.len();
         self.bot_locales.retain(|(bot, _, _), _| bot != bot_id);
+        // The custom vocabulary of a locale cannot outlive that locale either.
+        self.custom_vocabularies
+            .retain(|(bot, _, _), _| bot != bot_id);
         before - self.bot_locales.len()
     }
 

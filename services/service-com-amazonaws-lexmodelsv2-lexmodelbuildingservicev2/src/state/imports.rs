@@ -285,6 +285,79 @@ impl Import {
         (!self.failure_reasons.is_empty()).then(|| self.failure_reasons.clone())
     }
 
+    /// Is this import one a `DeleteImport` removed? Such a job is no longer one of the
+    /// account's imports: no listing returns it and no read serves it.
+    #[must_use]
+    pub fn deleted(&self) -> bool {
+        self.import_status == IMPORT_STATUS_DELETING
+    }
+
+    /// The bot this import is of, or `None` for an import of a resource that belongs to no
+    /// bot.
+    ///
+    /// An import of a WHOLE bot names no bot in its specification — it CREATES one — so the
+    /// bot such a job is an import of is the bot it created, which is the resource it
+    /// reports; a job that created none is an import of no bot.
+    #[must_use]
+    pub fn bot_id(&self) -> Option<&str> {
+        let specification = &self.resource_specification;
+        if specification.bot_import_specification.is_some() {
+            return self.imported_resource_id.as_deref();
+        }
+        specification
+            .bot_locale_import_specification
+            .as_ref()
+            .map(|locale| locale.bot_id.as_str())
+            .or_else(|| {
+                specification
+                    .custom_vocabulary_import_specification
+                    .as_ref()
+                    .map(|vocabulary| vocabulary.bot_id.as_str())
+            })
+    }
+
+    /// The bot version this import is of, under the same contract as [`Import::bot_id`].
+    ///
+    /// Every import specification of this surface names the draft version, which is what
+    /// `ListImports` documents its own `botVersion` as being: "It will always be DRAFT".
+    #[must_use]
+    pub fn bot_version(&self) -> Option<&str> {
+        let specification = &self.resource_specification;
+        if specification.bot_import_specification.is_some() {
+            return self
+                .imported_resource_id
+                .as_ref()
+                .map(|_| DRAFT_BOT_VERSION);
+        }
+        specification
+            .bot_locale_import_specification
+            .as_ref()
+            .map(|locale| locale.bot_version.as_str())
+            .or_else(|| {
+                specification
+                    .custom_vocabulary_import_specification
+                    .as_ref()
+                    .map(|vocabulary| vocabulary.bot_version.as_str())
+            })
+    }
+
+    /// The locale this import is of, or `None` for an import of a whole bot or of a
+    /// resource that belongs to no locale.
+    #[must_use]
+    pub fn locale_id(&self) -> Option<&str> {
+        let specification = &self.resource_specification;
+        specification
+            .bot_locale_import_specification
+            .as_ref()
+            .map(|locale| locale.locale_id.as_str())
+            .or_else(|| {
+                specification
+                    .custom_vocabulary_import_specification
+                    .as_ref()
+                    .map(|vocabulary| vocabulary.locale_id.as_str())
+            })
+    }
+
     /// This import as a `ListImports` summary entry.
     #[must_use]
     pub fn summary(&self) -> ImportSummary {
@@ -390,12 +463,31 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         }
     }
 
-    /// Drop the one import the id names and answer the record that went — `None` when the
-    /// store holds no such import, which is what a delete reports as a resource that is not
-    /// there.
-    pub fn remove_import(&mut self, import_id: &str) -> Option<Import> {
+    /// Mark the one import the id names as DELETED and answer the record as it then stands —
+    /// `None` when the store holds no such import, which is what a delete reports as a
+    /// resource that is not there.
+    ///
+    /// The record is kept, in the status the modelled deletion reports
+    /// ([`IMPORT_STATUS_DELETING`]), rather than dropped: "when the deletion is complete, the
+    /// import will no longer be returned by the `ListImports` operation and calls to the
+    /// `DescribeImport` operation with the import identifier will fail", and the service
+    /// distinguishes a job it DELETED from an id it never recorded one under — the deleted
+    /// one is read as the resource this control plane no longer holds
+    /// ([`super::RESOURCE_NOT_FOUND_MESSAGE`]), the never-recorded one as the import this
+    /// read cannot find ([`IMPORT_NOT_FOUND_MESSAGE`]). The record goes for good once it is
+    /// past the window the service keeps an import for, which is what keeps the map bounded.
+    pub fn delete_import(&mut self, import_id: &str, now: SystemTime) -> Option<Import> {
         self.drop_expired_imports();
-        self.imports.remove(import_id)
+        let import = self.imports.get_mut(import_id)?;
+        // A job this operation has already removed is no longer one of the account's
+        // imports, so a second delete of it names a resource that is not there.
+        if import.deleted() {
+            return None;
+        }
+        import.import_status = IMPORT_STATUS_DELETING.to_string();
+        import.last_updated_date_time = now;
+        import.pending_status = None;
+        Some(import.clone())
     }
 
     /// Drop every import past the window the service keeps one for ([`IMPORT_RETENTION`]) —

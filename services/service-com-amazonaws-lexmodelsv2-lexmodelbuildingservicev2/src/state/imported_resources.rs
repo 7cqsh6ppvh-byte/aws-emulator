@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What reading an uploaded archive WRITES: the bot, the locales, the intents, the slot
-//! types and the slots an import creates in this control plane.
+//! types, the slots and each locale's custom vocabulary an import creates in this control
+//! plane.
 //!
 //! `StartImport` "starts importing a bot, bot locale, or custom vocabulary from a zip
 //! archive that you uploaded", so an import that completes has to leave the resource it
@@ -60,6 +61,10 @@ struct ImportedRecords {
     slot_types: Vec<SlotType>,
     intents: Vec<Intent>,
     slots: Vec<Slot>,
+    /// The custom vocabulary of each imported locale the archive carries one for — part of
+    /// the locale, so it is written by the same import and under the same all-or-nothing
+    /// rule as everything else defined in it.
+    custom_vocabularies: Vec<CustomVocabulary>,
 }
 
 impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
@@ -318,6 +323,23 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         imported.schedule_status(BOT_LOCALE_STATUS_NOT_BUILT, IMPORT_SETTLES_AFTER);
         records.locales.push(imported);
 
+        // The locale's CUSTOM VOCABULARY is part of the locale the archive defines, so an
+        // archive carrying one leaves the phrases behind: the vocabulary becomes a record of
+        // this control plane, importing from this call and `Ready` once the import completes,
+        // which is what the custom-vocabulary reads then serve.
+        if let Some(rows) = archive.locale_custom_vocabulary(locale) {
+            let rows = rows.map_err(|refused| vec![refused.reason()])?;
+            let mut items = Vec::new();
+            self.extend_custom_vocabulary_items(&mut items, &rows, &locale_id)?;
+            records.custom_vocabularies.push(CustomVocabulary::imported(
+                bot_id,
+                bot_version,
+                &locale_id,
+                items,
+                now,
+            ));
+        }
+
         // The slot types come first, because the slots of the locale's intents reference
         // them: the archive's identifier for each is what a slot carries, and the minted
         // one is what the imported slot must carry.
@@ -512,6 +534,16 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         for slot in records.slots {
             self.slots
                 .insert(versioned_key(&slot.bot_version, &slot.slot_id), slot);
+        }
+        for vocabulary in records.custom_vocabularies {
+            self.custom_vocabularies.insert(
+                bot_locale_key(
+                    &vocabulary.bot_id,
+                    &vocabulary.bot_version,
+                    &vocabulary.locale_id,
+                ),
+                vocabulary,
+            );
         }
     }
 }
