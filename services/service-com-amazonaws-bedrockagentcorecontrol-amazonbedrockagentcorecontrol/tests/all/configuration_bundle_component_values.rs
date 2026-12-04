@@ -5,26 +5,28 @@
 //! `UpdateConfigurationBundle`, `GetConfigurationBundle`,
 //! `GetConfigurationBundleVersion`).
 //!
-//! RULE under test: **a stored component configuration keeps the document's structure and
-//! carries every scalar LEAF as its string rendering — a boolean leaf reads back as `"true"`
-//! or `"false"`, a numeric leaf as its own decimal spelling — however deeply the leaf is
-//! nested, and every read of the bundle reports what the write stored.**
+//! RULE under test: **a stored component configuration is the caller's JSON document
+//! verbatim — the same structure with every leaf keeping its own JSON type, so a number
+//! reads back an unquoted number, a boolean an unquoted `true`/`false`, a string a string
+//! and a null a null — however deeply the leaf is nested, and every read of the bundle
+//! reports what the write stored.**
 //!
 //! `ComponentConfiguration$configuration` is "the configuration values as a flexible JSON
-//! document" (`smithy_query(query="shape", shape="ComponentConfiguration")`) and the model
-//! constrains neither its shape nor the types inside it, so what the service does with the
-//! document it is handed is recorded behaviour rather than a modelled constraint.
+//! document" (`smithy_query(query="shape", shape="ComponentConfiguration")`), targeting the
+//! Smithy `document` type: a document is the JSON value tree it was given, and the type
+//! defines no conversion between one JSON type and another, so nothing in a write or a read
+//! of a bundle may retype a leaf.
 //!
-//! Why it matters: a client that round-trips a bundle — reads the components map and writes
-//! it back, or compares it against the document it deployed — sees a different document type
-//! than the one it will read next time unless the write and the read agree on the form, and
-//! a string-typed consumer of the configuration breaks on a JSON scalar.
+//! Why it matters: the bundle is advertised as a flexible JSON document store, so a client
+//! puts typed configuration in and deserializes it back into typed configuration. A leaf
+//! that comes back retyped fails that deserialization, or — for a boolean — comes back as a
+//! non-empty string that is truthy in most languages even when the flag was `false`.
 //!
 //! The rows differ along what the rule generalises over: the KIND of leaf (string, boolean,
-//! whole number, negative number, fractional number, null), where the leaf sits (directly
-//! under the configuration, inside a nested object, inside an array, and as the whole
-//! configuration document), and which write stored it (the create and the update that commits
-//! a new version over it).
+//! whole number, negative number, fractional number, large integer, null), where the leaf
+//! sits (directly under the configuration, inside a nested object, inside an array, and as
+//! the whole configuration document), and which write stored it (the create and the update
+//! that commits a new version over it).
 
 use std::sync::Arc;
 
@@ -80,47 +82,6 @@ async fn send(
     (status, parsed)
 }
 
-/// The components a READ reports for the `components` a write submitted: the same document
-/// with every scalar leaf as its string rendering, which is the rule this suite pins.
-///
-/// Shared with the suites that assert a bundle round-trips what a write sent
-/// (`configuration_bundle_lifecycle.rs`, `configuration_bundle_update.rs`,
-/// `configuration_bundle_version_read.rs`), so one reading of the rule serves every
-/// expectation about a stored configuration.
-pub(crate) fn stored_components(components: &Value) -> Value {
-    match components {
-        Value::Object(members) => Value::Object(
-            members
-                .iter()
-                .map(|(identifier, component)| {
-                    let mut stored = component.clone();
-                    if let Some(configuration) = component.get("configuration") {
-                        stored["configuration"] = stored_configuration(configuration);
-                    }
-                    (identifier.clone(), stored)
-                })
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-/// One configuration document with every scalar leaf as its string rendering.
-fn stored_configuration(configuration: &Value) -> Value {
-    match configuration {
-        Value::Object(members) => Value::Object(
-            members
-                .iter()
-                .map(|(name, value)| (name.clone(), stored_configuration(value)))
-                .collect(),
-        ),
-        Value::Array(values) => Value::Array(values.iter().map(stored_configuration).collect()),
-        Value::Bool(value) => json!(value.to_string()),
-        Value::Number(value) => json!(value.to_string()),
-        other => other.clone(),
-    }
-}
-
 fn text(body: &Value, member: &str) -> String {
     body.get(member)
         .and_then(Value::as_str)
@@ -128,12 +89,12 @@ fn text(body: &Value, member: &str) -> String {
         .to_string()
 }
 
-/// One row: the component map a write submits and the components every read must report.
+/// One row: the component map a write submits, which is also the components every read must
+/// report.
 struct Row {
     case: &'static str,
     bundle_name: &'static str,
     submitted: Value,
-    stored: Value,
 }
 
 fn rows() -> Vec<Row> {
@@ -146,23 +107,18 @@ fn rows() -> Vec<Row> {
                     "enabled": true, "threshold": 7, "model": "a-model"
                 }}
             }),
-            stored: json!({
-                "sim2real_component": {"configuration": {
-                    "enabled": "true", "threshold": "7", "model": "a-model"
-                }}
-            }),
         },
         Row {
-            case: "a false boolean, a zero, a negative and a fractional number",
+            case: "a false boolean, a zero, a negative, a fractional and a large number",
             bundle_name: "numericLeaves",
             submitted: json!({
                 "agent": {"configuration": {
-                    "enabled": false, "retries": 0, "offset": -3, "temperature": 0.25
-                }}
-            }),
-            stored: json!({
-                "agent": {"configuration": {
-                    "enabled": "false", "retries": "0", "offset": "-3", "temperature": "0.25"
+                    "enabled": false,
+                    "retries": 0,
+                    "offset": -3,
+                    "temperature": 0.25,
+                    "maxTokens": 4096,
+                    "ceiling": 9_007_199_254_740_993_i64
                 }}
             }),
         },
@@ -172,43 +128,32 @@ fn rows() -> Vec<Row> {
             submitted: json!({
                 "pipeline": {"configuration": {
                     "limits": {"depth": 2, "strict": true},
-                    "flags": [true, false, 1, "two"],
-                    "fallback": null
-                }}
-            }),
-            stored: json!({
-                "pipeline": {"configuration": {
-                    "limits": {"depth": "2", "strict": "true"},
-                    "flags": ["true", "false", "1", "two"],
+                    "flags": [true, false, 1, "two", 0.5, null],
                     "fallback": null
                 }}
             }),
         },
         Row {
-            case: "a configuration that is itself one scalar, over two components",
+            case: "a configuration that is itself one scalar, over three components",
             bundle_name: "scalarDocuments",
             submitted: json!({
                 "prompt": {"configuration": "answer briefly"},
-                "tools/search": {"configuration": 5}
-            }),
-            stored: json!({
-                "prompt": {"configuration": "answer briefly"},
-                "tools/search": {"configuration": "5"}
+                "tools/search": {"configuration": 5},
+                "tools/code": {"configuration": true}
             }),
         },
         Row {
             case: "a configuration with no leaves at all",
             bundle_name: "emptyDocuments",
             submitted: json!({"gateway": {"configuration": {}}, "memory": {"configuration": []}}),
-            stored: json!({"gateway": {"configuration": {}}, "memory": {"configuration": []}}),
         },
     ]
 }
 
-/// RULE: the components a create stored are what every read of the bundle reports — with each
-/// scalar leaf as its string rendering.
+/// RULE: the components a create stored are what every read of the bundle reports — each
+/// leaf with the JSON type the caller wrote.
 #[tokio::test]
-async fn a_created_bundles_component_leaves_read_back_as_strings() {
+async fn a_created_bundles_component_leaves_keep_their_json_types() {
     for row in rows() {
         let router = router();
         let case = row.case;
@@ -234,13 +179,13 @@ async fn a_created_bundles_component_leaves_read_back_as_strings() {
             "case {case:?}: expected HTTP 200 from GetConfigurationBundle, got {status} ({read})"
         );
         assert_eq!(
-            read["components"], row.stored,
-            "case {case:?}: expected the stored components {}, got {}",
-            row.stored, read["components"]
+            read["components"], row.submitted,
+            "case {case:?}: expected the document back verbatim, {}, got {}",
+            row.submitted, read["components"]
         );
 
-        // The read of the version by its own id reports the same stored document: the
-        // normalisation is the WRITE's, so every reader of that version sees it.
+        // The read of the version by its own id reports the same document: the write stored
+        // the caller's JSON, so every reader of that version sees exactly it.
         let (status, version) = send(
             &router,
             "GET",
@@ -254,48 +199,38 @@ async fn a_created_bundles_component_leaves_read_back_as_strings() {
              ({version})"
         );
         assert_eq!(
-            version["components"], row.stored,
+            version["components"], row.submitted,
             "case {case:?}: expected the version read to report {}, got {}",
-            row.stored, version["components"]
-        );
-
-        // And the reading this suite shares with the round-trip suites agrees with the
-        // literals above, so the three of them pin one rule.
-        assert_eq!(
-            stored_components(&row.submitted),
-            row.stored,
-            "case {case:?}: expected the shared reading of the rule to answer {}, got {}",
-            row.stored,
-            stored_components(&row.submitted)
+            row.submitted, version["components"]
         );
     }
 }
 
-/// RULE (the depth the walk may be driven to): a document nested as deeply as the request
-/// boundary ADMITS is normalised to its leaves, and one nested deeper than that is refused
-/// before any handler runs — so no request can drive the recursive walk past its bound
-/// (`crate::state::MAX_COMPONENT_CONFIGURATION_DEPTH`) or past the serving thread's stack.
+/// RULE (the same rule at depth): a document nested as deeply as the request boundary
+/// ADMITS reads back level for level with the deepest leaf still the JSON type it was
+/// written as, and one nested deeper than that is refused before any handler runs.
 #[tokio::test]
-async fn a_deeply_nested_configuration_is_normalised_or_refused_at_the_boundary() {
+async fn a_deeply_nested_configuration_keeps_its_types_or_is_refused_at_the_boundary() {
     let router = router();
 
     // The deepest body the protocol walk admits, as its own refusal states it.
     const BOUNDARY_NESTING_LIMIT: usize = 127;
 
-    // Deep, but inside what the boundary admits: the whole document is walked, so the
-    // boolean leaf at the bottom is stored as a string exactly as the top-level one is.
+    // Deep, but inside what the boundary admits: the whole document comes back as written,
+    // so the boolean leaf at the bottom is a boolean exactly as the top-level one is.
     let case = "a configuration nested as deeply as the boundary admits";
     let mut deep = json!(true);
     for _ in 0..100 {
         deep = json!([deep]);
     }
+    let configuration = json!({"enabled": true, "deep": deep});
     let (status, created) = send(
         &router,
         "POST",
         "/configuration-bundles/create",
         Some(&json!({
             "bundleName": "deeplyNested",
-            "components": {"agent": {"configuration": {"enabled": true, "deep": deep}}}
+            "components": {"agent": {"configuration": configuration}}
         })),
     )
     .await;
@@ -311,9 +246,8 @@ async fn a_deeply_nested_configuration_is_normalised_or_refused_at_the_boundary(
         "case {case:?}: expected HTTP 200 from GetConfigurationBundle, got {status} ({read})"
     );
     assert_eq!(
-        read["components"]["agent"]["configuration"]["enabled"],
-        json!("true"),
-        "case {case:?}: the top-level leaf is stored as a string, got {}",
+        read["components"]["agent"]["configuration"], configuration,
+        "case {case:?}: expected the nested document back verbatim, got {}",
         read["components"]["agent"]["configuration"]
     );
     let mut reported = &read["components"]["agent"]["configuration"]["deep"];
@@ -324,13 +258,12 @@ async fn a_deeply_nested_configuration_is_normalised_or_refused_at_the_boundary(
     }
     assert_eq!(
         (levels, reported),
-        (100, &json!("true")),
-        "case {case:?}: expected every level back with the deepest leaf stored as a string, got \
+        (100, &json!(true)),
+        "case {case:?}: expected every level back with the deepest leaf still a boolean, got \
          {levels} levels ending in {reported}"
     );
 
-    // One nesting past what the boundary admits: the request never reaches a handler, so
-    // the walk is never asked to descend that far.
+    // One nesting past what the boundary admits: the request never reaches a handler.
     let case = "a configuration nested past the limit the boundary admits";
     let mut past = json!(true);
     for _ in 0..(BOUNDARY_NESTING_LIMIT + 1) {
@@ -355,9 +288,9 @@ async fn a_deeply_nested_configuration_is_normalised_or_refused_at_the_boundary(
 }
 
 /// RULE (the same rule on the other write): an update commits a new version, and the
-/// components it submitted are stored and read back leaf by leaf the same way.
+/// components it submitted are stored and read back leaf for leaf with their own types.
 #[tokio::test]
-async fn an_updated_bundles_component_leaves_read_back_as_strings() {
+async fn an_updated_bundles_component_leaves_keep_their_json_types() {
     for row in rows() {
         let router = router();
         let case = row.case;
@@ -404,13 +337,13 @@ async fn an_updated_bundles_component_leaves_read_back_as_strings() {
             "case {case:?}: expected HTTP 200 from GetConfigurationBundle, got {status} ({read})"
         );
         assert_eq!(
-            read["components"], row.stored,
+            read["components"], row.submitted,
             "case {case:?}: expected the updated bundle to report {}, got {}",
-            row.stored, read["components"]
+            row.submitted, read["components"]
         );
 
         // A second update that names no components at all inherits its parent's, which are
-        // already stored in that form: nothing re-normalises them and nothing changes.
+        // the caller's own document: inheritance copies it, so nothing changes.
         let (status, again) = send(
             &router,
             "PUT",
@@ -429,7 +362,7 @@ async fn an_updated_bundles_component_leaves_read_back_as_strings() {
             send(&router, "GET", &format!("/configuration-bundles/{bundle_id}"), None).await;
         assert_eq!(
             (status, &inherited["components"]),
-            (200, &row.stored),
+            (200, &row.submitted),
             "case {case:?}: expected the inherited components to be unchanged, got {status} \
              ({inherited})"
         );
