@@ -9,13 +9,15 @@
 //! but unobservable. A rolling update's batch is exactly such a state: the policy exists so the
 //! replacement is PACED, and the pacing is only a guarantee while a client can read it. So a
 //! client that reads `DescribeAutoScalingGroups` every [`WATCHER_LOOK`] — the cadence a canary, a
-//! health check or a deployment gate watches a fleet being replaced on — gets several looks per
-//! batch while the stack reports `UPDATE_IN_PROGRESS`, finds the group held at `DesiredCapacity`
-//! minus the batch the policy allows in them, never below the `MinInstancesInService` the policy
-//! states and never above the capacity the replacement works at.
+//! health check or a deployment gate watches a replacement of this length on — gets several looks
+//! per batch while the stack reports `UPDATE_IN_PROGRESS`, finds the group held at
+//! `DesiredCapacity` minus the batch the policy allows in them, never below the
+//! `MinInstancesInService` the policy states and never above the capacity the replacement works
+//! at — and sees the stack SETTLE inside the looks it gives one deploy ([`PATIENT_LOOKS`]), since
+//! none of what the policy promises can be read off a stack that has not settled.
 //!
 //! The looks here are the CLIENT's own: this suite's cadence is written from what such a client
-//! does, not from the span the emulator gives a batch, so a replacement that fitted between two
+//! does rather than derived from the emulator's state, so a replacement that fitted between two
 //! looks would fail these rows however fast the emulator ran. That is the one thing
 //! `cloudformation_asg_rolling_update_pacing.rs` beside this file cannot say — its looks follow
 //! the emulator's own span — and the batch BOUNDARIES themselves are
@@ -75,10 +77,17 @@ const LAUNCH_TEMPLATE: &str = "Lt";
 /// How often a client WATCHING a deploy looks at the group.
 ///
 /// The cadence belongs to the CLIENT, not to the emulator: a canary, a health check or a
-/// deployment gate holding an update to the floor its policy promises reads the group on the
-/// order of ten seconds while the stack reports the update in flight. It is what the batch's
-/// hold has to outlast, so it is written here rather than derived from the emulator's own span.
-const WATCHER_LOOK: Duration = Duration::from_secs(10);
+/// deployment gate holding an update to the floor its policy promises reads the group every few
+/// seconds while the stack reports the update in flight. It is what the batch's hold has to
+/// outlast, so it is written here rather than derived from the emulator's own span.
+///
+/// A couple of seconds rather than the tens a client watching a fleet replaced over MINUTES
+/// would use, because the whole replacement is over in tens of seconds here: the operation has to
+/// reach a terminal status inside the wait the client that started it gives a deploy, so its
+/// batches share one bounded window rather than each taking a span of its own, and a watcher of
+/// such a replacement looks at the rate the thing it is watching moves. A client whose looks are
+/// slower than its own deploy is a client that sees the deploy's outcome, not its pacing.
+const WATCHER_LOOK: Duration = Duration::from_secs(2);
 
 /// How many of those looks one batch must leave a client, and how many of them must find the
 /// group held below the capacity the replacement works at.
@@ -88,6 +97,18 @@ const WATCHER_LOOK: Duration = Duration::from_secs(10);
 /// makes the floor something a client can check rather than infer.
 const LOOKS_PER_BATCH: usize = 2;
 const DIPPED_LOOKS_PER_BATCH: usize = 1;
+
+/// How many looks such a client gives ONE replacement before it calls the deploy hung.
+///
+/// The other half of the same rule: a pacing a client can read is worth nothing on an operation
+/// that outlasts the wait that client gives it. A deployment gate, a canary or a waiter blocks on
+/// the stack reaching a terminal `UPDATE_*` status, and nothing the policy promises — the floor
+/// under each dip, the ceiling the group never surges past, the rollback a failed signal earns —
+/// can be read off a stack that has not settled. So the batches of one replacement share a
+/// bounded window rather than each taking a span of its own, and a client watching it reads the
+/// group a bounded number of times before it settles. Generous: several times the looks a
+/// replacement of these rows' size takes.
+const PATIENT_LOOKS: usize = 30;
 
 /// How long a row gives one stack operation, and how often it polls for a condition that is not
 /// a client's own look. Generous — a replacement takes about one span per batch — and only here
@@ -550,6 +571,11 @@ async fn a_watched_rolling_update(row: &Row) {
          ({counts:?})",
         row.batches
     );
+    assert!(
+        looks <= PATIENT_LOOKS,
+        "case {case:?}: the replacement must settle inside the {PATIENT_LOOKS} look(s) a client \
+         watching every {WATCHER_LOOK:?} gives one, got {looks} ({counts:?})"
+    );
     let dipped = counts
         .iter()
         .filter(|count| **count < row.desired)
@@ -705,6 +731,14 @@ async fn a_batch_whose_replacements_report_a_failed_bootstrap_rolls_the_update_b
          the events {:?}",
         watched.settled_at,
         event_trail(&router, row.stack).await
+    );
+    // ...inside the looks a client watching the deploy gives it: a revision caught at the first
+    // batch is only caught for a client that sees the stack settle.
+    assert!(
+        counts.len() <= PATIENT_LOOKS,
+        "case {case:?}: the cancelled update must settle inside the {PATIENT_LOOKS} look(s) a \
+         client watching every {WATCHER_LOOK:?} gives one, got {} ({counts:?})",
+        counts.len()
     );
     // Nothing past the batch that failed was replaced, and the group is back to the capacity it
     // is configured for ...

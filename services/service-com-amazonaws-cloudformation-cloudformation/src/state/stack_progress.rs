@@ -85,10 +85,12 @@ use super::stack_set_events::TaskSlot;
 /// thing this module exists to prevent. It is therefore not a round number: the longest
 /// operation this service drives is the one the clock paces a BATCH at a time, a group's
 /// instances replaced under an `UpdatePolicy`'s `AutoScalingRollingUpdate`, where each batch is
-/// held below the group's capacity for the span a watcher of the group reads that pacing at
-/// ([`super::rolling_update::BATCH_REPLACEMENT`]) — so such an operation takes about one of
+/// held below the group's capacity for at most one look of a watcher of the group
+/// ([`super::rolling_update::BATCH_REPLACEMENT`]) — so such an operation takes at most one of
 /// those spans per batch, and the window is that many of them ([`PACED_BATCHES_CARRIED`]) on
-/// top of the widening start below. It is also longer than any transition this service puts on
+/// top of the widening start below. (What a replacement of several batches really takes is less:
+/// its batches share one bounded window ([`super::rolling_update::PACED_REPLACEMENT_WINDOW`]),
+/// so this sizing is an upper bound on it.) It is also longer than any transition this service puts on
 /// a stack's clock ([`super::STATUS_TRANSITION_DELAY`]) and long enough for the waits a
 /// template asks for in that window to run out.
 ///

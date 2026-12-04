@@ -309,7 +309,7 @@ pub struct StoredStack {
     /// The Auto Scaling groups — by the name that service addresses each by, which is the
     /// group's physical id — whose `Launch` process this service has SUSPENDED so that a batch
     /// of a rolling update takes its instances out of service before their replacements are
-    /// launched ([`rolling_update::BATCH_REPLACEMENT`]).
+    /// launched ([`rolling_update::RollingUpdate::batch_replacement`]).
     ///
     /// Kept on the STACK rather than on the replacement that made it, and not cleared when an
     /// operation opens: a suspension is CloudFormation's to lift whatever became of that
