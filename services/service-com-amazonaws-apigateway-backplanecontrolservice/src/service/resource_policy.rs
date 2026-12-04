@@ -205,6 +205,37 @@ impl Call<'_> {
         )
     }
 
+    /// The ARN of the DEPLOYED METHOD this call was served by, which is the `aws:SourceArn`
+    /// API Gateway presents when it invokes a backend on this request's behalf:
+    /// `arn:aws:execute-api:{region}:{account}:{api-id}/{stage}/{verb}/{template}`, where the
+    /// path is the resource path the deployment matched ([`Self::resource_path`]) rather than
+    /// the one the client addressed.
+    ///
+    /// The TEMPLATE, because that is what a grant for this method is written about: the
+    /// `lambda:AddPermission` an api's Lambda integration is set up with names
+    /// `…/{stage}/{verb}/pets/{petId}` — the method's own spelling, placeholder and all — and
+    /// such a grant admits every request the method serves. A grant naming one concrete path a
+    /// client asked for therefore admits no invoke at all, which is what tells a developer
+    /// that a permission is written per METHOD and not per request.
+    ///
+    /// Distinct from [`Self::method_arn`], the resource an AUTHORIZATION decision about this
+    /// call is taken about and the ARN an authorizer is handed: those are about the resource
+    /// the CLIENT asked for.
+    #[must_use]
+    pub fn deployed_method_arn(&self) -> String {
+        ::emulator_server::emulator_arn(
+            ARN_SERVICE,
+            self.region,
+            &format!(
+                "{api}/{stage}/{verb}/{path}",
+                api = self.api_id,
+                stage = self.stage,
+                verb = self.verb,
+                path = self.resource_path.trim_start_matches('/'),
+            ),
+        )
+    }
+
     /// The same resource in the form an API Gateway resource policy's own examples name it
     /// by: `execute-api:/{stage}/{verb}/{path}`, the spelling `execute-api:/*` covers.
     fn scoped_resource(&self) -> String {

@@ -963,6 +963,15 @@ pub struct CachedAuthorizerResult {
     /// `authorizerResultTtlInSeconds`. A read at or after this instant is a MISS, so the
     /// authorizer is called again.
     pub expires_at: ::std::time::Instant,
+    /// How long the INVOCATION that returned this result took, in milliseconds, which is
+    /// what API Gateway publishes to the integration as
+    /// `$context.authorizer.integrationLatency`.
+    ///
+    /// It is the gateway's own measurement of the call it made rather than a value the
+    /// authorizer returned, and it is held with the result for the reason
+    /// [`Self::usage_identifier_key`] is: a call answered from a HELD result reports the
+    /// latency of the invocation that produced the decision it is being served by.
+    pub integration_latency_millis: i64,
 }
 
 /// One entry a stage's cache cluster is holding for a method request, as the `execute-api`

@@ -49,10 +49,16 @@
 //!
 //! This operation models no `httpMethod` and no `resourceId`: its only request-bound members
 //! are the headers, `pathWithQueryString`, the body, the stage variables and the additional
-//! context. So the ARN the authorizer is handed, and the ARN its returned policy is judged
-//! against, is the api's own method ARN under the stage AWS reserves for a SIMULATED
-//! AUTHORIZER EXECUTION ([`TEST_INVOKE_ARN_STAGE`]) — naming the [`SIMULATED_VERB`] of the
-//! path the caller described, which is the request `pathWithQueryString` alone can describe.
+//! context. So the simulation addresses no RESOURCE of the api at all, and the ARN the
+//! authorizer is handed — the ARN its returned policy is judged against — is the api's own
+//! method ARN under the stage AWS reserves for a SIMULATED AUTHORIZER EXECUTION
+//! ([`TEST_INVOKE_ARN_STAGE`]), naming the [`SIMULATED_VERB`] and the api's ROOT path.
+//!
+//! That is one answer stated in three places, and they cannot differ: the event's `resource`
+//! is the root path, the `pathParameters` it binds are the EMPTY map, and the `methodArn` names
+//! the method at that path. What `pathWithQueryString` describes is the REQUEST — the event's
+//! own `path`, its query string and the `$context.path` a template renders — because a resource
+//! of the api is addressed by a `resourceId`, which this operation takes none of.
 //!
 //! ## What it does not change
 //!
@@ -300,13 +306,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the test-invoke stage's and why the verb is [`SIMULATED_VERB`]. Built by the one
         // builder of a method ARN, so the ARN an authorizer is handed here has the form every
         // other reader of this service builds.
+        //
+        // The path it names is the api's ROOT, not the one the caller described: a simulation
+        // addresses no resource of the api, which is the same fact the event's own `resource`
+        // and `pathParameters` report ([`MethodRequest`] below) — so the method the ARN names,
+        // the resource the event reports and the parameters it binds are one answer. The path
+        // the caller described is the REQUEST's own, reported as that.
         let method_arn = crate::service::resource_policy::Call {
             region: api.arn_region(),
             api_id: &input.rest_api_id,
             stage: TEST_INVOKE_ARN_STAGE,
             verb: SIMULATED_VERB,
-            resource_path: request_path,
-            request_path,
+            resource_path: ROOT_PATH,
+            request_path: ROOT_PATH,
             source_vpce: None,
             // A SIMULATED call arrived over no connection, so it carries no address for a
             // policy clause to be decided against.
@@ -402,7 +414,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // ([`TEST_INVOKE_ARN_STAGE`]).
                 ("stage".to_string(), TEST_INVOKE_STAGE.to_string()),
                 ("httpMethod".to_string(), SIMULATED_VERB.to_string()),
-                ("resourcePath".to_string(), request_path.to_string()),
+                // A simulation addresses no resource of the api, so there is no resource
+                // template for `$context.resourcePath` to name and none for the authorizer's
+                // event to report as its `resource`: the value is the api's ROOT path, which
+                // is the resource path of an api reached at no resource under it. The path the
+                // caller simulated is reported as the request's own path beside it.
+                (
+                    "resourcePath".to_string(),
+                    super::create_rest_api::ROOT_RESOURCE_PATH.to_string(),
+                ),
                 ("path".to_string(), request_path.to_string()),
             ]),
         };

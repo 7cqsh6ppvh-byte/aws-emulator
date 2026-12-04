@@ -160,6 +160,38 @@ const FUNCTIONS_SEGMENT: &str = "/functions/";
 /// stream — so a `uri` naming either of them names the function this integration invokes.
 const INVOCATION_SUFFIXES: [&str; 2] = ["/response-streaming-invocations", "/invocations"];
 
+/// The VERB Lambda publishes that action at, which is the only verb an integration naming it
+/// can be performed through: both resources above are bound to `POST`, so Lambda's data plane
+/// answers no other method at them — "for Lambda integrations, you must set the integration
+/// method to `POST`" (`PutIntegration$integrationHttpMethod`'s own guidance).
+///
+/// `pub(super)` because the NON-PROXY integration to the same action is held to it too
+/// ([`super::aws_integration`]): one reading, so the two integration types cannot disagree
+/// about which calls Lambda can be reached by.
+pub(super) const INVOCATION_VERB: &str = "POST";
+
+/// Why an integration declaring the verb `declared` cannot reach that action, or `None` when
+/// it can.
+///
+/// The verb the integration declares is the verb the invocation is MADE with
+/// (`Integration$httpMethod` is "the integration's HTTP method"), and Lambda's invoking action
+/// is published at [`INVOCATION_VERB`] alone: a declaration naming another verb addresses
+/// nothing of that data plane, so the stage has no backend answer to map and answers through
+/// the api's own `API_CONFIGURATION_ERROR` gateway response — `500`, with the function never
+/// invoked. A record carrying NO verb at all declares none to disagree with, so it is left to
+/// the invocation itself.
+///
+/// `pub(super)` for the reason [`INVOCATION_VERB`] gives.
+pub(super) fn verb_reaches_no_invocation(declared: Option<&str>) -> Option<String> {
+    let declared = declared.filter(|verb| !verb.trim().is_empty())?;
+    (!declared.eq_ignore_ascii_case(INVOCATION_VERB)).then(|| {
+        format!(
+            "the integration declares the httpMethod {declared}, and AWS Lambda publishes its \
+             function-invoking action at {INVOCATION_VERB} alone, so no invocation was made"
+        )
+    })
+}
+
 /// The service principal API Gateway invokes a function as, as a resource policy names one:
 /// "for Amazon Web Services services, the principal is a domain-style identifier that the
 /// service defines" (`AddPermission$Principal`).
@@ -243,6 +275,18 @@ const AUTHORIZER_MEMBER: &str = super::custom_authorizer::AUTHORIZER_MEMBER;
 /// event carries as `requestContext.authorizer.claims`.
 const CLAIMS_MEMBER: &str = "claims";
 
+/// The member API GATEWAY itself adds to that map for a method an `Authorizer` decided: how
+/// long the authorizer's own invocation took, in milliseconds. It is the gateway's
+/// measurement of a call it made rather than a value the authorizer published, so the event
+/// carries it as the NUMBER it is while every key the authorizer's own `context` published is
+/// text ([`super::custom_authorizer`] states the measurement).
+const INTEGRATION_LATENCY_MEMBER: &str = super::custom_authorizer::INTEGRATION_LATENCY_MEMBER;
+
+/// The `$context` member naming the HTTP protocol the request arrived over, which the event
+/// reports as `requestContext.protocol`; the ONE spelling, shared with the call's own
+/// `$context` ([`super::PROTOCOL_MEMBER`]).
+const PROTOCOL_MEMBER: &str = super::PROTOCOL_MEMBER;
+
 /// The request header a proxy integration reads the caller's address off where the request
 /// reached the emulator through a forwarder; a request carrying none names no address, so
 /// the event carries none either. The ONE spelling, shared with the call's own `$context`.
@@ -325,9 +369,12 @@ pub struct ProxyInputs {
     pub multi_value_querystring: BTreeMap<String, Vec<String>>,
     /// Every value the request carries under each header name, in the order sent.
     pub multi_value_header: BTreeMap<String, Vec<String>>,
-    /// The ARN of the METHOD this call addresses — the `aws:SourceArn` an `AddPermission`
-    /// grant to API Gateway is narrowed by — or `None` for a call that reached no stage,
-    /// which names no method for a grant to be judged against.
+    /// The ARN of the DEPLOYED METHOD this call was served by — the `aws:SourceArn` an
+    /// `AddPermission` grant to API Gateway is narrowed by, which carries the method's own
+    /// RESOURCE PATH TEMPLATE rather than the path the client addressed
+    /// ([`super::super::resource_policy::Call::deployed_method_arn`] builds it) — or `None`
+    /// for a call that reached no stage, which names no method for a grant to be judged
+    /// against.
     pub source_arn: Option<String>,
     /// The media types the API declares BINARY — `RestApi$binaryMediaTypes`, "the list of
     /// binary media types supported by the RestApi. By default, the RestApi supports only
@@ -390,6 +437,14 @@ pub(super) async fn performed(
                 .to_string(),
         }));
     };
+    // The verb the integration declares is the verb the invocation would be made with, and
+    // Lambda answers its invoking action at one verb only ([`verb_reaches_no_invocation`]).
+    if let Some(reason) = verb_reaches_no_invocation(integration.http_method.as_deref()) {
+        return Some(Err(UnservedIntegration {
+            refusal: API_CONFIGURATION_ERROR,
+            reason,
+        }));
+    }
     let at = if addressed_region.is_empty() {
         region.to_string()
     } else {
@@ -1071,6 +1126,36 @@ fn refused_by_lambda<E>(
 const FUNCTION_NOT_FOUND_STATUS: u16 = 404;
 const INVOCATION_FORBIDDEN_STATUS: u16 = 403;
 
+/// The status that words a refusal of WHAT THE CALL CARRIED rather than of the caller, the
+/// resource or the service: `400`, which for an invocation is the payload it was issued with
+/// (`Invoke`'s `InvalidRequestContentException`, "the request body could not be parsed as
+/// JSON", is modelled `@httpError(400)`).
+const MALFORMED_REQUEST_STATUS: u16 = 400;
+
+/// Whether Lambda ANSWERED this invocation by refusing WHAT IT CARRIED: the client error that
+/// blames the request's own content ([`MALFORMED_REQUEST_STATUS`]).
+///
+/// Two things have to hold, as for [`invocation_refused`]: the answer has to be LAMBDA's
+/// ([`refused_by_lambda`]), and its status has to be that one. Every other status Lambda
+/// answers says something else about the call — a function that does not exist, an invocation
+/// the records do not admit, a throttle, a fault of the service — and none of those is a
+/// statement about the payload, so none is read as one.
+///
+/// `pub(super)` because the NON-PROXY integration to the same action reports such a refusal as
+/// the client error it is ([`super::aws_integration`]).
+pub(super) fn refused_as_a_client_error<E>(
+    error: &::aws_smithy_runtime_api::client::result::SdkError<
+        E,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+    >,
+) -> bool {
+    refused_by_lambda(error)
+        && error
+            .raw_response()
+            .map(|answered| answered.status().as_u16())
+            .is_some_and(|status| status == MALFORMED_REQUEST_STATUS)
+}
+
 /// Whether Lambda ANSWERED this invocation by refusing to make it at all — which is what says
 /// the function may not be invoked, the configuration error [`INVALID_PERMISSIONS_REASON`]
 /// words.
@@ -1161,10 +1246,30 @@ fn proxy_event(call: &MethodRequest) -> Value {
 /// withholding it would withhold the very value the authorizer is asked about.
 pub(super) fn request_authorizer_event(call: &MethodRequest, method_arn: &str) -> Value {
     let mut event = described(call, canonical_headers(&call.proxy.multi_value_header));
+    // Every MAP of this event is an object, empty where the request binds no entry for it:
+    // AWS's own example of the input a `REQUEST` authorizer receives states `pathParameters`,
+    // `queryStringParameters` and `stageVariables` as objects, and `{}` for a request that
+    // carries none — unlike the proxy INTEGRATION's event, which reports such a map as `null`.
+    // So an authorizer that authorizes per path parameter reads a map it can look a name up
+    // in whatever the request matched.
+    for member in MAPS_AN_AUTHORIZER_EVENT_REPORTS_AS_OBJECTS {
+        if event.get(*member).is_none_or(Value::is_null) {
+            event.insert((*member).to_string(), Value::Object(Map::new()));
+        }
+    }
     event.insert("type".to_string(), json!("REQUEST"));
     event.insert("methodArn".to_string(), json!(method_arn));
     Value::Object(event)
 }
+
+/// The members of a `REQUEST` authorizer's event that are MAPS of the request, which that
+/// event reports as objects rather than as `null`; see [`request_authorizer_event`].
+const MAPS_AN_AUTHORIZER_EVENT_REPORTS_AS_OBJECTS: &[&str] = &[
+    "pathParameters",
+    "queryStringParameters",
+    "multiValueQueryStringParameters",
+    "stageVariables",
+];
 
 /// What both events say about the method request: the resource template it matched, the path
 /// it arrived at, the verb, the `headers` given, the query string in both its forms, the
@@ -1227,6 +1332,14 @@ fn request_context(call: &MethodRequest, stage: &str) -> Value {
         json!(context.get("resourcePath").cloned().unwrap_or_default()),
     );
     reported.insert("httpMethod".to_string(), json!(proxy.http_method));
+    // "The request protocol, for example, HTTP/1.1" (`$context.protocol`), read off the call's
+    // own `$context` rather than restated here: the record a tracing stage logs and the event
+    // the function is handed name one protocol one way. A call that reached no wire — a
+    // SIMULATED invocation through the control plane — arrived over no protocol, so it reports
+    // none rather than claiming one.
+    if let Some(protocol) = context.get(PROTOCOL_MEMBER) {
+        reported.insert(PROTOCOL_MEMBER.to_string(), json!(protocol));
+    }
     // The path API Gateway reports is the one the api's own endpoint carries: the stage and
     // then the resource path, whichever addressing the client reached this emulator by
     // ([`super::stage_qualified_path`], the same reading the stage's access-log
@@ -1295,7 +1408,7 @@ fn request_context(call: &MethodRequest, stage: &str) -> Value {
                 claims.insert(claim.to_string(), json!(value));
             }
             None => {
-                authorizer.insert(published.to_string(), json!(value));
+                authorizer.insert(published.to_string(), authorizer_value(published, value));
             }
         }
     }
@@ -1306,6 +1419,21 @@ fn request_context(call: &MethodRequest, stage: &str) -> Value {
         reported.insert(AUTHORIZER_MEMBER.to_string(), Value::Object(authorizer));
     }
     Value::Object(reported)
+}
+
+/// One value of the event's `requestContext.authorizer`: the text the authorizer published,
+/// and a NUMBER for the member API Gateway itself adds to that map
+/// ([`INTEGRATION_LATENCY_MEMBER`]) — "you cannot set a JSON object or array as a valid value
+/// of any key in the `context` map", so every value an authorizer publishes is a scalar the
+/// event carries as text, while the gateway's own measurement of the invocation it made is
+/// the millisecond count it measured.
+fn authorizer_value(member: &str, value: &str) -> Value {
+    if member == INTEGRATION_LATENCY_MEMBER {
+        if let Ok(millis) = value.parse::<i64>() {
+            return json!(millis);
+        }
+    }
+    json!(value)
 }
 
 /// The `identity` of the event: what the REQUEST says about who made it, and WHO the method's

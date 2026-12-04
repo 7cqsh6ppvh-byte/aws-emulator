@@ -79,11 +79,15 @@ use ::smithy_server_runtime::OperationContext;
 use crate::ops::types::GetIntegrationOutput;
 
 use super::super::lambda_proxy::{
-    invocation_admitted, invocation_refused, invoked_function_path, lambda_client, stated_role,
-    waited_for, INVALID_PERMISSIONS_REASON, INVOKE_FUNCTION_ACTION, LAMBDA_SUBDOMAIN,
+    invocation_admitted, invocation_refused, invoked_function_path, lambda_client,
+    refused_as_a_client_error, stated_role, verb_reaches_no_invocation, waited_for,
+    INVALID_PERMISSIONS_REASON, INVOKE_FUNCTION_ACTION, LAMBDA_SUBDOMAIN,
 };
 use super::super::lambda_proxy::invocation_type;
-use super::super::{MethodRequest, UnservedIntegration, INTEGRATION_TIMEOUT};
+use super::super::{
+    bad_request_body, bad_request_body_stating, MethodRequest, UnservedIntegration,
+    INTEGRATION_TIMEOUT,
+};
 use super::{
     bounded, integration_request_body, named_service, substituted, unanswered, Answered, Backend,
     APIGATEWAY_VENDOR,
@@ -266,6 +270,12 @@ fn resolved(
              AWS Lambda, so it names no function to invoke",
         ));
     };
+    // Lambda answers its invoking action at one verb only, and the verb this integration
+    // declares is the verb the invocation would be made with
+    // ([`verb_reaches_no_invocation`], the same reading the proxy type makes).
+    if let Some(reason) = verb_reaches_no_invocation(integration.http_method.as_deref()) {
+        return Err(unanswered(&reason));
+    }
     let body = integration_request_body(integration, call)?;
     Ok(Call {
         partition: arn.partition.to_string(),
@@ -336,6 +346,38 @@ pub(super) async fn answered(
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "the AWS integration's function was not invoked"
             );
+            // LAMBDA refusing the integration request because of WHAT IT CARRIED — "the
+            // request body could not be parsed as JSON" is the modelled 400 of `Invoke`, and
+            // the integration request's body is rendered from the method request's own
+            // payload — is a CLIENT error about this request rather than a fault of the api or
+            // of the backend: the caller is answered `400` through the api's own gateway
+            // response for a body it could not use, so an SDK does not retry a request that
+            // can never succeed. Only a refusal Lambda words with a client status is read this
+            // way; see [`refused_as_a_client_error`].
+            if refused_as_a_client_error(&error) {
+                // The sentence the BACKEND worded about the body, passed on as it stated it:
+                // the invoking action's own diagnostic names which byte of the payload it
+                // could not read, which is the only part of the answer that tells the caller
+                // what to fix. A refusal that worded none leaves the api's own fixed sentence.
+                let stated = ::aws_smithy_types::error::metadata::ProvideErrorMetadata::message(
+                    &error,
+                )
+                .map(str::to_string);
+                let reason = format!(
+                    "{LAMBDA_SERVICE_NAME} refused the integration request this method \
+                     rendered as a client error, so there is no backend answer to map"
+                );
+                return Err(UnservedIntegration {
+                    refusal: match stated {
+                        Some(stated) => bad_request_body_stating(
+                            ::std::borrow::Cow::Owned(stated),
+                            reason.clone(),
+                        ),
+                        None => bad_request_body(reason.clone()),
+                    },
+                    reason,
+                });
+            }
             return Err(unanswered(
                 // LAMBDA refusing the invocation it was issued — a spelling it holds no record
                 // for, a call its own records do not admit — is the answer to whether this

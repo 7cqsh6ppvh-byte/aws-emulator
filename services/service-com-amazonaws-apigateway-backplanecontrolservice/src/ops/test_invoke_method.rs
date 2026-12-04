@@ -606,6 +606,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         source_ip: None,
                         caller: crate::service::resource_policy::Caller::Anonymous,
                     }
+                    // The ARN AWS narrows a grant for a TEST invocation by, which names the
+                    // path the SIMULATION addressed — a simulated call addresses the path its
+                    // own `pathWithQueryString` describes (the cross-service
+                    // `apigateway_test_invoke_stage_scoped_lambda_permission` suite's rows pin
+                    // which grants admit one). A DEPLOYED stage presents the method's own
+                    // resource-path template instead
+                    // ([`crate::service::resource_policy::Call::deployed_method_arn`]),
+                    // because a grant for a deployed method is written per METHOD.
                     .method_arn(),
                 ),
                 // What the api declares BINARY, which decides whether a base64 body the
@@ -649,8 +657,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             pending_body_check(&api, Some(&method), &call)
                 .and_then(|pending| pending.refusal(call.payload()))
         });
-        let performed = match refused_by_validator {
-            Some(refusal) => Err(Refused::Validator(refusal)),
+        // What the method declares about the request: its request validator, so a request it
+        // refuses is never performed.
+        let performed = match refused_by_validator.map(Refused::Validator) {
+            Some(refused) => Err(refused),
             None => match with_stage_variables(&method, &simulated_variables) {
                 // The api's own Region is the endpoint an `AWS` integration naming no Region
                 // of its own is called at.

@@ -105,3 +105,57 @@ Causes 9 and 10 — each check killed at the 60 s cap with no graded answer.
 4. PutMethod authorizationType=AWS_IAM and issue an UNSIGNED GET to the stage (Cause 7).
 5. ImportRestApi an OpenAPI document whose operation declares a sigv4 security scheme and read GetMethod.authorizationType (Cause 8).
 6. Grant lambda:InvokeFunction with AWS:SourceArn naming the concrete request path, then the path template, and invoke (Cause 9); invoke a response-streaming function whose payload is JSON-looking text (Cause 10).
+
+## Resolution
+
+Cause 1 — FIXED. The proxy event's `requestContext` reports the protocol the request arrived
+over, read off the call's own `$context` (`service/invoke/lambda_proxy.rs`), so the record a
+stage logs and the event its function is handed name one protocol one way.
+
+Cause 2 — FIXED. A request a stored API key admitted reports that key's value and the id of the
+record that admitted it under the `$context.identity` member paths AWS publishes them in, which
+is what a proxy event's `requestContext.identity` carries (`service/invoke.rs`).
+
+Cause 3 — FIXED. API Gateway's own measurement of the authorizer invocation it made is
+published to the integration as `authorizer.integrationLatency`, in milliseconds, and the event
+carries it as the NUMBER it is beside the authorizer's own text keys
+(`service/invoke/custom_authorizer.rs`, `service/invoke/lambda_proxy.rs`).
+
+Cause 4 — FIXED. A `REQUEST` authorizer's event reports its maps as objects, empty where the
+request binds no entry, and a SIMULATED execution (`TestInvokeAuthorizer`) addresses no
+resource of the api: its `resource` is the root path, it binds no path parameter, and the
+`methodArn` it is handed names the method at that path.
+
+Cause 5 — FIXED. AWS Lambda publishes its function-invoking action at `POST` alone, so an
+`AWS`/`AWS_PROXY` integration declaring another `integrationHttpMethod` reaches no action of
+that data plane: the stage answers `500` with the function never invoked.
+
+Cause 6 — FIXED (status and class; the sentence is the backend's own). A refusal Lambda words
+about WHAT THE CALL CARRIED — the `400` of a payload it cannot read as JSON — is answered to the
+caller as the client error it is: `400` with `x-amzn-ErrorType: BadRequestException`, carrying
+the diagnostic the invoking action stated. The remaining replay divergence is inside that
+Lambda-authored diagnostic (`services/service-com-amazonaws-lambda-awsgirapiservice/src/state/invocation_payload.rs`),
+which this plane passes through unchanged.
+
+Cause 7 — NOT REPRODUCED. The `execute-api` gate refuses an unsigned request to an `AWS_IAM`
+method `403 Missing Authentication Token` with the integration never performed, over every way
+a deployment comes to carry that authorization (put under it, patched and redeployed, deleted
+and put again, a greedy catch-all, and a definition put over an open method) — pinned by
+`tests/all/iam_method_refuses_an_unsigned_request.rs` beside the pre-existing authorization
+table in `tests/all/execute_api_data_plane.rs`. The recorded unit still answers the function's
+reply, which means the api it invokes does not hold `AWS_IAM` for the method that serves the
+request: the divergence is in how that api is built or how its request is routed, neither of
+which the report states.
+
+Cause 8 — FIXED. API Gateway's own authorization extension,
+`"x-amazon-apigateway-auth": {"type": "aws_iam"}`, is the second spelling a definition states
+an `AWS_IAM` method in, beside a security requirement naming a `awsSigv4` scheme: an imported
+operation carrying it is created under `AWS_IAM` with no authorizer
+(`ops/put_rest_api.rs`).
+
+Cause 9 — FIXED. The `aws:SourceArn` API Gateway presents when it invokes a deployed method's
+backend is that METHOD's ARN — the resource path TEMPLATE — so a grant naming the method admits
+every request it serves and one naming a single concrete request path admits none
+(`service/resource_policy.rs`, `service/invoke.rs`).
+
+Cause 10 — already fixed by 20261122T081303Z's response-streaming relay; the check passes.

@@ -760,18 +760,14 @@ async fn a_simulation_reports_the_decision_the_authorizer_produced() {
         );
         if row.returned {
             // The ARN the policy was judged against is the one the function was handed: the
-            // api's own method ARN under the stage AWS reserves for a test invocation,
-            // naming the path the simulation addressed.
+            // api's own method ARN under the stage AWS reserves for a test invocation, naming
+            // the api's ROOT path — a simulation takes no `resourceId`, so it addresses no
+            // resource of the api whatever path its `pathWithQueryString` describes, and the
+            // event's own `resource` and `pathParameters` report that same fact.
             let method_arn = format!(
-                "arn:aws:execute-api:{REGION}:{account}:{api}/{TEST_INVOKE_ARN_STAGE}/GET/{path}",
+                "arn:aws:execute-api:{REGION}:{account}:{api}/{TEST_INVOKE_ARN_STAGE}/GET/",
                 account = engine::emulator_account_id(),
                 api = wired.api,
-                path = row
-                    .path
-                    .split('?')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_start_matches('/'),
             );
             let expected = match row.resource.unwrap_or_default() {
                 "{method}" => method_arn.clone(),

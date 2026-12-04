@@ -1933,6 +1933,27 @@ const INTEGRATION_EXTENSION: &str = "x-amazon-apigateway-integration";
 /// neither an imported authorizer nor this extension keeps no authorization.
 const AUTHORIZER_EXTENSION: &str = "x-amazon-apigateway-auth";
 
+/// The member of that extension naming WHICH authorization it states, and the value of it
+/// that names IAM's: API Gateway's own authorization extension is
+/// `"x-amazon-apigateway-auth": { "type": "aws_iam" }`, which is the second spelling a
+/// definition states an `AWS_IAM` method in — beside a security requirement naming a scheme
+/// whose [`AUTHTYPE_EXTENSION`] is [`AUTHTYPE_SIGV4`].
+///
+/// The authorization it names needs nothing created for it, so an operation carrying it is
+/// imported under it: the caller's own credential IS the authorization.
+const AUTHORIZATION_TYPE_MEMBER: &str = "type";
+const AUTHORIZATION_TYPE_IAM: &str = "aws_iam";
+
+/// Whether `operation`'s own authorization extension states IAM's authorization
+/// ([`AUTHORIZATION_TYPE_IAM`]), read case-insensitively because the value names a kind
+/// rather than an identifier.
+fn states_the_iam_authorization(operation: &Node) -> bool {
+    operation
+        .member(AUTHORIZER_EXTENSION)
+        .and_then(|stated| stated.string_member(AUTHORIZATION_TYPE_MEMBER))
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(AUTHORIZATION_TYPE_IAM))
+}
+
 /// The key [`INTEGRATION_EXTENSION`]'s `responses` map uses for the integration response
 /// that matches everything the other entries' selection patterns do not.
 const INTEGRATION_RESPONSE_DEFAULT_KEY: &str = "default";
@@ -2013,7 +2034,11 @@ pub fn imported_method(
         ),
         None => (security.states_a_requirement, security.requires_sigv4),
     };
-    if requires_sigv4 {
+    // ...and so is the authorization API Gateway's OWN extension states: an operation
+    // carrying `x-amazon-apigateway-auth` with the IAM type states that authorization
+    // directly, with no security scheme to resolve it through
+    // ([`states_the_iam_authorization`]), and it needs nothing created for it either.
+    if requires_sigv4 || states_the_iam_authorization(operation) {
         method.authorization_type = IMPORTED_SIGV4_AUTHORIZATION_TYPE.to_string();
     } else if states_a_requirement && operation.member(AUTHORIZER_EXTENSION).is_none() {
         warn(

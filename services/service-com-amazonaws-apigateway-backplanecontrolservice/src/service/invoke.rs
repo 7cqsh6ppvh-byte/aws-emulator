@@ -1659,7 +1659,11 @@ async fn serving<Eng: Send + Sync + 'static>(
                     domain_name: request_host_of(req).unwrap_or_default(),
                     multi_value_querystring: every_query_parameter(query_of(req.uri())),
                     multi_value_header: every_header(req),
-                    source_arn: Some(method_arn.clone()),
+                    // The ARN a grant to API Gateway for this method's backend is narrowed
+                    // by, which is the DEPLOYED method's own — the resource path template,
+                    // not the path this request asked for
+                    // ([`resource_policy::Call::deployed_method_arn`]).
+                    source_arn: Some(call_of.deployed_method_arn()),
                     // What the api declares BINARY, which decides whether a base64 body the
                     // function returns reaches the client as the bytes it names or as the
                     // base64 text it is ([`lambda_proxy`]).
@@ -1807,6 +1811,18 @@ async fn serving<Eng: Send + Sync + 'static>(
                 // meters the calls it admits.
                 None
             };
+            // WHICH key admitted the call is part of what the call says about its caller:
+            // `$context.identity.apiKey` is "the API key associated with an API request that
+            // requires an API key" and `$context.identity.apiKeyId` "the API key ID
+            // associated with an API request that requires an API key", so a request a stored
+            // key admitted reports both, under the same `$context.identity` member paths the
+            // address and the user agent sit under ([`IDENTITY_MEMBER_PREFIX`]) — which is
+            // what a PROXY integration's event reports as its `requestContext.identity`
+            // ([`lambda_proxy`]). A method that requires no key is admitted by none, so it
+            // reports neither.
+            if let Some(admitted) = admission.as_ref() {
+                call.inputs.context.extend(admitted.identity());
+            }
 
             // The method's own request validator, before the integration is reached: a
             // request the method declares invalid never gets to the backend. The PARAMETERS
@@ -3161,11 +3177,34 @@ fn authorizer_result_ttl(authorizer: &crate::state::AuthorizerEntry) -> ::std::t
 struct Metered {
     /// The stored `ApiKey`'s id.
     key_id: String,
+    /// The VALUE that key carries, which is what the request presented — the client's own
+    /// credential, reported back to the caller of the api under the `$context.identity`
+    /// member AWS publishes it in and nowhere else.
+    key_value: String,
     /// The `(usage plan id, throttle limits)` pairs this call is metered against, the
     /// limits absent for a plan whose `throttle` declares none. EVERY plan that meters the
     /// key for this stage is here, whether or not it throttles: a plan's quota counts the
     /// requests its keys send whatever rate they send them at.
     plans: Vec<(String, Option<crate::state::ThrottleLimits>)>,
+}
+
+impl Metered {
+    /// What this admission says about WHO made the call, keyed by the `$context` member path
+    /// each value is read by: the key the request presented and the id of the stored record
+    /// that admitted it.
+    ///
+    /// `$context.identity.apiKey` is the key VALUE ("the API key associated with an API
+    /// request that requires an API key") and `$context.identity.apiKeyId` is the id of the
+    /// record it belongs to, so a developer reading either off a proxy event's
+    /// `requestContext.identity`, off a mapping template or off the stage's access log reads
+    /// one value of one call.
+    fn identity(&self) -> BTreeMap<String, String> {
+        let member = |name: &str| format!("{IDENTITY_MEMBER_PREFIX}{name}");
+        BTreeMap::from([
+            (member("apiKey"), self.key_value.clone()),
+            (member("apiKeyId"), self.key_id.clone()),
+        ])
+    }
 }
 
 /// The admission the API key a request presents earns at `stage`, or `None` when the
@@ -3218,6 +3257,7 @@ fn api_key_admission(
             let by_stage_key = key.stage_keys.contains(&format!("{}/{stage}", api.id));
             (!associating.is_empty() || by_stage_key).then(|| Metered {
                 key_id: key.id.clone(),
+                key_value: key.value.clone(),
                 // Every associating plan, with the throttle limits it declares: a plan
                 // that declares none still meters the request against its quota, and a
                 // plan with neither limit admits every request it associates.
@@ -4347,7 +4387,7 @@ fn call_context(
         // "The request protocol, for example, HTTP/1.1" (`$context.protocol`): every
         // request this data plane is handed arrives over the emulator's own HTTP/1.1
         // front door, which is the protocol version a client sends it with.
-        ("protocol", HTTP_PROTOCOL.to_string()),
+        (PROTOCOL_MEMBER, HTTP_PROTOCOL.to_string()),
     ]
     .into_iter()
     .map(|(member, value)| (member.to_string(), value))
@@ -4441,6 +4481,14 @@ const USER_AGENT_HEADER: &str = "user-agent";
 /// The protocol version `$context.protocol` reports: "the request protocol, for example,
 /// HTTP/1.1", which is the version the emulator's own front door serves a request over.
 const HTTP_PROTOCOL: &str = "HTTP/1.1";
+
+/// The `$context` member that protocol is reported under.
+///
+/// `pub(super)` because a PROXY integration's event reports the same value as its
+/// `requestContext.protocol` ([`lambda_proxy`]): one reading of what the request arrived
+/// over, so the record a stage logs and the event its function is handed cannot name one
+/// request's protocol two ways.
+pub(super) const PROTOCOL_MEMBER: &str = "protocol";
 
 /// The request header the address the request came from is recorded in where it reached the
 /// emulator through a forwarder.

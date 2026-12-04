@@ -370,9 +370,25 @@ pub(super) const REQUEST_TOO_LARGE_TYPE: &str = "REQUEST_TOO_LARGE";
 /// through `$context.error.validationErrorString`: `detail` is that report, and it is the
 /// validator's own finding about THIS payload rather than a sentence written here.
 pub(super) fn bad_request_body(detail: String) -> GatewayRefusal {
+    bad_request_body_stating(Cow::Borrowed("Invalid request body"), detail)
+}
+
+/// The same `400`, carrying the sentence THE BACKEND worded about the request instead of the
+/// fixed one above: an integration whose endpoint refused the integration request as a CLIENT
+/// error — the invoking action answering that the payload it was issued with is no document it
+/// can read — has said what is wrong with the caller's body, and that sentence is what tells
+/// the caller which byte of it to fix ([`lambda_proxy`] reads such a refusal).
+///
+/// Answered through the same `BAD_REQUEST_BODY` gateway response as the validator's own
+/// refusal, so a developer's customization of it reaches both, and under the same class: both
+/// are the api answering that the request's own body is the problem.
+pub(super) fn bad_request_body_stating(
+    message: Cow<'static, str>,
+    detail: String,
+) -> GatewayRefusal {
     GatewayRefusal {
         response_type: BAD_REQUEST_BODY_TYPE,
-        message: Some(Cow::Borrowed("Invalid request body")),
+        message: Some(message),
         error_type: Some(BAD_REQUEST_EXCEPTION),
         validation_detail: Cow::Owned(detail),
         message_member: MESSAGE_MEMBER,
@@ -403,10 +419,11 @@ pub(super) const BAD_REQUEST_PAYLOAD: GatewayRefusal = GatewayRefusal {
 };
 
 /// The exception class the endpoint reports for every refusal of a request whose own content
-/// the api could not accept — the two halves of a request validator's finding and a payload a
-/// mapping template could not process ([`BAD_REQUEST_PAYLOAD`]). It is the class the model
-/// declares for a client input error (`BadRequestException`, `@httpError 400`), which is what
-/// an SDK keys "do not retry this" off.
+/// the api could not accept — the two halves of a request validator's finding, a payload a
+/// mapping template could not process ([`BAD_REQUEST_PAYLOAD`]) and a payload the INTEGRATION's
+/// own backend refused as no document it can read ([`bad_request_body_stating`]). It is the
+/// class the model declares for a client input error (`BadRequestException`, `@httpError 400`),
+/// which is what an SDK keys "do not retry this" off.
 pub(super) const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 
 /// The usage plan metering this request's API key admits no further request at this

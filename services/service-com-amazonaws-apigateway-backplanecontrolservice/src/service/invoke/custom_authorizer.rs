@@ -101,6 +101,16 @@ const USAGE_IDENTIFIER_KEY_MEMBER: &str = "usageIdentifierKey";
 /// `$context.authorizer.{key}`, which is how a mapping template reads one.
 pub(super) const AUTHORIZER_MEMBER: &str = "authorizer";
 
+/// The member of that map API GATEWAY itself adds for a call an authorizer decided: how long
+/// the invocation of the authorizer's function took, in MILLISECONDS.
+///
+/// It is the gateway's own measurement of the call it made rather than anything the function
+/// returned, so it stands beside the keys the authorizer's `context` published and is
+/// published for every method an authorizer decides. An integration reads it as
+/// `$context.authorizer.integrationLatency`, and the proxy event carries it as the number of
+/// milliseconds it is ([`super::lambda_proxy`] renders it).
+pub(super) const INTEGRATION_LATENCY_MEMBER: &str = "integrationLatency";
+
 /// The error message a `TOKEN` authorizer's function raises to refuse the call outright, as
 /// API Gateway's own authorizer documentation words it: a function that fails with exactly
 /// this message answers the caller `401`, rather than being an authorizer that failed.
@@ -293,10 +303,20 @@ pub(super) fn decided(held: &CachedAuthorizerResult, method_arn: &str) -> Judged
 }
 
 /// The `$context` members an allowed call's integration sees: the principal the authorizer
-/// named and every entry of the `context` map it published, each under the
-/// `authorizer.{key}` member path a mapping template reads it by.
+/// named, every entry of the `context` map it published and the LATENCY of the invocation
+/// that obtained the result, each under the `authorizer.{key}` member path a mapping template
+/// reads it by.
+///
+/// The latency is API Gateway's own measurement of the authorizer's invocation
+/// ([`INTEGRATION_LATENCY_MEMBER`]), held with the result the invocation returned, so a call
+/// decided by a HELD result reports the latency of the invocation that produced the decision
+/// rather than a fresh number no call spent.
 fn published(held: &CachedAuthorizerResult) -> BTreeMap<String, String> {
     let mut members = BTreeMap::new();
+    members.insert(
+        format!("{AUTHORIZER_MEMBER}.{INTEGRATION_LATENCY_MEMBER}"),
+        held.integration_latency_millis.to_string(),
+    );
     members.insert(
         format!("{AUTHORIZER_MEMBER}.{PRINCIPAL_ID_MEMBER}"),
         held.principal_id.clone(),
@@ -377,6 +397,9 @@ pub(super) async fn obtained(ctx: &OperationContext<'_>, pending: &Pending) -> O
         })
         .send();
     let within = waited_for();
+    // What API Gateway measures as this authorizer's `integrationLatency`: the time the
+    // INVOCATION took, from the call being issued to the function's answer arriving.
+    let issued = Instant::now();
     let answer = match ::tokio::time::timeout(within, invocation).await {
         Ok(answer) => answer,
         Err(_elapsed) => {
@@ -451,7 +474,7 @@ pub(super) async fn obtained(ctx: &OperationContext<'_>, pending: &Pending) -> O
             reason: format!("the authorizer's function errored ({signal}), so it returned no policy"),
         };
     }
-    match authorizer_output(&returned, pending.ttl) {
+    match authorizer_output(&returned, pending.ttl, issued.elapsed()) {
         Ok(result) => Obtained::Returned(result),
         Err(reason) => Obtained::Unobtained {
             refusal: super::AUTHORIZER_FAILURE,
@@ -517,7 +540,15 @@ fn error_message(payload: &[u8]) -> Option<String> {
 /// `ttl` is the authorizer's own `authorizerResultTtlInSeconds`, which is how long the
 /// result stays usable; a result obtained under a TTL of zero expires at the instant it was
 /// obtained, so nothing reads it again.
-fn authorizer_output(returned: &[u8], ttl: Duration) -> Result<CachedAuthorizerResult, String> {
+///
+/// `latency` is how long the invocation that returned this output took, which is what API
+/// Gateway publishes to the integration as the authorizer's `integrationLatency`
+/// ([`published`]).
+fn authorizer_output(
+    returned: &[u8],
+    ttl: Duration,
+    latency: Duration,
+) -> Result<CachedAuthorizerResult, String> {
     let document: Value = ::serde_json::from_slice(returned)
         .map_err(|_| "the authorizer's function returned no JSON document".to_string())?;
     let principal_id = document
@@ -550,6 +581,10 @@ fn authorizer_output(returned: &[u8], ttl: Duration) -> Result<CachedAuthorizerR
             .map(str::to_string),
         cached_at: obtained,
         expires_at: obtained + ttl,
+        // The milliseconds the invocation took, which is the unit `integrationLatency` is
+        // reported in. A call measured as taking less than a millisecond reports the zero
+        // milliseconds it took.
+        integration_latency_millis: i64::try_from(latency.as_millis()).unwrap_or(i64::MAX),
     })
 }
 
@@ -608,6 +643,7 @@ mod tests {
             usage_identifier_key: None,
             cached_at: now,
             expires_at: now + Duration::from_secs(300),
+            integration_latency_millis: 7,
         }
     }
 
@@ -680,6 +716,9 @@ mod tests {
     /// `context` entry that is not a scalar, is not one.
     #[test]
     fn an_authorizer_output_is_read_as_the_members_it_declares() {
+        /// The latency one invocation took, as the caller measured it: the millisecond count
+        /// the output is then published with.
+        const LATENCY: Duration = Duration::from_millis(12);
         let ttl = Duration::from_secs(300);
         let allow = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\
                      \"Action\":\"execute-api:Invoke\",\"Resource\":\"*\"}]}";
@@ -728,7 +767,7 @@ mod tests {
             ("not a JSON document at all", "Unauthorized".to_string(), false),
         ];
         for (case, returned, readable) in rows {
-            let read = authorizer_output(returned.as_bytes(), ttl);
+            let read = authorizer_output(returned.as_bytes(), ttl, LATENCY);
             assert_eq!(
                 read.is_ok(),
                 *readable,
@@ -736,7 +775,8 @@ mod tests {
             );
         }
         // Every scalar the context map carries is published under the authorizer's own
-        // member path.
+        // member path, beside the LATENCY of the invocation that returned it — which API
+        // Gateway adds itself, in milliseconds.
         let with_context = authorizer_output(
             format!(
                 "{{\"principalId\":\"u\",\"policyDocument\":{allow},\
@@ -744,6 +784,7 @@ mod tests {
             )
             .as_bytes(),
             ttl,
+            LATENCY,
         )
         .expect("the output is readable");
         let published = published(&with_context);
@@ -752,6 +793,7 @@ mod tests {
             ("authorizer.tier", "gold"),
             ("authorizer.calls", "3"),
             ("authorizer.ok", "true"),
+            ("authorizer.integrationLatency", "12"),
         ];
         for (member, value) in expected {
             assert_eq!(
