@@ -232,10 +232,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // taken here: a snapshot of a multi-tenant instance holds the tenant databases it
         // had at this instant, which is what `DescribeDBSnapshotTenantDatabases` reports.
         let tenant_databases = store.capture_tenant_databases(&region, &source_identifier);
+        // And so are the instance's TAGS where the instance asks for them to be copied, with
+        // this request's own `Tags` on top of them
+        // ([`crate::state::snapshot_tags_of_source`]).
+        let tags = crate::state::snapshot_tags_of_source(
+            source.copy_tags_to_snapshot,
+            &input.tags.unwrap_or_default(),
+            &source.tags,
+        );
         let snapshot = crate::state::DbSnapshotRecord::from_instance(
             source,
             &snapshot_identifier,
-            input.tags.unwrap_or_default(),
+            tags,
             storage,
             tenant_databases,
         );

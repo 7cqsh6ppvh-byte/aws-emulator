@@ -2429,9 +2429,10 @@ async fn log_file_access_narrows_pages_and_refuses_what_it_cannot_serve() {
             && text(&rest, "LogFileData") != text(&first, "LogFileData"),
         "the second portion is the lines the first did not serve: {rest}"
     );
-    // A token this service never handed out, and a file this instance does not write, are
-    // each refused rather than answered with a portion of something else.
-    expect_error(
+    // A token this service never handed out names no position of the file, so it is answered
+    // with no data rather than a portion of something else; a file this instance does not
+    // write is the modelled not-found fault.
+    let unissued = expect_ok(
         "a marker no prior request issued",
         call(
             &router,
@@ -2443,8 +2444,11 @@ async fn log_file_access_narrows_pages_and_refuses_what_it_cannot_serve() {
             ],
         )
         .await,
-        400,
-        "InvalidParameterValue",
+    );
+    assert!(
+        optional_text(&unissued, "LogFileData").unwrap_or_default().is_empty()
+            && text(&unissued, "AdditionalDataPending") == "false",
+        "a position the file does not hold has nothing in it: {unissued}"
     );
     expect_error(
         "a log file this instance does not write",

@@ -338,7 +338,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let snapshot = crate::state::DbSnapshotRecord::from_instance(
                 source,
                 snapshot_identifier,
-                source.tags.clone(),
+                // Including its tags where the instance asks for them to be copied
+                // ([`crate::state::snapshot_tags_of_source`]); this request names none of
+                // its own.
+                crate::state::snapshot_tags_of_source(
+                    source.copy_tags_to_snapshot,
+                    &[],
+                    &source.tags,
+                ),
                 storage,
                 tenant_databases,
             );

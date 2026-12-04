@@ -221,14 +221,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         // The instance has the log files it has written ([`crate::state::DbInstanceRecord::
-        // log_files`]), so any other name names no log file of this instance.
+        // log_files`]), so any other name names no log file of this instance — the modelled
+        // fault, worded the way Amazon RDS words it
+        // ([`crate::state::engine_log::db_log_file_not_found_message`]).
         let Some(log) = instance.log_file(&input.log_file_name) else {
             return Err(
                 DownloadDBLogFilePortionErrorModeled::DBLogFileNotFoundFault(
                     DBLogFileNotFoundFault {
-                        message: Some(format!(
-                            "DB log file {} not found for DB instance {identifier}.",
-                            input.log_file_name
+                        message: Some(crate::state::engine_log::db_log_file_not_found_message(
+                            &input.log_file_name,
                         )),
                     },
                 )
@@ -237,24 +238,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let lines = log.lines();
-        // `Marker`: "the pagination token provided in the previous request or '0'". The
-        // token this operation hands out is the index of the line the next portion starts
-        // at, so a token it never issued — one that is not an index of this file — is
-        // refused rather than resynchronised to the nearest line, for the reason
-        // `crate::state::paginate` gives.
+        // `Marker`: "the pagination token provided in the previous request or '0'". The token
+        // is a POSITION inside the file rather than a count of pages — the line the next
+        // portion starts at and the byte offset that line begins at, joined by a colon
+        // ([`crate::state::engine_log::log_portion_marker`]) — so it is checked against the
+        // file it names a position in, and a value that is NOT a position of this file is a
+        // position with nothing in it: answered with no data and with NO `Marker`, since
+        // there is no position past it to resume from, and never refused. That covers every
+        // way a token can fail to name one — a position whose two halves disagree, one past
+        // the end of the file, and a value of no such form at all — because the caller cannot
+        // act differently on any of them: a token this file does not hold has nothing behind
+        // it.
         let start = match input.marker.as_deref() {
-            None | Some("") | Some("0") => 0usize,
-            Some(marker) => match marker.parse::<usize>() {
-                Ok(index) if index <= lines.len() => index,
-                _ => {
-                    return Err(DownloadDBLogFilePortionError::invalid_parameter_value(
-                        format!(
-                            "invalid value '{marker}' for Marker: it was not returned by a \
-                             prior request; omit Marker or pass 0 to start at the first line"
-                        ),
-                    ))
+            None | Some("") | Some(crate::state::engine_log::LOG_PORTION_START_MARKER) => 0usize,
+            Some(marker) => {
+                let held = crate::state::engine_log::parse_log_portion_marker(marker)
+                    .and_then(|(line_index, byte_offset)| {
+                        usize::try_from(line_index)
+                            .ok()
+                            .and_then(|line| log.byte_offset_of(line).map(|offset| (line, offset)))
+                            .filter(|(_, offset)| *offset == byte_offset)
+                    });
+                match held {
+                    Some((line, _)) => line,
+                    None => {
+                        return Ok(DownloadDBLogFilePortionOutput {
+                            log_file_data: Some(String::new()),
+                            marker: None,
+                            additional_data_pending: Some(false),
+                        })
+                    }
                 }
-            },
+            }
         };
         // "If the NumberOfLines parameter is specified, then the block of lines returned
         // can be from the beginning or the end of the log file"; where it is not, the rest
@@ -272,9 +287,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DownloadDBLogFilePortionOutput {
             log_file_data: Some(portion),
-            // The token the next portion resumes from, which is the index the caller has
-            // read up to.
-            marker: Some(end.to_string()),
+            // The position the next portion resumes from, which is the one the caller has
+            // read up to: the line it stopped at and the byte offset of that line.
+            marker: Some(crate::state::engine_log::log_portion_marker(
+                end,
+                log.byte_offset_of(end).unwrap_or_default(),
+            )),
             additional_data_pending: Some(additional_data_pending),
         })
     }

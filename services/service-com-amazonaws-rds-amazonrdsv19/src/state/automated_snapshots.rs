@@ -84,10 +84,7 @@ impl DbSnapshotRecord {
         storage: Option<::std::sync::Arc<data_plane::sql_engine::InstanceDatabase>>,
         tenant_databases: Vec<SnapshotTenantDatabaseRecord>,
     ) -> Self {
-        let tags = match instance.copy_tags_to_snapshot {
-            true => instance.tags.clone(),
-            false => Vec::new(),
-        };
+        let tags = snapshot_tags_of_source(instance.copy_tags_to_snapshot, &[], &instance.tags);
         Self {
             snapshot_type: SNAPSHOT_TYPE_AUTOMATED.to_string(),
             status: SNAPSHOT_STATUS_AVAILABLE.to_string(),

@@ -300,13 +300,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // copied to snapshots of the DB cluster" — so the snapshot carries the cluster's
         // tags when the cluster asks for it, and the request's own `Tags` on top of them:
         // a key the request names wins, since it is the one the caller asked this snapshot
-        // to carry.
-        let mut tags = if cluster.copy_tags_to_snapshot {
-            cluster.tags.clone()
-        } else {
-            Vec::new()
-        };
-        crate::state::tags::merge_tags(&mut tags, &input.tags.clone().unwrap_or_default());
+        // to carry ([`crate::state::snapshot_tags_of_source`], the one rule for every
+        // snapshot taken of a source resource).
+        let tags = crate::state::snapshot_tags_of_source(
+            cluster.copy_tags_to_snapshot,
+            &input.tags.clone().unwrap_or_default(),
+            &cluster.tags,
+        );
         crate::state::check_tags(&tags).map_err(CreateDBClusterSnapshotError::validation)?;
 
         let snapshot = crate::state::DbClusterSnapshotRecord::from_cluster(

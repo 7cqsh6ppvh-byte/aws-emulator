@@ -1031,20 +1031,9 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                 self.move_tenant_databases_of(&from, &to);
             }
         }
-        for (key, snapshot) in self
-            .db_snapshots
-            .range_mut((region.to_string(), String::new())..)
-        {
-            if key.0 != region {
-                break;
-            }
-            if snapshot.settle(now) {
-                gone.push(key.clone());
-            }
-        }
-        for key in gone.drain(..) {
-            self.db_snapshots.remove(&key);
-        }
+        // The DB snapshots of this region, which also RECORD the change each settle
+        // completes ([`Self::settle_db_snapshots`]).
+        self.settle_db_snapshots(region, now);
         // The automated snapshots the instances of this region owe, now that their statuses
         // are the ones the clock has made due: an instance whose automated backup has
         // reached `active` has its first automated snapshot

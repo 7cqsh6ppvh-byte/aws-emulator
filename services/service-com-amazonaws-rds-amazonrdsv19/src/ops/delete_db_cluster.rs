@@ -503,12 +503,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .expect("the cluster was found above and the store is locked");
                 // `DBCluster$CopyTagsToSnapshot` — "indicates whether tags from the DB
                 // cluster are copied to snapshots of the DB cluster" — holds for the final
-                // snapshot as it does for one `CreateDBClusterSnapshot` takes.
-                let tags = if source.copy_tags_to_snapshot {
-                    source.tags.clone()
-                } else {
-                    Vec::new()
-                };
+                // snapshot as it does for one `CreateDBClusterSnapshot` takes
+                // ([`crate::state::snapshot_tags_of_source`]); this request names no tags of
+                // its own.
+                let tags = crate::state::snapshot_tags_of_source(
+                    source.copy_tags_to_snapshot,
+                    &[],
+                    &source.tags,
+                );
                 let snapshot = crate::state::DbClusterSnapshotRecord::from_cluster(
                     source,
                     // Whether the cluster has any DB instance in it, which decides the

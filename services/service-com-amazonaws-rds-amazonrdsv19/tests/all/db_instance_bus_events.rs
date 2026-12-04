@@ -134,9 +134,9 @@ impl Published {
 /// Source: the per-source-type tables of "Amazon RDS event categories and event messages"
 /// (Amazon RDS User Guide), one row of which states the source type, the event identifier,
 /// the category and the message of each change. The restart row (`RDS-EVENT-0006`) is the
-/// one a `RebootDBInstance` publishes; the other five are the rows for the creation, the
-/// stop and the start of a DB instance, the start of a manual DB snapshot and the creation
-/// of a DB cluster.
+/// one a `RebootDBInstance` publishes; the other rows are the ones for the creation, the
+/// stop and the start of a DB instance, both ends of taking a manual DB snapshot and the
+/// creation of a DB cluster.
 const EXPECTED: &[Published] = &[
     Published {
         case: "the DB instance was created",
@@ -155,6 +155,16 @@ const EXPECTED: &[Published] = &[
         detail_type: DB_SNAPSHOT_EVENT,
         event_id: "RDS-EVENT-0040",
         message: "Creating manual snapshot",
+        category: "creation",
+        detail_source_type: "DB_SNAPSHOT",
+    },
+    Published {
+        case: "that snapshot finished being taken",
+        source_identifier: SNAPSHOT,
+        resource_type: "snapshot",
+        detail_type: DB_SNAPSHOT_EVENT,
+        event_id: "RDS-EVENT-0042",
+        message: "Manual snapshot created",
         category: "creation",
         detail_source_type: "DB_SNAPSHOT",
     },

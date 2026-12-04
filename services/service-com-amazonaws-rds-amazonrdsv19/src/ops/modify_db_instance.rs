@@ -510,6 +510,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
         }
+        // `DBParameterGroupName`: "The name of the DB parameter group to apply to the DB
+        // instance" — a name that matches no group is the modelled not-found fault, resolved
+        // BEFORE any state is written so the instance keeps the groups it had rather than
+        // coming to report a membership nothing could resolve. The groups RDS provides itself
+        // are there without any request having created them
+        // ([`crate::state::is_default_parameter_group_name`]), so a name of that form
+        // resolves even though this store holds no record of it.
+        if let Some(named) = &input.db_parameter_group_name {
+            if !store.db_parameter_group_exists(&region, named) {
+                return Err(ModifyDBInstanceErrorModeled::DBParameterGroupNotFoundFault(
+                    DBParameterGroupNotFoundFault {
+                        message: Some(crate::state::db_parameter_group_not_found_message(named)),
+                    },
+                )
+                .into());
+            }
+        }
         // `OptionGroupName` is resolved like every other reference the request carries, and
         // against the groups the account can SEE: the groups a request created plus the
         // default group AWS provides for each engine major version, which no request creates

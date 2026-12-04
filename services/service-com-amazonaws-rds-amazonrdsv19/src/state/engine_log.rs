@@ -203,6 +203,77 @@ impl LogFileView<'_> {
     pub fn is_written(&self) -> bool {
         !self.entries.is_empty()
     }
+
+    /// Where line `line_index` of this file STARTS, as a byte offset from its beginning, or
+    /// `None` when the file has no such line boundary (a `line_index` past its last line).
+    ///
+    /// `line_index` equal to the number of lines is the boundary at the END of the file,
+    /// which is a position of it: it is where the next line will be written. The offset
+    /// counts each line with its newline, the way a download serves them, so it is an offset
+    /// into the bytes a caller reads rather than into some other rendering
+    /// ([`LogFileView::size`]).
+    pub fn byte_offset_of(&self, line_index: usize) -> Option<u64> {
+        let bytes: usize = self
+            .entries
+            .get(..line_index)?
+            .iter()
+            .map(|entry| entry.line.len() + "\n".len())
+            .sum();
+        u64::try_from(bytes).ok()
+    }
+}
+
+/// The `Marker` that names the BEGINNING of a log file:
+/// `DownloadDBLogFilePortionMessage$Marker` is "the pagination token provided in the previous
+/// request or \"0\"", and "if Marker is specified as \"0\", then the specified number of lines
+/// from the beginning of the log file are returned".
+pub const LOG_PORTION_START_MARKER: &str = "0";
+
+/// The `Marker` a `DownloadDBLogFilePortion` hands back for the position it stopped at: the
+/// POSITION in the file written as two decimal integers joined by a colon — the number of
+/// lines of the file already served, and the byte offset those lines end at.
+///
+/// Amazon RDS issues this token as a position inside the log file in that `<digits>:<digits>`
+/// form rather than as an ordinal of the pages a caller happened to ask for, which is what
+/// lets a client store it between runs and resume a tail from exactly where it stopped. Both
+/// halves are of the one position, so a token can be CHECKED against the file it names a
+/// position in ([`parse_log_portion_marker`]) instead of being trusted.
+#[must_use]
+pub fn log_portion_marker(line_index: usize, byte_offset: u64) -> String {
+    format!("{line_index}:{byte_offset}")
+}
+
+/// The position a `Marker` names — its line index and its byte offset — or `None` for a value
+/// that is no position at all.
+///
+/// A value is of the form when it is two non-empty runs of decimal digits joined by a single
+/// colon; one whose digits name a number larger than any file position is read as the largest
+/// one, so it stays a well-formed position (a file simply does not hold it) rather than
+/// becoming unreadable. Whether the position is one of a GIVEN file is a separate question,
+/// answered by [`LogFileView::byte_offset_of`].
+#[must_use]
+pub fn parse_log_portion_marker(value: &str) -> Option<(u64, u64)> {
+    /// One half of the token: a non-empty run of decimal digits, saturated at the largest
+    /// position rather than rejected when it names a bigger number than that.
+    fn position(digits: &str) -> Option<u64> {
+        let decimal = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+        decimal.then(|| digits.parse::<u64>().unwrap_or(u64::MAX))
+    }
+    let (line_index, byte_offset) = value.split_once(':')?;
+    Some((position(line_index)?, position(byte_offset)?))
+}
+
+/// How Amazon RDS words `DBLogFileNotFoundFault`: the fixed sentence "DBLog File: `<name>` is
+/// not found on the DB instance", whose one variable part is the log file name the request
+/// asked for.
+///
+/// The sentence names the FILE and not the instance: the fault is reached only once the
+/// instance itself has resolved, so what the caller has to act on is the name of the file the
+/// instance does not have — a log file that has rotated away reads the same way as one that
+/// was never written.
+#[must_use]
+pub fn db_log_file_not_found_message(log_file_name: &str) -> String {
+    format!("DBLog File: {log_file_name} is not found on the DB instance")
 }
 
 /// The hour of the wall clock a log entry was written in, counted from the epoch: the

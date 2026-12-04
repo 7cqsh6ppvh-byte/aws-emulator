@@ -28,8 +28,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_instances::{
     call, call_in, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts,
-    wait_for_settle, REGION,
+    the_instance, REGION,
 };
+use crate::lifecycle_poll_loops::{poll_until, read_instance};
 
 /// A second region, so the regional scope of the log is observable.
 const OTHER_REGION: &str = "eu-west-1";
@@ -147,6 +148,14 @@ const EXPECTED: &[ExpectedEvent] = &[
         message: "Creating manual snapshot",
     },
     ExpectedEvent {
+        case: "that snapshot finished being taken",
+        source_identifier: SNAPSHOT,
+        source_type: "db-snapshot",
+        resource_type: "snapshot",
+        category: "creation",
+        message: "Manual snapshot created",
+    },
+    ExpectedEvent {
         case: "the DB instance was rebooted",
         source_identifier: INSTANCE,
         source_type: "db-instance",
@@ -187,6 +196,14 @@ const EXPECTED: &[ExpectedEvent] = &[
         message: "DB instance deleted",
     },
     ExpectedEvent {
+        case: "the final snapshot finished being taken",
+        source_identifier: FINAL_SNAPSHOT,
+        source_type: "db-snapshot",
+        resource_type: "snapshot",
+        category: "creation",
+        message: "Manual snapshot created",
+    },
+    ExpectedEvent {
         case: "the DB cluster was created",
         source_identifier: CLUSTER,
         source_type: "db-cluster",
@@ -205,6 +222,12 @@ const EXPECTED: &[ExpectedEvent] = &[
 ];
 
 /// Make every lifecycle change [`EXPECTED`] names, in that order, over the wire.
+///
+/// Each change waits for the CONDITION the next one needs — the instance reporting the status
+/// it was heading for, the snapshot reporting `available` — by polling a REPORTING call
+/// through the one poll loop this test target has, never by sleeping: that is also what makes
+/// the ORDER of the log deterministic, since a change the clock owes is recorded by the first
+/// call after it falls due.
 async fn drive_the_lifecycle(router: &MultiServiceRouter) {
     expect_ok(
         "create the instance",
@@ -219,9 +242,7 @@ async fn drive_the_lifecycle(router: &MultiServiceRouter) {
         )
         .await,
     );
-    // A snapshot, a reboot and a stop each need the instance up, so each change waits out
-    // the span the previous one owes.
-    wait_for_settle();
+    reach_instance_status(router, "create the instance", "available").await;
     expect_ok(
         "snapshot the instance",
         call(
@@ -234,6 +255,7 @@ async fn drive_the_lifecycle(router: &MultiServiceRouter) {
         )
         .await,
     );
+    reach_snapshot_available(router, "snapshot the instance", SNAPSHOT).await;
     expect_ok(
         "reboot the instance",
         call(
@@ -243,7 +265,7 @@ async fn drive_the_lifecycle(router: &MultiServiceRouter) {
         )
         .await,
     );
-    wait_for_settle();
+    reach_instance_status(router, "reboot the instance", "available").await;
     expect_ok(
         "stop the instance",
         call(
@@ -253,7 +275,7 @@ async fn drive_the_lifecycle(router: &MultiServiceRouter) {
         )
         .await,
     );
-    wait_for_settle();
+    reach_instance_status(router, "stop the instance", "stopped").await;
     expect_ok(
         "start the instance",
         call(
@@ -263,7 +285,7 @@ async fn drive_the_lifecycle(router: &MultiServiceRouter) {
         )
         .await,
     );
-    wait_for_settle();
+    reach_instance_status(router, "start the instance", "available").await;
     expect_ok(
         "delete the instance with a final snapshot",
         call(
@@ -276,6 +298,12 @@ async fn drive_the_lifecycle(router: &MultiServiceRouter) {
         )
         .await,
     );
+    reach_snapshot_available(
+        router,
+        "delete the instance with a final snapshot",
+        FINAL_SNAPSHOT,
+    )
+    .await;
     expect_ok(
         "create the cluster",
         call(
@@ -288,7 +316,7 @@ async fn drive_the_lifecycle(router: &MultiServiceRouter) {
         )
         .await,
     );
-    wait_for_settle();
+    reach_cluster_status(router, "create the cluster", "available").await;
     expect_ok(
         "delete the cluster",
         call(
@@ -301,6 +329,72 @@ async fn drive_the_lifecycle(router: &MultiServiceRouter) {
         )
         .await,
     );
+}
+
+/// Poll `DescribeDBInstances` until [`INSTANCE`] reports `status`.
+async fn reach_instance_status(router: &MultiServiceRouter, case: &str, status: &str) {
+    poll_until(
+        case,
+        &format!("{INSTANCE} reaching {status}"),
+        || read_instance(router, INSTANCE),
+        |http_status, body| {
+            http_status == 200
+                && optional_text(&the_instance(case, body), "DBInstanceStatus").as_deref()
+                    == Some(status)
+        },
+    )
+    .await;
+}
+
+/// Poll `DescribeDBSnapshots` until `snapshot` reports `available`, which is the completion
+/// of taking it.
+async fn reach_snapshot_available(router: &MultiServiceRouter, case: &str, snapshot: &str) {
+    poll_until(
+        case,
+        &format!("snapshot {snapshot} reaching available"),
+        || read_snapshot(router, snapshot),
+        |status, body| {
+            status == 200 && optional_text(body, "Status").as_deref() == Some("available")
+        },
+    )
+    .await;
+}
+
+/// `DescribeDBSnapshots` for one snapshot, as the HTTP status and the body.
+///
+/// A function rather than a closure body, so the future it answers OWNS the parameters it was
+/// built from and a poll loop can call it again.
+async fn read_snapshot(router: &MultiServiceRouter, snapshot: &str) -> (u16, String) {
+    call(
+        router,
+        "DescribeDBSnapshots",
+        &[("DBSnapshotIdentifier", snapshot)],
+    )
+    .await
+}
+
+/// Poll `DescribeDBClusters` until [`CLUSTER`] reports `status`.
+async fn reach_cluster_status(router: &MultiServiceRouter, case: &str, status: &str) {
+    poll_until(
+        case,
+        &format!("{CLUSTER} reaching {status}"),
+        || read_cluster(router),
+        |http_status, body| {
+            http_status == 200 && optional_text(body, "Status").as_deref() == Some(status)
+        },
+    )
+    .await;
+}
+
+/// `DescribeDBClusters` for [`CLUSTER`], as the HTTP status and the body; a function for the
+/// reason [`read_snapshot`] is one.
+async fn read_cluster(router: &MultiServiceRouter) -> (u16, String) {
+    call(
+        router,
+        "DescribeDBClusters",
+        &[("DBClusterIdentifier", CLUSTER)],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -406,7 +500,12 @@ async fn a_read_narrows_the_log_by_source_window_and_category() {
         NarrowingCase {
             case: "one source type",
             params: &[("SourceType", "db-snapshot")],
-            messages: &["Creating manual snapshot", "Creating manual snapshot"],
+            messages: &[
+                "Creating manual snapshot",
+                "Manual snapshot created",
+                "Creating manual snapshot",
+                "Manual snapshot created",
+            ],
         },
         NarrowingCase {
             case: "another source type",
@@ -421,7 +520,7 @@ async fn a_read_narrows_the_log_by_source_window_and_category() {
         NarrowingCase {
             case: "one source, named as created",
             params: &[("SourceType", "db-snapshot"), ("SourceIdentifier", SNAPSHOT)],
-            messages: &["Creating manual snapshot"],
+            messages: &["Creating manual snapshot", "Manual snapshot created"],
         },
         NarrowingCase {
             case: "the same source, named in another case",
@@ -429,7 +528,7 @@ async fn a_read_narrows_the_log_by_source_window_and_category() {
                 ("SourceType", "db-snapshot"),
                 ("SourceIdentifier", "EMU-EV-SNAPSHOT"),
             ],
-            messages: &["Creating manual snapshot"],
+            messages: &["Creating manual snapshot", "Manual snapshot created"],
         },
         NarrowingCase {
             case: "a source of the wrong source type",
@@ -472,11 +571,13 @@ async fn a_read_narrows_the_log_by_source_window_and_category() {
             messages: &[
                 "DB instance created",
                 "Creating manual snapshot",
+                "Manual snapshot created",
                 "DB instance restarted",
                 "DB instance stopped",
                 "DB instance started",
                 "Creating manual snapshot",
                 "DB instance deleted",
+                "Manual snapshot created",
                 "DB cluster created",
                 "DB cluster deleted",
             ],

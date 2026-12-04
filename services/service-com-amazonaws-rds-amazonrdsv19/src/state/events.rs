@@ -159,6 +159,15 @@ pub const DB_SNAPSHOT_CREATING: LifecycleEvent = LifecycleEvent {
     message: "Creating manual snapshot",
 };
 
+/// A manual DB snapshot FINISHED being taken: the snapshot has reached `available`, which is
+/// the completion of the change [`DB_SNAPSHOT_CREATING`] records the start of.
+pub const DB_SNAPSHOT_CREATED: LifecycleEvent = LifecycleEvent {
+    source_type: "db-snapshot",
+    event_id: "RDS-EVENT-0042",
+    category: "creation",
+    message: "Manual snapshot created",
+};
+
 /// A manual DB snapshot was deleted (`DeleteDBSnapshot`), which is the published table's
 /// deletion row for this source type.
 pub const DB_SNAPSHOT_DELETED: LifecycleEvent = LifecycleEvent {
@@ -395,6 +404,7 @@ mod tests {
             DB_INSTANCE_STARTED,
             DB_INSTANCE_STOPPED,
             DB_SNAPSHOT_CREATING,
+            DB_SNAPSHOT_CREATED,
             DB_SNAPSHOT_DELETED,
             DB_CLUSTER_CREATED,
             DB_CLUSTER_DELETED,
@@ -417,6 +427,7 @@ mod tests {
             DB_INSTANCE_STARTED,
             DB_INSTANCE_STOPPED,
             DB_SNAPSHOT_CREATING,
+            DB_SNAPSHOT_CREATED,
             DB_SNAPSHOT_DELETED,
             DB_CLUSTER_CREATED,
             DB_CLUSTER_DELETED,

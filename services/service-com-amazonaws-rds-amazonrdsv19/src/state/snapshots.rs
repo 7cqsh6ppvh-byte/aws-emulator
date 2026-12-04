@@ -444,6 +444,34 @@ pub fn copied_snapshot_tags(copy_tags: Option<bool>, requested: &[Tag], source: 
     tags
 }
 
+/// The tags a snapshot TAKEN OF a DB instance or a DB cluster carries: the source resource's
+/// own, where that resource asked for them to be copied, and the request's `Tags` on top of
+/// them.
+///
+/// `CopyTagsToSnapshot` is "specifies whether to copy tags from the DB instance to snapshots
+/// of the DB instance ... by default, tags aren't copied" (and the same sentence for a DB
+/// cluster), so the source's tags belong to every snapshot taken of it while the setting is
+/// on — the ones a caller asks for and the ones this service takes itself (a final snapshot, a
+/// scheduled backup) alike. A key the request names keeps the value the REQUEST gave it: it is
+/// the one the caller asked this snapshot to carry.
+///
+/// The one rule for every snapshot taken of a source resource, beside
+/// [`copied_snapshot_tags`] — the same question answered for a snapshot COPY, where it is the
+/// request's own `CopyTags` that asks rather than the source's setting.
+#[must_use]
+pub fn snapshot_tags_of_source(
+    copy_tags_to_snapshot: bool,
+    requested: &[Tag],
+    source: &[Tag],
+) -> Vec<Tag> {
+    let mut tags = match copy_tags_to_snapshot {
+        true => source.to_vec(),
+        false => Vec::new(),
+    };
+    tags::merge_tags(&mut tags, requested);
+    tags
+}
+
 /// The tags a RESTORE that names none of its own gives the resource it creates.
 ///
 /// `CopyTagsToSnapshot` states the rule: "RDS checks whether you specify new tags. If yes,
@@ -698,6 +726,33 @@ pub struct DbSnapshotRecord {
 }
 
 impl DbSnapshotRecord {
+    /// The lifecycle change a settle at `now` COMPLETES for this snapshot: `None` while that
+    /// change is still to come, and for a snapshot owing no such change.
+    ///
+    /// A MANUAL snapshot reaching `available` is the completion of the snapshot the caller
+    /// (or a delete or stop taking a final one) started, so it is the published completion
+    /// row for this source type ([`events::DB_SNAPSHOT_CREATED`]) — the counterpart of the
+    /// start row the call that stored the record wrote itself. An AUTOMATED snapshot is
+    /// `available` the moment it exists and so reaches no status here, and a removal the
+    /// clock made due completes nothing.
+    ///
+    /// Read BEFORE [`Self::settle`], which is what performs the change.
+    pub(super) fn completing_lifecycle_event(
+        &self,
+        now: Instant,
+    ) -> Option<(events::LifecycleEvent, Instant)> {
+        let pending = self.pending_status.as_ref()?;
+        if now < pending.due_at || self.is_automated() {
+            return None;
+        }
+        match &pending.change {
+            PendingChange::Status(status) if status == SNAPSHOT_STATUS_AVAILABLE => {
+                Some((events::DB_SNAPSHOT_CREATED, pending.due_at))
+            }
+            _ => None,
+        }
+    }
+
     /// Apply a change whose due instant has passed. Returns whether the record is now
     /// gone, exactly as [`DbInstanceRecord::settle`] does.
     pub(super) fn settle(&mut self, now: Instant) -> bool {
@@ -883,5 +938,62 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             .into_iter()
             .find(|record| record.arn() == value)
             .map(|record| record.snapshot_identifier.clone())
+    }
+
+    /// Materialise the DB SNAPSHOT changes the clock has already made due in `region`,
+    /// dropping the records whose pending change was their removal and recording the
+    /// lifecycle event each completed change is.
+    ///
+    /// Called from [`ComAmazonawsRdsAmazonrdsv19State::settle_due_transitions`], which says
+    /// why a reporting operation may write this: every change here was owed at this instant
+    /// whether or not anybody called. The event is dated when the clock made the change DUE
+    /// rather than when this settle got round to it, because that is when it happened —
+    /// exactly as the DB instance's own completed changes are recorded.
+    pub(super) fn settle_db_snapshots(&mut self, region: &str, now: Instant) {
+        let mut gone: Vec<RegionalKey> = Vec::new();
+        let mut completed: Vec<(
+            String,
+            String,
+            events::LifecycleEvent,
+            ::aws_smithy_types::DateTime,
+        )> = Vec::new();
+        for (key, snapshot) in self
+            .db_snapshots
+            .range_mut((region.to_string(), String::new())..)
+        {
+            if key.0 != region {
+                break;
+            }
+            // Read BEFORE the settle, which is what performs the change.
+            let completing = snapshot.completing_lifecycle_event(now);
+            if snapshot.settle(now) {
+                gone.push(key.clone());
+                continue;
+            }
+            if let Some((event, due_at)) = completing {
+                // When the clock made the change due — but never before the snapshot was
+                // taken: the span a snapshot owes runs from the instant its SOURCE became
+                // ready ([`provisioning_to`]), so for one taken of a long-settled instance
+                // that instant has already passed by the time the snapshot is stored, and a
+                // completion dated then would read as having happened before the start.
+                let due = wire_timestamp_at(due_at, now);
+                let date = match due.as_secs_f64() < snapshot.snapshot_create_time.as_secs_f64() {
+                    true => snapshot.snapshot_create_time,
+                    false => due,
+                };
+                completed.push((
+                    snapshot.snapshot_identifier.clone(),
+                    snapshot.arn(),
+                    event,
+                    date,
+                ));
+            }
+        }
+        for key in gone {
+            self.db_snapshots.remove(&key);
+        }
+        for (identifier, arn, event, date) in completed {
+            self.record_event_at(region, event, &identifier, arn, date);
+        }
     }
 }
