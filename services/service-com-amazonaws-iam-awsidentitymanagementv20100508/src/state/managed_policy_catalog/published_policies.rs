@@ -3882,6 +3882,25 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateTags","ec2:DescribeImages","ec2:DescribeInstanceStatus","ec2:DescribeInstances","ec2:DescribeSubnets","ec2:RequestSpotInstances","ec2:RunInstances","ec2:TerminateInstances","elasticloadbalancing:RegisterInstancesWithLoadBalancer","elasticloadbalancing:RegisterTargets"],"Resource":"*"},{"Effect":"Allow","Action":["iam:PassRole"],"Resource":"*","Condition":{"StringEquals":{"iam:PassedToService":["ec2.amazonaws.com"]}}}]}"#),
     },
+    // The infrastructure grant AWS publishes for the Amazon EBS volumes Amazon ECS creates and
+    // attaches for a task: `TaskManagedEBSVolumeConfiguration$roleArn` is "the Amazon ECS
+    // infrastructure IAM role that is used to manage your Amazon Web Services infrastructure. We
+    // recommend using the Amazon ECS-managed `AmazonECSInfrastructureRolePolicyForVolumes` IAM
+    // policy with this role", so a client launching a task with a volume configured at launch
+    // attaches this policy to the role it passes before it launches one at all. AWS files it
+    // under the service-role path, and the same name at the account root names nothing. Its
+    // document is a grant this project has not read, so the entry carries none.
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonECSInfrastructureRolePolicyForVolumes",
+        policy_id: "ANPAVQ6ZJMWT3KVPNLR72",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2024-01-11T18:21:07Z",
+        revised: "2024-01-11T18:21:07Z",
+        is_attachable: true,
+        document: None,
+    },
     // The infrastructure grant AWS publishes for an Amazon ECS Express Gateway service: the
     // policy the role ECS manages that gateway's infrastructure through carries, which a
     // client attaches to that role before it creates such a service. AWS files it under the

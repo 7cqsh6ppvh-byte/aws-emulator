@@ -58,6 +58,12 @@ use super::*;
 /// so this is the ceiling a caller placing tasks without end runs into.
 pub const MAX_VOLUME_STORAGE: usize = 256;
 
+/// The filesystem a managed Amazon EBS volume is formatted with when the launch's
+/// configuration names none: `TaskManagedEBSVolumeConfiguration$filesystemType` is "the Linux
+/// filesystem type for the volume ... the available filesystem types are `ext3`, `ext4`, and
+/// `xfs`. If no value is specified, the `xfs` filesystem type is used by default".
+const DEFAULT_VOLUME_FILESYSTEM_TYPE: &str = "xfs";
+
 /// Which storage of THIS store a volume's files are held in — what the volume's own
 /// configuration says its data belongs to (see the module docs).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -90,6 +96,10 @@ pub struct MountRequest {
     read_only: bool,
     /// Where the files are to come from.
     source: VolumeSource,
+    /// What the mount SHOWS the container, as the side that attached the storage states it —
+    /// the device, the filesystem type and the capacity its row of the container's mount table
+    /// carries ([`super::container_procfs`]).
+    filesystem: MountedFilesystem,
 }
 
 /// The storage one [`MountRequest`] is backed by.
@@ -121,6 +131,11 @@ pub(super) fn mount_requests(
     task: &TaskRecord,
 ) -> Vec<MountRequest> {
     let mut requests = Vec::new();
+    // The Region the task was placed in, which is where the endpoint of a file system another
+    // service holds is published ([`file_system_mount_source`]).
+    let region = ::service_common::arn::parse(&task.task_arn)
+        .map(|arn| arn.region.to_string())
+        .unwrap_or_default();
     for mount_point in container.mount_points.iter().flatten() {
         let Some(container_path) = mount_point.container_path.as_deref() else {
             continue;
@@ -145,6 +160,7 @@ pub(super) fn mount_requests(
             // "If this value is `false`, then the container can write to the volume. The
             // default value is `false`."
             read_only: mount_point.read_only.unwrap_or(false),
+            filesystem: mounted_filesystem(volume, task, &source, &region),
             source,
         });
     }
@@ -156,6 +172,19 @@ pub(super) fn mount_requests(
 /// of the services this one does not reach.
 fn volume_source(volume: &Volume, task: &TaskRecord) -> Option<VolumeSource> {
     let name = volume.name.clone()?;
+    if volume.configured_at_launch == Some(true) {
+        // A volume the LAUNCH configures: "the configuration for the Amazon EBS volume that
+        // Amazon ECS creates and manages on your behalf ... with one volume created for each
+        // task" (`TaskManagedEBSVolumeConfiguration`), matched to the revision's volume by name
+        // (`RunTaskRequest$volumeConfigurations`). The volume Amazon ECS created for the task
+        // is attached to that task, so its files belong to it — and a launch that configured
+        // the volume as anything this emulator attaches no storage for mounts nothing.
+        managed_ebs_configuration(&name, task)?;
+        return Some(VolumeSource::Held(VolumeKey::Task {
+            task_arn: task.task_arn.clone(),
+            name,
+        }));
+    }
     if let Some(configuration) = volume.efs_volume_configuration.as_ref() {
         return Some(VolumeSource::FileSystem {
             file_system_id: configuration.file_system_id.clone(),
@@ -168,10 +197,9 @@ fn volume_source(volume: &Volume, task: &TaskRecord) -> Option<VolumeSource> {
     }
     if volume.s3files_volume_configuration.is_some()
         || volume.fsx_windows_file_server_volume_configuration.is_some()
-        || volume.configured_at_launch == Some(true)
     {
-        // The storage of another service, or one a launch configures: not held here, so the
-        // mount point is not given storage this emulator invented for it.
+        // The storage of another service this one does not reach: not held here, so the mount
+        // point is not given storage this emulator invented for it.
         return None;
     }
     let source_path = volume
@@ -192,6 +220,84 @@ fn volume_source(volume: &Volume, task: &TaskRecord) -> Option<VolumeSource> {
             name,
         })),
     }
+}
+
+/// The managed Amazon EBS volume the LAUNCH of `task` configured for the volume `name`, and
+/// `None` for a launch that configured that name as anything else — a volume configuration
+/// carries one member, and only this one describes a volume Amazon ECS creates and attaches.
+fn managed_ebs_configuration<'a>(
+    name: &str,
+    task: &'a TaskRecord,
+) -> Option<&'a TaskManagedEBSVolumeConfiguration> {
+    task.volume_configurations
+        .iter()
+        .find(|configuration| configuration.name == name)
+        .and_then(|configuration| configuration.managed_ebs_volume.as_ref())
+}
+
+/// What the mount of `volume` SHOWS the container, which is what its row of the container's
+/// own mount table carries ([`super::container_procfs`]).
+///
+/// It follows from the member the volume filled, exactly as the storage behind it does: a
+/// volume the launch configured as a managed Amazon EBS volume is a BLOCK DEVICE the task is
+/// attached, formatted with the `filesystemType` the configuration asked for — "the available
+/// filesystem types are `ext3`, `ext4`, and `xfs`. If no value is specified, the `xfs`
+/// filesystem type is used by default" — and sized by its `sizeInGiB`; a volume backed by
+/// another component's file system is reached over the network; and every other volume is a
+/// bind of storage the container's own root filesystem is on.
+fn mounted_filesystem(
+    volume: &Volume,
+    task: &TaskRecord,
+    source: &VolumeSource,
+    region: &str,
+) -> MountedFilesystem {
+    if let VolumeSource::FileSystem {
+        file_system_id,
+        root_directory,
+        ..
+    } = source
+    {
+        return MountedFilesystem::Network {
+            source: file_system_mount_source(file_system_id, root_directory.as_deref(), region),
+            file_system_type: efs::NFS4_FILE_SYSTEM_TYPE.to_string(),
+        };
+    }
+    let name = volume.name.clone().unwrap_or_default();
+    match managed_ebs_configuration(&name, task) {
+        Some(managed) => MountedFilesystem::BlockDevice {
+            volume: name,
+            file_system_type: managed
+                .filesystem_type
+                .clone()
+                .unwrap_or_else(|| DEFAULT_VOLUME_FILESYSTEM_TYPE.to_string()),
+            // "The size of the volume in GiB", which is the capacity of the device the task is
+            // attached — and `None` for a volume sized from a snapshot instead, whose size is
+            // that snapshot's and not stated here.
+            blocks: managed
+                .size_in_gi_b
+                .and_then(|gib| u64::try_from(gib).ok())
+                .map(|gib| gib.saturating_mul(BLOCKS_PER_GIB)),
+        },
+        None => MountedFilesystem::HostPath,
+    }
+}
+
+/// What a client mounting the Amazon EFS file system `file_system_id` names as the source: the
+/// DNS name Amazon EFS publishes for a file system, read through that service's own derivation
+/// of it ([`efs::file_system_dns_name`]), and the directory of it the volume mounts as the root.
+fn file_system_mount_source(
+    file_system_id: &str,
+    root_directory: Option<&str>,
+    region: &str,
+) -> String {
+    let root = root_directory
+        .map(str::trim)
+        .filter(|directory| !directory.is_empty())
+        .unwrap_or(efs::ROOT_DIRECTORY);
+    format!(
+        "{}:{root}",
+        efs::file_system_dns_name(file_system_id, region)
+    )
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
@@ -275,7 +381,10 @@ pub(super) fn mounted_volumes<Eng: Send + Sync + 'static>(
                     )
                 })
             }
-        };
+        }
+        // What the mount SHOWS is the attaching side's statement about the storage, carried
+        // from where the volume was read ([`mounted_filesystem`]).
+        .map(|mount| mount.showing(request.filesystem.clone()));
         match attached {
             Some(mount) => mounts.push(mount),
             None => ::tracing::warn!(

@@ -56,16 +56,20 @@
 //! probe runs over, whose work is the agent's rather than the container's — counts into a
 //! reading of its own that nothing samples.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::MountedFileSystem;
 use ::service_common::posix_shell_files::{FileEntry, FileRefusal, ShellFiles};
 use ::service_common::posix_shell_volume::{
-    parent_path, resolved_path, ShellVolume, VolumeLimits, ROOT,
+    parent_path, resolved_path, EntryKind, ShellVolume, VolumeLimits, ROOT,
 };
 
 use super::container_consumption::ContainerConsumption;
+use super::container_procfs::{
+    device_of_mount, published_proc_files, MountedFilesystem, ProcMount, PROC_DIRECTORY,
+};
 
 /// How much ONE container's own writable layer holds. Every field is the EMULATOR'S number,
 /// not a modelled quota (a task's `ephemeralStorage` is sized in gibibytes): the layer is this
@@ -329,6 +333,9 @@ pub struct ContainerMount {
     owner: FileOwner,
     /// Where the files are.
     files: MountedFiles,
+    /// What this mount SHOWS the container — the device, the filesystem type and the capacity
+    /// its row of the container's own mount table carries ([`super::container_procfs`]).
+    filesystem: MountedFilesystem,
 }
 
 /// The user and group a filesystem entry belongs to, as a listing of it reports them.
@@ -388,7 +395,29 @@ impl ContainerMount {
             read_only,
             owner,
             files,
+            // A mount of storage this emulator holds itself, until the side that resolved the
+            // volume states what it attached ([`Self::showing`]).
+            filesystem: MountedFilesystem::HostPath,
         })
+    }
+
+    /// This mount SHOWING `filesystem` — the statement of the side that resolved the volume
+    /// about the storage it attached, which is what the container's mount table reports
+    /// ([`super::container_procfs`]).
+    #[must_use]
+    pub fn showing(mut self, filesystem: MountedFilesystem) -> Self {
+        self.filesystem = filesystem;
+        self
+    }
+
+    /// How many bytes this mount's own tree holds — the sum of what every file of it holds,
+    /// which is the space used on the filesystem it shows.
+    fn held_bytes(&self) -> u64 {
+        self.files
+            .files()
+            .stored_files()
+            .map(|(_, contents)| u64::try_from(contents.len()).unwrap_or(u64::MAX))
+            .sum()
     }
 
     /// The path inside the volume that `path` — already resolved, inside this mount — names.
@@ -437,6 +466,14 @@ pub struct ContainerFilesystem {
     /// The volumes mounted into it, LONGEST `containerPath` first, so the mount a path lands
     /// in is the deepest one holding it.
     mounts: Vec<ContainerMount>,
+    /// The same mounts in the order the container DECLARED them, which is the order the task's
+    /// volumes were attached in and so the order the mount table publishes them
+    /// ([`super::container_procfs`]).
+    proc_mounts: Vec<ProcMount>,
+    /// What the kernel PUBLISHES to the container about those mounts, each as the whole file a
+    /// program reads: read-only to the container, and held beside the trees it may write
+    /// ([`super::container_procfs::published_proc_files`]).
+    published: BTreeMap<String, String>,
     /// `ContainerDefinition$workingDirectory`, which a relative path is resolved against.
     working_directory: String,
     /// Where the bytes this filesystem reads and writes for the container are accounted for
@@ -480,6 +517,21 @@ impl ContainerFilesystem {
                 let _ = files.make_directories(&mount.container_path);
             }
         }
+        // What the kernel publishes about the container's own mounts, taken in the order the
+        // container DECLARED them — the order the volumes were attached in — before the list is
+        // reordered for path resolution below ([`super::container_procfs`]).
+        let proc_mounts: Vec<ProcMount> = mounts
+            .iter()
+            .map(|mount| ProcMount {
+                container_path: mount.container_path.clone(),
+                read_only: mount.read_only,
+                filesystem: mount.filesystem.clone(),
+            })
+            .collect();
+        let published = published_proc_files(&proc_mounts)
+            .into_iter()
+            .map(|(path, contents)| (path.to_string(), contents))
+            .collect();
         // Longest first: a path is matched against the deepest mount that holds it.
         mounts.sort_by(|left, right| {
             right
@@ -496,6 +548,8 @@ impl ContainerFilesystem {
         Self {
             layer,
             mounts,
+            proc_mounts,
+            published,
             working_directory,
             accounting: Arc::new(ContainerConsumption::new()),
         }
@@ -528,6 +582,45 @@ impl ContainerFilesystem {
     pub fn is_in_a_mount(&self, path: &str) -> bool {
         self.locate(path)
             .is_some_and(|located| located.mount.is_some())
+    }
+
+    /// The FILESYSTEM `path` lies on, for a path inside a mount whose own block device this
+    /// emulator holds the capacity of — a managed Amazon EBS volume — and `None` for every
+    /// other path: the container's own layer, whose size is the task's ephemeral storage
+    /// ([`super::container_process`]), and a mount this emulator holds no capacity for.
+    ///
+    /// What `df` reports for such a path ([`super::container_process::mounted_storage_report`]):
+    /// the device the filesystem is on, the space it has and what it holds now.
+    pub fn mounted_storage_at(&self, path: &str) -> Option<MountedStorage> {
+        let located = self.locate(path)?;
+        let mount = self.mounts.get(located.mount?)?;
+        let device = device_of_mount(&self.proc_mounts, &mount.container_path)?;
+        Some(MountedStorage {
+            device: device.path(),
+            mount_point: mount.container_path.clone(),
+            device_blocks: device.blocks()?,
+            used_bytes: mount.held_bytes(),
+        })
+    }
+
+    /// What the kernel PUBLISHES at `path`, and `None` for a path it publishes nothing at.
+    ///
+    /// A volume mounted over the directory the kernel publishes under shadows what is published
+    /// there, exactly as mounting over a directory shadows what it held: the mount is then what
+    /// a path under it reads.
+    fn published(&self, path: &str) -> Option<&String> {
+        let resolved = self.resolve(path)?;
+        if self.mounts.iter().any(|mount| mount.holds(&resolved)) {
+            return None;
+        }
+        self.published.get(&resolved)
+    }
+
+    /// Whether `path` is the directory the kernel publishes those files under, which a program
+    /// can list and nothing can write in.
+    fn is_published_directory(&self, path: &str) -> bool {
+        self.resolve(path).as_deref() == Some(PROC_DIRECTORY)
+            && !self.mounts.iter().any(|mount| mount.holds(PROC_DIRECTORY))
     }
 
     /// Hand the TREE of the container's own writable layer to `run` and put back what it answers
@@ -653,6 +746,13 @@ impl ShellFiles for ContainerFilesystem {
     /// What reading `path` answers, or the error a read of it fails with: nothing at that
     /// path, or a directory, which is not something to read bytes out of.
     fn read(&self, path: &str) -> Result<String, FileRefusal> {
+        // What the KERNEL publishes to the container is read first: those paths are the
+        // kernel's own and no tree of the container holds them ([`super::container_procfs`]).
+        if let Some(published) = self.published(path) {
+            let published = published.clone();
+            self.accounting.record_storage_read(published.len());
+            return Ok(published);
+        }
         if self.is_directory(path) {
             return Err(FileRefusal::IsADirectory);
         }
@@ -683,6 +783,11 @@ impl ShellFiles for ContainerFilesystem {
     /// a write are made with it. Nothing is invented for a READ: a path nothing wrote is still
     /// a path this filesystem holds nothing at.
     fn write(&mut self, path: &str, text: &str, append: bool) -> Result<(), FileRefusal> {
+        // A file the kernel publishes is not the container's to write: the procfs it is on is
+        // not a filesystem a program stores bytes in ([`super::container_procfs`]).
+        if self.published(path).is_some() || self.is_published_directory(path) {
+            return Err(FileRefusal::ReadOnly);
+        }
         if self.is_directory(path) {
             return Err(FileRefusal::IsADirectory);
         }
@@ -736,6 +841,10 @@ impl ShellFiles for ContainerFilesystem {
 
     /// Remove the file at `path`.
     fn remove_file(&mut self, path: &str) -> Result<(), FileRefusal> {
+        // Neither is it the container's to remove, for the same reason.
+        if self.published(path).is_some() {
+            return Err(FileRefusal::ReadOnly);
+        }
         if self.is_directory(path) {
             return Err(FileRefusal::IsADirectory);
         }
@@ -755,18 +864,30 @@ impl ShellFiles for ContainerFilesystem {
 
     /// Whether this filesystem holds anything at `path`.
     fn exists(&self, path: &str) -> bool {
+        if self.published(path).is_some() || self.is_published_directory(path) {
+            return true;
+        }
         self.in_tree(path, |files, path| files.exists(path))
             .unwrap_or(false)
     }
 
     /// Whether `path` is a regular file of this filesystem.
     fn is_file(&self, path: &str) -> bool {
+        if self.published(path).is_some() {
+            return true;
+        }
         self.in_tree(path, |files, path| files.is_file(path))
             .unwrap_or(false)
     }
 
     /// Whether `path` is a directory of this filesystem.
     fn is_directory(&self, path: &str) -> bool {
+        if self.is_published_directory(path) {
+            return true;
+        }
+        if self.published(path).is_some() {
+            return false;
+        }
         self.in_tree(path, |files, path| files.is_directory(path))
             .unwrap_or(false)
     }
@@ -775,6 +896,9 @@ impl ShellFiles for ContainerFilesystem {
     /// false for a path on a read-only mount, one a directory holds, and one inside a mount
     /// whose own directory the volume does not hold.
     fn writable(&self, path: &str) -> bool {
+        if self.published(path).is_some() || self.is_published_directory(path) {
+            return false;
+        }
         let Some(located) = self.locate(path) else {
             return false;
         };
@@ -805,6 +929,17 @@ impl ShellFiles for ContainerFilesystem {
     /// the identity that access point applies, and one of the container's own layer to the
     /// process that wrote it.
     fn entry(&self, path: &str) -> Option<FileEntry> {
+        // A file the kernel publishes carries no size of its own: its contents are produced
+        // when it is read, which is what a listing of one reports.
+        if self.published(path).is_some() {
+            return Some(FileEntry {
+                kind: EntryKind::File,
+                size: 0,
+                modified: ::std::time::SystemTime::now(),
+                user: DEFAULT_OWNER.to_string(),
+                group: DEFAULT_OWNER.to_string(),
+            });
+        }
         let located = self.locate(path)?;
         let (facts, owner) = match located.mount {
             Some(index) => {
@@ -826,9 +961,33 @@ impl ShellFiles for ContainerFilesystem {
     /// The names of the entries directly under the directory `path`, sorted — what a listing
     /// of a directory names. Empty for a path that is not a directory.
     fn entry_names(&self, path: &str) -> Vec<String> {
+        if self.is_published_directory(path) {
+            // What the kernel publishes under it, as the names a listing of that directory
+            // writes.
+            return self
+                .published
+                .keys()
+                .filter_map(|published| published.strip_prefix(&format!("{PROC_DIRECTORY}/")))
+                .map(str::to_string)
+                .collect();
+        }
         self.in_tree(path, |files, path| files.entry_names(path))
             .unwrap_or_default()
     }
+}
+
+/// The FILESYSTEM a path inside a mount lies on, as the utility that reports the space on one
+/// writes it ([`super::container_process::mounted_storage_report`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountedStorage {
+    /// The block device the filesystem is on, as the container names it.
+    pub device: String,
+    /// Where it is mounted.
+    pub mount_point: String,
+    /// The device's capacity in 1024-byte blocks.
+    pub device_blocks: u64,
+    /// How many bytes the filesystem holds now.
+    pub used_bytes: u64,
 }
 
 /// Which store a path lives in, and the path inside that store.

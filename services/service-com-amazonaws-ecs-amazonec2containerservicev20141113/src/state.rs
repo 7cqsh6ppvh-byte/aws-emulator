@@ -520,6 +520,11 @@ pub use task_reachability::*;
 mod container_filesystem;
 pub use container_filesystem::*;
 
+/// The PROCFS a container's program reads its own filesystems out of: the mount table at
+/// `/proc/mounts` and the block devices at `/proc/partitions`.
+mod container_procfs;
+pub use container_procfs::*;
+
 /// The PROCESS NAMESPACE a container's processes live in — which containers share one, per the
 /// task definition's `pidMode` — and the listing a program inside a container reads them with.
 mod container_pid_namespace;

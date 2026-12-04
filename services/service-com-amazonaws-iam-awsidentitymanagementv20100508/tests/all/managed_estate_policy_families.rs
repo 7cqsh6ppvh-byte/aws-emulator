@@ -106,6 +106,15 @@ const FAMILIES: &[Family] = &[
         )],
     },
     Family {
+        // The grant the infrastructure role carries that Amazon ECS creates and attaches a
+        // task's Amazon EBS volume with, which AWS files under the same path.
+        label: "Amazon ECS managed EBS volumes",
+        policies: &[(
+            "/service-role/",
+            "AmazonECSInfrastructureRolePolicyForVolumes",
+        )],
+    },
+    Family {
         label: "Amazon EKS managed compute",
         policies: &[
             // The Amazon ECR half of the node role of a cluster whose compute EKS manages.

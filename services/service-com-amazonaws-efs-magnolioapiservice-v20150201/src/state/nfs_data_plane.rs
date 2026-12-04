@@ -261,7 +261,11 @@ pub fn nfs_client<Eng: Send + Sync + 'static>(
 /// The DNS name Amazon EFS publishes for a FILE SYSTEM:
 /// `<file-system-id>.efs.<region>.amazonaws.com` ("Mounting file systems using DNS names"),
 /// which resolves to the mount target in the client's own Availability Zone.
-fn file_system_dns_name(file_system_id: &str, region: &str) -> String {
+///
+/// The ONE derivation of that name in this workspace, so a client of this data plane and a
+/// service that reports what one of its mounts is mounted FROM cannot differ about it.
+#[must_use]
+pub fn file_system_dns_name(file_system_id: &str, region: &str) -> String {
     format!("{file_system_id}.efs.{region}.amazonaws.com")
 }
 

@@ -3252,12 +3252,31 @@ impl ContainerShell {
             // WHICH filesystem each operand is on is resolved against the container's own
             // filesystem here, because that is what holds the mounts.
             "df" => {
-                let in_a_mount = arguments
+                let paths: Vec<&String> = arguments
                     .iter()
                     .filter(|argument| !argument.starts_with('-'))
-                    .any(|path| self.filesystem.is_in_a_mount(path));
-                self.process
-                    .storage_report(arguments, self.filesystem.layer_bytes(), in_a_mount)
+                    .collect();
+                // A path inside a volume MOUNTED into the container is on that volume's own
+                // filesystem, whose device and size the mount states
+                // ([`super::container_filesystem::ContainerFilesystem::mounted_storage_at`]);
+                // every path outside a mount is on the container's own layer, whose size is
+                // the task's ephemeral storage.
+                match paths
+                    .iter()
+                    .find_map(|path| self.filesystem.mounted_storage_at(path))
+                {
+                    Some(mount) => mounted_storage_report(arguments, &mount),
+                    None => {
+                        let in_a_mount = paths
+                            .iter()
+                            .any(|path| self.filesystem.is_in_a_mount(path));
+                        self.process.storage_report(
+                            arguments,
+                            self.filesystem.layer_bytes(),
+                            in_a_mount,
+                        )
+                    }
+                }
             }
             _ => None,
         };

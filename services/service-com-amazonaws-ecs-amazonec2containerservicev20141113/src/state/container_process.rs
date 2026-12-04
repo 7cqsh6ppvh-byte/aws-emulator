@@ -366,56 +366,104 @@ impl ContainerProcess {
         used_bytes: u64,
         in_a_mount: bool,
     ) -> Option<String> {
-        let mut scale = Scale::Blocks;
-        for argument in arguments {
-            // An operand is a PATH, and which filesystem each one is on is what the caller
-            // resolved (`in_a_mount`): every path outside a mount is on the container's own
-            // layer, which is the one filesystem this report carries.
-            let Some(letters) = argument.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
-                continue;
-            };
-            for letter in letters.chars() {
-                match letter {
-                    'k' | 'P' => scale = Scale::Blocks,
-                    'm' => scale = Scale::Mebibytes,
-                    'h' => scale = Scale::Human,
-                    _ => return None,
-                }
-            }
-        }
+        let scale = report_scale(arguments)?;
         if in_a_mount {
             return None;
         }
         let size = u64::try_from(self.storage_gib?).ok()? * DF_GIBIBYTE_BLOCKS;
         let used = used_bytes.div_ceil(DF_BLOCK_BYTES).min(size);
-        let available = size - used;
-        // The capacity the utility reports is rounded UP, so a filesystem holding anything
-        // at all is never reported as empty.
-        let capacity = if size == 0 {
-            0
-        } else {
-            (used * 100).div_ceil(size)
-        };
-        let mut report = format!(
-            "{:<20} {:>12} {:>12} {:>12} {:>4} {}\n",
-            "Filesystem",
-            scale.heading(),
-            "Used",
-            "Available",
-            "Use%",
-            "Mounted on"
-        );
-        report.push_str(&format!(
-            "{:<20} {:>12} {:>12} {:>12} {:>3}% {}\n",
+        Some(storage_table(
+            scale,
             CONTAINER_LAYER_DEVICE,
-            scale.of(size),
-            scale.of(used),
-            scale.of(available),
-            capacity,
-            CONTAINER_LAYER_MOUNT_POINT
-        ));
-        Some(report)
+            size,
+            used,
+            CONTAINER_LAYER_MOUNT_POINT,
+        ))
     }
+}
+
+/// The unit a `df` report is asked for, or `None` for an invocation it cannot answer: an option
+/// this session does not read.
+///
+/// An operand is a PATH, and which filesystem each one is on is what the caller resolved: the
+/// report is about that filesystem, whichever path named it.
+fn report_scale(arguments: &[String]) -> Option<Scale> {
+    let mut scale = Scale::Blocks;
+    for argument in arguments {
+        let Some(letters) = argument.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
+            continue;
+        };
+        for letter in letters.chars() {
+            match letter {
+                'k' | 'P' => scale = Scale::Blocks,
+                'm' => scale = Scale::Mebibytes,
+                'h' => scale = Scale::Human,
+                _ => return None,
+            }
+        }
+    }
+    Some(scale)
+}
+
+/// What `df` writes for ONE filesystem: a header and the row the utility writes for it,
+/// carrying the device, its size, how much of it is used, how much is available, how full it is
+/// and where it is mounted.
+fn storage_table(
+    scale: Scale,
+    filesystem: &str,
+    size: u64,
+    used: u64,
+    mounted_on: &str,
+) -> String {
+    let available = size.saturating_sub(used);
+    // The capacity the utility reports is rounded UP, so a filesystem holding anything
+    // at all is never reported as empty.
+    let capacity = if size == 0 {
+        0
+    } else {
+        (used * 100).div_ceil(size)
+    };
+    let mut report = format!(
+        "{:<20} {:>12} {:>12} {:>12} {:>4} {}\n",
+        "Filesystem",
+        scale.heading(),
+        "Used",
+        "Available",
+        "Use%",
+        "Mounted on"
+    );
+    report.push_str(&format!(
+        "{:<20} {:>12} {:>12} {:>12} {:>3}% {}\n",
+        filesystem,
+        scale.of(size),
+        scale.of(used),
+        scale.of(available),
+        capacity,
+        mounted_on
+    ));
+    report
+}
+
+/// What `df` writes for a path inside a volume MOUNTED into the container
+/// ([`super::container_filesystem::MountedStorage`]), or `None` for an invocation it cannot
+/// answer (an option this session does not read).
+///
+/// The filesystem is the VOLUME's rather than the task's: its device is the one the volume was
+/// attached as, it is mounted where the container's mount point is, and the space it has is
+/// what a filesystem created on that device reports — a little under the device's own capacity,
+/// because the filesystem's structures occupy part of it
+/// ([`super::container_procfs::filesystem_blocks`]).
+pub fn mounted_storage_report(arguments: &[String], mount: &MountedStorage) -> Option<String> {
+    let scale = report_scale(arguments)?;
+    let size = filesystem_blocks(mount.device_blocks);
+    let used = mount.used_bytes.div_ceil(DF_BLOCK_BYTES).min(size);
+    Some(storage_table(
+        scale,
+        &mount.device,
+        size,
+        used,
+        &mount.mount_point,
+    ))
 }
 
 /// The id and the name one half of a `user` member names, as much of each as is known.
