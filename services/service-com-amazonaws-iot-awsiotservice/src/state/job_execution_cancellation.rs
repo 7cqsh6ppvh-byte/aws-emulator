@@ -12,14 +12,15 @@
 //! job execution will be canceled only if it has status QUEUED. If you attempt to cancel
 //! a job execution that is IN_PROGRESS, and you do not set force to true, then an
 //! InvalidStateTransitionException will be thrown." An execution that has already
-//! finished moves no further either, which is the same modelled 409 — the shared
-//! store's own statement of it
-//! (`service_common::iot_job_executions::transition_refusal`), so a finished execution
-//! is refused in one wording whichever plane the move came from. `expectedVersion` is
-//! the optimistic-concurrency guard in front of both: "Each time you update the job
-//! execution, its version is incremented. If the version of the job execution stored in
-//! Jobs does not match, the update is rejected", which this model gives its own
-//! `VersionConflictException` (HTTP 409).
+//! finished moves no further either (the move the shared store refuses,
+//! `service_common::iot_job_executions::transition_refusal`), and both are the same
+//! modelled 409 reported in the SAME sentence — this operation's one statement that the
+//! addressed execution cannot be cancelled ([`uncancelable_job_execution_message`]) —
+//! because they are one error class of one operation, not two.
+//! `expectedVersion` is the optimistic-concurrency guard in front of both: "Each time
+//! you update the job execution, its version is incremented. If the version of the job
+//! execution stored in Jobs does not match, the update is rejected", which this model
+//! gives its own `VersionConflictException` (HTTP 409).
 
 use ::std::collections::HashMap;
 
@@ -82,9 +83,10 @@ pub enum CancelJobExecutionRefusal {
 /// The guard comes first and is an EXACT match, not a floor: a version from the future is
 /// as wrong as a stale one, and it is decided before anything is written so a rejected
 /// cancel leaves the execution exactly as it was. Then the record's own lifecycle: a
-/// finished execution moves no further (the shared store's statement of a move it
-/// refuses), and an execution a device has taken up is cancelled only when the request
-/// forced it.
+/// finished execution moves no further (the move the shared store refuses), and an
+/// execution a device has taken up is cancelled only when the request forced it. Both are
+/// one status refusal of one operation, so both are stated in this operation's own
+/// sentence for an execution it cannot cancel.
 pub fn cancel_refusal(
     record: &JobExecutionRecord,
     force: bool,
@@ -102,16 +104,11 @@ pub fn cancel_refusal(
             ));
         }
     }
-    if let Some(reason) = record.transition_refusal(STATUS_CANCELED) {
-        return Some(CancelJobExecutionRefusal::InvalidStateTransition(reason));
-    }
-    if record.status == STATUS_IN_PROGRESS && !force {
+    let finished = record.transition_refusal(STATUS_CANCELED).is_some();
+    let taken_up_unforced = record.status == STATUS_IN_PROGRESS && !force;
+    if finished || taken_up_unforced {
         return Some(CancelJobExecutionRefusal::InvalidStateTransition(
-            uncancelable_job_execution_message(
-                &record.thing_name,
-                &record.job_id,
-                &record.status,
-            ),
+            uncancelable_job_execution_message(&record.thing_name, &record.job_id),
         ));
     }
     None
@@ -136,21 +133,15 @@ pub fn version_conflict_message(
     )
 }
 
-/// How this plane refuses a cancel of an execution a device has taken up that the request
-/// did not force.
+/// How this operation refuses a cancel the addressed execution's own status does not admit
+/// — an execution a device has taken up that the request did not force, or one that has
+/// already finished.
 ///
-/// The sentence is the jobs plane's for a write blocked by a status the `force` flag would
-/// have reached (see [`super::undeletable_job_status_message`]): the pair the request
-/// addressed and the `JobExecutionStatus` the execution is in are its variable parts, so a
-/// client reads the status it was refused in — and that forcing is what proceeds — out of
-/// the sentence.
-pub fn uncancelable_job_execution_message(
-    thing_name: &str,
-    job_id: &str,
-    status: &str,
-) -> String {
-    format!(
-        "Job execution for thing {thing_name} within job {job_id} in status {status} \
-         cannot be canceled without force flag."
-    )
+/// The sentence is FIXED: its only variable parts are the pair the request addressed —
+/// the thing and the job, both taken from the request path — and it states neither the
+/// status the execution is in nor what a caller might do instead, so every refusal of this
+/// class reads the same whichever status produced it and a client keying on the text
+/// branches on the error class rather than on a status clause.
+pub fn uncancelable_job_execution_message(thing_name: &str, job_id: &str) -> String {
+    format!("Job execution for thing {thing_name} within job {job_id} cannot be canceled.")
 }

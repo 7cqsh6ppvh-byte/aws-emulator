@@ -529,7 +529,9 @@ struct RefusalCase {
     status: u16,
     code: &'static str,
     /// Fragments the refusal's message must carry, so it is shown to be built from the
-    /// request and from the stored execution rather than being one fixed template.
+    /// request and from the stored execution rather than from nothing. The whole sentence
+    /// of the state-transition refusal is pinned by the wording suite beside this one
+    /// (`job_execution_cancel_refusal_wording`).
     carries: &'static [&'static str],
 }
 
@@ -581,7 +583,7 @@ async fn a_refused_cancel_answers_its_modelled_error_and_writes_nothing() {
             details: None,
             status: 409,
             code: INVALID_STATE_TRANSITION,
-            carries: &[STATUS_IN_PROGRESS, "refuse-in-progress", REFUSAL_JOB_ID],
+            carries: &["refuse-in-progress", REFUSAL_JOB_ID],
         },
         RefusalCase {
             case: "an execution that was already cancelled",
@@ -592,7 +594,7 @@ async fn a_refused_cancel_answers_its_modelled_error_and_writes_nothing() {
             details: None,
             status: 409,
             code: INVALID_STATE_TRANSITION,
-            carries: &[STATUS_CANCELED],
+            carries: &["refuse-canceled", REFUSAL_JOB_ID],
         },
         RefusalCase {
             case: "an execution the device completed",
@@ -603,7 +605,7 @@ async fn a_refused_cancel_answers_its_modelled_error_and_writes_nothing() {
             details: None,
             status: 409,
             code: INVALID_STATE_TRANSITION,
-            carries: &[STATUS_CANCELED],
+            carries: &["refuse-succeeded", REFUSAL_JOB_ID],
         },
         RefusalCase {
             case: "an execution the device refused",
@@ -614,7 +616,7 @@ async fn a_refused_cancel_answers_its_modelled_error_and_writes_nothing() {
             details: None,
             status: 409,
             code: INVALID_STATE_TRANSITION,
-            carries: &[STATUS_CANCELED],
+            carries: &["refuse-rejected", REFUSAL_JOB_ID],
         },
         RefusalCase {
             case: "an execution a timer finished",
@@ -625,7 +627,7 @@ async fn a_refused_cancel_answers_its_modelled_error_and_writes_nothing() {
             details: None,
             status: 409,
             code: INVALID_STATE_TRANSITION,
-            carries: &[STATUS_CANCELED],
+            carries: &["refuse-timed-out", REFUSAL_JOB_ID],
         },
         RefusalCase {
             case: "a stale expectedVersion",
