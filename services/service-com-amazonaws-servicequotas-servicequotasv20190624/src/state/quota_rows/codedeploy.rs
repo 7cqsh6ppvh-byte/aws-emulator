@@ -16,6 +16,28 @@ fn maximum_number_of(counted: &str) -> String {
     format!("Maximum number of {counted}")
 }
 
+/// The same form for a limit CodeDeploy states as a SHARE of something rather than as a
+/// count of it: the traffic a deployment may shift is published as a maximum percentage.
+///
+/// SOURCE: the recorded default-quota listing of `codedeploy`, which words the
+/// traffic-shifting row this way; what a row counts is a published fact of it, so the
+/// service's one count voice is not stretched over a percentage.
+fn maximum_percentage_of(shared: &str) -> String {
+    format!("Maximum percentage of {shared}")
+}
+
+/// One CodeDeploy quota of a SPAN: the minutes or hours something may take.
+///
+/// CodeDeploy publishes a span as a plain COUNT — the recorded listing reports `Unit` `None`
+/// on the lifecycle-event start timeout, whose minutes are named by the quota's own text —
+/// so the span's unit is named in the row's name and sentence and no row of the class states
+/// a measured unit. One constructor fills the class so two spans cannot drift apart.
+fn span(code: &str, quota_name: &str, value: f64, counted: &str) -> QuotaRow {
+    quota(quota_name, value)
+        .code(code)
+        .describe(&maximum_number_of(counted))
+}
+
 /// AWS CodeDeploy's published default-quota catalog.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `codedeploy` service code (what `aws
@@ -57,31 +79,28 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
         )
         .code("L-464411D9")
         .describe(&maximum_number_of(
-            "instances used by concurrent deployments that are in progress per account",
+            "instances that can be used by concurrent deployments that are in progress and \
+             associated with one account",
         )),
         // UNSOURCED BINDING: no source names the quota CodeDeploy publishes under
-        // `L-5AD34096`, so the code goes on answering the row it has answered rather than
-        // resolving to nothing. The per-deployment instance ceiling a source DOES name is
-        // the one published under `L-6BCCFC85` below, so this row is not a second claim
-        // about that plane: it is replaced the moment this code's own quota can be sourced.
-        quota("Instances in a single deployment", 1000.0)
+        // `L-5AD34096`, so the code carries the plane the sourced `L-69184564` binding
+        // displaced — the tags an on-premises instance may hold — rather than resolving to
+        // nothing. It is replaced the moment this code's own quota can be sourced.
+        quota("Tags in an on-premises instance", 10.0)
             .code("L-5AD34096")
             .fixed()
-            .describe(&maximum_number_of("instances in a single deployment")),
+            .describe(&maximum_number_of("tags in an on-premises instance")),
         // The traffic an AWS Lambda deployment may shift at once, which CodeDeploy
         // publishes as a PERCENTAGE of the function's traffic rather than as a count: the
         // whole of it cannot be shifted in one increment, so the limit is 99 percent.
-        // UNSOURCED MEMBER: the sentence this row is published with is stated by no source,
-        // so it carries the counted phrase of its own published name in the service's voice.
         quota(
             "Traffic that can be shifted in one increment during an AWS Lambda deployment",
             99.0,
         )
         .code("L-5FB5F09F")
         .fixed()
-        .describe(&maximum_number_of(
-            "percentage points of traffic that can be shifted in one increment during an AWS \
-             Lambda deployment",
+        .describe(&maximum_percentage_of(
+            "traffic that can be shifted in one increment during an AWS Lambda deployment",
         )),
         quota("On-premises instances registered in an AWS account", 1000.0)
             .code("L-604B54B8")
@@ -89,10 +108,20 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_of(
                 "on-premises instances registered in an AWS account",
             )),
-        quota("Tags in an on-premises instance", 10.0)
-            .code("L-69184564")
-            .fixed()
-            .describe(&maximum_number_of("tags in an on-premises instance")),
+        // The blue/green termination wait: the minutes such a deployment may wait after a
+        // successful deployment before the instances of the original deployment are
+        // terminated. The recorded listing publishes it under this code.
+        quota(
+            "Minutes a blue/green deployment can wait after a successful deployment before \
+             terminating instances from the original deployment",
+            2800.0,
+        )
+        .code("L-69184564")
+        .fixed()
+        .describe(&maximum_number_of(
+            "minutes a blue/green deployment can wait after a successful deployment before \
+             terminating instances from the original deployment",
+        )),
         quota("Amazon EC2 tag filters in a deployment group", 10.0)
             .code("L-696A9A65")
             .fixed()
@@ -103,11 +132,9 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
         // deployment rather than per deployment group, and publishes as raisable. The
         // Auto-Scaling-groups plane a hand-keyed table had given this code is left with no
         // code of its own and is published under no row.
-        // UNSOURCED MEMBER: the sentence this row is published with is stated by no source,
-        // so it carries the counted phrase of its own published name in the service's voice.
         quota("Instances count per deployment", 2000.0)
             .code("L-6BCCFC85")
-            .describe(&maximum_number_of("instances per deployment")),
+            .describe(&maximum_number_of("instances in a single deployment")),
         quota("Amazon ECS services in a deployment group", 1.0)
             .code("L-6DACB4EE")
             .describe(&maximum_number_of(
@@ -119,22 +146,20 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_of(
                 "AWS Lambda functions in a deployment group",
             )),
-        quota("Minutes a deployment lifecycle event can run", 60.0)
-            .code("L-86A1A2E1")
-            .unit("Minutes")
-            .fixed()
-            .describe(&maximum_number_of(
-                "minutes a deployment lifecycle event can run",
-            )),
+        span(
+            "L-86A1A2E1",
+            "Minutes a deployment lifecycle event can run",
+            60.0,
+            "minutes a deployment lifecycle event can run",
+        )
+        .fixed(),
         quota("Event notification triggers in a deployment group", 10.0)
             .code("L-877B748B")
             .describe(&maximum_number_of(
                 "event notification triggers in a deployment group",
             )),
-        // The lifecycle-event start timeout. The recorded listing publishes it as a COUNT
-        // (`Unit` `None`) rather than as a measured span, so the minutes are named by the
-        // quota's own text and the unit states none, and the sentence states the two events
-        // the timeout is counted FROM.
+        // The lifecycle-event start timeout, published as a COUNT like every other span of
+        // this service, with the two events the timeout is counted FROM in its sentence.
         quota(
             "Minutes until a deployment fails if a lifecycle event doesn't start",
             5.0,
@@ -164,30 +189,29 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             .code("L-A8B8B32B")
             .fixed()
             .describe(&maximum_number_of(
-                "concurrent deployments in a deployment group. This limit prevents \
+                "concurrent deployments to a deployment group. This limit prevents \
                  concurrent deployments of the same application to the same deployment \
                  group.",
             )),
-        quota("Hours a deployment can run", 8.0)
-            .code("L-AB125F0B")
-            .unit("Hours")
-            .describe(&maximum_number_of("hours a deployment can run")),
+        span(
+            "L-AB125F0B",
+            "Hours a deployment can run",
+            8.0,
+            "hours a deployment can run",
+        ),
         quota("Deployments in progress to a single instance", 1.0)
             .code("L-B0CB7B38")
             .fixed()
             .describe(&maximum_number_of(
                 "deployments in progress to a single instance",
             )),
-        quota(
+        span(
+            "L-B2AEFF5A",
             "Hours original instances are kept after a blue/green deployment",
             48.0,
-        )
-        .code("L-B2AEFF5A")
-        .unit("Hours")
-        .fixed()
-        .describe(&maximum_number_of(
             "hours original instances are kept after a blue/green deployment",
-        )),
+        )
+        .fixed(),
         quota("Lifecycle event hooks in a deployment", 10.0)
             .code("L-B8C6A115")
             .fixed()
@@ -211,7 +235,7 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             .code("L-D4ED2A8C")
             .fixed()
             .describe(&maximum_number_of(
-                "characters in the name of a deployment group",
+                "characters in a deployment group name",
             )),
         quota("Deployment groups associated with a single application", 1000.0)
             .code("L-D9088B77")

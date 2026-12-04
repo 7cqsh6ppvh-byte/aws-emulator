@@ -251,15 +251,15 @@ const ROWS: &[Row] = &[
     },
     Row {
         service_code: "cloudtrail",
-        quota_code: "L-9387CED7",
-        quota_name: "Transactions per second (TPS) for the LookupEvents API",
-        value: 2.0,
+        quota_code: "L-0DE8FCE1",
+        quota_name: "Transactions per second (TPS) for the AddTags API",
+        value: 1.0,
         unit: "None",
         adjustable: false,
         period: Some((1, "SECOND")),
         metric: Metric::Calls {
             usage_service: "CloudTrail",
-            api: "LookupEvents",
+            api: "AddTags",
         },
     },
     Row {
@@ -275,8 +275,8 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "codeartifact",
         quota_code: "L-37894301",
-        quota_name: "GetAuthorizationToken requests per second",
-        value: 40.0,
+        quota_name: "Requests per second using a single authentication token",
+        value: 1200.0,
         unit: "None",
         adjustable: false,
         period: Some((1, "SECOND")),
@@ -297,7 +297,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-86A1A2E1",
         quota_name: "Minutes a deployment lifecycle event can run",
         value: 60.0,
-        unit: "Minutes",
+        unit: "None",
         adjustable: false,
         period: None,
         metric: Metric::None,
@@ -1023,13 +1023,22 @@ async fn every_row_is_described_in_the_voice_its_service_publishes() {
     let engine = emulator();
     let caller = client(&engine, "eu-west-1");
 
-    for (service_code, opening) in [("batch", "Maximum "), ("codedeploy", "Maximum number of ")] {
+    // Batch opens every sentence with "Maximum "; CodeDeploy states a limit as a COUNT of
+    // what it bounds, except the one it publishes as a SHARE — the traffic a Lambda
+    // deployment may shift in one increment is a maximum percentage.
+    for (service_code, openings) in [
+        ("batch", &["Maximum "][..]),
+        (
+            "codedeploy",
+            &["Maximum number of ", "Maximum percentage of "][..],
+        ),
+    ] {
         for quota in defaults(&caller, service_code).await {
             let case = format!("{service_code}/{}", quota["QuotaCode"]);
             let described = quota["Description"].as_str().unwrap_or_default();
             assert!(
-                described.starts_with(opening),
-                "case {case}: this service states its limits as {opening:?}…, got \
+                openings.iter().any(|opening| described.starts_with(opening)),
+                "case {case}: this service states its limits as one of {openings:?}…, got \
                  {described:?}"
             );
         }

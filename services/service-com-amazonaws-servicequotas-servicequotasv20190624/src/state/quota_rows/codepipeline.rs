@@ -26,16 +26,51 @@ fn allowed_in(counted: &str, plane: &str) -> String {
     the_maximum_number_of(&format!("{counted} allowed in a {plane}."))
 }
 
+/// [`allowed_in`] for a row AWS publishes with NO closing full stop.
+///
+/// SOURCE: the recorded default-quota listing of `codepipeline`, which carries the stop on
+/// some rows of this class and not on others, so whether a row's sentence ends in one is a
+/// published fact of that row rather than of the class.
+fn allowed_in_unstopped(counted: &str, plane: &str) -> String {
+    the_maximum_number_of(&format!("{counted} allowed in a {plane}"))
+}
+
+/// What a plane HOLDS, for a row AWS words without the "allowed" of [`allowed_in`]: the
+/// parallel and sequential actions of a stage are published as being IN it.
+///
+/// SOURCE: the recorded default-quota listing of `codepipeline`, which words those two rows
+/// this way and carries no closing stop on either.
+fn held_in_unstopped(counted: &str, plane: &str) -> String {
+    the_maximum_number_of(&format!("{counted} in a {plane}"))
+}
+
 /// The LOWER bound of what a stage or a pipeline may hold, in the same voice as
 /// [`allowed_in`].
 fn least_allowed_in(counted: &str, plane: &str) -> String {
     the_minimum_number_of(&format!("{counted} allowed in a {plane}."))
 }
 
+/// [`least_allowed_in`] for a row AWS publishes with no closing full stop, as
+/// [`allowed_in_unstopped`] is to [`allowed_in`].
+fn least_allowed_in_unstopped(counted: &str, plane: &str) -> String {
+    the_minimum_number_of(&format!("{counted} allowed in a {plane}"))
+}
+
 /// One CodePipeline quota description for a LOWER bound: the fewest of something a pipeline
 /// or a stage may hold, which the service publishes beside its upper bounds.
 fn the_minimum_number_of(counted: &str) -> String {
     format!("The minimum number of {counted}")
+}
+
+/// One CodePipeline ACTION TIMEOUT: the span an action of one kind may run for before the
+/// service times it out.
+///
+/// CodePipeline publishes a timeout as a plain COUNT — the recorded listing reports `Unit`
+/// `None` on this class, which is why the span's unit is named in the row's own sentence
+/// rather than in its `Unit` — so one constructor fills the class and no row of it states a
+/// measured unit the service does not publish.
+fn action_timeout(code: &str, quota_name: &str, hours: f64, description: &str) -> QuotaRow {
+    quota(quota_name, hours).code(code).describe(description)
 }
 
 /// AWS CodePipeline's published default-quota catalog.
@@ -51,11 +86,13 @@ fn the_minimum_number_of(counted: &str) -> String {
 /// The account's pipeline plane (`L-78D200AD`) is the one row of this catalog the recorded
 /// listing publishes as RAISABLE; the rest are published as ceilings that cannot be lifted.
 ///
-/// The recorded listing names the code of the per-stage action ceiling (`L-570F1605`) and of
-/// the per-stage SEQUENTIAL action ceiling (`L-8DF1BAAD`), so those two rows are published
-/// under those codes; the triggers plane the first displaced is published under the code the
-/// second vacated, and the manual-approval timeout the second displaced is left with no code
-/// of its own and is published under no row.
+/// The recorded listing names the code of the per-stage action ceiling (`L-570F1605`), of
+/// the per-stage SEQUENTIAL action ceiling (`L-8DF1BAAD`) and of the CodeBuild action
+/// timeout (`L-F7192911`), so those rows are published under those codes; the triggers plane
+/// the first displaced is published under the code the second vacated, the
+/// pipeline-structure size the third displaced is published under the code it vacated, and
+/// the manual-approval timeout `L-8DF1BAAD` displaced is left with no code of its own and is
+/// published under no row.
 pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
     vec![
         // The ceiling on executions in flight at once, which applies to a pipeline whose
@@ -70,22 +107,26 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
         quota("Total actions per pipeline", 1000.0)
             .code("L-1402209C")
             .fixed()
-            .describe(&allowed_in("actions", "pipeline")),
+            .describe(&allowed_in_unstopped("actions", "pipeline")),
         quota("Total V2 type pipelines", 1000.0)
             .code("L-182AE5D8")
             .fixed()
             .describe(&the_maximum_number_of(
                 "V2 type pipelines per region in an AWS account",
             )),
-        quota("Maximum timeout for build actions", 8.0)
+        // UNSOURCED BINDING: no source names the quota CodePipeline publishes under
+        // `L-1E23CE75` — the CodeBuild action timeout it had carried is published under
+        // `L-F7192911` — so the code carries the pipeline-structure size that binding
+        // displaced rather than resolving to nothing.
+        quota("Maximum size of a pipeline structure", 100.0)
             .code("L-1E23CE75")
-            .unit("Hours")
+            .unit("Kilobytes")
             .fixed()
-            .describe("The maximum timeout, in hours, for a build action."),
+            .describe("The maximum size, in kilobytes, of a pipeline structure."),
         quota("Total parallel actions per stage", 100.0)
             .code("L-2B3011E2")
             .fixed()
-            .describe(&allowed_in("parallel actions", "stage")),
+            .describe(&held_in_unstopped("parallel actions", "stage")),
         // UNSOURCED BINDING: no source names the quota CodePipeline publishes under
         // `L-31A751EC` — the sequential-actions ceiling it had carried is published under
         // `L-8DF1BAAD` — so the code carries the plane the sourced `L-570F1605` binding
@@ -109,7 +150,7 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
         quota("Total actions per stage", 100.0)
             .code("L-570F1605")
             .fixed()
-            .describe(&allowed_in("actions", "stage")),
+            .describe(&allowed_in_unstopped("actions", "stage")),
         quota("Total rules per condition", 5.0)
             .code("L-5AA45A27")
             .describe(&allowed_in("rules", "condition")),
@@ -119,43 +160,51 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .describe(&allowed_in("conditions", "stage")),
         quota("Total pipelines", 1000.0)
             .code("L-78D200AD")
-            .describe(&the_maximum_number_of(
-                "pipelines per region in an AWS account",
-            )),
+            .describe("The maximum number of pipelines per AWS Region in an AWS account."),
+        // The source revision a pipeline may take in, whose megabytes are named in the
+        // row's own sentence: this service publishes a measured limit of this class as a
+        // plain count, the way it publishes its action timeouts.
         quota("Maximum revision size", 5.0)
             .code("L-87C878A5")
-            .unit("Megabytes")
             .describe("The maximum size, in megabytes, of a source revision."),
         quota("Total sequential actions per stage", 100.0)
             .code("L-8DF1BAAD")
             .fixed()
-            .describe(&allowed_in("sequential actions", "stage")),
-        quota("Maximum timeout for custom actions", 24.0)
-            .code("L-912817AD")
-            .unit("Hours")
-            .describe("The maximum timeout, in hours, for a custom action."),
-        quota("Maximum timeout for Lambda invoke actions", 20.0)
-            .code("L-9D72EF0D")
-            .unit("Minutes")
-            .fixed()
-            .describe("The maximum timeout, in minutes, for a Lambda invoke action."),
+            .describe(&held_in_unstopped("sequential actions", "stage")),
+        action_timeout(
+            "L-912817AD",
+            "Maximum timeout for custom actions",
+            24.0,
+            "The maximum timeout, in hours, for a custom action.",
+        ),
+        action_timeout(
+            "L-9D72EF0D",
+            "Maximum timeout for Lambda invoke actions",
+            20.0,
+            "The maximum timeout, in minutes, for a Lambda invoke action.",
+        )
+        .fixed(),
         quota("Total stages per pipeline", 50.0)
             .code("L-A0A99E23")
             .fixed()
-            .describe(&allowed_in("stages", "pipeline")),
-        quota("Maximum timeout for test actions", 8.0)
-            .code("L-A95CB60D")
-            .unit("Hours")
-            .fixed()
-            .describe("The maximum timeout, in hours, for a test action."),
-        quota("Maximum timeout for deploy actions", 1.0)
-            .code("L-ABB870A7")
-            .unit("Hours")
-            .describe("The maximum timeout, in hours, for a deploy action."),
+            .describe(&allowed_in_unstopped("stages", "pipeline")),
+        action_timeout(
+            "L-A95CB60D",
+            "Maximum timeout for test actions",
+            8.0,
+            "The maximum timeout, in hours, for a test action.",
+        )
+        .fixed(),
+        action_timeout(
+            "L-ABB870A7",
+            "Maximum timeout for deploy actions",
+            1.0,
+            "The maximum timeout, in hours, for a deploy action.",
+        ),
         quota("Minimum actions", 1.0)
             .code("L-C57FFB43")
             .fixed()
-            .describe(&least_allowed_in("actions", "stage")),
+            .describe(&least_allowed_in_unstopped("actions", "stage")),
         quota(
             "Total pipelines with change detection set to periodically checking for source \
              changes",
@@ -164,8 +213,8 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
         .code("L-C5885C1C")
         .fixed()
         .describe(&the_maximum_number_of(
-            "pipelines with change detection set to periodically checking for source changes \
-             per region in an AWS account",
+            "pipelines per region with change detection set to periodically checking for \
+             source changes",
         )),
         quota("Minimum stages per pipeline", 2.0)
             .code("L-C8CB041B")
@@ -180,19 +229,28 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .describe(&the_maximum_number_of(
                 "action types per region in an AWS account",
             )),
-        quota("Maximum timeout for source actions", 1.0)
-            .code("L-F2AD11A6")
-            .unit("Hours")
-            .fixed()
-            .describe("The maximum timeout, in hours, for a source action."),
-        quota("Maximum size of a pipeline structure", 100.0)
-            .code("L-F7192911")
-            .unit("Kilobytes")
-            .fixed()
-            .describe("The maximum size, in kilobytes, of a pipeline structure."),
+        action_timeout(
+            "L-F2AD11A6",
+            "Maximum timeout for source actions",
+            1.0,
+            "The maximum timeout, in hours, for a source action.",
+        )
+        .fixed(),
+        // The CodeBuild action timeout: the hours a build or test action run by AWS
+        // CodeBuild may take before CodePipeline times it out. The recorded listing
+        // publishes it under this code.
+        action_timeout(
+            "L-F7192911",
+            "AWS CodeBuild action timeout",
+            8.0,
+            "The length of time, in hours, before an AWS CodeBuild build action or test \
+             action times out",
+        )
+        .fixed(),
+        // The execution history a pipeline keeps, whose months are named by the quota's own
+        // text, so the row publishes no measured unit.
         quota("Months of pipeline execution history", 12.0)
             .code("L-F8F56C9F")
-            .unit("Months")
             .fixed()
             .describe(&the_maximum_number_of(
                 "months of pipeline execution history",

@@ -136,10 +136,9 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: None,
         metric: None,
-        description: "The maximum write throughput (WCUs & WRUs per second) that can be \
-                      allocated to a table using change-data-capture (CDC). For more \
-                      information, see \
-                      https://docs.aws.amazon.com/keyspaces/latest/devguide/quotas.html",
+        description: "The maximum write capacity for Amazon Keyspaces tables with CDC \
+                      enabled. This default quota only applies to tables in provisioned \
+                      read/write capacity mode.",
     },
     Published {
         service_code: "cassandra",
@@ -150,7 +149,8 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum size of a row, excluding static column data.",
+        description: "The maximum size of a row, excluding static column data. For details \
+                      see https://docs.aws.amazon.com/keyspaces/latest/devguide/quotas.html",
     },
     Published {
         service_code: "cassandra",
@@ -161,9 +161,9 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum combined size of all clustering columns in a row. Up to 4 \
-                      bytes of additional storage are added to the raw size of each clustering \
-                      column for metadata. For more information, see \
+        description: "The maximum combined size of all clustering columns. Up to 4 bytes of \
+                      additional storage are added to the raw size of each clustering column \
+                      for metadata. For more information, see \
                       https://docs.aws.amazon.com/keyspaces/latest/devguide/quotas.html",
     },
     Published {
@@ -261,7 +261,8 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum number of users that you can create in a CloudHSM cluster.",
+        description: "The maximum number of users who can be created on a cluster in an \
+                      account.",
     },
     // AWS CloudTrail: the trail-logging throttles, published at one transaction per second
     // with the window and the usage series of the API each one throttles.
@@ -289,13 +290,24 @@ const PUBLISHED: &[Published] = &[
     },
     Published {
         service_code: "cloudtrail",
-        quota_code: "L-9387CED7",
-        quota_name: "Transactions per second (TPS) for the LookupEvents API",
-        value: 2.0,
+        quota_code: "L-2A4525B6",
+        quota_name: "Transactions per second (TPS) for the PutEventSelectors API",
+        value: 1.0,
         unit: "None",
         adjustable: false,
         period: Some((1, "SECOND")),
-        metric: Some(call_count("CloudTrail", "LookupEvents")),
+        metric: Some(call_count("CloudTrail", "PutEventSelectors")),
+        description: CLOUDTRAIL_THROTTLE_DESCRIPTION,
+    },
+    Published {
+        service_code: "cloudtrail",
+        quota_code: "L-EA524270",
+        quota_name: "Transactions per second (TPS) for the StartEventDataStoreIngestion API",
+        value: 1.0,
+        unit: "None",
+        adjustable: false,
+        period: Some((1, "SECOND")),
+        metric: Some(call_count("CloudTrail", "StartEventDataStoreIngestion")),
         description: CLOUDTRAIL_THROTTLE_DESCRIPTION,
     },
     // AWS CodeArtifact: the asset and repository planes, and the account's own write rate,
@@ -309,7 +321,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: None,
         metric: None,
-        description: "The maximum size of an asset file.",
+        description: "The maximum file size per asset.",
     },
     Published {
         service_code: "codeartifact",
@@ -320,7 +332,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum number of assets of a package version.",
+        description: "The maximum number of assets per package version.",
     },
     Published {
         service_code: "codeartifact",
@@ -331,7 +343,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum number of direct upstream repositories of a repository.",
+        description: "The maximum number of direct upstream repositories per repository.",
     },
     Published {
         service_code: "codeartifact",
@@ -342,7 +354,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: None,
         metric: None,
-        description: "The maximum number of repositories that can be created in a domain.",
+        description: "The maximum number of repositories that can be created per domain.",
     },
     Published {
         service_code: "codeartifact",
@@ -353,8 +365,8 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: Some((1, "SECOND")),
         metric: None,
-        description: "The maximum number of write requests per second from a single AWS \
-                      account.",
+        description: "The maximum number of write requests from one AWS account per \
+                      second.",
     },
     // AWS CodeDeploy: the account's instance ceiling, a name's length, and the two rows
     // whose published sentence states what the limit is counted from and what it prevents.
@@ -368,8 +380,8 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: None,
         metric: None,
-        description: "Maximum number of instances used by concurrent deployments that are in \
-                      progress per account",
+        description: "Maximum number of instances that can be used by concurrent deployments \
+                      that are in progress and associated with one account",
     },
     Published {
         service_code: "codedeploy",
@@ -380,7 +392,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "Maximum number of characters in the name of a deployment group",
+        description: "Maximum number of characters in a deployment group name",
     },
     Published {
         service_code: "codedeploy",
@@ -405,7 +417,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "Maximum number of concurrent deployments in a deployment group. This \
+        description: "Maximum number of concurrent deployments to a deployment group. This \
                       limit prevents concurrent deployments of the same application to the \
                       same deployment group.",
     },
@@ -420,7 +432,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum number of actions allowed in a pipeline.",
+        description: "The maximum number of actions allowed in a pipeline",
     },
     Published {
         service_code: "codepipeline",
@@ -431,7 +443,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: None,
         metric: None,
-        description: "The maximum number of pipelines per region in an AWS account",
+        description: "The maximum number of pipelines per AWS Region in an AWS account.",
     },
     Published {
         service_code: "codepipeline",
@@ -443,8 +455,8 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum number of pipelines with change detection set to \
-                      periodically checking for source changes per region in an AWS account",
+        description: "The maximum number of pipelines per region with change detection set \
+                      to periodically checking for source changes",
     },
     Published {
         service_code: "codepipeline",
@@ -455,7 +467,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum number of parallel actions allowed in a stage.",
+        description: "The maximum number of parallel actions in a stage",
     },
     Published {
         service_code: "codepipeline",
@@ -466,7 +478,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The minimum number of actions allowed in a stage.",
+        description: "The minimum number of actions allowed in a stage",
     },
     Published {
         service_code: "codepipeline",
@@ -578,7 +590,10 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum size of a CloudTrail file sent to Amazon S3.",
+        description: "For both management and data events, CloudTrail sends events to S3 in \
+                      maximum 50 MB (compressed) ZIP files. If enabled on the trail, log \
+                      delivery notifications are sent by Amazon SNS after CloudTrail sends \
+                      ZIP files to S3.",
     },
     // AWS CodeArtifact: one operation's request rate, and the ACCOUNT's own read rate —
     // both published over a one-second window, neither metered by a series.
@@ -603,8 +618,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: Some((1, "SECOND")),
         metric: None,
-        description: "The maximum number of read requests per second from a single AWS \
-                      account.",
+        description: "The maximum number of read requests from one AWS account per second.",
     },
     // AWS CodeDeploy: the instances ONE deployment may take in, and the traffic a Lambda
     // deployment may shift at once — a PERCENTAGE, and never the whole of it.
@@ -617,7 +631,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: None,
         metric: None,
-        description: "Maximum number of instances per deployment",
+        description: "Maximum number of instances in a single deployment",
     },
     Published {
         service_code: "codedeploy",
@@ -629,8 +643,8 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "Maximum number of percentage points of traffic that can be shifted in \
-                      one increment during an AWS Lambda deployment",
+        description: "Maximum percentage of traffic that can be shifted in one increment \
+                      during an AWS Lambda deployment",
     },
     // AWS CodePipeline's two per-stage action ceilings, which the service publishes under
     // their own codes and in the voice of what a stage ALLOWS.
@@ -643,7 +657,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum number of actions allowed in a stage.",
+        description: "The maximum number of actions allowed in a stage",
     },
     Published {
         service_code: "codepipeline",
@@ -654,7 +668,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum number of sequential actions allowed in a stage.",
+        description: "The maximum number of sequential actions in a stage",
     },
 ];
 
@@ -805,12 +819,14 @@ async fn every_row_carries_its_service_published_voice() {
         let described = quota["Description"].as_str().unwrap_or_default();
         let name = quota["QuotaName"].as_str().unwrap_or_default();
         // The clusters, HSMs, keys and users of a plane are provisioned by the caller; a
-        // password length and a client count are bounds on what is already there.
+        // password length and a client count are bounds on what is already there. A
+        // provisioned plane states what can be CREATED on it, in either of the two voices
+        // the service publishes that in ("that you can create", "who can be created").
         let provisioned = ["Clusters", "HSMs", "Keys", "Users"]
             .iter()
             .any(|plane| name.starts_with(plane));
         assert_eq!(
-            described.contains("that you can create"),
+            described.contains("you can create") || described.contains("can be created"),
             provisioned,
             "case {case}: a provisioned plane states what can be created and a bound does \
              not, got {described:?}"
@@ -820,9 +836,13 @@ async fn every_row_carries_its_service_published_voice() {
     for quota in default_quotas(&caller, "codedeploy").await {
         let case = format!("codedeploy/{}", quota["QuotaCode"]);
         let described = quota["Description"].as_str().unwrap_or_default();
+        // Every limit is stated as a count, except the one this service publishes as a
+        // SHARE: the traffic a Lambda deployment may shift is a maximum percentage.
         assert!(
-            described.starts_with("Maximum number of "),
-            "case {case}: this service states every limit as a count, got {described:?}"
+            described.starts_with("Maximum number of ")
+                || described.starts_with("Maximum percentage of "),
+            "case {case}: this service states every limit as a count or a percentage, got \
+             {described:?}"
         );
     }
 
@@ -832,10 +852,13 @@ async fn every_row_carries_its_service_published_voice() {
         if !described.contains(" allowed in a ") {
             continue;
         }
+        // Whether the sentence closes with a full stop is a published fact of the row, so
+        // the plane is read off the end of it either way.
+        let sentence = described.trim_end_matches('.');
         assert!(
-            ["stage.", "pipeline.", "condition."]
+            ["stage", "pipeline", "condition"]
                 .iter()
-                .any(|plane| described.ends_with(plane)),
+                .any(|plane| sentence.ends_with(plane)),
             "case {case}: a row of this class names the plane it is allowed in, got \
              {described:?}"
         );
@@ -843,11 +866,13 @@ async fn every_row_carries_its_service_published_voice() {
 
     // Keyspaces refers the reader to its quotas page from every row whose limit that page
     // details, and states a throughput limit in both of the units a table is measured in.
+    // The change-data-capture ceiling is published outside that class, in a sentence of its
+    // own, so the class is the throughput rows.
     for quota in default_quotas(&caller, "cassandra").await {
         let case = format!("cassandra/{}", quota["QuotaCode"]);
         let described = quota["Description"].as_str().unwrap_or_default();
         let name = quota["QuotaName"].as_str().unwrap_or_default();
-        if !name.contains("throughput") && !name.contains("write capacity") {
+        if !name.contains("throughput") {
             continue;
         }
         assert!(

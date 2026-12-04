@@ -27,10 +27,15 @@ type Plane = (&'static str, &'static str);
 /// The CLUSTER plane: the resources one cluster may hold.
 const CLUSTER_PLANE: Plane = ("CloudHSM cluster", "in a CloudHSM cluster");
 
-/// The account's own plane, which CloudHSM names by the Region and the account together.
+/// The account's own plane, which CloudHSM NAMES by the Region and the account together
+/// while its sentence words that same plane as the account's current Region.
+///
+/// SOURCE: the recorded default-quota listing of `cloudhsm`, which publishes the cluster and
+/// HSM rows of this plane with this sentence; the name and the sentence word one plane in
+/// two voices, so both are stated here rather than one being derived from the other.
 const REGION_PLANE: Plane = (
     "AWS Region and AWS account",
-    "in this AWS Region and AWS account",
+    "in this account in the current Region",
 );
 
 /// One AWS CloudHSM quota of a plane a caller PROVISIONS: the clusters, HSMs, keys or users
@@ -119,7 +124,13 @@ pub(in crate::state) fn cloudhsm_quotas() -> Vec<QuotaRow> {
                 ],
             ),
         ),
-        created_plane("L-F847CBBF", "Users", "users", CLUSTER_PLANE, 1024.0).fixed(),
+        // The cluster's USER plane, whose published sentence states who can be created on a
+        // cluster rather than what the caller can create on it: the voice is a published
+        // fact of the row, so it states its own sentence while its name stays the class's
+        // `<Resources> per <plane>`.
+        created_plane("L-F847CBBF", "Users", "users", CLUSTER_PLANE, 1024.0)
+            .fixed()
+            .describe("The maximum number of users who can be created on a cluster in an account."),
         quota("Length of a password", 32.0)
             .code("L-F9BBB650")
             .fixed()

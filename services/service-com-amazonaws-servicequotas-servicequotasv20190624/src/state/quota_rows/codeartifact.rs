@@ -34,29 +34,41 @@ fn requests_per_second(code: &str, api_name: &str, per_second: f64) -> QuotaRow 
 /// for the `<Api> requests per second` wording of its rate rows and for each row's
 /// adjustability. Every row carries the `L-` code AWS publishes the quota under.
 ///
-/// The recorded listing names the code of the `CopyPackageVersions` rate (`L-308A4050`) and
-/// of the account's READ rate (`L-F39CF68A`), so those two rows are published under those
-/// codes; the `DeletePackageVersions` rate and the versions-per-package plane a hand-keyed
-/// table had given them are left with no code of their own and are published under no row.
+/// The recorded listing names the code of the `CopyPackageVersions` rate (`L-308A4050`), of
+/// the account's READ rate (`L-F39CF68A`), of the single-token request rate (`L-37894301`)
+/// and of the authorization-token retrieval rate (`L-0B362111`), so those rows are published
+/// under those codes; the per-operation rates and the planes those bindings displaced are
+/// left with no code of their own and are published under no row.
 pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
     vec![
+        // The authorization-token RETRIEVAL rate: a per-second ceiling on the tokens an
+        // account may fetch, published under its own name and sentence rather than as one
+        // operation's throttle.
+        quota("Authorization tokens per second", 40.0)
+            .code("L-0B362111")
+            .period(1, "SECOND")
+            .describe("The maximum number of authorization tokens retrieved per second."),
         // UNSOURCED BINDING: no source names the quota CodeArtifact publishes under
-        // `L-0B362111`, so the code answers the rate row the repositories-per-domain
-        // binding displaced rather than resolving to nothing.
-        requests_per_second("L-0B362111", "ListRepositories", 100.0),
-        // UNSOURCED BINDING: as above for `L-3072382D`, which answers the rate row the
-        // assets-per-package-version binding displaced.
+        // `L-3072382D`, so the code answers the rate row it has answered rather than
+        // resolving to nothing.
         requests_per_second("L-3072382D", "GetPackageVersionAsset", 100.0),
         requests_per_second("L-308A4050", "CopyPackageVersions", 5.0),
-        // Two rate rows the recorded listing publishes as NOT raisable: the token and
-        // asset-download rates are properties of the service rather than ceilings an
-        // account can have lifted.
-        requests_per_second("L-37894301", "GetAuthorizationToken", 40.0).fixed(),
+        // The rate one AUTHENTICATION TOKEN may be used at: a per-second ceiling on the
+        // requests made with a single token, which the recorded listing publishes as one an
+        // account cannot have raised.
+        quota("Requests per second using a single authentication token", 1200.0)
+            .code("L-37894301")
+            .fixed()
+            .period(1, "SECOND")
+            .describe(
+                "The maximum number of requests per second using a single authentication \
+                 token.",
+            ),
         requests_per_second("L-3E27C79F", "PublishPackageVersion", 10.0),
         quota("Assets per package version", 350.0)
             .code("L-5B2BD2E1")
             .fixed()
-            .describe("The maximum number of assets of a package version."),
+            .describe("The maximum number of assets per package version."),
         quota("Upstream repositories searched", 25.0)
             .code("L-5D176989")
             .fixed()
@@ -68,7 +80,7 @@ pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
         requests_per_second("L-6C12FB34", "DescribePackageVersion", 100.0),
         quota("Repositories per domain", 1000.0)
             .code("L-86608C96")
-            .describe("The maximum number of repositories that can be created in a domain."),
+            .describe("The maximum number of repositories that can be created per domain."),
         // The ACCOUNT's write-request rate: a per-second ceiling on the writes one account
         // may make, rather than a throttle of one operation, so it is published under its
         // own name and sentence.
@@ -76,12 +88,12 @@ pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
             .code("L-A649E766")
             .period(1, "SECOND")
             .describe(
-                "The maximum number of write requests per second from a single AWS account.",
+                "The maximum number of write requests from one AWS account per second.",
             ),
         quota("Asset file size", 5.0)
             .code("L-AA0DC56D")
             .unit("Gigabytes")
-            .describe("The maximum size of an asset file."),
+            .describe("The maximum file size per asset."),
         // The ANONYMOUS request rate: a per-second ceiling on requests that carry no
         // authentication token, counted per source IP address rather than per account, and
         // published as one a client cannot have raised.
@@ -97,7 +109,9 @@ pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
         quota("Direct upstreams per repository", 10.0)
             .code("L-D42B1EF2")
             .fixed()
-            .describe("The maximum number of direct upstream repositories of a repository."),
+            .describe(
+                "The maximum number of direct upstream repositories per repository.",
+            ),
         quota("Domains per AWS account", 10.0)
             .code("L-DD7208D3")
             .describe("The maximum number of domains that can be created per AWS account."),
@@ -107,7 +121,7 @@ pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
             .code("L-F39CF68A")
             .period(1, "SECOND")
             .describe(
-                "The maximum number of read requests per second from a single AWS account.",
+                "The maximum number of read requests from one AWS account per second.",
             ),
     ]
 }

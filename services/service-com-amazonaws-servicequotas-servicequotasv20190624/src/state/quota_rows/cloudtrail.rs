@@ -46,13 +46,16 @@ fn api_throttle(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
 /// SOURCE: AWS's published Service Quotas data for the `cloudtrail` service code, whose
 /// rows are dominated by this class — one per management API — and the recorded
 /// default-quota listing of that code for which `QuotaCode` names which API's throttle and
-/// for the rate each allows. `LookupEvents` and the trail-logging APIs are the ones AWS
-/// publishes a lower rate for.
+/// for the rate each allows. `LookupEvents`, the trail-logging APIs, the event-selector
+/// write and the event-data-store ingestion start are the ones AWS publishes a lower rate
+/// for.
 ///
 /// The recorded listing names the code of the `AddTags` throttle (`L-0DE8FCE1`, at ONE
-/// transaction per second) and of the `GetEventDataStore` one (`L-33C67BE1`), so those two
-/// rows are published under those codes; the throttles a hand-keyed table had given them are
-/// published under the codes those bindings vacated and are marked where they are built.
+/// transaction per second), of the `GetEventDataStore` one (`L-33C67BE1`), of the
+/// `PutEventSelectors` one (`L-2A4525B6`, at one transaction per second) and of the
+/// `StartEventDataStoreIngestion` one (`L-EA524270`, likewise), so those rows are published
+/// under those codes; the throttles and the plane those bindings displaced are published
+/// under the codes they vacated and are marked where they are built.
 const API_THROTTLES: &[(&str, &str, f64)] = &[
     // UNSOURCED BINDING: no source names the API `L-08F66A51` throttles — the `AddTags`
     // throttle it had carried is published under `L-0DE8FCE1` — so it carries the throttle
@@ -63,7 +66,7 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-1433C85D", "CreateChannel", 10.0),
     ("L-203ED99D", "CreateDashboard", 10.0),
     ("L-235E2A41", "CreateEventDataStore", 10.0),
-    ("L-2A4525B6", "CreateTrail", 10.0),
+    ("L-2A4525B6", "PutEventSelectors", 1.0),
     ("L-2AAD1FD3", "DeleteChannel", 10.0),
     ("L-3044E773", "DeleteDashboard", 10.0),
     ("L-33958DE7", "DeleteEventDataStore", 10.0),
@@ -94,27 +97,33 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-88C956C4", "ListQueries", 10.0),
     ("L-8F9F4270", "ListTags", 10.0),
     ("L-9260AF5B", "ListTrails", 10.0),
-    ("L-9387CED7", "LookupEvents", 2.0),
-    ("L-A4CD5068", "ListImportFailures", 10.0),
-    // The trail-management throttles the service publishes at ONE transaction per second,
-    // rather than at the ten the rest of the class allows.
     ("L-9552D44E", "StopLogging", 1.0),
     ("L-961309DE", "PutAuditEvents", 10.0),
     ("L-98AA9EBA", "PutEventConfiguration", 10.0),
-    ("L-9B1A1B4A", "PutEventSelectors", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-9B1A1B4A` throttles — the
+    // `PutEventSelectors` throttle it had carried is published under `L-2A4525B6` — so it
+    // carries the throttle that binding displaced rather than resolving to nothing.
+    ("L-9B1A1B4A", "CreateTrail", 10.0),
     ("L-9F37432B", "PutInsightSelectors", 10.0),
+    ("L-A4CD5068", "ListImportFailures", 10.0),
     ("L-A60E6D1D", "PutResourcePolicy", 10.0),
     ("L-AD66B35A", "RegisterOrganizationDelegatedAdmin", 10.0),
     ("L-AFFDFD7B", "RemoveTags", 10.0),
     ("L-B4D176B9", "RestoreEventDataStore", 10.0),
     ("L-B643CFE7", "SearchSampleQueries", 10.0),
     ("L-BEA14027", "StartDashboardRefresh", 10.0),
-    ("L-BEC68768", "StartEventDataStoreIngestion", 10.0),
+    // UNSOURCED BINDING: as above for `L-BEC68768`, whose `StartEventDataStoreIngestion`
+    // throttle is published under `L-EA524270`: it carries the throttle the plane that
+    // sourced binding displaced had in turn displaced.
+    ("L-BEC68768", "LookupEvents", 2.0),
     ("L-C46BC83A", "StartImport", 10.0),
     ("L-C9DC023A", "GetResourcePolicy", 10.0),
     ("L-D0872747", "StartQuery", 10.0),
     ("L-D08C1460", "StopEventDataStoreIngestion", 10.0),
     ("L-E2417ECC", "StopImport", 10.0),
+    // The event-data-store ingestion START throttle, which the recorded listing publishes
+    // under this code at ONE transaction per second.
+    ("L-EA524270", "StartEventDataStoreIngestion", 1.0),
     ("L-EBC99F5D", "UpdateChannel", 10.0),
     ("L-EF071748", "UpdateDashboard", 10.0),
     ("L-F5FAD268", "UpdateEventDataStore", 10.0),
@@ -164,7 +173,10 @@ pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
             .code("L-3BB16389")
             .unit("Megabytes")
             .fixed()
-            .describe("The maximum size, in MB, of the query results summarized in a month."),
+            .describe(
+                "The maximum size (in MB) of query results that can be summarized in a \
+                 month",
+            ),
         quota("Event selectors per trail", 5.0)
             .code("L-46286FE1")
             .fixed()
@@ -196,21 +208,26 @@ pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
                  current Region.",
             ),
         // UNSOURCED BINDING: no source names the quota CloudTrail publishes under
-        // `L-EA524270`, so the code answers the plane the StopLogging throttle displaced
-        // rather than resolving to nothing.
+        // `L-9387CED7` — the `LookupEvents` throttle it had carried is published under the
+        // code the `StartEventDataStoreIngestion` binding vacated — so the code carries the
+        // trail plane that sourced binding displaced rather than resolving to nothing.
         quota("Trails per Region", 5.0)
-            .code("L-EA524270")
+            .code("L-9387CED7")
             .fixed()
             .describe("The maximum number of trails in this account in the current Region."),
-        // UNSOURCED MEMBER: the sentence this file quota is published with is stated by no
-        // source, so the row carries the one it has carried; its published name, size and
-        // unit are the ones the recorded listing states — the file CloudTrail delivers is
-        // measured in MEGABYTES.
+        // The file CloudTrail delivers to Amazon S3, whose published sentence states how
+        // the events are packed into it and what is sent when a trail has delivery
+        // notifications enabled; its size is measured in MEGABYTES.
         quota("CloudTrail file size sent to Amazon S3", 50.0)
             .code("L-A0136C1A")
             .unit("Megabytes")
             .fixed()
-            .describe("The maximum size of a CloudTrail file sent to Amazon S3."),
+            .describe(
+                "For both management and data events, CloudTrail sends events to S3 in \
+                 maximum 50 MB (compressed) ZIP files. If enabled on the trail, log \
+                 delivery notifications are sent by Amazon SNS after CloudTrail sends ZIP \
+                 files to S3.",
+            ),
         quota("Query results retention period", 7.0)
             .code("L-CA6CC904")
             .unit("Days")

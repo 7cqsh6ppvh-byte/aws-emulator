@@ -17,6 +17,16 @@ fn with_quotas_reference(limit: &str) -> String {
     format!("{limit} For more information, see {KEYSPACES_QUOTAS_PAGE}")
 }
 
+/// One Amazon Keyspaces description that points at the quotas page for the DETAIL of the
+/// limit rather than for more information about it.
+///
+/// SOURCE: the recorded default-quota listing of `cassandra`, which refers the reader to the
+/// same page in two voices; which voice a row carries is a published fact of that row, so
+/// each is a constructor of its own rather than one being reworded into the other.
+fn with_quotas_detail_reference(limit: &str) -> String {
+    format!("{limit} For details see {KEYSPACES_QUOTAS_PAGE}")
+}
+
 /// One Amazon Keyspaces THROUGHPUT quota: the throughput one plane may have allocated to
 /// it.
 ///
@@ -73,9 +83,9 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             .unit("Bytes")
             .fixed()
             .describe(&with_quotas_reference(
-                "The maximum combined size of all clustering columns in a row. Up to 4 bytes \
-                 of additional storage are added to the raw size of each clustering column \
-                 for metadata.",
+                "The maximum combined size of all clustering columns. Up to 4 bytes of \
+                 additional storage are added to the raw size of each clustering column for \
+                 metadata.",
             )),
         // UNSOURCED MEMBER: the plane phrase of this ACCOUNT-level row is stated by no
         // source — only the table-level row's whole sentence (`L-17766544`) is — so it
@@ -126,15 +136,16 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
                  account.",
             ),
         // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
-        // `L-3D8ED127`, so the code answers the plane the row-size binding below displaced
-        // rather than resolving to nothing.
-        quota("Max number of concurrent restore operations", 4.0)
+        // `L-3D8ED127`, so the code carries the plane the sourced `L-66D0104D` binding
+        // displaced — the resource TAG plane — rather than resolving to nothing. The
+        // concurrent-restore plane that binding displaced in turn is left with no code of
+        // its own and is published under no row.
+        //
+        // The recorded listing publishes this code as one that CAN be raised, which is the
+        // one published member of the row a source does state.
+        quota("Max number of tags per resource", 50.0)
             .code("L-3D8ED127")
-            .fixed()
-            .describe(
-                "The maximum number of concurrent table restores in this account in the \
-                 current Region.",
-            ),
+            .describe("The maximum number of tags that a keyspace or table can have."),
         quota("Max partition key size", 2048.0)
             .code("L-4C49F3DB")
             .unit("Bytes")
@@ -147,16 +158,18 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             .code("L-5823D982")
             .fixed()
             .describe("The maximum number of columns that a table can have."),
-        // The change-data-capture plane's write ceiling, which Keyspaces publishes beside
-        // the table-level one (`L-2C5B14BD`) in the same throughput voice.
-        // UNSOURCED MEMBER: the plane phrase of this row is stated by no source, so it
-        // carries the one its own published name states.
-        throughput(
-            "L-6632AD49",
+        // The change-data-capture plane's write ceiling. Keyspaces publishes it OUTSIDE the
+        // throughput voice of the table and account planes: its sentence states the capacity
+        // of a CDC-enabled table and the one capacity mode the default applies in, and
+        // refers the reader to no page.
+        quota(
             "Max write capacity for a table using change-data-capture (CDC)",
             40_000.0,
-            false,
-            "a table using change-data-capture (CDC)",
+        )
+        .code("L-6632AD49")
+        .describe(
+            "The maximum write capacity for Amazon Keyspaces tables with CDC enabled. This \
+             default quota only applies to tables in provisioned read/write capacity mode.",
         ),
         // The row-size ceiling, which the recorded listing publishes as one that CANNOT be
         // raised, unlike the sizes and depths of the data model around it.
@@ -164,11 +177,15 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             .code("L-66AD5703")
             .unit("Megabytes")
             .fixed()
-            .describe("The maximum size of a row, excluding static column data."),
-        quota("Max number of tags per resource", 50.0)
+            .describe(&with_quotas_detail_reference(
+                "The maximum size of a row, excluding static column data.",
+            )),
+        // The IMPORT plane: the Amazon S3 objects one import operation may read, which
+        // Keyspaces publishes under this code.
+        quota("Max S3 objects per import from Amazon S3", 50_000.0)
             .code("L-66D0104D")
             .fixed()
-            .describe("The maximum number of tags that a keyspace or table can have."),
+            .describe("The maximum number of Amazon S3 objects per import operation."),
         quota("Max TTL", 630_720_000.0)
             .code("L-677FFD22")
             .unit("Seconds")
@@ -182,16 +199,21 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
         quota("Max nested depth per UDT", 10.0)
             .code("L-7F2EAE05")
             .describe("The maximum depth that a UDT can be nested to."),
-        quota("Max number of fields per UDT", 100.0)
+        // The UDT NAME length, which Keyspaces publishes under this code and counts in
+        // CHARACTERS, so the row states no unit of its own.
+        quota("Max length of a UDT name", 48.0)
             .code("L-964C49BD")
-            .describe("The maximum number of fields supported for a UDT."),
+            .describe("The maximum number of characters in the UDT name."),
         quota("Max number of UDTs per table", 50.0)
             .code("L-96FEFC6D")
             .describe("The maximum number of UDTs that a table can reference."),
-        quota("Max length of a UDT name", 48.0)
+        // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
+        // `L-BF48748A` — the UDT-name length it had carried is published under
+        // `L-964C49BD` — so the code carries the UDT plane that binding displaced rather
+        // than resolving to nothing.
+        quota("Max number of fields per UDT", 100.0)
             .code("L-BF48748A")
-            .unit("Bytes")
-            .describe("The maximum length of the name of a UDT."),
+            .describe("The maximum number of fields supported for a UDT."),
         quota("Max number of multi-Region replicas per table", 6.0)
             .code("L-C63C913D")
             .describe("The maximum number of Regions that a table can be replicated to."),
