@@ -24,14 +24,21 @@
 //!
 //! The rows span what the rule generalises over: how many instances the group holds (one, two
 //! and three), how many one batch takes (one and two), the floor that must stay in service
-//! (none, and one), how many batches the replacement therefore takes (one and two), and
-//! whether the policy waits on the replacements' own signals. Nothing here waits for a span to
-//! pass: every wait, the WATCH of the group included, polls for the CONDITION it is about, and
+//! (none, one, and one that leaves the group nothing to spare so it has to borrow capacity),
+//! how many batches the replacement therefore takes (one and two), whether the policy waits on
+//! the replacements' own signals, and whether the clients reporting the stack's progress are one
+//! or several at the same instant. Nothing here waits for a span to pass: every wait, the WATCH
+//! of the group included, polls for the CONDITION it is about, and
 //! the counts asserted are what those polls saw — floors on the reads a dip answers rather than
 //! a measure of how fast the host took them, so a loaded host takes fewer and larger looks and
-//! every row holds all the same. The one SPAN a row holds the emulator to is the one the
-//! emulator itself holds: a batch's dip must still be there a good fraction of
-//! `BATCH_REPLACEMENT` after the look that first found it.
+//! every row holds all the same. Every such wait GIVES UP after a number of LOOKS ([`LOOKS`])
+//! rather than at an instant of the wall clock, for the same
+//! reason: the passes that carry a replacement forward are driven by those very looks, so a
+//! host that answers reads more slowly needs FEWER of them, and a budget counted in looks is
+//! the same wait on every host where one counted in seconds is a race against how much of it
+//! the host had left. The one SPAN a row holds the emulator to is the one the emulator itself
+//! holds: a batch's dip must still be there a good fraction of `BATCH_REPLACEMENT` after the
+//! look that first found it.
 //!
 //! `cloudformation_asg_rolling_update_batches.rs` beside this file is the suite for the batch
 //! BOUNDARIES themselves — which instances one batch may take, and what the signal gate decides
@@ -74,28 +81,39 @@ const GROUP: &str = "Asg";
 /// after another, before the counts a row observed say anything.
 ///
 /// Each is a floor on the READS a dip answers, never a measure of how quickly the host took
-/// them: a look is taken every time the poll below comes round, so a host doing other work as
+/// them: a look is taken every time the cadence below comes round, so a host doing other work as
 /// well takes fewer and larger looks and the floors still hold. How LONG the dip those looks
 /// found was held for is [`HELD_AT_LEAST`]'s to hold the emulator to, which is where the span
 /// the policy's floor is a floor under is pinned.
 const LOOKS_PER_BATCH: usize = 3;
 const DIPPED_LOOKS_PER_BATCH: usize = 2;
 
-/// How often a row LOOKS at the group while the update runs, and how often every other wait in
-/// this suite looks again at whatever condition it is about.
+/// How often a row LOOKS at the group while the update runs, which is also how often every
+/// other wait in this suite looks again at whatever condition it is about.
 ///
-/// Both are POLL cadences and neither is a span a row waits out: a look IS the poll of the one
-/// condition the watch is waiting for, the stack settling. The quarter-second the watch keeps is
-/// the cadence of the suites beside this one — fast enough that what a row observes of a batch's
+/// A POLL cadence and not a span a row waits out: a look IS the poll of the one condition the
+/// wait is about, the stack settling or the group holding a capacity. The quarter-second is the
+/// cadence of the suites beside this one — fast enough that what a row observes of a batch's
 /// hold is a matter of how long the emulator holds it rather than of how quickly the host
-/// answers a read, and slow enough that a look is not a busy wait.
+/// answers a read, and slow enough that a look is not a busy wait. ONE cadence for every wait,
+/// so one budget below covers them all.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(250);
-const POLL: Duration = Duration::from_millis(25);
 
-/// How long a row gives the whole replacement. Generous — a row's replacement takes about one of
-/// the emulator's own batch spans per batch, and this is ten of them — and only here so a
-/// failure is a failure rather than a hang.
-const DEADLINE: Duration = BATCH_REPLACEMENT.saturating_mul(10);
+/// How many times one wait of this suite LOOKS for the condition it is about before it gives up.
+///
+/// A COUNT of looks rather than an instant of the wall clock, because the progress each wait is
+/// about is carried out by the passes those very looks drive: a host that answers reads more
+/// slowly takes fewer, larger looks over the same replacement, so it needs FEWER of these —
+/// where a budget of seconds is spent on the host's own slowness and fails a replacement that
+/// was proceeding perfectly well. Sized at several times the looks the longest wait here needs:
+/// a row's whole replacement takes about one of the emulator's own batch spans per batch
+/// ([`BATCH_REPLACEMENT`] is the ceiling on one) over the two batches a row takes at most, plus
+/// the transitions the group makes either side of them, so a hundred-odd looks at the cadence
+/// above carry it — this is the looks ten of those spans afford, which is several times that.
+/// Only here so a failure is a failure rather than a hang, and small enough that the failure is
+/// REPORTED — the diagnosis each wait panics with — rather than leaving the suite looking for a
+/// condition that is never going to arrive.
+const LOOKS: usize = 400;
 
 /// The least of a batch's dip a row may OBSERVE before it holds the emulator to having HELD it:
 /// half the span the emulator gives a batch's replacements to come up
@@ -320,6 +338,15 @@ async fn in_service(router: &MultiServiceRouter, group: &str) -> BTreeSet<String
     serving
 }
 
+/// Wait the cadence out before the NEXT look of a wait that has just taken look number `look`
+/// of its [`LOOKS`] — and nothing at all when that was the last one, since what follows the
+/// budget's final look is the wait's diagnosis rather than another cadence.
+async fn before_the_next_look(look: usize) {
+    if look + 1 < LOOKS {
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
 /// Poll the group until it reports `wanted` instances in service, answering their ids.
 async fn wait_for_capacity(
     router: &MultiServiceRouter,
@@ -327,36 +354,35 @@ async fn wait_for_capacity(
     group: &str,
     wanted: usize,
 ) -> BTreeSet<String> {
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let serving = in_service(router, group).await;
+    let mut serving = BTreeSet::new();
+    for look in 0..LOOKS {
+        serving = in_service(router, group).await;
         if serving.len() >= wanted {
             return serving;
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected {group} to report {wanted} {IN_SERVICE} instance(s), got \
-             {serving:?}"
-        );
-        tokio::time::sleep(POLL).await;
+        before_the_next_look(look).await;
     }
+    panic!(
+        "case {case:?}: looked {LOOKS} time(s) for {group} to report {wanted} {IN_SERVICE} \
+         instance(s), the last look finding {serving:?}"
+    );
 }
 
 /// Poll `DescribeStacks` until the stack reports a settled status, answering it.
 async fn wait_for_settled(router: &MultiServiceRouter, case: &str, stack: &str) -> String {
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let status = stack_status(router, stack).await;
+    let mut status = String::new();
+    for look in 0..LOOKS {
+        status = stack_status(router, stack).await;
         if settled(&status) {
             return status;
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the stack never settled: it is {status:?}, with the failures {:?}",
-            failed_events(router, stack).await
-        );
-        tokio::time::sleep(POLL).await;
+        before_the_next_look(look).await;
     }
+    panic!(
+        "case {case:?}: looked {LOOKS} time(s) for the stack to settle: it is {status:?}, \
+         with the failures {:?}",
+        failed_events(router, stack).await
+    );
 }
 
 /// Send one signal to the group, exactly as an instance's own bootstrap sends it: keyed by the
@@ -549,10 +575,10 @@ async fn watched_update(
         ],
     )
     .await;
-    let deadline = Instant::now() + DEADLINE;
     let mut looks: Vec<Look> = Vec::new();
     let mut signalled: BTreeSet<String> = BTreeSet::new();
-    loop {
+    let mut status = String::new();
+    for look in 0..LOOKS {
         let serving = in_service(router, group).await;
         looks.push(Look {
             at: Instant::now(),
@@ -566,23 +592,22 @@ async fn watched_update(
                 }
             }
         }
-        let status = stack_status(router, row.stack).await;
+        status = stack_status(router, row.stack).await;
         if settled(&status) {
             return Watched {
                 settled_at: status,
                 looks,
             };
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {:?}: the update never settled: it is {status:?} after the in-service counts \
-             {:?}, with the failures {:?}",
-            row.case,
-            shape(&looks),
-            failed_events(router, row.stack).await
-        );
-        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        before_the_next_look(look).await;
     }
+    panic!(
+        "case {:?}: looked {LOOKS} time(s) for the update to settle: it is {status:?} after \
+         the in-service counts {:?}, with the failures {:?}",
+        row.case,
+        shape(&looks),
+        failed_events(router, row.stack).await
+    );
 }
 
 /// Deploy one row, update it while watching the group, and hold the whole replacement to the
@@ -793,21 +818,22 @@ async fn a_replacement_cancelled_mid_batch_leaves_the_group_able_to_launch_again
 
     // Wait for a batch to be IN the hold: the group is below the capacity it is configured
     // for, which is where the replacement is holding its launches back.
-    let deadline = Instant::now() + DEADLINE;
-    loop {
+    let mut in_the_hold = false;
+    for look in 0..LOOKS {
         let serving = in_service(&router, &group).await;
         if serving.len() < row.desired {
+            in_the_hold = true;
             break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected a batch to take the group below its capacity of {}, got \
-             {serving:?} with the stack at {:?}",
-            row.desired,
-            stack_status(&router, row.stack).await
-        );
-        tokio::time::sleep(POLL).await;
+        before_the_next_look(look).await;
     }
+    assert!(
+        in_the_hold,
+        "case {case:?}: looked {LOOKS} time(s) for a batch to take the group below its \
+         capacity of {}, with the stack at {:?}",
+        row.desired,
+        stack_status(&router, row.stack).await
+    );
 
     // "CancelUpdateStack cancels an update on the specified stack": the operation that was
     // holding the group's launches back is over, so what it was holding back is owed to the
@@ -864,15 +890,31 @@ const CONCURRENTLY_WATCHED: Row = Row {
 /// of the replacement's own passes.
 const CONCURRENT_READERS: usize = 4;
 
-/// RULE, held under concurrency: the pacing belongs to the REPLACEMENT, not to the client
-/// watching it. Every operation that reports a stack's progress drives a pass of the
-/// replacement, so several clients reporting it at once decide steps over one group — and the
-/// floor the policy states holds whatever that number is, because a batch one pass has taken is
-/// a batch the next pass sees. Two passes each taking a batch of their own would put the group
-/// below `MinInstancesInService` while `MaxBatchSize` is 1, which is what this case would see.
-#[tokio::test]
-async fn the_floor_holds_while_several_clients_report_the_stacks_progress_at_once() {
-    let row = &CONCURRENTLY_WATCHED;
+/// The row the concurrently reported replacement is ALSO driven on: the floor leaves the group
+/// one instance to spare, so every batch replaces IN PLACE — the shape where a second batch
+/// taken out of service at the same time as the first is visible as a group one below the floor
+/// rather than as one that never borrowed the capacity it was going to replace into.
+const CONCURRENTLY_WATCHED_IN_PLACE: Row = Row {
+    case: "a replacement watched by several clients at once, replacing in place",
+    stack: "rolling-pacing-concurrent-readers-in-place",
+    desired: 2,
+    max_size: 3,
+    max_batch_size: 1,
+    min_instances_in_service: 1,
+    wait_on_signals: false,
+    batch: 1,
+    working: 2,
+    batches: 2,
+};
+
+/// Deploy one row, update it with [`CONCURRENT_READERS`] clients reporting the stack's progress
+/// at the same instant, and hold the replacement to the floor its policy states.
+///
+/// Nothing here waits a span out: every round of reports IS the poll of the one condition this
+/// wait is about — the stack settling — and the budget is a count of rounds
+/// ([`LOOKS`]) rather than an instant of the wall clock, because the passes that carry the
+/// replacement forward are driven by those very reports.
+async fn a_concurrently_reported_replacement(row: &Row) {
     let case = row.case;
     let router = router();
     let (group, originals) = deployed(&router, row).await;
@@ -887,42 +929,43 @@ async fn the_floor_holds_while_several_clients_report_the_stacks_progress_at_onc
     )
     .await;
 
-    let deadline = Instant::now() + DEADLINE;
     let mut counts: Vec<usize> = Vec::new();
     let mut signalled: BTreeSet<String> = BTreeSet::new();
-    let settled_at = loop {
+    let mut settled_at: Option<String> = None;
+    let mut reported: [String; CONCURRENT_READERS] = Default::default();
+    for look in 0..LOOKS {
         // Several clients report the stack at the same instant, which is several passes of the
-        // one replacement deciding what the group owes.
+        // one replacement deciding what the group owes. As many of them as this round's array
+        // holds, which is what [`CONCURRENT_READERS`] states.
         let (first, second, third, fourth) = tokio::join!(
             stack_status(&router, row.stack),
             stack_status(&router, row.stack),
             stack_status(&router, row.stack),
             stack_status(&router, row.stack),
         );
-        let reported = [first, second, third, fourth];
-        assert_eq!(
-            reported.len(),
-            CONCURRENT_READERS,
-            "case {case:?}: expected {CONCURRENT_READERS} reports per round, got {reported:?}"
-        );
+        reported = [first, second, third, fourth];
 
         let serving = in_service(&router, &group).await;
         counts.push(serving.len());
-        for instance_id in serving.difference(&originals) {
-            if signalled.insert(instance_id.clone()) {
-                signal(&router, row.stack, instance_id).await;
+        if row.wait_on_signals {
+            for instance_id in serving.difference(&originals) {
+                if signalled.insert(instance_id.clone()) {
+                    signal(&router, row.stack, instance_id).await;
+                }
             }
         }
         if let Some(status) = reported.iter().find(|status| settled(status)) {
-            break status.clone();
+            settled_at = Some(status.clone());
+            break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the update never settled: it is {reported:?} after the in-service \
-             counts {counts:?}, with the failures {:?}",
+        before_the_next_look(look).await;
+    }
+    let Some(settled_at) = settled_at else {
+        panic!(
+            "case {case:?}: looked {LOOKS} time(s) for the update to settle: it is \
+             {reported:?} after the in-service counts {counts:?}, with the failures {:?}",
             failed_events(&router, row.stack).await
         );
-        tokio::time::sleep(POLL).await;
     };
 
     assert_eq!(
@@ -957,4 +1000,25 @@ async fn the_floor_holds_while_several_clients_report_the_stacks_progress_at_onc
         "case {case:?}: expected every instance of the earlier configuration replaced, got \
          {serving:?} against the original {originals:?}"
     );
+}
+
+/// RULE, held under concurrency: the pacing belongs to the REPLACEMENT, not to the client
+/// watching it. Every operation that reports a stack's progress drives a pass of the
+/// replacement, so several clients reporting it at once decide steps over one group — and the
+/// floor the policy states holds whatever that number is, because a batch one pass has taken is
+/// a batch the next pass sees. Two passes each taking a batch of their own would put the group
+/// below `MinInstancesInService` while `MaxBatchSize` is 1, which is what this case would see.
+#[tokio::test]
+async fn the_floor_holds_while_several_clients_report_the_stacks_progress_at_once() {
+    a_concurrently_reported_replacement(&CONCURRENTLY_WATCHED).await;
+}
+
+/// The same rule where the group has an instance to SPARE above its floor, so the batches
+/// replace in place and the dip is the group's own capacity less the batch rather than the
+/// capacity it borrowed: the concurrency a replacement is decided under is not a property of
+/// the shape one row happens to take, and a second pass taking a batch of its own shows here as
+/// a group one below the `MinInstancesInService` its policy states.
+#[tokio::test]
+async fn the_floor_holds_under_concurrent_reports_for_a_replacement_in_place() {
+    a_concurrently_reported_replacement(&CONCURRENTLY_WATCHED_IN_PLACE).await;
 }
