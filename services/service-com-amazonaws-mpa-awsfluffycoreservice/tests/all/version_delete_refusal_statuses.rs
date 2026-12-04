@@ -25,11 +25,23 @@
 //! version's `INACTIVE` half is the second row of
 //! `inactive_team_version_deletion.rs`'s table and is not repeated here.
 //!
+//! A second rule is under test here, about the REMEDY the same sentence states after its
+//! status claim: a refusal names another operation of this service only where this service
+//! SERVES that operation in the very state the refusal reports, and where it would refuse
+//! that caller too the refusal states the transition this service already owes the resource
+//! instead — the transition that really ends the state. So a refusal never sends a caller
+//! to a call that refuses them as well, and a version it refuses is never one no path of
+//! this service can move. Its table spans the same class (which version is asked for,
+//! crossed with the state the team is in, including both stages of the update handshake)
+//! and takes each remedy at its word: every operation a clause names is CALLED, by the same
+//! caller against the same state, and must answer a success; a clause that names none is
+//! followed through to the transition it states.
+//!
 //! Every request goes over the wire through the `MultiServiceRouter` the harness in
 //! `approval_team_lifecycle.rs` mounts, so the `DELETE /approval-teams/{Arn}/{VersionId}`
 //! route, the error envelope and the HTTP status are all exercised.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use serde_json::json;
@@ -39,7 +51,7 @@ use crate::approval_team_lifecycle::{error_code, text, Harness};
 use crate::inactive_team_version_deletion::{
     create_body, delete_version, move_invitation_responses, stored_status,
 };
-use crate::pending_team_update::{postpone_approval, with_pending_update};
+use crate::pending_team_update::{make_activation_due, postpone_approval, with_pending_update};
 use crate::session_cancellation::cancel_session;
 
 /// The two status claims a refusal makes, pulled out of the sentence that states them:
@@ -422,6 +434,347 @@ async fn a_version_in_a_status_a_refusal_accepts_is_deleted() {
                 None,
                 "case {label:?}: the store still holds the deleted version"
             );
+        }
+    }
+}
+
+/// Every operation of this service a refusal of this operation can offer as the remedy.
+/// A clause naming one of them is a claim that the call is SERVED in the state the refusal
+/// reports, so every row below asserts exactly which of them its clause names — and calls
+/// the ones it does.
+const REMEDY_OPERATIONS: [&str; 2] = ["CancelSession", "StartActiveApprovalTeamDeletion"];
+
+/// The clause a refusal states after its status claim, without the closing stop. The
+/// sentence is `"… so it cannot be deleted by <operation>; <remedy>."`, so the remedy is
+/// what follows the semicolon.
+fn remedy_clause(message: &str) -> String {
+    let clause = message
+        .split_once("; ")
+        .unwrap_or_else(|| panic!("the refusal states no remedy: {message:?}"))
+        .1;
+    clause
+        .strip_suffix('.')
+        .unwrap_or_else(|| panic!("the refusal's remedy is not a sentence: {message:?}"))
+        .to_string()
+}
+
+/// Hold the stage a change the approvers APPROVED is at: the activation that approval owes
+/// comes due a short span later, so the instant it is due at is pushed past the end of the
+/// row. Only the DUE INSTANT is moved; the activation itself stays the service's own, and
+/// `make_activation_due` is what makes it due again.
+fn hold_activation(harness: &Harness, team_arn: &str, label: &str) {
+    with_pending_update(harness, team_arn, |update| {
+        assert!(
+            update.activation_due.is_some(),
+            "case {label:?}: the change carries no activation, so this is not the approved \
+             stage"
+        );
+        update.activation_due = Some(SystemTime::now() + Duration::from_secs(3600));
+    });
+}
+
+/// What a row does with the remedy it was given, once every operation its clause names has
+/// been called and has answered.
+#[derive(Clone, Copy, Debug)]
+enum FollowThrough {
+    /// `StartActiveApprovalTeamDeletion` was served: the window it opens is what the team
+    /// reports from here.
+    DeletionWindowOpened,
+    /// No operation is named: the removal the window the team is already inside ends in is
+    /// what ends this state, so the window's end is made due and the team is gone.
+    WindowRemovesTeam,
+    /// `CancelSession` was served: the version the approvers were deciding is one the team
+    /// will never move to, which is a status this operation deletes.
+    CancellationAbandonsRequestedVersion,
+    /// `CancelSession` was served: the team is no longer answering a change, so it is
+    /// `ACTIVE` and its deletion can be started.
+    CancellationReturnsTeamToActive,
+    /// No operation is named — and the session that decided the change refuses a
+    /// cancellation at this stage, which is why none can be. The activation the clock owes
+    /// is what ends the state: the approved version becomes the team's live one.
+    ActivationMakesRequestedVersionLive,
+    /// The same state, read on the live version: once the approved change is activated the
+    /// team is `ACTIVE` again and its deletion can be started.
+    ActivationReturnsTeamToActive,
+}
+
+/// One row of the remedy table: the state the delete is refused in, which version it asked
+/// for, the operations the remedy may name there, and the follow-through that takes the
+/// refusal at its word.
+struct RemedyCase {
+    case: &'static str,
+    arrangement: Arrangement,
+    asked: Asked,
+    names: &'static [&'static str],
+    follow_through: FollowThrough,
+}
+
+fn remedy_cases() -> Vec<RemedyCase> {
+    vec![
+        RemedyCase {
+            case: "the version an active team is running on",
+            arrangement: Arrangement::Active,
+            asked: Asked::Live,
+            names: &["StartActiveApprovalTeamDeletion"],
+            follow_through: FollowThrough::DeletionWindowOpened,
+        },
+        RemedyCase {
+            case: "the version of a team inside its pending deletion window",
+            arrangement: Arrangement::Deleting,
+            asked: Asked::Live,
+            names: &[],
+            follow_through: FollowThrough::WindowRemovesTeam,
+        },
+        RemedyCase {
+            case: "the version a team's approvers are still deciding",
+            arrangement: Arrangement::AwaitingApproval,
+            asked: Asked::Requested,
+            names: &["CancelSession"],
+            follow_through: FollowThrough::CancellationAbandonsRequestedVersion,
+        },
+        RemedyCase {
+            case: "the version a team runs on while a change awaits its approval",
+            arrangement: Arrangement::AwaitingApproval,
+            asked: Asked::Live,
+            names: &["CancelSession"],
+            follow_through: FollowThrough::CancellationReturnsTeamToActive,
+        },
+        RemedyCase {
+            case: "the version the approvers approved and the clock has not activated",
+            arrangement: Arrangement::ApprovedAwaitingActivation,
+            asked: Asked::Requested,
+            names: &[],
+            follow_through: FollowThrough::ActivationMakesRequestedVersionLive,
+        },
+        RemedyCase {
+            case: "the version a team runs on while an approved change activates",
+            arrangement: Arrangement::ApprovedAwaitingActivation,
+            asked: Asked::Live,
+            names: &[],
+            follow_through: FollowThrough::ActivationReturnsTeamToActive,
+        },
+    ]
+}
+
+/// The remedy rule, over the whole table.
+#[tokio::test]
+async fn every_operation_a_refusal_offers_as_the_remedy_serves_that_caller() {
+    // The clause each row was given, so the two stages of ONE handshake can be shown to
+    // earn the remedy their own stage serves rather than one sentence covering both.
+    let mut clauses: BTreeMap<&'static str, String> = BTreeMap::new();
+
+    for case in remedy_cases() {
+        let label = case.case;
+        let harness = Harness::new();
+        let arranged = arrange(&harness, label, case.arrangement).await;
+        if matches!(case.arrangement, Arrangement::ApprovedAwaitingActivation) {
+            hold_activation(&harness, &arranged.arn, label);
+        }
+        let asked_for = arranged.version(case.asked);
+
+        let (status, body) = delete_version(&harness, &arranged.arn, &asked_for).await;
+        assert_eq!(
+            status, 409,
+            "case {label:?}: expected HTTP 409, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ConflictException",
+            "case {label:?}: expected error code ConflictException, got {body:?}"
+        );
+        let clause = remedy_clause(&text(&body, "Message"));
+        assert!(
+            !clause.is_empty(),
+            "case {label:?}: the refusal states an empty remedy"
+        );
+
+        // Exactly the operations this state serves are named — no more, so the caller is
+        // never sent to a call that answers them a refusal as well.
+        for operation in REMEDY_OPERATIONS {
+            let named = case.names.contains(&operation);
+            assert_eq!(
+                clause.contains(operation),
+                named,
+                "case {label:?}: the remedy {clause:?} {} {operation}, which this state {}",
+                if named { "does not name" } else { "names" },
+                if named { "serves" } else { "refuses" }
+            );
+        }
+
+        // Taken at its word: each named operation is CALLED, by the same caller, against
+        // the state the refusal was raised in.
+        for operation in case.names {
+            let (status, answered) = match *operation {
+                "CancelSession" => {
+                    let session_arn = arranged
+                        .session_arn
+                        .clone()
+                        .expect("the session the change was put in");
+                    cancel_session(&harness, &session_arn).await
+                }
+                "StartActiveApprovalTeamDeletion" => {
+                    harness.start_deletion(&arranged.arn, None).await
+                }
+                other => panic!("case {label:?}: the remedy names {other:?}, which no row calls"),
+            };
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the remedy {clause:?} names {operation}, which answered that \
+                 same caller {status} with {answered:?}"
+            );
+        }
+
+        follow_through(&harness, &arranged, case.asked, case.follow_through, label).await;
+        clauses.insert(label, clause);
+    }
+
+    // The two stages of the SAME handshake are two states, so each earns the remedy its
+    // own stage serves: the clause written for the stage where the approvers are still
+    // answering cannot be the one stated once they have answered.
+    for (answering, approved) in [
+        (
+            "the version a team's approvers are still deciding",
+            "the version the approvers approved and the clock has not activated",
+        ),
+        (
+            "the version a team runs on while a change awaits its approval",
+            "the version a team runs on while an approved change activates",
+        ),
+    ] {
+        assert_ne!(
+            clauses.get(answering),
+            clauses.get(approved),
+            "the refusal states one remedy for both stages of the update handshake: {:?}",
+            clauses.get(answering)
+        );
+    }
+}
+
+/// Take one row's remedy at its word beyond the call itself: the state the clause promises
+/// is reached, and the version the refusal refused really is one a path of this service
+/// moves.
+async fn follow_through(
+    harness: &Harness,
+    arranged: &Arranged,
+    asked: Asked,
+    follow_through: FollowThrough,
+    label: &str,
+) {
+    let arn = arranged.arn.clone();
+    match follow_through {
+        FollowThrough::DeletionWindowOpened => {
+            let (status, team) = harness.get(&arn).await;
+            assert_eq!(status, 200, "case {label:?}: get returned {team:?}");
+            assert_eq!(
+                text(&team, "Status"),
+                state::TeamStatus::Deleting.as_wire(),
+                "case {label:?}: the remedy opened no deletion window: {team:?}"
+            );
+        }
+        FollowThrough::WindowRemovesTeam => {
+            // The window the team is already inside is what ends this state: its end is
+            // made due, and the removal itself is the service's own.
+            harness.expire_deletion_window(&arn);
+            let (status, team) = harness.get(&arn).await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: the window the remedy names removed no team: {team:?}"
+            );
+            assert_eq!(
+                error_code(&team),
+                "ResourceNotFoundException",
+                "case {label:?}: expected ResourceNotFoundException, got {team:?}"
+            );
+            assert_eq!(
+                stored_status(harness, &arn),
+                None,
+                "case {label:?}: the store still holds the removed team"
+            );
+        }
+        FollowThrough::CancellationAbandonsRequestedVersion => {
+            let requested = arranged.version(Asked::Requested);
+            let (status, team) = harness.get(&arn).await;
+            assert_eq!(status, 200, "case {label:?}: get returned {team:?}");
+            assert_eq!(
+                text(&team["PendingUpdate"], "Status"),
+                state::TeamStatus::Inactive.as_wire(),
+                "case {label:?}: the cancelled change is not a version the team will never \
+                 move to: {team:?}"
+            );
+            // And so the very delete the refusal answered is served now.
+            let (status, body) = delete_version(harness, &arn, &requested).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the version the remedy abandoned is still refused: {status} \
+                 with {body:?}"
+            );
+            let (status, team) = harness.get(&arn).await;
+            assert_eq!(status, 200, "case {label:?}: get returned {team:?}");
+            assert!(
+                team.get("PendingUpdate").is_none(),
+                "case {label:?}: the abandoned version is still reported: {team:?}"
+            );
+        }
+        FollowThrough::CancellationReturnsTeamToActive => {
+            let (status, team) = harness.get(&arn).await;
+            assert_eq!(status, 200, "case {label:?}: get returned {team:?}");
+            assert_eq!(
+                text(&team, "Status"),
+                state::TeamStatus::Active.as_wire(),
+                "case {label:?}: the team is still answering a change: {team:?}"
+            );
+            // With the change ended, the operation that opens a deletion window serves the
+            // caller the refusal could not offer it to.
+            let (status, started) = harness.start_deletion(&arn, None).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the team's deletion is still refused: {status} with \
+                 {started:?}"
+            );
+        }
+        FollowThrough::ActivationMakesRequestedVersionLive
+        | FollowThrough::ActivationReturnsTeamToActive => {
+            // Why no operation is named: the session that decided the change is terminal,
+            // so a cancellation of it answers this caller a refusal.
+            let session_arn = arranged
+                .session_arn
+                .clone()
+                .expect("the session the change was put in");
+            let (status, refused) = cancel_session(harness, &session_arn).await;
+            assert_eq!(
+                status, 409,
+                "case {label:?}: the session the refusal does not offer answered {status} \
+                 with {refused:?}"
+            );
+            // The transition the refusal states instead: the activation the clock owes.
+            make_activation_due(harness, &arn);
+            let (status, team) = harness.get(&arn).await;
+            assert_eq!(status, 200, "case {label:?}: get returned {team:?}");
+            assert_eq!(
+                text(&team, "Status"),
+                state::TeamStatus::Active.as_wire(),
+                "case {label:?}: the activation left the team off ACTIVE: {team:?}"
+            );
+            assert!(
+                team.get("PendingUpdate").is_none(),
+                "case {label:?}: the activated change is still reported as pending: {team:?}"
+            );
+            if matches!(asked, Asked::Requested) {
+                assert_eq!(
+                    text(&team, "VersionId"),
+                    arranged.version(Asked::Requested),
+                    "case {label:?}: the approved version did not become the live one: {team:?}"
+                );
+            } else {
+                // The live version the refusal was about: its team is ACTIVE again, so the
+                // operation that opens a deletion window now serves this caller.
+                let (status, started) = harness.start_deletion(&arn, None).await;
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: the team's deletion is still refused: {status} with \
+                     {started:?}"
+                );
+            }
         }
     }
 }
