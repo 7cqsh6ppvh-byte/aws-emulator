@@ -25,9 +25,9 @@
 //! authenticator), whether the request also asks for the factor to be preferred,
 //! and which half of the preference surface the request arrives on — the
 //! token-addressed one and the administrative one, which read the same settings.
-//! A second table keeps the other two `UserMFASettingList` settings on the
-//! delivery-configuration sentence in a pool that offers the software token, so
-//! the per-factor sentence is not traded for the verification one.
+//! A second table takes the other two `UserMFASettingList` settings through the
+//! same pool, where each is SERVED without any address of its own, so neither
+//! sentence is handed out for a factor whose settings state no prerequisite.
 //!
 //! The pools, app clients, users, access tokens, associations and verifications
 //! are all real: they come from `CreateUserPool`, `SetUserPoolMfaConfig`,
@@ -463,18 +463,21 @@ async fn a_software_token_activation_reports_the_precondition_that_is_missing() 
     }
 }
 
-/// RULE, the other two factors: the delivery-configuration sentence is still
-/// what an activation of a factor the user cannot receive is refused with, and
-/// it names the setting the request asked for — in a pool that DOES turn the
-/// software token on, so the verification sentence is not handed out for a
-/// factor it says nothing about.
+/// RULE, the other two factors: the delivery-configuration sentence is NOT what
+/// an activation of a message-delivered factor earns — those settings only
+/// "activate or deactivate" their factor and set it as preferred, and state no
+/// prerequisite (`SMSMfaSettings`, `EmailMfaSettings` in this service's model) —
+/// so each is served and recorded for a user holding no address at all, in a pool
+/// that DOES turn the software token on, where the verification sentence is not
+/// handed out for a factor it says nothing about either.
 #[tokio::test]
-async fn the_other_factors_keep_the_delivery_configuration_sentence() {
+async fn the_other_factors_are_served_without_a_delivery_configuration() {
     let emulator = emulator();
     let fixture = fixture(&emulator, "other-factor-pool").await;
 
-    // The user holds no verified phone number and no verified email address, so
-    // neither message factor reaches it.
+    // The user holds no phone number and no email address, so neither message
+    // factor has an address to be delivered to — which is read at the challenge
+    // that delivers a code, not at this write.
     for (setting, member, half) in [
         (SMS_MFA, "SMSMfaSettings", Half::SignedInUser),
         (EMAIL_OTP_MFA, "EmailMfaSettings", Half::SignedInUser),
@@ -485,15 +488,20 @@ async fn the_other_factors_keep_the_delivery_configuration_sentence() {
         let body = preference_body(&fixture, half, member, true);
         let (status, payload) = set_preference(&emulator, half, &body).await;
         assert_eq!(
-            (status, error_code(&payload)),
-            (REFUSED, INVALID_PARAMETER),
-            "case {case:?}: expected a {REFUSED} {INVALID_PARAMETER}, got {status} with {payload}"
+            status, 200,
+            "case {case:?}: expected the activation to be served, got {status} with {payload}"
         );
-        let wanted = no_delivery_config(setting);
-        let message = error_message(&payload);
+        // What the write left behind, read back: the factor it named is activated
+        // and is the one the user prefers.
+        let (settings, preferred) = reported(&emulator, &fixture.access_token).await;
+        assert!(
+            settings.iter().any(|activated| activated == setting),
+            "case {case:?}: expected {setting:?} among the activated settings, got {settings:?}"
+        );
         assert_eq!(
-            message, wanted,
-            "case {case:?}: expected the refusal to report {wanted:?}, got {message:?}"
+            preferred.as_deref(),
+            Some(setting),
+            "case {case:?}: expected {setting:?} preferred, got {preferred:?}"
         );
     }
 }

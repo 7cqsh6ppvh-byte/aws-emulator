@@ -15,10 +15,10 @@
 //! The rows span what the rule generalises over, so no row is the rule: the PRECONDITION
 //! that refuses (a caller outside its IAM resource scope, an access token that names no
 //! signed-in user, a pool that activated no threat protection, a pool that remembers no
-//! device, a user holding no destination an MFA factor is delivered to), the OPERATION it
+//! device, a user that has registered no TOTP authenticator), the OPERATION it
 //! refuses (the administrative half and the access-token half of each of those surfaces),
 //! and the VALUE presented (a token nothing issued, the identity and refresh tokens of a
-//! live sign-in, each of the three deliverable MFA factors). Every group carries its
+//! live sign-in). Every group carries its
 //! CONTROL: the same call, against a pool or a user whose state permits it, is served or
 //! refused for a LATER reason, so no row's refusal is the operation refusing everything.
 //!
@@ -106,11 +106,11 @@ const INVALID_EVENT_ID: &str = "EventId is invalid";
 /// remember devices.
 const DEVICE_NOT_FOUND: &str = "Device does not exist.";
 
-/// The three `UserMFASettingList` settings a user's MFA preference is held as
-/// (`smithy_query(query="doc",shape="GetUserResponse",member="UserMFASettingList")`), each
-/// delivered to the user by something the user has to hold first.
+/// The two `UserMFASettingList` settings these rows name
+/// (`smithy_query(query="doc",shape="GetUserResponse",member="UserMFASettingList")`): the
+/// one a served write stores, and the one whose activation the model conditions on a
+/// registered authenticator.
 const SMS_MFA: &str = "SMS_MFA";
-const EMAIL_OTP_MFA: &str = "EMAIL_OTP";
 const SOFTWARE_TOKEN_MFA: &str = "SOFTWARE_TOKEN_MFA";
 
 /// What activating the MFA setting `setting` for a user holding no delivery configuration
@@ -515,15 +515,14 @@ async fn every_refused_precondition_answers_its_operations_own_modeled_error() {
         });
     }
 
-    // Activating an MFA factor needs the delivery configuration that factor reaches the
-    // user through, so each of the three settings is refused for the user that holds none
-    // — over both halves of the preference surface, the token-addressed one and the
-    // administrative one.
-    for (setting, settings_member) in [
-        (SMS_MFA, "SMSMfaSettings"),
-        (EMAIL_OTP_MFA, "EmailMfaSettings"),
-        (SOFTWARE_TOKEN_MFA, "SoftwareTokenMfaSettings"),
-    ] {
+    // Activating the software token needs the TOTP authenticator the model requires before
+    // that factor is preferred, so it is refused for the user that has registered none —
+    // over both halves of the preference surface, the token-addressed one and the
+    // administrative one. The message-delivered settings state no such prerequisite and are
+    // served for the same user (`mfa_preference_software_token_precondition.rs`).
+    {
+        let setting = SOFTWARE_TOKEN_MFA;
+        let settings_member = "SoftwareTokenMfaSettings";
         let settings = json!({ "Enabled": true, "PreferredMfa": true });
         rows.push(Refusal {
             case: format!("SetUserMFAPreference activating {setting} for a user holding none"),

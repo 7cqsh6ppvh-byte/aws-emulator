@@ -442,11 +442,23 @@ impl User {
     ///
     /// Each submitted setting REPLACES what this user held for the factor it
     /// configures, and a factor the request names none of is left exactly as it
-    /// was. Activating a factor needs the delivery configuration it reaches the
-    /// user through ([`User::holds_mfa_delivery_config`]), so a request that asks
-    /// for one the user cannot receive is refused for the precondition that is
-    /// missing ([`MfaPreferenceRejection::for_activation`]); and a factor the
-    /// request does
+    /// was. The one factor whose ACTIVATION the model makes conditional on
+    /// something the user holds is the software token — "users must register a TOTP
+    /// authenticator before they set this as their preferred MFA method"
+    /// (`SetUserMFAPreference.SoftwareTokenMfaSettings` in this service's model),
+    /// the registered authenticator being what a one-time password is read from
+    /// ([`User::holds_mfa_delivery_config`]) — so a request asking to activate THAT
+    /// factor without it is refused for the precondition that is missing
+    /// ([`MfaPreferenceRejection::for_activation`]). The message-delivered factors
+    /// carry no such sentence: their settings only "activate or deactivate" the
+    /// factor and set it as preferred (`SMSMfaSettings`, `EmailMfaSettings`), and
+    /// the address a code is actually sent to is read where the factor is
+    /// PRESENTED, at the sign-in challenge that delivers it
+    /// (`crate::state::mfa_challenge`), so a preference over one of them is
+    /// recorded for a user holding no address, or an unverified one, exactly as it
+    /// is for a user holding a verified one.
+    ///
+    /// A factor the request does
     /// not activate is not one it can also make PREFERRED, so a setting that asks
     /// for the preference without the activation is refused for the preference
     /// itself. The WHOLE request is checked before anything is written, so a
@@ -488,10 +500,18 @@ impl User {
         {
             return Err(MfaPreferenceRejection::PreferredWhileDisabled);
         }
-        if let Some(refused) = requested
-            .iter()
-            .find(|setting| setting.activates() && !self.holds_mfa_delivery_config(setting.setting))
-        {
+        // The one activation the model conditions on something the user holds is
+        // the software token's, whose authenticator "users must register ... before
+        // they set this as their preferred MFA method"
+        // (`SetUserMFAPreference.SoftwareTokenMfaSettings` in this service's
+        // model). A message-delivered factor is activated whatever address the user
+        // holds for it: the address is read at the sign-in challenge that delivers
+        // the code ([`MfaChallenge`]), not here.
+        if let Some(refused) = requested.iter().find(|setting| {
+            setting.activates()
+                && setting.setting == SOFTWARE_TOKEN_MFA_SETTING
+                && !self.holds_mfa_delivery_config(setting.setting)
+        }) {
             // Which precondition is missing depends on how far this user's own
             // enrolment got: a registration already UNDER WAY — the private key
             // an association minted, with no verification succeeded — is refused

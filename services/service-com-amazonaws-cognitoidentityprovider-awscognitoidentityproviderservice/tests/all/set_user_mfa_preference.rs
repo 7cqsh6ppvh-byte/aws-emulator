@@ -8,14 +8,18 @@
 //! names, the MFA settings the request submits — each submitted structure
 //! replacing what that user held for the factor it configures and leaving every
 //! factor the request does not name alone, with at most one factor preferred —
-//! and refuses with HTTP 400 `InvalidParameterException`, changing nothing, any
-//! request that asks to ACTIVATE a factor the user holds no delivery
-//! configuration for: a verified phone number for SMS message MFA, a verified
-//! email address for email message MFA, a registered TOTP authenticator for
-//! software token MFA. A factor the request does not activate is not one it can
-//! also make PREFERRED, so a setting that asks for the preference without the
-//! activation is refused for the preference itself. Turning a factor OFF needs no
-//! such configuration.
+//! and refuses with HTTP 400 `InvalidParameterException`, changing nothing, a
+//! request that asks to ACTIVATE the software token before the TOTP authenticator
+//! the model requires for it is registered ("users must register a TOTP
+//! authenticator before they set this as their preferred MFA method",
+//! `SoftwareTokenMfaSettings` in this service's model). The message-delivered
+//! factors carry no such prerequisite — their settings only "activate or
+//! deactivate" the factor and set it as preferred — so SMS and email message MFA
+//! are stored whatever address the user holds for them, the address being read
+//! where the factor is PRESENTED. A factor the request does not activate is not
+//! one it can also make PREFERRED, so a setting that asks for the preference
+//! without the activation is refused for the preference itself. Turning a factor
+//! OFF needs nothing either way.
 //!
 //! What is stored is read back through `GetUserAuthFactors` and `GetUser`, so
 //! each row asserts the preference a later caller sees rather than the answer of
@@ -521,46 +525,54 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        case: "activating SMS MFA for a user holding no phone number at all is refused",
+        case: "activating SMS MFA for a user holding no phone number at all is served",
         attributes: &[],
         software_token_registered: false,
         sms: Some((true, false)),
         software_token: None,
         email: None,
-        expected: Expect::Refused { setting: SMS_MFA },
+        expected: Expect::Stored {
+            settings: &[SMS_MFA],
+            preferred: None,
+        },
     },
     Case {
         case: "activating and preferring SMS MFA for a user whose phone number is not verified \
-               is refused for the delivery configuration",
+               is served",
         attributes: UNVERIFIED_PHONE,
         software_token_registered: false,
         sms: Some((true, true)),
         software_token: None,
         email: None,
-        expected: Expect::Refused { setting: SMS_MFA },
+        expected: Expect::Stored {
+            settings: &[SMS_MFA],
+            preferred: Some(SMS_MFA),
+        },
     },
     Case {
         case: "activating email message MFA for a user whose email address is not verified is \
-               refused",
+               served",
         attributes: UNVERIFIED_EMAIL,
         software_token_registered: false,
         sms: None,
         software_token: None,
         email: Some((true, false)),
-        expected: Expect::Refused {
-            setting: EMAIL_OTP_MFA,
+        expected: Expect::Stored {
+            settings: &[EMAIL_OTP_MFA],
+            preferred: None,
         },
     },
     Case {
         case: "activating and preferring email message MFA for a user whose email address is \
-               not verified is refused for the delivery configuration too",
+               not verified is served too",
         attributes: UNVERIFIED_EMAIL,
         software_token_registered: false,
         sms: None,
         software_token: None,
         email: Some((true, true)),
-        expected: Expect::Refused {
-            setting: EMAIL_OTP_MFA,
+        expected: Expect::Stored {
+            settings: &[EMAIL_OTP_MFA],
+            preferred: Some(EMAIL_OTP_MFA),
         },
     },
     Case {

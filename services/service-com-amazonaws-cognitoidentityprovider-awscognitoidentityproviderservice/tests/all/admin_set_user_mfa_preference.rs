@@ -11,15 +11,19 @@
 //! names none of left exactly as it was, and at most one factor preferred, since
 //! "only one factor can be set as preferred" and a factor that is not activated
 //! is not one the user prefers (`AdminSetUserMFAPreference` in this service's
-//! model). Activating a factor needs the delivery configuration it reaches the
-//! user through — a verified phone number for SMS message MFA, a verified email
-//! address for email message MFA, a registered TOTP authenticator for software
-//! token MFA — so a request that asks for one the user cannot receive is refused
-//! with `InvalidParameterException`, as is one that asks for a factor to be
-//! PREFERRED while not activating it; the whole request is checked before
-//! anything is written, so a refused one leaves that user's activated factors and
-//! preferred factor as they were. Turning a factor OFF needs no such
-//! configuration. Passkey MFA is submitted on its own structure, which carries no
+//! model). Activating the software token needs the TOTP authenticator the model
+//! requires before that factor is preferred — "users must register a TOTP
+//! authenticator before they set this as their preferred MFA method"
+//! (`SetUserMFAPreference.SoftwareTokenMfaSettings`) — so a request that asks for
+//! it without one is refused with `InvalidParameterException`, as is one that asks
+//! for a factor to be PREFERRED while not activating it; the whole request is
+//! checked before anything is written, so a refused one leaves that user's
+//! activated factors and preferred factor as they were. A MESSAGE-delivered factor
+//! carries no such prerequisite — its settings only "activate or deactivate" the
+//! factor and set it as preferred — so SMS and email message MFA are recorded
+//! whatever address the user holds, the address being read where the factor is
+//! PRESENTED. Turning a factor OFF needs nothing either way. Passkey MFA is
+//! submitted on its own structure, which carries no
 //! preference and is no `UserMFASettingList` setting. A request naming a pool that
 //! does not exist is refused as `ResourceNotFoundException`, and one naming no
 //! user of the named pool — including a user that exists only in ANOTHER pool — as
@@ -518,33 +522,40 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        case: "activating SMS MFA for a user holding no phone number at all is refused",
+        case: "activating SMS MFA for a user holding no phone number at all is served",
         attributes: &[],
         software_token_registered: false,
         sms: Some((true, false)),
         software_token: None,
         email: None,
-        expected: Expect::NoDeliveryConfig { setting: SMS_MFA },
+        expected: Expect::Stored {
+            settings: &[SMS_MFA],
+            preferred: None,
+        },
     },
     Case {
-        case: "activating SMS MFA for a user whose phone number is not verified is refused",
+        case: "activating SMS MFA for a user whose phone number is not verified is served",
         attributes: UNVERIFIED_PHONE,
         software_token_registered: false,
         sms: Some((true, true)),
         software_token: None,
         email: None,
-        expected: Expect::NoDeliveryConfig { setting: SMS_MFA },
+        expected: Expect::Stored {
+            settings: &[SMS_MFA],
+            preferred: Some(SMS_MFA),
+        },
     },
     Case {
         case: "activating email message MFA for a user whose email address is not verified is \
-               refused",
+               served",
         attributes: UNVERIFIED_EMAIL,
         software_token_registered: false,
         sms: None,
         software_token: None,
         email: Some((true, false)),
-        expected: Expect::NoDeliveryConfig {
-            setting: EMAIL_OTP_MFA,
+        expected: Expect::Stored {
+            settings: &[EMAIL_OTP_MFA],
+            preferred: None,
         },
     },
     Case {
@@ -650,11 +661,12 @@ const MIXED_REFUSALS: &[MixedCase] = &[
         refusal: Refusal::NoDeliveryConfig(SOFTWARE_TOKEN_MFA),
     },
     MixedCase {
-        case: "an unreceivable activation beside an activation that would be served",
+        case: "an activation the user has not registered for, beside an activation that would \
+               be served",
         sms: Some((true, false)),
-        software_token: None,
-        email: Some((true, false)),
-        refusal: Refusal::NoDeliveryConfig(SMS_MFA),
+        software_token: Some((true, false)),
+        email: None,
+        refusal: Refusal::NoDeliveryConfig(SOFTWARE_TOKEN_MFA),
     },
     MixedCase {
         case: "a preference over a factor the request leaves off, beside a served deactivation",

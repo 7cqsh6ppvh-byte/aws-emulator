@@ -62,6 +62,7 @@ use smithy_server_runtime::{
 };
 
 use super::iam_authorization::IamAuthorized;
+use super::representable_integers::WithRepresentableIntegers;
 use super::{BehindWebAcl, WithSubmittedValues};
 
 /// The `eventSource` every record of this service carries: this service's endpoint prefix
@@ -666,6 +667,9 @@ macro_rules! call_kind {
 /// that user by the `sub` the pool holds for it. Outside it are the layers this service
 /// already serves every operation behind, in the same order: [`WithSubmittedValues`], so a
 /// request refused before the handler runs states the collection the caller submitted;
+/// [`WithRepresentableIntegers`], so a body number past what a member's modelled type can
+/// carry is read at that type's limit where the model bounds it nowhere — outside the
+/// collecting layer, so the body that layer reads is the one that rule already decided;
 /// [`IamAuthorized`], so an operation the model requires a signature for is served only to
 /// a caller IAM allows to perform it — and the call it refuses is recorded by
 /// [`record_refused_at_authorization`], which is why the gate is told the row's kind;
@@ -695,7 +699,11 @@ macro_rules! audited {
                                 stringify!($operation),
                                 for_iam,
                                 call_kind!($kind),
-                                ::std::boxed::Box::new(WithSubmittedValues::new(audited))
+                                ::std::boxed::Box::new(WithRepresentableIntegers::new(
+                                    <crate::ops::$module::$operation<Eng> as Operation>::INPUT_SCHEMA,
+                                    ::std::boxed::Box::new(WithSubmittedValues::new(audited))
+                                        as ::std::boxed::Box<dyn ErasedOperation>,
+                                ))
                                     as ::std::boxed::Box<dyn ErasedOperation>,
                             )) as ::std::boxed::Box<dyn ErasedOperation>,
                         ))

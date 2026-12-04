@@ -27,6 +27,9 @@
 //!   [`management_events`]) — and, inside that, through [`WithSubmittedValues`], so a
 //!   request refused before the handler runs states the COLLECTION the caller submitted,
 //!   which the framework's walk can only summarise as `<n> items` — and through
+//!   [`representable_integers::WithRepresentableIntegers`], so a body number past what a
+//!   member's modelled integral type can carry is read at that type's limit where the model
+//!   bounds it nowhere — and through
 //!   [`BehindWebAcl`], so a request to a pool with a WAFv2 web ACL associated is decided
 //!   by that web ACL before the operation serves it — and through
 //!   [`iam_authorization::IamAuthorized`], so an operation the model requires a signature
@@ -144,6 +147,11 @@ mod web_acl;
 /// The PATH a request addresses, read the one way the seams below read it
 /// ([`request_path::of`]).
 mod request_path;
+
+/// How a request's integer members are read: at a value the member's modelled integral type
+/// can represent, where the model declares no bound in that direction
+/// ([`representable_integers::WithRepresentableIntegers`]).
+mod representable_integers;
 
 /// The CORS PREFLIGHT this endpoint answers a browser with, which is the request that
 /// precedes every call a web page makes to this API ([`cors_preflight::answer`]).
@@ -272,6 +280,25 @@ const USER_ATTRIBUTES_MEMBER_PATH: &str = "userAttributes";
 /// list (`smithy_query(query="shape",shape="AttributeType")`: `Value` targets
 /// `AttributeValueType`, `@length` max 2048), as the framework spells a member path.
 const ATTRIBUTE_VALUE_MEMBER_PATH: &str = "value";
+
+/// The operations that collect `ValidationData` — the administrative create and the
+/// self-service registration
+/// (`smithy_query(query="operation",operation="AdminCreateUser,SignUp")`, both carrying it as
+/// an `AttributeListType`): see [`served_despite`].
+const VALIDATION_DATA_OPERATIONS: [&str; 2] = ["AdminCreateUser", "SignUp"];
+
+/// The validation path of the `ValidationData` member those operations submit the
+/// trigger's name/value pairs in, as the framework spells a member path.
+const VALIDATION_DATA_MEMBER_PATH: &str = "validationData";
+
+/// The operation that gives an app client one more client secret
+/// (`smithy_query(query="operation",operation="AddUserPoolClientSecret")`): see
+/// [`served_despite`].
+const ADD_USER_POOL_CLIENT_SECRET: &str = "AddUserPoolClientSecret";
+
+/// The validation path of the `ClientSecret` member that create carries the secret value to
+/// store in, as the framework spells a member path.
+const CLIENT_SECRET_MEMBER_PATH: &str = "clientSecret";
 
 /// The operations that address a user pool BY ITS ARN alone: the two tag writers and the
 /// tag reader
@@ -803,6 +830,24 @@ fn absent_user_pool_id_sentence<'v>(
 /// the value it could not read back in that sentence, so a value past the ceiling an ARN may
 /// have keeps the constraint walk's own refusal — which bounds what a refusal of this
 /// service carries — and a request that omits the member carries no value to read at all.
+///
+/// A sixth is the VALUE of one submitted `ValidationData` pair, past the maximum an
+/// attribute value may have ([`VALIDATION_DATA_OPERATIONS`]): that list is "temporary user
+/// attributes that contribute to the outcomes of your pre sign-up Lambda trigger"
+/// (`AdminCreateUser.ValidationData` in this service's model), so the pair is handed to the
+/// trigger and never stored as an attribute of the account the call creates — and Amazon
+/// Cognito is recorded answering such a create 200, with the created `User`, rather than
+/// holding a pass-through value to the ceiling a STORED attribute value has. Only that one
+/// member of those operations: the same value submitted as a `UserAttributes` pair, which
+/// the account does keep, is held to the maximum as before.
+///
+/// A seventh is the `ClientSecret` an app client's secret create carries
+/// ([`ADD_USER_POOL_CLIENT_SECRET`]): "the client secret value you want to use"
+/// (that member in this service's model) is stored as the opaque credential it is and
+/// compared byte for byte when a client later presents it, so Amazon Cognito does not hold
+/// it to the character expression its shape publishes — the same value is accepted at the
+/// grant that PRESENTS one ([`GET_CLIENT_TOKEN`] above). Its declared LENGTH bounds still
+/// stand, and a request that omits the member asks for a generated secret instead.
 fn served_despite(operation: &str, violation: &Violation) -> bool {
     let presented_value = !matches!(violation.kind, ViolationKind::MissingRequiredMember);
     (DOMAIN_ADDRESSING_OPERATIONS.contains(&operation)
@@ -822,19 +867,25 @@ fn served_despite(operation: &str, violation: &Violation) -> bool {
             && matches!(violation.kind, ViolationKind::MinValue(_)))
         || (ATTRIBUTE_UPDATE_OPERATIONS.contains(&operation)
             && matches!(violation.kind, ViolationKind::MaxLength(_))
-            && states_a_submitted_attribute_value(&violation.path))
+            && states_a_submitted_attribute_value(&violation.path, USER_ATTRIBUTES_MEMBER_PATH))
+        || (VALIDATION_DATA_OPERATIONS.contains(&operation)
+            && matches!(violation.kind, ViolationKind::MaxLength(_))
+            && states_a_submitted_attribute_value(&violation.path, VALIDATION_DATA_MEMBER_PATH))
+        || (operation == ADD_USER_POOL_CLIENT_SECRET
+            && violation.path == CLIENT_SECRET_MEMBER_PATH
+            && matches!(violation.kind, ViolationKind::Pattern(_)))
 }
 
-/// Whether `path` is the position of the VALUE of one entry of a submitted user-attribute
-/// list, whatever position in the list that entry sat at.
+/// Whether `path` is the position of the VALUE of one entry of the attribute list submitted
+/// under `member`, whatever position in the list that entry sat at.
 ///
 /// Read off the path's two ends — the member the list arrived in and the member of the
 /// entry the value sat in — so the element's own 1-based position and the collection step
-/// between them belong to the framework's spelling rather than to this rule.
-fn states_a_submitted_attribute_value(path: &str) -> bool {
+/// between them belong to the framework's spelling rather than to this rule. Both lists this
+/// is asked about are `AttributeListType`s, so one reading serves either member.
+fn states_a_submitted_attribute_value(path: &str, member: &str) -> bool {
     let mut segments = path.split('.');
-    segments.next() == Some(USER_ATTRIBUTES_MEMBER_PATH)
-        && segments.next_back() == Some(ATTRIBUTE_VALUE_MEMBER_PATH)
+    segments.next() == Some(member) && segments.next_back() == Some(ATTRIBUTE_VALUE_MEMBER_PATH)
 }
 
 impl<O> WithSubmittedValues<O>

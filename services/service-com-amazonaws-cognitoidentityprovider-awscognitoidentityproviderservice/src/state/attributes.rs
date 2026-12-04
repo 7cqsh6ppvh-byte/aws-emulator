@@ -1317,7 +1317,9 @@ pub enum MfaPreferenceRejection {
     TwoPreferred,
     /// The `UserMFASettingList` setting the request asks to ACTIVATE while no
     /// delivery configuration the factor would reach the user through is in
-    /// place.
+    /// place. The one factor an activation is refused for this way is the
+    /// software token, whose registered authenticator the model requires before
+    /// the factor is preferred ([`User::set_mfa_preference`]).
     NoDeliveryConfig(String),
     /// The request asks to ACTIVATE software token MFA in a pool that DOES turn
     /// that factor on, for a user that has not verified an authenticator for it:
@@ -1335,9 +1337,11 @@ impl MfaPreferenceRejection {
     /// given what its pool offers ([`MfaFactorsOffered`]) and whether the user
     /// has STARTED its own enrolment in the factor.
     ///
-    /// Activating a factor needs TWO things: the pool's own configuration of that
-    /// factor, which `SetUserPoolMfaConfig` writes, and the user's enrolment in
-    /// it ([`User::holds_mfa_delivery_config`]). The verification sentence
+    /// Activating the software token needs TWO things: the pool's own
+    /// configuration of that factor, which `SetUserPoolMfaConfig` writes, and the
+    /// user's enrolment in it ([`User::holds_mfa_delivery_config`]) — and it is
+    /// the one factor whose activation the model conditions on either
+    /// ([`User::set_mfa_preference`]). The verification sentence
     /// ([`SOFTWARE_TOKEN_NOT_VERIFIED_MESSAGE`]) is about a verification the user
     /// has BEGUN and not finished, so it is reported only where every other step
     /// is already done: the pool turns TOTP MFA on AND the user holds the private
@@ -1366,10 +1370,9 @@ impl MfaPreferenceRejection {
     /// what is refused is the pair of preferences rather than either factor.
     ///
     /// An activation no delivery configuration is in place for reports that
-    /// configuration, naming the factor the request asked for — the same sentence
-    /// for every factor, whether what is missing is a message medium or the
-    /// pool's activation of TOTP MFA — and the only part taken from the request
-    /// is the `UserMFASettingList` setting it named. Where the pool DOES turn
+    /// configuration, naming the factor the request asked for — and the only part
+    /// taken from the request is the `UserMFASettingList` setting it named. Where
+    /// the pool DOES turn
     /// software token MFA on and only the user's own authenticator is
     /// unverified, the refusal reports that step instead
     /// ([`SOFTWARE_TOKEN_NOT_VERIFIED_MESSAGE`]), so the two preconditions a
