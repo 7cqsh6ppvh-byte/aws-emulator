@@ -276,14 +276,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
 
-            // `AuthorizerType` is a modelled enum, `Name` and `IdentitySource` are required
-            // members and `AuthorizerResultTtlInSeconds` carries `range 0..3600`, so the
-            // boundary validator has already refused a value outside any of those. What is
-            // left is what the model cannot state: which members one authorizer type (and
-            // one api protocol) requires and another does not — including that a JWT
-            // authorizer's issuer is an https URL a discovery endpoint can be appended to
-            // (`crate::state::jwt_issuer`), which is what bounds the value the fetch below
-            // is made for.
+            // `Name` and `IdentitySource` are required members and
+            // `AuthorizerResultTtlInSeconds` carries `range 0..3600`, so the boundary
+            // validator has already refused a request breaking any of those — and, of
+            // `AuthorizerType`, only that the request states one at all, since that member's
+            // value is judged HERE instead (`skip_validation` on `CreateAuthorizerInput`):
+            // which types an api admits, and the words each refusal carries, are read from
+            // the parent api's protocol (`crate::state::authorizer_type`), which no boundary
+            // validator sees. The rest is what the model cannot state: which members one
+            // authorizer type (and one api protocol) requires and another does not —
+            // including that a JWT authorizer's issuer is an https URL a discovery endpoint
+            // can be appended to (`crate::state::jwt_issuer`), which is what bounds the value
+            // the fetch below is made for.
             if let Err(message) = crate::state::validate_authorizer_config(
                 &api.protocol_type,
                 &input.authorizer_type,

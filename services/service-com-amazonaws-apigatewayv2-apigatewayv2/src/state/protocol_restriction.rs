@@ -24,6 +24,12 @@
 //! * a member that switches a FACILITY the other protocol's APIs do not run is refused by
 //!   naming that facility ("Execution logs are not supported on protocolType HTTP"), because
 //!   what the request asked for is the facility and several members may switch one;
+//! * a member that selects WORK the other protocol's APIs have no implementation of — a
+//!   conversion to perform, rather than a setting to hold — is likewise "not supported",
+//!   named as the request spells it and with the article the sentence takes ("Currently, a
+//!   ContentHandlingStrategy is not supported for APIs with a protocol type of HTTP"): the
+//!   refusal states that the protocol does not do the thing, not that the api may not be
+//!   configured with it;
 //! * a VALUE only one protocol's APIs implement — not the member carrying it, which an api of
 //!   either protocol carries — is named with the protocol that HAS it ("Currently, JWT
 //!   authorization type is restricted to APIs with a protocol type of HTTP").
@@ -52,6 +58,17 @@ pub enum ProtocolRefusal {
     /// are both the execution logs it pushes — and a request carrying either asked for the
     /// facility, so both are refused in the facility's own words.
     FacilityUnsupported(&'static str),
+    /// The member selects WORK — a conversion the integration performs on a payload, not a
+    /// setting the api holds — that one protocol's APIs alone implement. The sentence names
+    /// the member as the request spells it, with the article it takes, and reads "a <Member>
+    /// is not supported".
+    ///
+    /// Which members take this form is read off the sentence the service was RECORDED
+    /// answering each one with, exactly as for every other form here — not inferred from the
+    /// member's documentation, which reads "Supported only for … APIs" for the members of
+    /// every form. So a member added to the gate takes the form its own recording shows, and
+    /// never one chosen by analogy with the member above it.
+    NotSupported,
     /// A VALUE the member may carry whose behaviour one protocol's APIs alone implement. The
     /// MEMBER is carried by an api of either protocol, so the sentence names the thing asked
     /// for and the protocol that HAS it rather than the api's own: "Currently, <thing> is
@@ -85,7 +102,7 @@ pub struct ProtocolRestrictedMember<'a> {
     /// map or list, or a `false` flag whose documented default is `false` — so a caller
     /// may send those to an api of either protocol.
     pub configured: bool,
-    /// Which of the service's two sentences this member's refusal carries.
+    /// Which of the service's sentences this member's refusal carries.
     pub refusal: ProtocolRefusal,
 }
 
@@ -135,6 +152,16 @@ impl<'a> ProtocolRestrictedMember<'a> {
         }
     }
 
+    /// A member whose documentation reads "Supported only for WebSocket APIs" and which
+    /// selects WORK the other protocol does not perform (see
+    /// [`ProtocolRefusal::NotSupported`]).
+    pub fn websocket_only_unsupported_work(member: &'a str, configured: bool) -> Self {
+        Self {
+            refusal: ProtocolRefusal::NotSupported,
+            ..Self::websocket_only(member, configured)
+        }
+    }
+
     /// A VALUE whose behaviour only HTTP APIs implement, carried by a member an api of either
     /// protocol carries: the refusal names the thing asked for and the protocol that has it
     /// (see [`ProtocolRefusal::RestrictedTo`]).
@@ -161,6 +188,12 @@ impl<'a> ProtocolRestrictedMember<'a> {
                  {protocol_type}",
                 feature_phrase(self.member)
             ),
+            ProtocolRefusal::NotSupported => format!(
+                "Currently, {} {} is not supported for APIs with a protocol type of \
+                 {protocol_type}",
+                article_for(self.member),
+                self.member
+            ),
             ProtocolRefusal::FacilityUnsupported(facility) => {
                 format!("{facility} are not supported on protocolType {protocol_type}")
             }
@@ -184,15 +217,21 @@ impl<'a> ProtocolRestrictedMember<'a> {
 /// table.
 fn feature_phrase(member: &str) -> String {
     let words = member_words(member);
-    // English takes "an" before a vowel sound; every member of this gate so far begins
-    // with a consonant, and spelling the choice out keeps the sentence grammatical for
-    // one that does not.
-    let article = if words.starts_with(['a', 'e', 'i', 'o', 'u']) {
+    format!("{} {words}", article_for(&words))
+}
+
+/// The indefinite article a sentence naming `thing` takes.
+///
+/// English takes "an" before a vowel sound; every member of this gate so far begins with a
+/// consonant, and spelling the choice out keeps the sentence grammatical for one that does
+/// not. Shared by the two forms that carry an article, so the two cannot word one member two
+/// ways.
+fn article_for(thing: &str) -> &'static str {
+    if thing.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
         "an"
     } else {
         "a"
-    };
-    format!("{article} {words}")
+    }
 }
 
 /// The camel-case `member` as lower-case words: `ModelSelectionExpression` becomes

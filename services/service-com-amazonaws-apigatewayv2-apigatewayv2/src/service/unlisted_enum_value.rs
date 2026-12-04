@@ -42,10 +42,14 @@
 //! from the model: a value the model lists is handed on untouched and judged exactly as
 //! before, and nothing else about either walk changes — every other constrained member of
 //! this model (the numeric windows, the length bounds) is judged by its own declared
-//! constraint. A value that is no string at all is no enumerated value and no reading of one
-//! either: it is left to the codec, which refuses it in the words it already uses, and so is
-//! a member the body states with `null`, which the codec already reads as a member stating
-//! nothing.
+//! constraint. A member whose constraint this service judges ITSELF carries no value set on
+//! its schema and so is not read here at all: `CreateAuthorizerRequest$AuthorizerType` is the
+//! one such member, because every sentence API Gateway refuses an authorizer type with is
+//! worded from the parent api's protocol, which only a handler reads
+//! (`crate::state::authorizer_type`). A value that is no string at all is no enumerated value
+//! and no reading of one either: it is left to the codec, which refuses it in the words it
+//! already uses, and so is a member the body states with `null`, which the codec already
+//! reads as a member stating nothing.
 //!
 //! A member whose value comes from the request itself — a URI label, the query string, a
 //! header, the raw payload — is left out: such a value is TEXT read by the binding
@@ -414,10 +418,11 @@ mod tests {
     /// against the model rather than against a schema written here: sources
     /// `smithy_query(query="operation", operation="CreateApi,UpdateApi,CreateIntegration,
     /// UpdateIntegration,CreateRoute,CreateAuthorizer")`, whose `type: enum` members are the
-    /// ones expected here.
+    /// ones expected here — except the one member this service judges in its handler, which
+    /// carries no value set on its schema and is listed with `None`.
     #[test]
     fn an_enumerated_member_of_the_body_is_read_by_its_own_declared_value_set() {
-        let rows: [(&'static aws_smithy_schema::Schema, &str, Option<&[&str]>); 14] = [
+        let rows: [(&'static aws_smithy_schema::Schema, &str, Option<&[&str]>); 15] = [
             (
                 crate::ops::types::CREATE_API_INPUT_SCHEMA,
                 "IpAddressType",
@@ -474,9 +479,19 @@ mod tests {
                 Some(crate::ops::types::AUTHORIZATION_TYPE_VALUES),
             ),
             (
-                crate::ops::types::CREATE_AUTHORIZER_INPUT_SCHEMA,
+                crate::ops::types::UPDATE_AUTHORIZER_INPUT_SCHEMA,
                 "AuthorizerType",
                 Some(crate::ops::types::AUTHORIZER_TYPE_VALUES),
+            ),
+            // The CREATE's `AuthorizerType` is the one enumerated member of this model whose
+            // value the HANDLER judges instead (`crate::state::authorizer_type`, and the
+            // `skip_validation` note on `CreateAuthorizerInput`), because each sentence it is
+            // refused with is worded from the parent api's protocol — so this reading does
+            // not claim it, and the value the request stated reaches that handler.
+            (
+                crate::ops::types::CREATE_AUTHORIZER_INPUT_SCHEMA,
+                "AuthorizerType",
+                None,
             ),
         ];
 

@@ -352,7 +352,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a patch cannot put one on an integration of an api of the other. Checked
         // BEFORE anything is written, so a refused patch leaves the record as it was.
         let restricted = [
-            crate::state::ProtocolRestrictedMember::websocket_only(
+            // "Specifies how to handle response payload content type conversions"
+            // (`UpdateIntegration$ContentHandlingStrategy`) — work the integration performs
+            // on a payload, so its refusal takes the "is not supported" sentence
+            // (`crate::state::ProtocolRefusal`).
+            crate::state::ProtocolRestrictedMember::websocket_only_unsupported_work(
                 "ContentHandlingStrategy",
                 input.content_handling_strategy.is_some(),
             ),

@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-apigatewayv2-apigatewayv2.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.apigatewayv2#CreateAuthorizerRequest")]
+/// `AuthorizerType` is judged by the handler rather than by the boundary validator
+/// (`skip_validation`), because the sentence API Gateway refuses an authorizer type with is
+/// worded from the PARENT API's `ProtocolType` — which types that api admits, and which type
+/// its protocol is the home of (`crate::state::authorizer_type`) — and only a handler reads
+/// the api. The member keeps every other rule the model states: it is still `@required`, so a
+/// request carrying no type at all is still refused before any handler runs, in the words
+/// `crate::state::AUTHORIZER_TYPE_MISSING_MESSAGE` states.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.apigatewayv2#CreateAuthorizerRequest",
+    skip_validation = ["AuthorizerType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateAuthorizerInput {
     pub api_id: String,

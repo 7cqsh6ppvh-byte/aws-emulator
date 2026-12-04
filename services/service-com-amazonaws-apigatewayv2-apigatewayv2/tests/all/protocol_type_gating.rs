@@ -272,9 +272,11 @@ fn rows() -> Vec<Row> {
 /// The words belong to the restricted THING, not to the operation that received it: a
 /// whole child resource is named in the plural, a member that configures behaviour the
 /// other protocol does not implement is named as the request spells it and "is not
-/// permitted", and a selection expression — a member that only selects a resource of the
-/// other protocol — is named as a feature in prose that "is not necessary". Every row is
-/// listed, so a row added without its sentence fails here rather than going unchecked.
+/// permitted", a member that selects WORK the other protocol does not perform is named with
+/// its article and "is not supported", and a selection expression — a member that only
+/// selects a resource of the other protocol — is named as a feature in prose that "is not
+/// necessary". Every row is listed, so a row added without its sentence fails here rather
+/// than going unchecked.
 fn expected_message(case: &str) -> &'static str {
     match case {
         "a Model, a resource only a WebSocket api holds" => {
@@ -301,7 +303,7 @@ fn expected_message(case: &str) -> &'static str {
              of HTTP"
         }
         "CreateIntegration$ContentHandlingStrategy, an enum member" => {
-            "Currently, ContentHandlingStrategy is not permitted for APIs with a protocol \
+            "Currently, a ContentHandlingStrategy is not supported for APIs with a protocol \
              type of HTTP"
         }
         "CreateIntegration$PassthroughBehavior, an enum member" => {

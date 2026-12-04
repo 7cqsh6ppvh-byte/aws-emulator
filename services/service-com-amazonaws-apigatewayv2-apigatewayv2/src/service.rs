@@ -340,6 +340,17 @@ fn stated_violation(violation: &Violation) -> Option<String> {
         ("stageName", ViolationKind::MissingRequiredMember) => {
             Some(crate::state::STAGE_NAME_NON_EMPTY_MESSAGE.to_string())
         }
+        // `CreateAuthorizer$AuthorizerType`, the `@required` member naming the authorizer to
+        // create. A request carrying NO type states nothing to judge against the api's
+        // protocol, which is the refusal the service words from the member itself
+        // ([`crate::state::AUTHORIZER_TYPE_MISSING_MESSAGE`]); a request that DOES state one
+        // is judged by the handler, against the parent api's protocol
+        // (`crate::state::authorizer_type`), so no value ever arrives here. The create is the
+        // only operation whose model makes the member required — the patch leaves the stored
+        // type alone — so the sentence names it.
+        ("authorizerType", ViolationKind::MissingRequiredMember) => {
+            Some(crate::state::AUTHORIZER_TYPE_MISSING_MESSAGE.to_string())
+        }
         _ => None,
     }
 }

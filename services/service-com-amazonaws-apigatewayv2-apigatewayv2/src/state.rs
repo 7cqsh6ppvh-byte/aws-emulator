@@ -26,6 +26,9 @@
 
 pub mod acm_certificate_issuance;
 pub mod authorizer_cache;
+// Which `AuthorizerType` an api of each `ProtocolType` admits, and the sentence a request
+// naming another is refused with — one rule for both writers of an authorizer.
+pub mod authorizer_type;
 pub mod cors;
 pub mod cors_origin;
 pub mod duplicate_identity;
@@ -62,6 +65,13 @@ pub mod wire_status;
 pub use wire_status::{
     ACCEPTED_TEARDOWN_STATUS, FLUSHED_CACHE_OK_STATUS, REWRITTEN_RESOURCE_STATUS,
     TAG_WRITE_NO_CONTENT_STATUS, WRITTEN_RESOURCE_OK_STATUS,
+};
+
+/// Which `AuthorizerType` an api of each `ProtocolType` admits, how the value a request
+/// states is read, and the sentence each refusal carries — see [`authorizer_type`].
+pub use authorizer_type::{
+    authorizer_types_admitted_by, unsupported_authorizer_type_message,
+    validate_authorizer_type_for_protocol, AUTHORIZER_TYPE_MISSING_MESSAGE,
 };
 
 /// What every `Update…` handler stores for an optional string member a request carries —
@@ -2085,7 +2095,9 @@ impl Authorizer {
 /// authorizer type, or one api protocol, and undefined for another:
 ///
 /// * `AuthorizerType` — "Specify JWT to use JSON Web Tokens (supported only for HTTP
-///   APIs)", so a WebSocket api takes only `REQUEST` authorizers.
+///   APIs)", so a WebSocket api takes only `REQUEST` authorizers, and a value naming no
+///   modelled type names nothing either api runs ([`authorizer_type`], which owns that
+///   rule and its sentence).
 /// * `JwtConfiguration` — "Required for the JWT authorizer type", and its `Issuer` is
 ///   "the base domain of the identity provider that issues JSON Web Tokens", from which
 ///   API Gateway fetches the provider's OpenID discovery document when the authorizer is
@@ -2111,18 +2123,12 @@ pub fn validate_authorizer_config(
     jwt_configuration: Option<&wire::JWTConfiguration>,
 ) -> Result<(), String> {
     let is_websocket = protocol_type == WEBSOCKET_PROTOCOL_TYPE;
+    // WHICH TYPES THE API ADMITS AT ALL comes first, because a type the api's protocol has no
+    // implementation of carries no requirements of its own to check: a WebSocket api takes
+    // only `REQUEST` authorizers, and a value naming no modelled type names nothing either
+    // api can run ([`authorizer_type`] states the whole rule and words the refusal).
+    validate_authorizer_type_for_protocol(protocol_type, authorizer_type)?;
     if authorizer_type == AUTHORIZER_TYPE_JWT {
-        if is_websocket {
-            // API Gateway words this one as a statement about the TYPES a WebSocket api
-            // admits rather than about the type the request named: the one type such an
-            // api supports is `REQUEST`, and the sentence names it. Every part of it is
-            // fixed text — the protocol type it names is the only one that restricts the
-            // catalog this way.
-            return Err(format!(
-                "Invalid authorizer type. Only {AUTHORIZER_TYPE_REQUEST} authorizer type \
-                 is supported on {WEBSOCKET_PROTOCOL_TYPE} protocol Apis."
-            ));
-        }
         let Some(configuration) = jwt_configuration else {
             return Err(jwt_issuer::JWT_CONFIGURATION_REQUIRED_MESSAGE.to_string());
         };

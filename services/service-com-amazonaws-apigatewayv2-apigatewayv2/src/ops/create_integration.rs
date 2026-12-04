@@ -357,7 +357,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so a refused create leaves the api's integrations exactly as they were. A map
         // the request sent empty configures nothing.
         let restricted = [
-            crate::state::ProtocolRestrictedMember::websocket_only(
+            // "Specifies how to handle response payload content type conversions"
+            // (`CreateIntegration$ContentHandlingStrategy`) — work the integration performs
+            // on a payload rather than a setting the api holds, so its refusal takes the "is
+            // not supported" sentence (`crate::state::ProtocolRefusal`).
+            crate::state::ProtocolRestrictedMember::websocket_only_unsupported_work(
                 "ContentHandlingStrategy",
                 input.content_handling_strategy.is_some(),
             ),
