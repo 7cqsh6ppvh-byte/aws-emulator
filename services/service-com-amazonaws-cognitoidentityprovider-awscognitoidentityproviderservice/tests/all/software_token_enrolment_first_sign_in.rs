@@ -8,17 +8,15 @@
 //! `.RespondToAuthChallenge` / `.AdminRespondToAuthChallenge` / `.GetUser`).
 //!
 //! The rule under test: **a time step's software-token one-time password is
-//! spent by every call that ACCEPTS it — the challenge response that
-//! authenticates a sign-in with it, and the registration that proves the
-//! authenticator holds the key with it (`VerifySoftwareToken`, which "marks the
-//! user's software token MFA status as verified") — so the first sign-in after
-//! an enrolment is accepted with a password from a step the enrolment did not
-//! spend and answers an `AuthenticationResult` whose access token resolves that
-//! user, while the step the registration verified is refused
-//! `ExpiredCodeException` ("thrown if a code has expired",
-//! `smithy_query(query="operation",operation="AdminRespondToAuthChallenge")`).**
-//! The refusal belongs to the challenge responses: `VerifySoftwareToken`
-//! declares no expired-code error at all
+//! spent by the SIGN-IN a challenge response completes with it, so the step the
+//! last sign-in was served for is refused `ExpiredCodeException` ("thrown if a
+//! code has expired",
+//! `smithy_query(query="operation",operation="AdminRespondToAuthChallenge")`) on
+//! the next one, while the first sign-in after an enrolment is served for any
+//! step of the window — the step the registration was proved with included,
+//! because the `MFA_SETUP` response that completed that enrolment put the factor
+//! in service.** The refusal belongs to the challenge responses:
+//! `VerifySoftwareToken` declares no expired-code error at all
 //! (`smithy_query(query="operation",operation="VerifySoftwareToken")`).
 //!
 //! The rows differ along which pair of operations drives the sign-in (the
@@ -208,10 +206,11 @@ async fn enrolment_fixture(emulator: &Emulator, name: &str) -> Fixture {
 
 /// Run the documented setup flow for `fixture`'s user through `driver`: the
 /// sign-in that owes `MFA_SETUP`, the association that mints the key, the
-/// verification that registers the authenticator — spending the password it was
-/// proved with — and the `MFA_SETUP` response that completes that sign-in, which
-/// is answered by the setup's session rather than by a code. Answers the key and
-/// the time step the verification's own password belonged to.
+/// verification that registers the authenticator with a one-time password, and
+/// the `MFA_SETUP` response that completes that sign-in — which is answered by
+/// the setup's session rather than by a code, and puts the registered factor in
+/// service. Answers the key and the time step the verification's own password
+/// belonged to.
 async fn enrolled(
     emulator: &Emulator,
     driver: Driver,
@@ -337,11 +336,10 @@ async fn present(
 /// Which time step of the authenticator the password a row presents comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PresentedStep {
-    /// The step after the one whose password the registration verified, which
-    /// that call left unspent.
+    /// The step after the one whose password the registration was proved with.
     AfterRegistration,
     /// The step after the one the code is read in, the far half of the
-    /// resynchronisation window — unspent whichever step the enrolment ran in.
+    /// resynchronisation window — whichever step the enrolment ran in.
     NextFromNow,
 }
 
@@ -356,14 +354,14 @@ impl PresentedStep {
     }
 }
 
-/// Every step the first sign-in after an enrolment can read an unspent password
-/// from, and both pairs of operations it can present it through.
+/// Every step the first sign-in after an enrolment can read a password from, and
+/// both pairs of operations it can present it through.
 const PRESENTED_STEPS: [PresentedStep; 2] =
     [PresentedStep::AfterRegistration, PresentedStep::NextFromNow];
 
 /// The FIRST sign-in that presents a freshly enrolled authenticator completes:
-/// a step the setup did not spend still authenticates, and the access token the
-/// sign-in answers resolves the user that enrolled the factor.
+/// no sign-in has spent a step of the new factor yet, and the access token the
+/// sign-in answers resolves the user that enrolled it.
 #[tokio::test]
 async fn the_first_sign_in_after_an_enrolment_is_accepted() {
     for driver in [Driver::Client, Driver::Admin] {
@@ -425,12 +423,13 @@ async fn the_first_sign_in_after_an_enrolment_is_accepted() {
     }
 }
 
-/// The single-use rule reaches across the enrolment: the step the REGISTRATION
-/// verified is already used up when the first sign-in presents it, and the step
-/// the first sign-in then spends is used up on the next sign-in — the refusal
-/// carries the same class and sentence in both cases, and issues no tokens.
+/// The single-use rule is the SIGN-INS' own: the step the enrolment's
+/// registration was proved with signs the user in — the `MFA_SETUP` response put
+/// the factor in service — and the step that sign-in then spends is used up on
+/// the next sign-in, refused with the same class and sentence and issuing no
+/// tokens.
 #[tokio::test]
-async fn the_registration_s_step_and_the_first_sign_in_s_step_are_both_used_up() {
+async fn the_step_the_first_sign_in_spends_is_used_up_on_the_next_one() {
     for driver in [Driver::Client, Driver::Admin] {
         let emulator = emulator();
         let case = format!(
@@ -444,8 +443,30 @@ async fn the_registration_s_step_and_the_first_sign_in_s_step_are_both_used_up()
         .await;
         let (secret_code, enrolment_step) = enrolled(&emulator, driver, &fixture, &case).await;
 
-        // The step the verification accepted: spent by the enrolment itself, with
-        // no sign-in in between.
+        // The step the registration was proved with: the enrolment's completion
+        // put the factor in service, so that step is the first sign-in's to
+        // spend.
+        let session = software_token_challenge(&emulator, driver, &fixture, &case).await;
+        let (status, completed) = present(
+            &emulator,
+            driver,
+            &fixture,
+            &session,
+            &one_time_password(&secret_code, enrolment_step),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the first sign-in after the enrolment must be served, got {status} \
+             with {completed}"
+        );
+        assert!(
+            completed["AuthenticationResult"]["AccessToken"].is_string(),
+            "case {case:?}: the completed sign-in issues tokens, got {completed}"
+        );
+
+        // That sign-in spent the step it was served for, so a freshly initiated
+        // challenge refuses it.
         let session = software_token_challenge(&emulator, driver, &fixture, &case).await;
         let (status, payload) = present(
             &emulator,
@@ -458,7 +479,7 @@ async fn the_registration_s_step_and_the_first_sign_in_s_step_are_both_used_up()
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
             (REFUSED, EXPIRED_CODE, CODE_ALREADY_USED_MESSAGE),
-            "case {case:?}: the password the registration spent is used up, got {status} with \
+            "case {case:?}: the step the first sign-in spent is used up, got {status} with \
              {payload}"
         );
         assert!(
@@ -466,8 +487,8 @@ async fn the_registration_s_step_and_the_first_sign_in_s_step_are_both_used_up()
             "case {case:?}: a refused response issues no tokens, got {payload}"
         );
 
-        // The refusal left the challenge standing, so the next step completes it —
-        // and spends itself.
+        // The refusal left the challenge standing, so the next step completes it
+        // — and spends itself.
         let (status, completed) = present(
             &emulator,
             driver,
@@ -499,7 +520,7 @@ async fn the_registration_s_step_and_the_first_sign_in_s_step_are_both_used_up()
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
             (REFUSED, EXPIRED_CODE, CODE_ALREADY_USED_MESSAGE),
-            "case {case:?}: the password the first sign-in spent is used up, got {status} with \
+            "case {case:?}: the password the second sign-in spent is used up, got {status} with \
              {payload}"
         );
         assert!(

@@ -363,6 +363,7 @@ fn store_migrated_user(
         provider_links: BTreeMap::new(),
         software_token_registered: false,
         software_token_spent_step: None,
+        software_token_enrolment_step: None,
         software_token_key: None,
         web_authn_mfa_enabled: None,
         auth_events: Vec::new(),

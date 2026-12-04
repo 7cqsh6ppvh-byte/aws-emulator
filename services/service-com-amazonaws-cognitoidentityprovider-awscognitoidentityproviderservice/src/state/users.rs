@@ -176,15 +176,30 @@ pub struct User {
     /// accept the second attempt of the OTP generated for the same time step"
     /// (RFC 6238 §5.2, the resynchronisation rule the drift window comes from),
     /// so a code presented again after it was ACCEPTED proves nothing more.
-    /// Every call that accepts a one-time password spends its step: the sign-in a
-    /// code completes
-    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_mfa_challenge`])
-    /// and the registration a code proves the key with
-    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::register_software_token`]),
-    /// so a code either of them accepted completes no sign-in afterwards. It
-    /// belongs to the KEY the codes are read from, so an association that mints a
-    /// new key clears it. Never rendered: no modelled member reports it.
+    /// A sign-in a code completes spends its step
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_mfa_challenge`]),
+    /// so that code completes no sign-in afterwards. It belongs to the KEY the
+    /// codes are read from, so an association that mints a new key clears it.
+    /// Never rendered: no modelled member reports it.
     pub software_token_spent_step: Option<u64>,
+    /// The time step of the one-time password the PENDING registration of this
+    /// user's software token was proved with, or `None` while no registration is
+    /// pending ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::register_software_token`]).
+    ///
+    /// The registration accepted that password — it "marks the user's software
+    /// token MFA status as verified" (`VerifySoftwareToken` in this service's
+    /// model) — so while the factor it registered is not in service yet, its step
+    /// is as used up for a sign-in as one a sign-in spent
+    /// ([`User::software_token_step_spent`]). Putting the factor in service is
+    /// what ends that: the `MFA_SETUP` challenge response the registration
+    /// answers ACTIVATES the factor
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::complete_mfa_setup`]),
+    /// and from then on the factor's own sign-ins are what spend its steps, so
+    /// the first sign-in with a freshly activated authenticator may read its
+    /// password from any step of the window. Kept apart from
+    /// [`User::software_token_spent_step`] so that clearing it can never give back
+    /// a step a SIGN-IN spent. Never rendered: no modelled member reports it.
+    pub software_token_enrolment_step: Option<u64>,
     /// Whether this user has activated or deactivated passkey MFA for itself
     /// (`SetUserMFAPreference.WebAuthnMfaSettings.Enabled`), or `None` while the
     /// user has expressed no preference and the pool's passkey configuration

@@ -441,10 +441,11 @@ pub enum MfaAnswer {
     Accepted,
     /// A code IS there to present and the presented value is not it.
     CodeMismatch,
-    /// The presented value is a one-time password this user's software token
-    /// already spent — on an earlier sign-in, or on the registration that proved
-    /// the key with it — so it authenticates nothing more
-    /// ([`User::software_token_spent_step`]).
+    /// The presented value is a one-time password this user's software token can
+    /// no longer authenticate with — a step an earlier sign-in spent, or the step
+    /// of a registration whose factor is not in service yet — so it
+    /// authenticates nothing more
+    /// ([`User::software_token_step_spent`]).
     CodeAlreadyUsed,
     /// The factor the challenge asked for is not one the user holds any more —
     /// its authenticator or its delivered code is gone — so there is nothing to
@@ -485,7 +486,7 @@ pub fn mfa_code_mismatch_message(challenge_name: &str) -> &'static str {
 
 /// The message a one-time password this user's software token already spent is
 /// refused with: one time step's password is good for one use
-/// ([`User::software_token_spent_step`]), which is what has been used up rather
+/// ([`User::software_token_step_spent`]), which is what has been used up rather
 /// than anything about the request.
 pub const SOFTWARE_TOKEN_CODE_USED_MESSAGE: &str =
     "Your software token has already been used once.";
@@ -511,7 +512,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// provisioned with ([`User::software_token_step_of`]), a step any earlier
     /// call already spent is refused, and the time step of an accepted code is
     /// recorded, because one step's password is good for one use
-    /// ([`User::software_token_spent_step`]); a message factor is
+    /// ([`User::software_token_step_spent`]); a message factor is
     /// checked against the code its own challenge delivered, which is held on
     /// the session because the challenge is answerable exactly while that
     /// session lasts.
@@ -557,6 +558,15 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// set the same factor up again. It becomes the user's preferred factor
     /// where it has expressed no other preference, since it is the factor it
     /// just chose to sign in with.
+    ///
+    /// Activating the factor puts it IN SERVICE, which is what ends the pending
+    /// registration the enrolment consumed a one-time password for
+    /// ([`User::software_token_enrolment_step`]): from here the factor's own
+    /// sign-ins are what spend its time steps
+    /// ([`User::software_token_spent_step`]), so the first sign-in with the
+    /// freshly activated authenticator may present the password of any step of
+    /// the window — the one the registration was proved with included — while
+    /// every step a SIGN-IN has spent stays spent.
     pub fn complete_mfa_setup(
         &mut self,
         session: &AuthSession,
@@ -569,6 +579,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         let Some(user) = held else {
             return MfaSetupCompletion::NothingRegistered;
         };
+        user.software_token_enrolment_step = None;
         if !user
             .mfa_setting_list
             .iter()

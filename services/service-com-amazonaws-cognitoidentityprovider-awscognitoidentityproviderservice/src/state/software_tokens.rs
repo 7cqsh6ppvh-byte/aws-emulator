@@ -323,16 +323,20 @@ impl User {
     }
 
     /// Whether the one-time password of the time step `step` is one this user's
-    /// software token has already SPENT ([`User::software_token_spent_step`]):
-    /// the step recorded as spent and every step before it, since a password
-    /// older than the last one accepted is at least as used up as that one.
+    /// software token can no longer AUTHENTICATE with: the step a sign-in
+    /// recorded as spent ([`User::software_token_spent_step`]), the step a
+    /// pending registration was proved with
+    /// ([`User::software_token_enrolment_step`]), and every step before either of
+    /// them, since a password older than the last one accepted is at least as
+    /// used up as that one.
     pub fn software_token_step_spent(&self, step: u64) -> bool {
-        self.software_token_spent_step
-            .is_some_and(|spent| step <= spent)
+        [self.software_token_spent_step, self.software_token_enrolment_step]
+            .iter()
+            .any(|spent| spent.is_some_and(|spent| step <= spent))
     }
 
-    /// Record the one-time password of the time step `step` as SPENT by this
-    /// user's software token, keeping the LATEST step spent
+    /// Record the one-time password of the time step `step` as SPENT by a
+    /// SIGN-IN of this user's software token, keeping the LATEST step spent
     /// ([`User::software_token_spent_step`]).
     pub fn spend_software_token_step(&mut self, step: u64) {
         self.software_token_spent_step = Some(match self.software_token_spent_step {
@@ -364,8 +368,9 @@ impl User {
     /// private key a presented one-time password is checked against — a new
     /// setup mints its own ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::associate_software_token`]) —
     /// and the time step that key spent
-    /// ([`User::software_token_spent_step`]), which belongs to a key
-    /// nothing reads from any more.
+    /// ([`User::software_token_spent_step`]) together with the one its
+    /// registration was proved with ([`User::software_token_enrolment_step`]),
+    /// which belong to a key nothing reads from any more.
     ///
     /// A factor the user can no longer receive is not one it has activated, so
     /// `SOFTWARE_TOKEN_MFA` leaves `UserMFASettingList` exactly as deactivating
@@ -382,6 +387,7 @@ impl User {
         self.software_token_registered = false;
         self.software_token_key = None;
         self.software_token_spent_step = None;
+        self.software_token_enrolment_step = None;
         self.mfa_setting_list
             .retain(|setting| setting != SOFTWARE_TOKEN_MFA_SETTING);
         if self.preferred_mfa_setting.as_deref() == Some(SOFTWARE_TOKEN_MFA_SETTING) {
@@ -505,8 +511,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 // The key the one-time passwords are read from is a NEW one, so
                 // no step of it has been spent yet: what the user's previous key
                 // spent is not spent on this one
-                // ([`User::software_token_spent_step`]).
+                // ([`User::software_token_spent_step`]), and neither is the step
+                // a registration of that key was proved with
+                // ([`User::software_token_enrolment_step`]).
                 user.software_token_spent_step = None;
+                user.software_token_enrolment_step = None;
                 true
             }
             None => false,
@@ -527,12 +536,15 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// the authenticator shows, and a user that has associated no key at all
     /// holds no software token to verify ([`SoftwareTokenRegistration`]).
     ///
-    /// An ACCEPTED code is SPENT by this call: one time step's one-time password
-    /// authenticates one thing, whatever accepted it, so the step this
-    /// registration consumed is recorded as used up
-    /// ([`User::software_token_spent_step`]) and the challenge responses that
-    /// authenticate a sign-in with a code refuse it from then on. The refusal a
-    /// used-up password earns, `ExpiredCodeException`, is one this operation's
+    /// An ACCEPTED code is CONSUMED by this call: one time step's one-time
+    /// password proves one thing, so the step this registration consumed is
+    /// recorded ([`User::software_token_enrolment_step`]) and the challenge
+    /// responses that authenticate a sign-in with a code refuse it while the
+    /// factor it registered is not in service — until the `MFA_SETUP` challenge
+    /// this registration answers activates that factor
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::complete_mfa_setup`]),
+    /// which is the enrolment the registration belongs to being completed. The
+    /// refusal a used-up password earns, `ExpiredCodeException`, is one this operation's
     /// model does not declare
     /// (`smithy_query(query="operation",operation="VerifySoftwareToken")` lists
     /// `CodeMismatchException`, `EnableSoftwareTokenMFAException`,
@@ -558,7 +570,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         let Some(step) = user.software_token_step_of(user_code, now) else {
             return SoftwareTokenRegistration::CodeMismatch;
         };
-        user.spend_software_token_step(step);
+        // The registration ACCEPTED this password, so until the factor it
+        // registered is in service its step authenticates no sign-in
+        // ([`User::software_token_enrolment_step`]).
+        user.software_token_enrolment_step = Some(step);
         user.software_token_registered = true;
         // The registration is a change to the user record itself: what the user
         // holds as an MFA delivery configuration is now one more than before.
