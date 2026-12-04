@@ -103,6 +103,7 @@ pub enum JobFamily {
     PhiDetection,
     Icd10CmInference,
     SnomedCtInference,
+    RxNormInference,
 }
 
 impl JobFamily {
@@ -116,6 +117,7 @@ impl JobFamily {
             Self::PhiDetection => &mut state.phi_detection_jobs,
             Self::Icd10CmInference => &mut state.icd10_cm_inference_jobs,
             Self::SnomedCtInference => &mut state.snomedct_inference_jobs,
+            Self::RxNormInference => &mut state.rx_norm_inference_jobs,
         }
     }
 
@@ -131,6 +133,7 @@ impl JobFamily {
             // (`InferICD10CM` -> `ICD10CMInference`, `InferSNOMEDCT` ->
             // `SNOMEDCTInference`).
             Self::SnomedCtInference => "SNOMEDCTInference",
+            Self::RxNormInference => "RxNormInference",
         }
     }
 }

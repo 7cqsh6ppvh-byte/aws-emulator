@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeRxNormInferenceJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeRxNormInferenceJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeRxNormInferenceJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. The answer is reconstructed from the stored RxNorm inference job: exactly
+//! what `StartRxNormInferenceJob` was given, plus the status the clock has moved the job
+//! to. An unknown (or expired) `JobId` is refused as a `ResourceNotFoundException`; each
+//! job family keeps its own store, so a `JobId` another family minted resolves to nothing
+//! here.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +146,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeRxNormInferenceJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeRxNormInferenceJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeRxNormInferenceJob"))
+        // `ctx` carries request metadata only; this operation needs none of it.
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeRxNormInferenceJobErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("The service's job store is unavailable.".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let now = crate::state::now_epoch_secs();
+        let mut state = store.lock();
+        // The lookup materialises what the CLOCK already made due at instants fixed when
+        // the jobs were started — metadata expiry and this job's status progression — so
+        // reporting them shows a later caller nothing it would not otherwise have seen.
+        // An id this family holds no job for — never minted, minted by another family, or
+        // aged out with its metadata — is refused with the service's own fixed sentence,
+        // which echoes nothing of the request.
+        let job = match state.rx_norm_inference_jobs.job_mut(&input.job_id, now) {
+            Ok(job) => job,
+            Err(absent) => return Err(crate::service::job_refusal::refuse(absent)),
+        };
+
+        Ok(DescribeRxNormInferenceJobOutput {
+            comprehend_medical_async_job_properties: Some(job.to_properties()),
+        })
     }
 }
+

@@ -108,8 +108,8 @@ use std::sync::OnceLock;
 use crate::ops::infer_icd10_cm::{
     candidate_scores, catalogue_of, character_offset, character_starts, completed_candidates,
     cue_governs, cue_trait_names, first_family_cues, is_count, lexicon_matches, linked_candidates,
-    span_confidence, span_ids, term_confidence, tokenize, Candidate, Catalogued, Span, Token,
-    FIRST_ID, RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE, WEIGHT_MODIFIER, WEIGHT_PATTERN,
+    object, span_confidence, span_ids, term_confidence, tokenize, Candidate, Catalogued, Span,
+    Token, FIRST_ID, RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE, WEIGHT_MODIFIER, WEIGHT_PATTERN,
     WEIGHT_RELATIONSHIP,
 };
 // Two more rules of that pass that the SNOMED CT operation states: the distance between
@@ -1062,6 +1062,86 @@ pub fn infer_rx_norm(text: &str) -> Vec<RxNormEntity> {
         });
     }
     reported
+}
+
+/// The JSON one analysed document contributes to an RxNorm inference job's output: the
+/// medication entities this pass linked in THAT document's text, as the synchronous answer
+/// reports them, beside the version of the model that linked them.
+///
+/// One function, so a batch job's output and the synchronous answer are the same analysis
+/// of the same text and cannot drift: the member names are the model's own
+/// (`smithy_query(query="shape",shape="RxNormEntity,InferRxNormResponse")`).
+pub(crate) fn rx_norm_analysis_entry(text: &str) -> ::serde_json::Value {
+    let entities: Vec<::serde_json::Value> = infer_rx_norm(text).iter().map(entity_json).collect();
+    ::serde_json::json!({
+        "Entities": entities,
+        "ModelVersion": MODEL_VERSION,
+    })
+}
+
+/// One linked entity as the model spells it on the wire.
+fn entity_json(entity: &RxNormEntity) -> ::serde_json::Value {
+    object([
+        ("Id", ::serde_json::json!(entity.id)),
+        ("Text", ::serde_json::json!(entity.text)),
+        ("Category", ::serde_json::json!(entity.category)),
+        ("Type", ::serde_json::json!(entity.r#type)),
+        ("Score", ::serde_json::json!(entity.score)),
+        ("BeginOffset", ::serde_json::json!(entity.begin_offset)),
+        ("EndOffset", ::serde_json::json!(entity.end_offset)),
+        (
+            "Attributes",
+            ::serde_json::json!(entity
+                .attributes
+                .as_ref()
+                .map(|attributes| attributes.iter().map(attribute_json).collect::<Vec<_>>())),
+        ),
+        ("Traits", traits_json(entity.traits.as_deref())),
+        (
+            "RxNormConcepts",
+            concepts_json(entity.rx_norm_concepts.as_deref()),
+        ),
+    ])
+}
+
+/// One of an entity's attributes as the model spells it on the wire.
+fn attribute_json(attribute: &RxNormAttribute) -> ::serde_json::Value {
+    object([
+        ("Type", ::serde_json::json!(attribute.r#type)),
+        ("Score", ::serde_json::json!(attribute.score)),
+        (
+            "RelationshipScore",
+            ::serde_json::json!(attribute.relationship_score),
+        ),
+        ("Id", ::serde_json::json!(attribute.id)),
+        ("BeginOffset", ::serde_json::json!(attribute.begin_offset)),
+        ("EndOffset", ::serde_json::json!(attribute.end_offset)),
+        ("Text", ::serde_json::json!(attribute.text)),
+        ("Traits", traits_json(attribute.traits.as_deref())),
+    ])
+}
+
+/// The traits a span carries, as the model spells them on the wire.
+fn traits_json(traits: Option<&[RxNormTrait]>) -> ::serde_json::Value {
+    ::serde_json::json!(traits.map(|carried| carried
+        .iter()
+        .map(|carried| object([
+            ("Name", ::serde_json::json!(carried.name)),
+            ("Score", ::serde_json::json!(carried.score)),
+        ]))
+        .collect::<Vec<_>>()))
+}
+
+/// The RxNorm concepts a mention is linked to, as the model spells them on the wire.
+fn concepts_json(concepts: Option<&[RxNormConcept]>) -> ::serde_json::Value {
+    ::serde_json::json!(concepts.map(|linked| linked
+        .iter()
+        .map(|concept| object([
+            ("Description", ::serde_json::json!(concept.description)),
+            ("Code", ::serde_json::json!(concept.code)),
+            ("Score", ::serde_json::json!(concept.score)),
+        ]))
+        .collect::<Vec<_>>()))
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative

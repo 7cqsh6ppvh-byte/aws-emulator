@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for `InferRxNorm`: the synchronous ontology linking that places
-//! medication mentions in clinical text and links each one to the RxNorm concepts it
-//! could refer to.
+//! End-to-end tests for RxNorm ontology linking: the synchronous `InferRxNorm`, which
+//! places medication mentions in clinical text and links each one to the RxNorm concepts
+//! it could refer to, and the ASYNCHRONOUS job family that runs that same linking over a
+//! folder of documents (`StartRxNormInferenceJob` and `DescribeRxNormInferenceJob`, at the
+//! end of this file).
 //!
 //! The rule under test is that the answer is computed from the SUBMITTED TEXT: every
 //! reported entity is a stretch of that text, its offsets delimit exactly the characters
@@ -698,5 +700,801 @@ async fn a_text_outside_the_modelled_length_is_refused() {
                 "case {name:?}: an accepted text is analysed, got {answer}"
             );
         }
+    }
+}
+
+// --- The asynchronous RxNorm inference job -----------------------------------------
+//
+// RULE: `StartRxNormInferenceJob` records one job of the RxNorm family and RUNS it —
+// every document under the submitted `InputDataConfig` folder is linked against RxNorm by
+// the SAME pass the synchronous operation answers with, and that analysis is written back
+// under the submitted `OutputDataConfig` prefix — while `DescribeRxNormInferenceJob`
+// reports that stored job: exactly what the start call was given, plus the status the
+// clock has moved it to. A `JobId` resolves within the RxNorm family alone.
+
+/// The Region every asynchronous request signs for, and the one object storage is
+/// addressed to.
+const BATCH_REGION: &str = "us-east-1";
+
+/// The statuses the model's `JobStatus` enum calls finished, for the polls below.
+const TERMINAL_STATUSES: &[&str] = &["COMPLETED", "PARTIAL_SUCCESS", "FAILED", "STOPPED"];
+
+/// How long a poll waits for a job to finish before the test gives up.
+///
+/// Deliberately generous: the job's own spans are fractions of a second, and this bound is
+/// only here so a wedged run fails the test instead of hanging it.
+const TERMINAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a poll waits between two looks at a job.
+///
+/// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio without
+/// its `time` feature, and each test awaits nothing else while it waits.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// This service mounted beside the object storage its jobs read and write, on ONE shared
+/// engine, plus an S3 client over the router's own in-process callback — the very seam a
+/// job's run reaches object storage through.
+struct Batch {
+    router: MultiServiceRouter,
+    s3: ::aws_sdk_s3::Client,
+}
+
+impl Batch {
+    fn new() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(
+            service_com_amazonaws_comprehendmedical_comprehendmedical_20181030::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
+        let s3 = ::service_common::s3_client::s3_client(&callback, BATCH_REGION);
+        Self { router, s3 }
+    }
+
+    /// Call `operation` with `body`, signed for [`BATCH_REGION`] so the handler addresses
+    /// object storage in the same Region this suite staged its documents in.
+    async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{BATCH_REGION}/\
+                     comprehendmedical/aws4_request, SignedHeaders=host;x-amz-date, \
+                     Signature=deadbeef"
+                ),
+            )
+            .body(bytes::Bytes::from(body.to_string()))
+            .expect("build the request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        (status, parsed)
+    }
+
+    /// Create `bucket` through S3's own `CreateBucket`, accepting one this account already
+    /// holds so a row may name a bucket an earlier row created.
+    async fn create_bucket(&self, case: &str, bucket: &str) {
+        if let Err(error) = self.s3.create_bucket().bucket(bucket).send().await {
+            let already_held = error
+                .as_service_error()
+                .is_some_and(|service| service.is_bucket_already_owned_by_you());
+            assert!(
+                already_held,
+                "setup for case {case:?}: S3 must create {bucket}: {error:?}"
+            );
+        }
+    }
+
+    /// Stage one document at `bucket`/`key` through S3's own `PutObject`.
+    async fn put_object(&self, case: &str, bucket: &str, key: &str, body: &[u8]) {
+        self.s3
+            .put_object()
+            .bucket(bucket)
+            .key(key)
+            .body(::aws_sdk_s3::primitives::ByteStream::from(body.to_vec()))
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("setup for case {case:?}: S3 must hold s3://{bucket}/{key}: {error:?}")
+            });
+    }
+
+    /// The object at `bucket`/`key`, or `None` when the store holds nothing there.
+    async fn object(&self, bucket: &str, key: &str) -> Option<Vec<u8>> {
+        let answer = self
+            .s3
+            .get_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .ok()?;
+        let body = answer.body.collect().await.ok()?;
+        Some(body.into_bytes().to_vec())
+    }
+
+    /// Every key under `bucket`/`prefix`.
+    async fn keys_under(&self, bucket: &str, prefix: &str) -> Vec<String> {
+        self.s3
+            .list_objects_v2()
+            .bucket(bucket)
+            .prefix(prefix)
+            .send()
+            .await
+            .map(|page| {
+                page.contents()
+                    .iter()
+                    .filter_map(|object| object.key().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Start an RxNorm job with `body` and return the `JobId` it minted.
+    async fn start_job(&self, case: &str, body: &Value) -> String {
+        let (status, answer) = self.call("StartRxNormInferenceJob", body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: starting an RxNorm job must answer 200, got {status} {answer}"
+        );
+        answer["JobId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a JobId, got {answer}"))
+            .to_string()
+    }
+
+    /// Describe an RxNorm job and return its `ComprehendMedicalAsyncJobProperties`.
+    async fn describe_job(&self, case: &str, job_id: &str) -> Value {
+        let (status, answer) = self
+            .call("DescribeRxNormInferenceJob", &json!({"JobId": job_id}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: describing {job_id} must answer 200, got {status} {answer}"
+        );
+        answer["ComprehendMedicalAsyncJobProperties"].clone()
+    }
+
+    /// Look at the job until it reports a terminal status, or the deadline passes.
+    ///
+    /// Waits for the CONDITION rather than for a span: the job finishes when the clock owes
+    /// it its terminal status, and the loop simply looks again until it does.
+    async fn poll_until_terminal(&self, case: &str, job_id: &str) -> Value {
+        let started = std::time::Instant::now();
+        loop {
+            let properties = self.describe_job(case, job_id).await;
+            let status = properties["JobStatus"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if TERMINAL_STATUSES.contains(&status.as_str()) {
+                return properties;
+            }
+            assert!(
+                started.elapsed() < TERMINAL_DEADLINE,
+                "case {case:?}: the job never reached a terminal status, last seen {status:?} \
+                 in {properties}"
+            );
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+/// A start body carrying everything the model requires, plus `extra`.
+///
+/// The required members are the model's own: `InputDataConfig`, `OutputDataConfig`,
+/// `DataAccessRoleArn` and `LanguageCode`
+/// (`smithy_query(query="operation",operation="StartRxNormInferenceJob")`).
+fn start_body(input: Value, output: Value, extra: Vec<(&str, Value)>) -> Value {
+    let mut body = json!({
+        "InputDataConfig": input,
+        "OutputDataConfig": output,
+        "DataAccessRoleArn": "arn:aws:iam::123456789012:role/CMBatchRole",
+        "LanguageCode": "en",
+    });
+    for (member, value) in extra {
+        body[member] = value;
+    }
+    body
+}
+
+/// The directory a run writes its output into: the submitted prefix, then a directory
+/// named for the account, the analysis and the job id (`OutputDataConfig$S3Key`: the
+/// service "creates an output directory using the job ID").
+fn job_output_directory(output_key: Option<&str>, job_id: &str) -> String {
+    let prefix = match output_key.unwrap_or("").trim_end_matches('/') {
+        "" => String::new(),
+        trimmed => format!("{trimmed}/"),
+    };
+    format!(
+        "{prefix}{}-RxNormInference-{job_id}/",
+        ::emulator_server::emulator_account_id()
+    )
+}
+
+/// A row's case as a `JobName` the model admits: its `JobName` pattern
+/// (`^([\p{L}\p{Z}\p{N}_.:/=+\-%@]*)$`) lists no comma, so a case sentence contributes its
+/// words alone.
+fn job_name(case: &str) -> String {
+    case.chars()
+        .filter(|character| character.is_alphanumeric() || *character == ' ')
+        .collect()
+}
+
+/// One document a row stages.
+struct Document {
+    key: &'static str,
+    text: &'static str,
+}
+
+/// One row of the run table.
+struct RunCase {
+    case: &'static str,
+    input_bucket: &'static str,
+    input_prefix: &'static str,
+    output_bucket: &'static str,
+    output_key: Option<&'static str>,
+    documents: Vec<Document>,
+}
+
+/// A finished RxNorm job reports `COMPLETED`, its describe reports back exactly what the
+/// submission asked for, and its run has written, under the submitted output prefix, one
+/// `.out` file per input document carrying the RxNorm entities of THAT document's text —
+/// the same entities the synchronous operation reports — beside the file describing the
+/// results that `ManifestFilePath` points at.
+///
+/// The rows span what the rule generalises over: how many documents an input holds and how
+/// they are keyed, whether a document names a medication at all, whether input and output
+/// share a bucket, and whether an output prefix was given.
+#[tokio::test]
+async fn an_rx_norm_job_links_every_input_document_and_its_describe_reports_the_run() {
+    let rows = vec![
+        RunCase {
+            case: "one document under an input prefix",
+            input_bucket: "rxnorm-run-one",
+            input_prefix: "input/",
+            output_bucket: "rxnorm-run-one",
+            output_key: Some("output/"),
+            documents: vec![Document {
+                key: "input/doc.txt",
+                text: "Metformin 500 mg po BID for 30 days.",
+            }],
+        },
+        RunCase {
+            case: "several documents, one of them under a nested key",
+            input_bucket: "rxnorm-run-many",
+            input_prefix: "corpus/",
+            output_bucket: "rxnorm-run-many",
+            output_key: Some("results/rxnorm/"),
+            documents: vec![
+                Document {
+                    key: "corpus/first.txt",
+                    text: "Lantus 20 units subcutaneously at bedtime.",
+                },
+                Document {
+                    key: "corpus/deeper/second.txt",
+                    text: "Ventolin inhaler 2 puffs q6h prn.",
+                },
+                Document {
+                    key: "corpus/third.txt",
+                    text: "Blood pressure was stable throughout.",
+                },
+            ],
+        },
+        RunCase {
+            case: "input and output in different buckets and no output prefix",
+            input_bucket: "rxnorm-run-in",
+            input_prefix: "docs/",
+            output_bucket: "rxnorm-run-out",
+            output_key: None,
+            documents: vec![Document {
+                key: "docs/note.txt",
+                text: "Atorvastatin 40 mg tablet at bedtime.",
+            }],
+        },
+    ];
+
+    let emulator = Batch::new();
+    for row in &rows {
+        let case = row.case;
+        emulator.create_bucket(case, row.input_bucket).await;
+        emulator.create_bucket(case, row.output_bucket).await;
+        for document in &row.documents {
+            emulator
+                .put_object(case, row.input_bucket, document.key, document.text.as_bytes())
+                .await;
+        }
+
+        let mut output = json!({"S3Bucket": row.output_bucket});
+        if let Some(output_key) = row.output_key {
+            output["S3Key"] = json!(output_key);
+        }
+        let name = job_name(case);
+        let input = json!({"S3Bucket": row.input_bucket, "S3Key": row.input_prefix});
+        let job_id = emulator
+            .start_job(
+                case,
+                &start_body(
+                    input.clone(),
+                    output.clone(),
+                    vec![("JobName", json!(name))],
+                ),
+            )
+            .await;
+
+        let properties = emulator.poll_until_terminal(case, &job_id).await;
+        assert_eq!(
+            properties["JobStatus"].as_str(),
+            Some("COMPLETED"),
+            "case {case:?}: a run that read and wrote its documents must report COMPLETED, \
+             got {properties}"
+        );
+        // The describe reports the stored submission, member for member.
+        assert_eq!(
+            properties["JobId"].as_str(),
+            Some(job_id.as_str()),
+            "case {case:?}: the describe must report the job it was asked about, got \
+             {properties}"
+        );
+        assert_eq!(
+            properties["JobName"].as_str(),
+            Some(name.as_str()),
+            "case {case:?}: the describe must report the submitted JobName, got {properties}"
+        );
+        assert_eq!(
+            properties["InputDataConfig"], input,
+            "case {case:?}: the describe must report the submitted input location, got \
+             {properties}"
+        );
+        assert_eq!(
+            properties["OutputDataConfig"], output,
+            "case {case:?}: the describe must report the submitted output location, got \
+             {properties}"
+        );
+        assert_eq!(
+            properties["LanguageCode"].as_str(),
+            Some("en"),
+            "case {case:?}: the describe must report the submitted language, got {properties}"
+        );
+        assert_eq!(
+            properties["DataAccessRoleArn"].as_str(),
+            Some("arn:aws:iam::123456789012:role/CMBatchRole"),
+            "case {case:?}: the describe must report the submitted role, got {properties}"
+        );
+        assert!(
+            properties["ModelVersion"]
+                .as_str()
+                .is_some_and(|version| !version.is_empty()),
+            "case {case:?}: a job names the model that analysed it, got {properties}"
+        );
+        assert!(
+            properties["EndTime"].as_f64() > properties["SubmitTime"].as_f64(),
+            "case {case:?}: a finished job carries an EndTime after its SubmitTime, got \
+             {properties}"
+        );
+        assert!(
+            properties["ExpirationTime"].as_f64() > properties["SubmitTime"].as_f64(),
+            "case {case:?}: a job's metadata expires after it was submitted, got {properties}"
+        );
+
+        // The analysed output of each document, where the submitted prefix says it is.
+        let directory = job_output_directory(row.output_key, &job_id);
+        for document in &row.documents {
+            let relative = document
+                .key
+                .strip_prefix(row.input_prefix)
+                .filter(|relative| !relative.is_empty())
+                .unwrap_or_else(|| document.key.rsplit('/').next().unwrap_or(document.key));
+            let output_key = format!("{directory}{relative}.out");
+            let written = emulator
+                .object(row.output_bucket, &output_key)
+                .await
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the analysis of {} at s3://{}/{output_key}, \
+                         found nothing",
+                        document.key, row.output_bucket,
+                    )
+                });
+            let analysed: Value = serde_json::from_slice(&written).unwrap_or_else(|error| {
+                panic!(
+                    "case {case:?}: the output at s3://{}/{output_key} must be JSON ({error}): \
+                     {:?}",
+                    row.output_bucket,
+                    String::from_utf8_lossy(&written),
+                )
+            });
+            // The analysis written for a document is the SAME linking pass the synchronous
+            // operation answers with, member for member.
+            let synchronous = infer(&emulator.router, document.text).await;
+            assert_eq!(
+                analysed["Entities"], synchronous["Entities"],
+                "case {case:?}: the output for {} must carry the entities the synchronous \
+                 linking reports, got {analysed}",
+                document.key,
+            );
+            assert_eq!(
+                analysed["ModelVersion"], synchronous["ModelVersion"],
+                "case {case:?}: the output for {} names the model that analysed it, got \
+                 {analysed}",
+                document.key,
+            );
+        }
+
+        // The file describing the results, which is what `ManifestFilePath` points at.
+        let manifest_path = properties["ManifestFilePath"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: a completed job reports a manifest, got {properties}")
+            })
+            .to_string();
+        let expected_path = format!("s3://{}/{directory}Manifest.json", row.output_bucket);
+        assert_eq!(
+            manifest_path, expected_path,
+            "case {case:?}: expected the manifest at {expected_path}, got {manifest_path}"
+        );
+        let manifest = emulator
+            .object(row.output_bucket, &format!("{directory}Manifest.json"))
+            .await
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the reported manifest {manifest_path} must exist")
+            });
+        let manifest: Value = serde_json::from_slice(&manifest)
+            .unwrap_or_else(|error| panic!("case {case:?}: the manifest must be JSON: {error}"));
+        assert_eq!(
+            manifest["DocumentCount"].as_u64(),
+            Some(row.documents.len() as u64),
+            "case {case:?}: the manifest must count the documents analysed, got {manifest}"
+        );
+        assert_eq!(
+            manifest["JobId"].as_str(),
+            Some(job_id.as_str()),
+            "case {case:?}: the manifest must name its own job, got {manifest}"
+        );
+
+        // Nothing else was written under the job's directory: one output file per
+        // document, plus the manifest.
+        let written = emulator.keys_under(row.output_bucket, &directory).await;
+        assert_eq!(
+            written.len(),
+            row.documents.len() + 1,
+            "case {case:?}: expected one output file per document and one manifest, got \
+             {written:?}"
+        );
+    }
+}
+
+/// One row of the input-location table: what the submission names as its input folder, and
+/// whether the object storage beside this service holds a document under it.
+struct InputLocationCase {
+    case: &'static str,
+    /// The bucket the row submits, which a row may point at one this account does not
+    /// hold.
+    bucket: &'static str,
+    /// The `S3Key` the row submits, or `None` for a submission that names no path at all.
+    s3_key: Option<&'static str>,
+    /// Whether the submission must be accepted.
+    accepted: bool,
+}
+
+/// RULE: `InputDataConfig$S3Key` is the path to the input data FILES — a folder — so a
+/// submission is resolved against that folder before a `JobId` is minted: a location this
+/// account's object storage holds no document under is refused with the modelled
+/// `ResourceNotFoundException` and starts no job, while the folder that DOES hold the
+/// documents starts one.
+///
+/// The rows span what the rule generalises over: the folder holding a document, that folder
+/// written without its delimiter, a parent folder, no path at all, the KEY of an existing
+/// document (nothing is under it), a sibling prefix holding nothing, a stem of a key rather
+/// than a folder, and a bucket this account does not hold.
+#[tokio::test]
+async fn the_submitted_input_folder_is_resolved_before_an_rx_norm_job_is_started() {
+    let rows = vec![
+        InputLocationCase {
+            case: "the folder holding the document",
+            bucket: "rxnorm-input-held",
+            s3_key: Some("visits/2024/"),
+            accepted: true,
+        },
+        InputLocationCase {
+            case: "the folder written without its trailing delimiter",
+            bucket: "rxnorm-input-held",
+            s3_key: Some("visits/2024"),
+            accepted: true,
+        },
+        InputLocationCase {
+            case: "a parent folder of the document",
+            bucket: "rxnorm-input-held",
+            s3_key: Some("visits/"),
+            accepted: true,
+        },
+        InputLocationCase {
+            case: "no path at all, which is the whole bucket",
+            bucket: "rxnorm-input-held",
+            s3_key: None,
+            accepted: true,
+        },
+        InputLocationCase {
+            case: "the key of the existing document, which holds nothing under it",
+            bucket: "rxnorm-input-held",
+            s3_key: Some("visits/2024/visit.txt"),
+            accepted: false,
+        },
+        InputLocationCase {
+            case: "a sibling folder holding no document",
+            bucket: "rxnorm-input-held",
+            s3_key: Some("pending/"),
+            accepted: false,
+        },
+        InputLocationCase {
+            case: "a stem of the document's key rather than a folder",
+            bucket: "rxnorm-input-held",
+            s3_key: Some("visits/20"),
+            accepted: false,
+        },
+        InputLocationCase {
+            case: "a bucket this account does not hold",
+            bucket: "rxnorm-input-absent",
+            s3_key: Some("visits/"),
+            accepted: false,
+        },
+    ];
+
+    let emulator = Batch::new();
+    emulator
+        .create_bucket("the input bucket", "rxnorm-input-held")
+        .await;
+    emulator
+        .create_bucket("the output bucket", "rxnorm-input-out")
+        .await;
+    emulator
+        .put_object(
+            "the staged document",
+            "rxnorm-input-held",
+            "visits/2024/visit.txt",
+            b"Metformin 500 mg po BID.",
+        )
+        .await;
+
+    for row in &rows {
+        let case = row.case;
+        let mut input = json!({"S3Bucket": row.bucket});
+        if let Some(s3_key) = row.s3_key {
+            input["S3Key"] = json!(s3_key);
+        }
+        let body = start_body(
+            input,
+            json!({"S3Bucket": "rxnorm-input-out", "S3Key": "out/"}),
+            vec![("JobName", json!(job_name(case)))],
+        );
+        let (status, answer) = emulator.call("StartRxNormInferenceJob", &body).await;
+        if row.accepted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a folder holding a document starts a job, got {status} {answer}"
+            );
+            let job_id = answer["JobId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a JobId, got {answer}"));
+            // The job the submission started is the one the describe reports.
+            let properties = emulator.describe_job(case, job_id).await;
+            assert_eq!(
+                properties["JobId"].as_str(),
+                Some(job_id),
+                "case {case:?}: the started job must be readable back, got {properties}"
+            );
+        } else {
+            assert_eq!(
+                status, 404,
+                "case {case:?}: an input folder holding no document is refused, got {status} \
+                 {answer}"
+            );
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some("ResourceNotFoundException"),
+                "case {case:?}: expected the modelled not-found error, got {answer}"
+            );
+            assert_eq!(
+                answer["Message"].as_str(),
+                Some("The input S3 folder specified does not exist"),
+                "case {case:?}: expected the fixed sentence, got {answer}"
+            );
+            assert!(
+                answer["JobId"].is_null(),
+                "case {case:?}: a refused submission mints no job id, got {answer}"
+            );
+        }
+    }
+}
+
+/// RULE: `ClientRequestToken` is the model's `@idempotencyToken`, so a repeat of ONE
+/// submission (the token with the same parameters) names the job it already created, while
+/// the same token carrying DIFFERENT parameters is a submission of its own and starts an
+/// independent job.
+///
+/// The rows span the members a reuse of the token may change.
+#[tokio::test]
+async fn a_repeat_of_one_rx_norm_submission_names_the_job_it_already_created() {
+    let emulator = Batch::new();
+    emulator
+        .create_bucket("the input bucket", "rxnorm-token-in")
+        .await;
+    emulator
+        .create_bucket("the second input bucket", "rxnorm-token-second")
+        .await;
+    emulator
+        .create_bucket("the output bucket", "rxnorm-token-out")
+        .await;
+    for bucket in ["rxnorm-token-in", "rxnorm-token-second"] {
+        emulator
+            .put_object(
+                "the staged document",
+                bucket,
+                "in/note.txt",
+                b"Lantus 20 units subcutaneously at bedtime.",
+            )
+            .await;
+    }
+
+    let token = "rxnorm-token-0001";
+    let input = json!({"S3Bucket": "rxnorm-token-in", "S3Key": "in/"});
+    let output = json!({"S3Bucket": "rxnorm-token-out", "S3Key": "out/"});
+    let first = start_body(
+        input.clone(),
+        output.clone(),
+        vec![("ClientRequestToken", json!(token)), ("JobName", json!("first"))],
+    );
+    let job_id = emulator.start_job("the first submission", &first).await;
+    let repeated = emulator.start_job("the same submission again", &first).await;
+    assert_eq!(
+        repeated, job_id,
+        "a repeat of one submission names the job it already created, got {repeated} \
+         after {job_id}"
+    );
+
+    // Each row reuses the token with ONE member changed, which makes it a submission of
+    // its own.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "another JobName",
+            start_body(
+                input.clone(),
+                output.clone(),
+                vec![
+                    ("ClientRequestToken", json!(token)),
+                    ("JobName", json!("second")),
+                ],
+            ),
+        ),
+        (
+            "another input location",
+            start_body(
+                json!({"S3Bucket": "rxnorm-token-second", "S3Key": "in/"}),
+                output.clone(),
+                vec![
+                    ("ClientRequestToken", json!(token)),
+                    ("JobName", json!("first")),
+                ],
+            ),
+        ),
+        (
+            "another output prefix",
+            start_body(
+                input.clone(),
+                json!({"S3Bucket": "rxnorm-token-out", "S3Key": "elsewhere/"}),
+                vec![
+                    ("ClientRequestToken", json!(token)),
+                    ("JobName", json!("first")),
+                ],
+            ),
+        ),
+        (
+            "another KMS key",
+            start_body(
+                input.clone(),
+                output.clone(),
+                vec![
+                    ("ClientRequestToken", json!(token)),
+                    ("JobName", json!("first")),
+                    (
+                        "KMSKey",
+                        json!("arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555"),
+                    ),
+                ],
+            ),
+        ),
+    ];
+    for (case, body) in &rows {
+        let other = emulator.start_job(case, body).await;
+        assert_ne!(
+            other, job_id,
+            "case {case:?}: the token with a different request is a submission of its own, \
+             got {other}"
+        );
+        // And the first job is left exactly as it was: it still answers to its own id.
+        let properties = emulator.describe_job(case, &job_id).await;
+        assert_eq!(
+            properties["JobName"].as_str(),
+            Some("first"),
+            "case {case:?}: the first job must be untouched, got {properties}"
+        );
+    }
+}
+
+/// RULE: a `JobId` resolves within the family whose start operation minted it, so an id
+/// this family holds no job for — never minted, minted by another family, or aged out with
+/// its metadata — is refused with the service's own fixed sentence, which echoes nothing of
+/// the request.
+#[tokio::test]
+async fn an_rx_norm_describe_resolves_only_ids_of_its_own_family() {
+    let emulator = Batch::new();
+    emulator
+        .create_bucket("the input bucket", "rxnorm-family-in")
+        .await;
+    emulator
+        .create_bucket("the output bucket", "rxnorm-family-out")
+        .await;
+    emulator
+        .put_object(
+            "the staged document",
+            "rxnorm-family-in",
+            "in/note.txt",
+            b"Patient Jane Doe takes metformin 500 mg po BID.",
+        )
+        .await;
+    let body = start_body(
+        json!({"S3Bucket": "rxnorm-family-in", "S3Key": "in/"}),
+        json!({"S3Bucket": "rxnorm-family-out", "S3Key": "out/"}),
+        vec![("JobName", json!("of another family"))],
+    );
+    let (status, answer) = emulator.call("StartPHIDetectionJob", &body).await;
+    assert_eq!(
+        status, 200,
+        "setup: starting a PHI job must answer 200, got {status} {answer}"
+    );
+    let other_family_id = answer["JobId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: expected a JobId, got {answer}"))
+        .to_string();
+
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "an id minted by another job family",
+            other_family_id.clone(),
+        ),
+        (
+            "an id of the minted shape this account never minted",
+            "0".repeat(32),
+        ),
+        ("an id nothing resembles", "no-such-job".to_string()),
+    ];
+    for (case, job_id) in &rows {
+        let (status, answer) = emulator
+            .call("DescribeRxNormInferenceJob", &json!({"JobId": job_id}))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: an id this family holds no job for is refused, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected the modelled not-found error, got {answer}"
+        );
+        assert_eq!(
+            answer["Message"].as_str(),
+            Some("Could not find specified job."),
+            "case {case:?}: expected the fixed sentence, got {answer}"
+        );
     }
 }
