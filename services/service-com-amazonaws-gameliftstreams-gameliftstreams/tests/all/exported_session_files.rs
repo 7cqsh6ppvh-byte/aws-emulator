@@ -12,10 +12,10 @@
 //!   named ("You must provide an Amazon Simple Storage Service (Amazon S3) bucket to store
 //!   the files in ... Amazon GameLift Streams produces a compressed folder that contains
 //!   all of the files and directories that were modified or created by the application"),
-//!   holding what was collected from the folders the service collects from
-//!   ("application/: The folder where your application or game is stored. profile/: The
-//!   user profile folder. temp/: The system temp folder") — so the object and its contents
-//!   are asked of Amazon S3 itself here rather than of this service's own answer;
+//!   holding the folders the service collects from ("application/: The folder where your
+//!   application or game is stored. profile/: The user profile folder. temp/: The system
+//!   temp folder") and the files the application produced in them — so the object and its
+//!   entries are asked of Amazon S3 itself here rather than of this service's own answer;
 //! * `OutputUri` decides the object's name: a value ending in the archive extension IS the
 //!   object, and one ending in the separator is a folder the service generates a name
 //!   under ("Amazon GameLift Streams generates a ZIP file name based on the stream session
@@ -71,16 +71,23 @@ const NOT_AN_OFFER: &str = "no-offer";
 /// profile/: The user profile folder. temp/: The system temp folder."
 const COLLECTED_FOLDERS: [&str; 3] = ["application/", "profile/", "temp/"];
 
-/// How this service refuses a session that is not in progress, over the session's own ARN
-/// — the same wording this service answers the other operation that gates on these four
-/// statuses with (`CreateStreamSessionAdminShell`, see `stream_session_admin_shell.rs`).
-/// The statuses are the eligible values of the model's `StreamSessionStatus`, in the order
-/// the operation's documentation lists them.
-fn not_in_progress(session_arn: &str) -> String {
-    format!(
-        "Stream session '{session_arn}' is not in ACTIVE, CONNECTED, \
-         PENDING_CLIENT_RECONNECTION or RECONNECTING status for file export"
-    )
+/// How this service refuses a session that is not in progress: the session, the status it
+/// actually holds, the four statuses the export requires (the eligible values of the
+/// model's `StreamSessionStatus`, in the order the operation's documentation lists them)
+/// and the remediation — plus, for a session that has stopped, the sentence that says
+/// waiting is not one. `super::exported_session_files_collection` tables the same wording
+/// over the statuses a session reaches.
+fn not_in_progress(session_arn: &str, status: &str) -> String {
+    let mut message = format!(
+        "GameLiftStreams cannot enable export stream session files for session \
+         {session_arn} because the status is {status}, but must be ACTIVE, CONNECTED, \
+         PENDING_CLIENT_RECONNECTION, or RECONNECTING. Wait for the session to activate \
+         before exporting files."
+    );
+    if status == "TERMINATED" {
+        message.push_str(" Terminated sessions cannot be exported.");
+    }
+    message
 }
 
 /// This service beside this emulator's own Amazon S3, with the destination bucket of every
@@ -326,8 +333,14 @@ async fn archive_entries(router: &MultiServiceRouter, uri: &str, case: &str) -> 
     entries
 }
 
-/// The entries an exported archive must hold: the folders the service collects files into,
-/// and no file — no application ran in the session to write one.
+/// The entries an exported archive of a session of THIS suite's application must hold: the
+/// folders the service collects files into, and no file.
+///
+/// The archive carries the files the application PRODUCED ("all of the files and directories
+/// that were modified or created by the application during the stream session"), and this
+/// suite's application is created from content whose `ExecutablePath` is no program at all,
+/// so nothing it launched produced a file. `super::exported_session_files_collection` tables
+/// the archive of an application that IS a program.
 fn expected_archive_entries() -> Vec<String> {
     let mut expected: Vec<String> = COLLECTED_FOLDERS
         .iter()
@@ -586,7 +599,7 @@ async fn an_export_is_refused_unless_the_session_is_in_progress() {
              got {status} {code:?} {body}"
         );
         let message = text(&body, "/Message", case);
-        let expected = not_in_progress(&session_arn);
+        let expected = not_in_progress(&session_arn, status_held);
         assert!(
             message.starts_with(&expected),
             "case {case:?}: expected the refusal {expected:?}, got {message:?}"

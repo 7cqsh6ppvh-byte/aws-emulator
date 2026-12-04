@@ -5,6 +5,13 @@
 //! bucket as ONE compressed archive, and records the export on the session so
 //! `GetStreamSession` reports it as `ExportFilesMetadata`.
 //!
+//! What the archive HOLDS is the files the application PRODUCED — "all of the files and
+//! directories that were modified or created by the application during the stream session" —
+//! so they are collected by performing the application's own program over its content
+//! IN THIS PROCESS (`crate::state::application_run`: an in-memory tree and the shared
+//! in-process shell session, starting no process and reaching no host path), and written into
+//! the folders the service collects from (`crate::state::exported_files`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -208,7 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // session and judge it, then release it so the hop into the object store below
         // does not run inside the critical section every other request of this service
         // shares. The WRITE PASS re-asserts both.
-        let (session_id, destination) = {
+        let (session_id, destination, launch) = {
             let mut state = state.lock();
             // Materialise the transitions the clock had already made due at `now` — they
             // were owed whether or not anybody called — so the status this request is
@@ -232,8 +239,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(session_not_found(&region, &input));
             };
             if !session.exports_its_files() {
-                return Err(not_in_progress(&session.arn));
+                return Err(not_in_progress(&session.arn, &session.status));
             }
+            // What the session LAUNCHED, which is what produced the files the export
+            // collects: the application's content and its executable, with the arguments
+            // and the environment this session was started with. Read off the stored
+            // records, and only while the application still holds its own copy of the
+            // content — an application whose content this service no longer has launched
+            // nothing here.
+            let launch = state
+                .application(&session.application_arn)
+                .filter(|application| application.content_is_stored())
+                .map(|application| crate::state::application_run::Launch {
+                    content_location: application.application_source_uri.clone(),
+                    executable_path: application.executable_path.clone(),
+                    launch_args: session.additional_launch_args.clone(),
+                    environment: session
+                        .additional_environment_variables
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone()))
+                        .collect(),
+                    // The instant the application launched for this session, which is what
+                    // its own program reads the clock as. A session that is in progress has
+                    // one; the session's start is the floor under it.
+                    launched_at: session.application_started_at.unwrap_or(session.created_at),
+                });
             // Where the archive lands: the object the request named, or the name the
             // service generates under the folder it named, built from the ids of the
             // application, the stream group and the stream session it is an export of.
@@ -252,14 +282,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             else {
                 return Err(not_an_output_location());
             };
-            (session.id.clone(), destination)
+            (session.id.clone(), destination, launch)
         };
 
+        // What the archive HOLDS is collected before it is written: the files the
+        // application PRODUCED, which is what performing its own program over its content
+        // leaves in the folders the service collects from. The performing is IN THIS
+        // PROCESS — the bounded shell session over an in-memory tree that
+        // `crate::state::application_run` builds, which starts no process, opens no socket
+        // and reaches no host path, and which confines the executable path, the launch
+        // arguments and the environment it is handed before any of them is used.
+        let produced = match &launch {
+            Some(launch) => {
+                crate::state::application_run::produced_files(ctx, &region, launch).await
+            }
+            None => Vec::new(),
+        };
         // The archive is handed to the object store that owns the caller's bucket, so
         // the files this export reports are the bytes of a real object there. A store
         // that would not take it leaves the export `FAILED` rather than reported over
         // nothing.
-        let delivery = match crate::state::exported_files::archive_bytes() {
+        let delivery = match crate::state::exported_files::archive_bytes(&produced) {
             Some(archive) => {
                 crate::state::exported_files::deliver(ctx, &region, &destination, archive).await
             }
@@ -278,7 +321,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(session_not_found(&region, &input));
         };
         if !session.exports_its_files() {
-            return Err(not_in_progress(&session.arn));
+            return Err(not_in_progress(&session.arn, &session.status));
         }
         session.export = Some(match delivery {
             // "PENDING: ... uploading the exported files to the S3 bucket is in
@@ -326,19 +369,30 @@ fn session_not_found(
 /// resource that is missing, so it is the modelled `ValidationException` (the model types
 /// it `@httpError(400)`; this service's `ConflictException` is not among the errors the
 /// model declares for this operation). The status judged is the STORED one, and the
-/// refusal is worded the way this service words the same refusal for the other operation
-/// that gates on these four statuses (`CreateStreamSessionAdminShell`): the stored
-/// session's own ARN, the eligible statuses (the model's own `StreamSessionStatus` values)
-/// and what they are required for.
-fn not_in_progress(session_arn: &str) -> ExportStreamSessionFilesError {
+/// refusal STATES it: a caller that cannot see which status the session holds cannot tell
+/// a stream that has not activated yet — worth another call — from one that has stopped
+/// for good. So the message names the session, the status it holds, the four statuses the
+/// export requires (the model's own `StreamSessionStatus` values, in the order the
+/// operation's documentation lists them) and what to do about it, and a session that has
+/// stopped carries the further sentence that says so. It ends in the per-request internal
+/// id every handler-side message of this service carries.
+fn not_in_progress(session_arn: &str, status: &str) -> ExportStreamSessionFilesError {
+    let mut message = format!(
+        "GameLiftStreams cannot enable export stream session files for session \
+         {session_arn} because the status is {status}, but must be {}, {}, {}, or {}. Wait \
+         for the session to activate before exporting files.",
+        crate::state::SESSION_ACTIVE,
+        crate::state::SESSION_CONNECTED,
+        crate::state::SESSION_PENDING_CLIENT_RECONNECTION,
+        crate::state::SESSION_RECONNECTING,
+    );
+    // A stream session that has stopped never activates again, so waiting for it is not
+    // the remediation, and the refusal says so.
+    if status == crate::state::SESSION_TERMINATED {
+        message.push_str(" Terminated sessions cannot be exported.");
+    }
     ExportStreamSessionFilesErrorModeled::ValidationException(ValidationException {
-        message: crate::state::with_internal_id(format!(
-            "Stream session '{session_arn}' is not in {}, {}, {} or {} status for file export",
-            crate::state::SESSION_ACTIVE,
-            crate::state::SESSION_CONNECTED,
-            crate::state::SESSION_PENDING_CLIENT_RECONNECTION,
-            crate::state::SESSION_RECONNECTING,
-        )),
+        message: crate::state::with_internal_id(message),
     })
     .into()
 }

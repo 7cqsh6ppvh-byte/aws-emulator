@@ -38,6 +38,7 @@
 //!   the archive `ExportStreamSessionFiles` delivers lands in the caller's Amazon S3
 //!   bucket, what it holds, and the record the export leaves on the session.
 
+pub mod application_run;
 pub mod content;
 pub mod exported_files;
 pub mod log_destination;

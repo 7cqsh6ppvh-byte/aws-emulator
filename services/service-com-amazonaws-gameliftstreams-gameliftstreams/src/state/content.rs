@@ -128,6 +128,12 @@ pub async fn source_content(
     let Some((bucket, prefix)) = source_location(source_uri) else {
         return SourceContent::Empty;
     };
+    // A Region that is not a Region LABEL would re-point the authority of the endpoint
+    // URL the client below carries, so nothing is asked of it — and nothing about the
+    // location is then established, which is what [`SourceContent::Unanswered`] says.
+    let Some(region) = ::service_common::arn::region_label(region) else {
+        return SourceContent::Unanswered;
+    };
     // Built by the one shared constructor, so this hop is configured exactly as every
     // other emulated service's hop into the object store is. The endpoint it carries is
     // addressing for the emulator's own router, not a host anything connects to.
@@ -219,6 +225,171 @@ where
     }
 }
 
+/// How many objects of a content location are read into the runtime environment of a
+/// stream session ([`content_objects`]).
+const MAX_READ_OBJECTS: usize = 256;
+
+/// How many bytes of ONE of those objects are read.
+const MAX_READ_OBJECT_BYTES: usize = 1024 * 1024;
+
+/// How many bytes of them are read in total.
+///
+/// Each bound keeps ONE call that reads the content reaching an answer whatever the bucket
+/// holds, and they are the ceilings of the tree the content is copied into
+/// (`super::application_run`): reading more than that tree holds would establish nothing.
+const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
+
+/// One object of an application's content location: where it sits under that location, and
+/// what is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentObject {
+    /// The path the object has UNDER the content location — the path the application's own
+    /// folder holds its copy of the file at.
+    pub path: String,
+    /// The object's own bytes, as the object store served them.
+    pub bytes: Vec<u8>,
+}
+
+/// The objects at the content location `source_uri` names, with their BYTES, read through
+/// this emulator's own Amazon S3 in `region`.
+///
+/// [`source_content`] asks how LARGE the content is and whether it may be read at all, which
+/// is what a create needs; this reads what is IN it, which is what the runtime environment
+/// of a stream session holds: "Amazon GameLift Streams copies everything under the specified
+/// location" (`ApplicationSourceUri`), so the copy a session runs is these objects, at the
+/// paths they have under the location.
+///
+/// An object the store did not serve is not among them — a file whose bytes are unknown is
+/// not a file the runtime holds — and so is a key that names the location itself or a folder
+/// marker under it. The walk is bounded in every direction ([`MAX_CONTENT_PAGES`],
+/// [`MAX_READ_OBJECTS`], [`MAX_READ_OBJECT_BYTES`], [`MAX_READ_BYTES`]).
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn content_objects(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    source_uri: &str,
+) -> Vec<ContentObject> {
+    // A Region that is not a Region LABEL would re-point the authority of the endpoint URL
+    // the client below carries, so nothing is read for it.
+    let Some(region) = ::service_common::arn::region_label(region) else {
+        return Vec::new();
+    };
+    let Some((bucket, prefix)) = source_location(source_uri) else {
+        return Vec::new();
+    };
+    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
+    // The keys to read, with the size the listing reported for each: an object the listing
+    // reports as empty holds no byte to ask for, and is an empty file of the copy.
+    let mut found: Vec<(String, i64)> = Vec::new();
+    let mut continuation: Option<String> = None;
+    for _ in 0..MAX_CONTENT_PAGES {
+        let mut listing = client.list_objects_v2().bucket(bucket).prefix(prefix);
+        if let Some(token) = continuation {
+            listing = listing.continuation_token(token);
+        }
+        let page = match listing.send().await {
+            Ok(page) => page,
+            Err(failure) => {
+                ::tracing::debug!(
+                    bucket,
+                    prefix,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
+                    "the content of an application could not be listed"
+                );
+                break;
+            }
+        };
+        for object in page.contents() {
+            if found.len() >= MAX_READ_OBJECTS {
+                ::tracing::debug!(
+                    bucket,
+                    prefix,
+                    "an application's content location holds more objects than this read copies"
+                );
+                break;
+            }
+            let Some(key) = object.key() else {
+                continue;
+            };
+            if content_path(key, prefix).is_none() {
+                continue;
+            }
+            found.push((key.to_string(), object.size().unwrap_or(0).max(0)));
+        }
+        continuation = page.next_continuation_token().map(str::to_string);
+        if continuation.is_none() || found.len() >= MAX_READ_OBJECTS {
+            break;
+        }
+    }
+    let mut objects: Vec<ContentObject> = Vec::with_capacity(found.len());
+    let mut budget = MAX_READ_BYTES;
+    for (key, size) in found {
+        let Some(path) = content_path(&key, prefix) else {
+            continue;
+        };
+        let bytes = match size {
+            // Nothing to ask for: the store reported the object holds no byte.
+            0 => Vec::new(),
+            _ => {
+                let bound = budget.min(MAX_READ_OBJECT_BYTES);
+                match ::service_common::s3_object_read::read_object(
+                    ctx.callback(),
+                    region,
+                    bucket,
+                    &key,
+                    None,
+                    bound,
+                )
+                .await
+                {
+                    ::service_common::s3_object_read::ObjectRead::Served(bytes) => bytes,
+                    // The store did not serve this object, so what is in it is unknown and
+                    // the copy holds no file for it.
+                    unserved => {
+                        ::tracing::debug!(
+                            bucket,
+                            key = ?key,
+                            read = ?unserved,
+                            "an object of an application's content was not copied"
+                        );
+                        continue;
+                    }
+                }
+            }
+        };
+        budget = budget.saturating_sub(bytes.len());
+        objects.push(ContentObject {
+            path: path.to_string(),
+            bytes,
+        });
+    }
+    objects
+}
+
+/// The path `key` has under the content location `prefix` names, or `None` when it names no
+/// file the copy may hold: the location itself, a folder marker under it, a key outside it,
+/// or a key whose path would not stay INSIDE the folder the copy lands in.
+///
+/// An object key is a caller's value, and Amazon S3 accepts one holding `..`, `.`, an empty
+/// segment or a leading separator. Such a key is not a path under the application's own
+/// folder — once the copy is materialised there it would name a place outside it — so it
+/// names no file of the content at all, which is the one reading both the copy and the
+/// runtime it is seeded into go through.
+fn content_path<'key>(key: &'key str, prefix: &str) -> Option<&'key str> {
+    let relative = key.strip_prefix(prefix)?;
+    if relative.is_empty() || relative.ends_with('/') {
+        return None;
+    }
+    // Confined: every component is a name of its own, and nothing but the one separator
+    // stands between them.
+    let confined = !relative.contains('\\')
+        && relative
+            .split('/')
+            .all(|component| !component.is_empty() && component != "." && component != "..");
+    confined.then_some(relative)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +418,57 @@ mod tests {
             assert_eq!(
                 actual, *expected,
                 "case {uri:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a key under the content location names the file at the path it has under it,
+    /// and a key that is the location itself, a folder marker, outside the location, or one
+    /// whose path would not stay inside the folder the copy lands in names no file at all.
+    #[test]
+    fn a_content_path_is_the_key_under_the_location() {
+        let rows: &[(&str, &str, &str, Option<&str>)] = &[
+            (
+                "a file at the top",
+                "build/game.exe",
+                "build/",
+                Some("game.exe"),
+            ),
+            (
+                "a file nested under it",
+                "build/data/pak0.bin",
+                "build/",
+                Some("data/pak0.bin"),
+            ),
+            (
+                "a location that is the whole bucket",
+                "game.exe",
+                "",
+                Some("game.exe"),
+            ),
+            ("the location itself", "build/", "build/", None),
+            ("a folder marker under it", "build/data/", "build/", None),
+            ("a key outside the location", "other/game.exe", "build/", None),
+            // A key whose path leaves the folder the copy lands in, in each of the forms
+            // Amazon S3 accepts one: the component that goes up, the one that stays, an
+            // empty one (which is also a leading separator), and the other separator.
+            ("a key going up out of the folder", "build/../escaped", "build/", None),
+            ("a key going up deeper in", "build/data/../../escaped", "build/", None),
+            ("a key holding a here component", "build/./game.exe", "build/", None),
+            ("a key with a leading separator", "build//game.exe", "build/", None),
+            ("a key of separators alone", "build///", "build/", None),
+            (
+                "a key holding the other separator",
+                "build/..\\escaped",
+                "build/",
+                None,
+            ),
+        ];
+        for (case, key, prefix, expected) in rows {
+            let actual = content_path(key, prefix);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?} ({key} under {prefix:?}): expected {expected:?}, got {actual:?}"
             );
         }
     }

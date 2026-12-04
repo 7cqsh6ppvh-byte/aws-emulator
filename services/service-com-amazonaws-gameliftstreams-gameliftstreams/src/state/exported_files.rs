@@ -27,10 +27,12 @@
 //! collects the following generated and modified files. Find them in the corresponding
 //! folders in the .zip archive. application/: The folder where your application or game is
 //! stored. profile/: The user profile folder. temp/: The system temp folder." The archive
-//! carries those three folders and no file: every file in them is written by a RUNNING
-//! application — the files it modified in its own folder, the user profile it wrote, the
-//! temporary files it left — and no application runs in this emulator, so nothing was
-//! collected from any of them. A file invented for them would be output nothing produced.
+//! carries those three folders, and in them the files the APPLICATION produced: "a
+//! compressed folder that contains all of the files and directories that were modified or
+//! created by the application during the stream session". Which files those are is the
+//! application's own doing, so they come from RUNNING it ([`super::application_run`]) rather
+//! than from anything stated here: a file the application neither wrote nor changed is not in
+//! the archive, and a folder it wrote nothing into carries no file.
 
 use std::time::SystemTime;
 
@@ -51,7 +53,16 @@ pub const EXPORT_PENDING: &str = "PENDING";
 /// The folders the service collects files into, in the order it documents them:
 /// "application/: The folder where your application or game is stored. profile/: The user
 /// profile folder. temp/: The system temp folder."
-pub const COLLECTED_FOLDERS: &[&str] = &["application/", "profile/", "temp/"];
+pub const COLLECTED_FOLDERS: &[&str] = &[APPLICATION_FOLDER, PROFILE_FOLDER, TEMP_FOLDER];
+
+/// "application/: The folder where your application or game is stored."
+pub const APPLICATION_FOLDER: &str = "application/";
+
+/// "profile/: The user profile folder."
+pub const PROFILE_FOLDER: &str = "profile/";
+
+/// "temp/: The system temp folder."
+pub const TEMP_FOLDER: &str = "temp/";
 
 /// The extension of a destination that names the archive OBJECT itself, and the uppercase
 /// spelling the model's `OutputUri` pattern admits beside it
@@ -210,18 +221,28 @@ pub fn archive_name(
     format!("{stamp}-{application_id}-{stream_group_id}-{session_id}.zip")
 }
 
-/// The bytes of the archive an export delivers.
+/// One file an export collected, as it sits in the archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectedFile {
+    /// Where the file sits in the archive: one of [`COLLECTED_FOLDERS`] followed by the
+    /// path the file has under that folder.
+    pub path: String,
+    /// The file's own bytes, as the store that holds it served them.
+    pub bytes: Vec<u8>,
+}
+
+/// The bytes of the archive an export delivers, holding `files`.
 ///
 /// "Amazon GameLift Streams collects the following generated and modified files. Find them
 /// in the corresponding folders in the .zip archive", so the archive carries the
-/// [`COLLECTED_FOLDERS`] themselves — and no file, which is what was collected: every file
-/// in those folders is written by a RUNNING application and no application runs in this
-/// emulator, so a file invented for them would be output nothing produced.
+/// [`COLLECTED_FOLDERS`] themselves and, inside them, the files that were collected from
+/// them — the ones the application produced ([`super::application_run`]), each at the path it
+/// has under its folder.
 ///
 /// `None` only when the archive could not be written at all, which leaves the caller to
 /// report a failure rather than deliver a file that is not one.
 #[must_use]
-pub fn archive_bytes() -> Option<Vec<u8>> {
+pub fn archive_bytes(files: &[CollectedFile]) -> Option<Vec<u8>> {
     let mut archive = ::zip::ZipWriter::new(::std::io::Cursor::new(Vec::new()));
     // A fixed entry timestamp: the archive's bytes then depend on what was collected and
     // on nothing about the machine that wrote it.
@@ -229,6 +250,10 @@ pub fn archive_bytes() -> Option<Vec<u8>> {
         ::zip::write::SimpleFileOptions::default().last_modified_time(::zip::DateTime::default());
     for folder in COLLECTED_FOLDERS {
         archive.add_directory(*folder, options).ok()?;
+    }
+    for file in files {
+        archive.start_file(&file.path, options).ok()?;
+        ::std::io::Write::write_all(&mut archive, &file.bytes).ok()?;
     }
     Some(archive.finish().ok()?.into_inner())
 }
@@ -424,31 +449,71 @@ mod tests {
     }
 
     /// RULE: the archive an export delivers carries the folders the service collects files
-    /// into, and no file — nothing ran to write one.
+    /// into, and under `application/` the files that were collected there — each at the path
+    /// it has under that folder, with its own bytes.
     #[test]
-    fn the_archive_holds_the_collected_folders() {
-        let bytes = archive_bytes().expect("the export archive is written");
-        let mut archive = ::zip::ZipArchive::new(::std::io::Cursor::new(bytes))
-            .expect("the export archive is readable");
-        let mut entries: Vec<String> = (0..archive.len())
-            .map(|position| {
-                archive
-                    .by_index(position)
-                    .expect("every entry of the archive is readable")
-                    .name()
-                    .expect("every entry of the archive names a path")
-                    .to_string()
-            })
-            .collect();
-        entries.sort();
-        let mut expected: Vec<String> = COLLECTED_FOLDERS
-            .iter()
-            .map(|folder| (*folder).to_string())
-            .collect();
-        expected.sort();
-        assert_eq!(
-            entries, expected,
-            "the archive carries the collected folders and nothing else, got {entries:?}"
-        );
+    fn the_archive_holds_the_collected_folders_and_the_files_collected_into_them() {
+        // The rows differ along what the rule generalises over: how many files were
+        // collected, how deep under the folder they sit, and how many bytes each holds
+        // (an empty file among them, because a zero-byte file is a file too).
+        let rows: Vec<(&str, Vec<CollectedFile>)> = vec![
+            ("nothing was collected", Vec::new()),
+            (
+                "one file at the top of the folder",
+                vec![collected("application/marker.txt", b"marked")],
+            ),
+            (
+                "files at several depths, one of them empty",
+                vec![
+                    collected("application/game.exe", b"\x7fELF binary"),
+                    collected("application/data/pak0.bin", b"pak"),
+                    collected("application/logs/run/empty.log", b""),
+                ],
+            ),
+        ];
+        for (case, files) in rows {
+            let bytes = archive_bytes(&files).expect("the export archive is written");
+            let mut archive = ::zip::ZipArchive::new(::std::io::Cursor::new(bytes))
+                .expect("the export archive is readable");
+            let mut entries: Vec<(String, Vec<u8>)> = (0..archive.len())
+                .map(|position| {
+                    let mut entry = archive
+                        .by_index(position)
+                        .expect("every entry of the archive is readable");
+                    let name = entry
+                        .name()
+                        .expect("every entry of the archive names a path")
+                        .to_string();
+                    let mut content = Vec::new();
+                    ::std::io::Read::read_to_end(&mut entry, &mut content)
+                        .expect("every entry of the archive can be read");
+                    (name, content)
+                })
+                .collect();
+            entries.sort();
+            let mut expected: Vec<(String, Vec<u8>)> = COLLECTED_FOLDERS
+                .iter()
+                .map(|folder| ((*folder).to_string(), Vec::new()))
+                .chain(
+                    files
+                        .iter()
+                        .map(|file| (file.path.clone(), file.bytes.clone())),
+                )
+                .collect();
+            expected.sort();
+            assert_eq!(
+                entries, expected,
+                "case {case:?}: the archive carries the collected folders and the collected \
+                 files, got {entries:?}"
+            );
+        }
+    }
+
+    /// One collected file, for the table above.
+    fn collected(path: &str, bytes: &[u8]) -> CollectedFile {
+        CollectedFile {
+            path: path.to_string(),
+            bytes: bytes.to_vec(),
+        }
     }
 }

@@ -34,6 +34,10 @@ aws-sdk-s3 = { version = "1", default-features = false }
 # The files of a stream session are exported as ONE compressed archive, written with the
 # zip implementation this workspace already reads and writes archives with.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# The command line that launches a stream session's application carries the launch
+# arguments the request named; shell-words is the maintained POSIX word quoter, so a value
+# carrying a space or an operator reaches the program as one word rather than as syntax.
+shell-words = "1.1"
 # The generated name of an exported archive carries the UTC calendar stamp of the export,
 # which this renders.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
