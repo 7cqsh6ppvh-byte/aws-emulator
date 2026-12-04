@@ -151,7 +151,7 @@ pub fn forwarded_request(
     upstream: &str,
     path: Option<&str>,
 ) -> Option<RtRequest> {
-    let host = ::service_common::data_plane_addressing::addressed_authority(upstream, None)?;
+    let host = ::service_common::data_plane_addressing::stated_authority_of_url(upstream)?;
     let addressed = addressed_at(upstream, path);
     let mut forwarded = RtRequest::new(SdkBody::from(request.body.clone()));
     forwarded
@@ -187,12 +187,11 @@ pub fn forwarded_request(
         }
     }
     // The hop's OWN fields, written after the client's so they REPLACE whatever it sent under
-    // those names: the endpoint the request is addressed at, and the intermediary forwarding
-    // it.
-    forwarded
-        .headers_mut()
-        .try_insert("host", host.to_string())
-        .ok()?;
+    // those names: the endpoint the request is addressed at — the authority a client of the
+    // upstream's own URL states, which is the one reading of that question
+    // (`service_common::data_plane_addressing::stated_authority_of_url`) — and the
+    // intermediary forwarding it.
+    forwarded.headers_mut().try_insert("host", host).ok()?;
     forwarded
         .headers_mut()
         .try_insert(VIA_HEADER, GATEWAY_VIA)
@@ -593,6 +592,74 @@ mod tests {
                 expected,
                 "case {case:?}: expected the hop addressed at {expected:?}, got {:?}",
                 forwarded.uri()
+            );
+        }
+    }
+
+    /// RULE: the `Host` the hop carries is the authority a client of the upstream's own URL
+    /// states — its host and the port it names, without the userinfo a `Host` excludes and
+    /// without a port the upstream's scheme already defaults to — and never the authority the
+    /// CLIENT of the api addressed.
+    #[test]
+    fn the_hop_states_the_authority_of_the_upstream_it_is_addressed_at() {
+        // The rows differ along what the rule generalises over: whether the upstream names a
+        // port, whether that port is its scheme's default (over both schemes that fix one),
+        // the form of the host (a name, an IPv4 literal, a bracketed IPv6 literal) and an
+        // upstream carrying userinfo.
+        let cases: [(&str, &str, &str); 8] = [
+            (
+                "an upstream naming no port",
+                "https://origin.example.test/echo",
+                "origin.example.test",
+            ),
+            (
+                "an upstream naming a port of its own",
+                "https://origin.example.test:8443/echo",
+                "origin.example.test:8443",
+            ),
+            (
+                "an upstream naming the https default port",
+                "https://origin.example.test:443/echo",
+                "origin.example.test",
+            ),
+            (
+                "an upstream naming the http default port",
+                "http://origin.example.test:80/echo",
+                "origin.example.test",
+            ),
+            (
+                "an upstream named over http on the https port",
+                "http://origin.example.test:443/echo",
+                "origin.example.test:443",
+            ),
+            (
+                "a loopback address and the kind of port a published endpoint answers on",
+                "https://127.0.0.1:36731/echo",
+                "127.0.0.1:36731",
+            ),
+            (
+                "a bracketed IPv6 literal beside its port",
+                "https://[::1]:40127/echo",
+                "[::1]:40127",
+            ),
+            (
+                "an upstream carrying userinfo beside its port",
+                "https://user:secret@origin.example.test:8443/echo",
+                "origin.example.test:8443",
+            ),
+        ];
+        for (case, upstream, expected) in cases {
+            let request = client_request("GET", "", &[("host", "front.example.test")]);
+            let forwarded = forwarded_request(&request, &http_proxy(Some("GET")), upstream, None)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the upstream is one a request is made at")
+                });
+            let stated = forwarded.headers().get("host");
+            assert_eq!(
+                stated,
+                Some(expected),
+                "case {case:?}: expected the hop to state the authority {expected:?}, got \
+                 {stated:?}"
             );
         }
     }

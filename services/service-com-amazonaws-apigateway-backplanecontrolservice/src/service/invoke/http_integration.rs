@@ -258,7 +258,15 @@ pub(super) fn onward_request(
     // endpoint it delivered it through — travel with it as an argument rather than on the
     // wire. So the question is put below, once the request is built, against the host and
     // path it will be CLAIMED under.
-    let Some(host) = authority_of(&addressed) else {
+    //
+    // ONE reading answers both that question and the value the request STATES for the
+    // endpoint (`service_common::data_plane_addressing::stated_authority_of_url`, applied
+    // below), so the address this plane decides the delivery by and the address it tells the
+    // backend about cannot disagree: an address that reader names none of is an endpoint this
+    // integration cannot be performed through at all, rather than one passed on under an
+    // authority no client would write.
+    let Some(stated) = ::service_common::data_plane_addressing::stated_authority_of_url(&addressed)
+    else {
         return Some(PassedThrough::Unserved(UnservedIntegration {
             refusal: API_CONFIGURATION_ERROR,
             reason: "the integration's uri names no endpoint once its path parameters are \
@@ -349,13 +357,14 @@ pub(super) fn onward_request(
         }
     }
     // The endpoint the request is addressed at is the one the `uri` names, so that is the
-    // host the integration request carries — the header a client sets from the URL it
-    // dials, and what the service claiming that endpoint reads the address off. Set before
-    // the integration's own mapped headers, so a mapping onto `host` still has the last
-    // word.
-    if let Err(refused) = passed.headers_mut().try_insert("host", host.to_string()) {
+    // host the integration request carries — the header a client sets from the URL it dials,
+    // which is the `stated` authority resolved above: the host and its port, without the
+    // userinfo a `Host` excludes and without a port the `uri`'s own scheme already defaults
+    // to. Set before the integration's own mapped headers, so a mapping onto `host` still has
+    // the last word.
+    if let Err(refused) = passed.headers_mut().try_insert("host", stated.clone()) {
         tracing::warn!(
-            host = %host,
+            host = %stated,
             error = %refused,
             "the endpoint the integration's uri names is not a host a request can carry"
         );
@@ -403,7 +412,7 @@ pub(super) fn onward_request(
     let claimed_host = passed
         .headers()
         .get("host")
-        .unwrap_or(host)
+        .unwrap_or(stated.as_str())
         .to_string();
     let claims_an_endpoint = endpoint_labels(&claimed_host).is_some();
     let within_this_plane =
@@ -413,7 +422,7 @@ pub(super) fn onward_request(
     // read off its own target before the header it carries
     // (`service_common::data_plane_addressing::addressed_authority`), so a target still
     // naming the `uri`'s host would resolve to no api of this plane.
-    if claims_an_endpoint && claimed_host != host {
+    if claims_an_endpoint && claimed_host != stated {
         let re_addressed = re_addressed(passed.uri(), &claimed_host);
         if passed.set_uri(re_addressed).is_err() {
             return Some(PassedThrough::Unserved(UnservedIntegration {

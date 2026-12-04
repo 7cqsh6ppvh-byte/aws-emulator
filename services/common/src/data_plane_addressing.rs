@@ -399,6 +399,57 @@ pub fn url_authority(url: &str) -> &str {
         .map_or(url, |(_scheme, authority)| authority)
 }
 
+/// The authority a request STATES for the endpoint `url` names — the value its `Host` field
+/// carries — or `None` for a URL naming no authority at all, which addresses nothing.
+///
+/// "The 'Host' header field … provides the host and port information from the target URI,
+/// enabling the origin server to distinguish among resources" (RFC 9110 section 7.2), and the
+/// target URI's authority carries two things that value does not: the USERINFO, which the
+/// field excludes, and a PORT that is the scheme's own default
+/// ([`default_port_of_scheme`]) — the authority a URL with one is equivalent to the same URL
+/// without it (RFC 9110 section 4.2.3), so a client dialling it writes the host alone. A port
+/// the scheme does not fix a default for is part of the address and travels.
+///
+/// The reading for a caller that holds a URL rather than a request: a service making a hop to
+/// an endpoint of its own configuration states that endpoint's authority, and the value it
+/// writes is the one a client of the same URL would — so no plane needs a second rule for
+/// which authority a forwarded request names.
+#[must_use]
+pub fn stated_authority_of_url(url: &str) -> Option<String> {
+    let authority = addressed_authority(url, None)?;
+    let addressed = authority.rsplit('@').next().unwrap_or(authority);
+    if addressed.is_empty() {
+        return None;
+    }
+    let scheme = url.split_once("://").map_or("", |(scheme, _rest)| scheme);
+    let names_the_default = addressed_port(Some(addressed))
+        .zip(default_port_of_scheme(scheme))
+        .is_some_and(|(named, default)| named == i32::from(default));
+    if names_the_default {
+        return Some(host_only(addressed).to_string());
+    }
+    Some(addressed.to_string())
+}
+
+/// The port a scheme's own default fixes, for the two schemes an HTTP endpoint is named with:
+/// "the default port is 80" for `http` and "the default port is 443" for `https` (RFC 9110
+/// sections 4.2.1 and 4.2.2). `None` for every other scheme, whose default this module does
+/// not fix.
+#[must_use]
+pub fn default_port_of_scheme(scheme: &str) -> Option<u16> {
+    if scheme.eq_ignore_ascii_case("https") {
+        return Some(IMPLICIT_HTTPS_PORT);
+    }
+    if scheme.eq_ignore_ascii_case("http") {
+        return Some(IMPLICIT_HTTP_PORT);
+    }
+    None
+}
+
+/// The port an authority that names none is dialled on over `http`, which RFC 9110 section
+/// 4.2.1 fixes at 80 — the `http` counterpart of [`IMPLICIT_HTTPS_PORT`].
+pub const IMPLICIT_HTTP_PORT: u16 = 80;
+
 /// A `host:port` authority, with an IPv6 host bracketed as RFC 3986 requires
 /// (`[::1]:8443`) and any host already written in brackets left as it is.
 #[must_use]
@@ -1131,6 +1182,66 @@ mod tests {
             assert_eq!(
                 zone, *expected,
                 "case {authority:?}: expected the zone {expected:?}, got {zone:?}"
+            );
+        }
+    }
+
+    /// RULE: the authority a request states for the endpoint a URL names — its `Host` — is
+    /// that URL's host and port, without the userinfo the field excludes and without a port
+    /// that is the scheme's own default.
+    #[test]
+    fn the_stated_authority_of_a_url_is_its_host_and_a_port_the_scheme_does_not_default() {
+        // The rows span what the rule generalises over: whether the URL names a port at all,
+        // whether the port it names is the scheme's default (over each of the two schemes
+        // that fix one, and a scheme that fixes none), the FORM of the host (a name, an IPv4
+        // literal, a bracketed IPv6 literal), a URL carrying userinfo beside each of those,
+        // and the values naming no authority at all.
+        let cases: &[(&str, Option<&str>)] = &[
+            ("https://backend.example.test/x", Some("backend.example.test")),
+            (
+                "https://backend.example.test:8443/x",
+                Some("backend.example.test:8443"),
+            ),
+            ("https://backend.example.test:443/x", Some("backend.example.test")),
+            ("http://backend.example.test:80/x", Some("backend.example.test")),
+            (
+                "http://backend.example.test:443/x",
+                Some("backend.example.test:443"),
+            ),
+            (
+                "https://backend.example.test:80/x",
+                Some("backend.example.test:80"),
+            ),
+            // A scheme with no default of its own: every port it names is part of the address.
+            ("ws://backend.example.test:443/x", Some("backend.example.test:443")),
+            ("https://127.0.0.1:36731/x", Some("127.0.0.1:36731")),
+            ("https://127.0.0.1:443/x", Some("127.0.0.1")),
+            ("https://[::1]:40127/x", Some("[::1]:40127")),
+            ("https://[::1]:443/x", Some("[::1]")),
+            // The userinfo a `Host` field excludes, with and without a port beside it.
+            ("https://user:secret@backend.example.test/x", Some("backend.example.test")),
+            (
+                "https://user:secret@backend.example.test:8443/x",
+                Some("backend.example.test:8443"),
+            ),
+            (
+                "https://user:secret@backend.example.test:443/x",
+                Some("backend.example.test"),
+            ),
+            // The case of a scheme is not part of it.
+            ("HTTPS://backend.example.test:443/x", Some("backend.example.test")),
+            // Nothing to state: no authority, and a userinfo with no host after it.
+            ("https:///x", None),
+            ("/x", None),
+            ("https://user@/x", None),
+            ("", None),
+        ];
+        for (url, expected) in cases {
+            let stated = stated_authority_of_url(url);
+            assert_eq!(
+                stated.as_deref(),
+                *expected,
+                "case {url:?}: expected the stated authority {expected:?}, got {stated:?}"
             );
         }
     }

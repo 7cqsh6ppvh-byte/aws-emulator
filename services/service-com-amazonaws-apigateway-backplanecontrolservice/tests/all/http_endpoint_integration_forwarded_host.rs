@@ -36,11 +36,15 @@ use crate::rest_api_lifecycle::{create_api, resource_under, Gateway};
 const REGION: &str = "us-east-1";
 
 /// The stage the front api is deployed to, and the one the backend api is deployed to.
+///
+/// The backend's stage and route are `pub(crate)` for the sibling
+/// `http_endpoint_integration_stated_host` suite, which addresses this same reporting
+/// backend: one backend api reports the authority it was addressed by for both suites.
 const FRONT_STAGE: &str = "live";
-const BACKEND_STAGE: &str = "back";
+pub(crate) const BACKEND_STAGE: &str = "back";
 
 /// The resource the backend api carries its one reporting `GET` on.
-const BACKEND_ROUTE: &str = "seen";
+pub(crate) const BACKEND_ROUTE: &str = "seen";
 
 /// The `execute-api` endpoint host of an api, which is the address its deployed stage is
 /// reached by: `https://{rest-api-id}.execute-api.{region}.amazonaws.com`
@@ -52,7 +56,10 @@ fn api_host(api: &str) -> String {
 /// The BACKEND api: one `MOCK` `GET` whose integration response reports, twice over, the
 /// authority the request it answered was addressed by — the `host` parameter of its own
 /// method request and the `$context.domainName` of the call. As the api id.
-async fn reporting_backend(gateway: &Gateway) -> String {
+///
+/// `pub(crate)` for the sibling `http_endpoint_integration_stated_host` suite, which asks
+/// the same backend what authority it was addressed by.
+pub(crate) async fn reporting_backend(gateway: &Gateway) -> String {
     let (api, root) = create_api(gateway, "forwarded-host-backend").await;
     let resource = resource_under(gateway, &api, &root, BACKEND_ROUTE).await;
     put_method(
@@ -242,7 +249,10 @@ fn rows(backend: &str) -> Vec<Row> {
 }
 
 /// The `member` of an answered body, as text.
-fn member(case: &str, body: &str, member: &str) -> String {
+///
+/// `pub(crate)` for the sibling `http_endpoint_integration_stated_host` suite, which reads
+/// the same reporting backend's body.
+pub(crate) fn member(case: &str, body: &str, member: &str) -> String {
     let document: Value = serde_json::from_str(body).unwrap_or_else(|error| {
         panic!("case {case:?}: expected a JSON body, got {body:?} ({error})")
     });
