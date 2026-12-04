@@ -46,9 +46,15 @@ struct Call {
 }
 
 /// The kinds of call a client makes before the transition it is waiting for comes due: the
-/// reads that report the gateway, and the mutations the gateway's own status refuses — of the
-/// gateway itself and of one of its targets, both the modelled HTTP 400.
-fn calls() -> [Call; 6] {
+/// reads that report the gateway, and the mutations the gateway's own status refuses — the
+/// change to its own configuration and the removal of one of its targets, both the modelled
+/// HTTP 400.
+///
+/// The gateway's own DELETION is not among them: it is the last transition of the gateway's
+/// lifecycle, so it is served from the transient status and arms a due instant of its own
+/// (`tests/all/gateway_delete_is_served_from_every_status.rs`), which is exactly what the
+/// rows here must not do.
+fn calls() -> [Call; 5] {
     [
         Call {
             case: "GetGateway",
@@ -70,13 +76,6 @@ fn calls() -> [Call; 6] {
             uri: "/gateways/",
             updates: false,
             answers: 200,
-        },
-        Call {
-            case: "a refused DeleteGateway",
-            method: "DELETE",
-            uri: "{gateway}",
-            updates: false,
-            answers: 400,
         },
         Call {
             case: "a refused UpdateGateway",

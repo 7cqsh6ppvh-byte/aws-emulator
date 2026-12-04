@@ -293,10 +293,13 @@ pub fn status_in_prose(status: &str) -> String {
 /// configuration. An operation on the gateway's TARGETS is refused in a
 /// different sentence, which is [`gateway_target_status_conflict`]'s.
 ///
-/// A gateway reaches `READY` on the clock, so every mutation of it is refused
-/// while it is still `CREATING`, `UPDATING` or on its way out in `DELETING`:
-/// nothing is wrong with the request's members, so `reason` is
-/// [`VALIDATION_REASON_RESOURCE_CONFLICT`] and there is no `fieldList`.
+/// A gateway reaches `READY` on the clock, so a mutation that CHANGES its
+/// configuration is refused while it is still `CREATING`, `UPDATING` or on its
+/// way out in `DELETING`: nothing is wrong with the request's members, so
+/// `reason` is [`VALIDATION_REASON_RESOURCE_CONFLICT`] and there is no
+/// `fieldList`. A gateway's DELETION is not one of those mutations — it is the
+/// last transition of the gateway's own lifecycle and supersedes any the clock
+/// still owes it, so it is served from every status.
 pub fn gateway_status_conflict(operation: &str, status: &str) -> ValidationException {
     ValidationException {
         message: format!(

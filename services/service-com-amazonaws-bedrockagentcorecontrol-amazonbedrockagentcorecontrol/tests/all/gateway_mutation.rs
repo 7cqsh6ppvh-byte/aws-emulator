@@ -74,6 +74,12 @@ const PAST_SETTLE: Duration = Duration::from_millis(900);
 /// `^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$` that no row ever creates.
 const ABSENT_GATEWAY_ID: &str = "no-such-gateway-0123456789";
 
+/// How long a poll loop looks for a clock-owed transition before giving up, and how long it
+/// pauses between two looks. Generous: the loop finishes as soon as the transition is due,
+/// and the deadline only catches one that never comes.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_PAUSE: Duration = Duration::from_millis(5);
+
 /// Every member of `UpdateGatewayRequest` other than `gatewayIdentifier` (the URI label) and
 /// `name` (which the model says must not change): the gateway's mutable configuration.
 /// Source: `smithy_query(query="operation",operation="UpdateGateway")`.
@@ -160,6 +166,25 @@ async fn update_gateway(router: &MultiServiceRouter, id: &str, body: &Value) -> 
 
 async fn delete_gateway(router: &MultiServiceRouter, id: &str) -> Answer {
     send(router, "DELETE", &format!("/gateways/{id}/"), None).await
+}
+
+/// Read the gateway until it reports `READY`: the transition into it is the clock's, so the
+/// wait looks for that CONDITION and not for a span to pass.
+async fn await_ready(router: &MultiServiceRouter, id: &str, case: &str) {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let read = get_gateway(router, id).await;
+        if text(&read.body, "status") == "READY" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the gateway must settle into READY on its own, last read {} ({})",
+            read.status,
+            read.body
+        );
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
 }
 
 /// The error code `restJson1` puts in the body's `__type`.
@@ -845,23 +870,25 @@ async fn the_gateway_mutations_refuse_what_the_model_states_they_must() {
     );
 }
 
-/// A gateway serves a mutation only in the terminal status it settles into: while the clock
-/// still owes it a transition, `UpdateGateway` and `DeleteGateway` are refused `400`
+/// A gateway serves a mutation of its own CONFIGURATION only in the terminal status it
+/// settles into: while the clock still owes it a transition, `UpdateGateway` is refused `400`
 /// `ValidationException` naming the operation and the status it found, and nothing is
 /// written.
 ///
 /// The rows differ along the transitional status (`CREATING` after a create, `UPDATING`
 /// after an update, `DELETING` after a delete — every non-terminal `GatewayStatus` this
-/// service drives, from `smithy_query shape=GatewayStatus`) and along the operation refused.
+/// service drives, from `smithy_query shape=GatewayStatus`).
+///
+/// `DeleteGateway` is NOT one of those mutations: a deletion is the last transition of the
+/// gateway's own lifecycle and supersedes any the clock still owes it, so it is served from
+/// every status — pinned in `tests/all/gateway_delete_is_served_from_every_status.rs`.
 #[tokio::test]
-async fn a_gateway_the_clock_still_owes_a_transition_refuses_both_mutations() {
+async fn a_gateway_the_clock_still_owes_a_transition_refuses_a_configuration_change() {
     // (case, the status to leave the gateway in, that status as the refusal's prose spells
     // it, the method refused, its operation name)
-    let rows: [(&str, &str, &str, &str, &str); 5] = [
+    let rows: [(&str, &str, &str, &str, &str); 3] = [
         ("UpdateGateway while CREATING", "CREATING", "Creating", "PUT", "UpdateGateway"),
-        ("DeleteGateway while CREATING", "CREATING", "Creating", "DELETE", "DeleteGateway"),
         ("UpdateGateway while UPDATING", "UPDATING", "Updating", "PUT", "UpdateGateway"),
-        ("DeleteGateway while UPDATING", "UPDATING", "Updating", "DELETE", "DeleteGateway"),
         ("UpdateGateway while DELETING", "DELETING", "Deleting", "PUT", "UpdateGateway"),
     ];
 
@@ -876,11 +903,13 @@ async fn a_gateway_the_clock_still_owes_a_transition_refuses_both_mutations() {
         );
         let id = text(&created.body, "gatewayId");
 
-        // Leave the gateway in the status this row is about.
+        // Leave the gateway in the status this row is about. A row that needs the gateway
+        // past its create polls for the settled status rather than sleeping a span out: the
+        // transition is the clock's.
         match status {
             "CREATING" => {}
             "UPDATING" => {
-                tokio::time::sleep(PAST_SETTLE).await;
+                await_ready(&router, &id, case).await;
                 let answer =
                     update_gateway(&router, &id, &update_body(&name, &json!({}))).await;
                 assert_eq!(
@@ -890,7 +919,7 @@ async fn a_gateway_the_clock_still_owes_a_transition_refuses_both_mutations() {
                 );
             }
             _ => {
-                tokio::time::sleep(PAST_SETTLE).await;
+                await_ready(&router, &id, case).await;
                 let answer = delete_gateway(&router, &id).await;
                 assert_eq!(
                     answer.status, 202,

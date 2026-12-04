@@ -51,13 +51,11 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol:
 /// The region every request here is signed for.
 const REGION: &str = "us-east-1";
 
-/// The settle span `src/state.rs` gives a gateway's transient statuses, plus slack, so a
-/// row can wait the clock-owed transition out.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
-
-/// How long a poll loop waits for a clock-owed removal before giving up, and how long it
-/// waits between two looks. Generous: the loop finishes as soon as the removal is due, and
-/// the deadline only catches a removal that never comes.
+/// How long a poll loop waits for a clock-owed transition or removal before giving up, and
+/// how long it waits between two looks. Generous: the loop finishes as soon as the clock has
+/// made the change due, and the deadline only catches one that never comes. A row that needs
+/// a gateway's settled status polls for it ([`await_gateway_ready`]) rather than sleeping the
+/// span `src/state.rs` gives the transient one out.
 const REMOVAL_DEADLINE: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -166,6 +164,25 @@ fn runtime_update_body() -> Value {
 /// `authorizerType` are all `@required`, and `name` must be the one the gateway carries.
 fn gateway_update_body(name: &str) -> Value {
     json!({"name": name, "roleArn": ROLE_ARN, "authorizerType": "AWS_IAM"})
+}
+
+/// Read the gateway until it reports the status the clock owes it, `READY`. The transition is
+/// the clock's, so the wait looks for that CONDITION and not for a span to pass.
+async fn await_gateway_ready(router: &MultiServiceRouter, gateway_id: &str, case: &str) {
+    let deadline = std::time::Instant::now() + REMOVAL_DEADLINE;
+    loop {
+        let read = send(router, "GET", &format!("/gateways/{gateway_id}/"), None).await;
+        if text(&read.body, "status") == "READY" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the gateway must settle into READY on its own, last read {} ({})",
+            read.status,
+            read.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// One refused request, and the whole message its family must answer with.
@@ -380,32 +397,22 @@ async fn a_version_a_stored_runtime_never_published_is_reported_with_that_versio
 
 /// RULE 2: a gateway operation asked for while the gateway is in a status that cannot serve
 /// it is refused with the operation it was, the status spelled as prose, and the remedy.
+///
+/// The rows are the operations that CHANGE a gateway's configuration. A gateway's own
+/// deletion is not one of them: it is the last transition of the gateway's lifecycle and is
+/// served from every status (`tests/all/gateway_delete_is_served_from_every_status.rs`).
 #[tokio::test]
 async fn an_operation_a_gateways_status_cannot_serve_is_refused_in_one_sentence() {
     // (case, the operation under test, the request that moves the gateway out of CREATING
     // — none at all leaves it CREATING —, the status it then reports, that status as the
     // sentence spells it)
-    let rows: [(&str, &str, Option<&str>, &str, &str); 5] = [
-        (
-            "DeleteGateway while the gateway is still being created",
-            "DeleteGateway",
-            None,
-            "CREATING",
-            "Creating",
-        ),
+    let rows: [(&str, &str, Option<&str>, &str, &str); 3] = [
         (
             "UpdateGateway while the gateway is still being created",
             "UpdateGateway",
             None,
             "CREATING",
             "Creating",
-        ),
-        (
-            "DeleteGateway while an update is in flight",
-            "DeleteGateway",
-            Some("PUT"),
-            "UPDATING",
-            "Updating",
         ),
         (
             "UpdateGateway while an update is in flight",
@@ -443,10 +450,11 @@ async fn an_operation_a_gateways_status_cannot_serve_is_refused_in_one_sentence(
         );
         let gateway_id = text(&created.body, "gatewayId");
 
-        // A row that wants another status waits the create out first, so the status under
-        // test is the one its own setup call left behind.
+        // A row that wants another status waits the create out first — by looking for the
+        // settled status rather than by sleeping a span out — so the status under test is the
+        // one its own setup call left behind.
         if let Some(method) = setup {
-            tokio::time::sleep(PAST_SETTLE).await;
+            await_gateway_ready(&router, &gateway_id, case).await;
             let body = (method == "PUT").then(|| gateway_update_body(name));
             let moved = send(
                 &router,
@@ -466,10 +474,7 @@ async fn an_operation_a_gateways_status_cannot_serve_is_refused_in_one_sentence(
             );
         }
 
-        let (method, body) = match operation {
-            "DeleteGateway" => ("DELETE", None),
-            _ => ("PUT", Some(gateway_update_body(name))),
-        };
+        let (method, body) = ("PUT", Some(gateway_update_body(name)));
         let refused = send(
             &router,
             method,
