@@ -144,10 +144,12 @@ struct Listing {
 
 /// The request both preview operations report the whole seeded inventory for:
 /// every account of the organization and both action types, constrained by no
-/// criteria.
+/// criteria. The rule type requires an `organizationScope`, and a scope that
+/// includes nothing spans the organization.
 fn preview_request() -> Value {
     json!({
         "ruleType": "OrganizationRule",
+        "organizationScope": {},
         "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
     })
 }

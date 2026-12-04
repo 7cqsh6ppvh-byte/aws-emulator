@@ -894,7 +894,7 @@ async fn an_organization_rule_scope_resolves_its_organizational_units_and_exclus
         "case \"previewable\": the caller has analysed actions to preview, got {previewable}"
     );
     let rows: Vec<(&str, Value, usize)> = vec![
-        ("no-scope-at-all", json!(null), previewable),
+        ("a-scope-including-nothing", json!({}), previewable),
         (
             "the-account-named-directly",
             json!({"accountIds": [caller]}),

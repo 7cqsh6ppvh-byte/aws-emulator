@@ -131,9 +131,14 @@ struct Listing {
 }
 
 /// The request both preview operations report the whole seeded inventory for.
+///
+/// An `OrganizationRule` preview must name an `organizationScope`, and a scope
+/// that includes nothing spans the organization, which is every account the
+/// seeded inventory belongs to.
 fn preview_request() -> Value {
     json!({
         "ruleType": "OrganizationRule",
+        "organizationScope": {},
         "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
     })
 }

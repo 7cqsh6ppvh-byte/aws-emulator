@@ -28,7 +28,7 @@ use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomations
 use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomationservice::state;
 
 use super::automation_rule_lifecycle::{call, call_ok, emulator_with_engine, error_code, member};
-use super::error_payloads::error_message;
+use super::error_payloads::{constraint_report, error_message};
 
 /// The two operations that read a preview request's selection
 /// (`smithy_query(query="digest")`: the operations taking `ruleType`,
@@ -58,14 +58,6 @@ enum Verdict {
         member: String,
         requirement: String,
     },
-}
-
-/// The crate's validation report for one member a handler refused.
-fn constraint_report(member: &str, requirement: &str) -> String {
-    format!(
-        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
-         {requirement}"
-    )
 }
 
 fn refused(member: &str, requirement: &str) -> Verdict {
@@ -117,12 +109,24 @@ fn selection_cases() -> Vec<(String, Value, Verdict)> {
             Verdict::Served,
         ),
         (
-            "an organization-wide selection naming no accounts".to_string(),
+            "an organization-wide selection whose scope names no accounts".to_string(),
+            json!({
+                "ruleType": "OrganizationRule",
+                "recommendedActionTypes": [SNAPSHOT_AND_DELETE],
+                "organizationScope": {},
+            }),
+            Verdict::Served,
+        ),
+        (
+            "an organization-wide selection carrying no scope at all".to_string(),
             json!({
                 "ruleType": "OrganizationRule",
                 "recommendedActionTypes": [SNAPSHOT_AND_DELETE],
             }),
-            Verdict::Served,
+            refused(
+                "organizationScope",
+                "Member is required for the OrganizationRule rule type",
+            ),
         ),
         (
             "a selection with evaluable criteria of every criterion kind".to_string(),

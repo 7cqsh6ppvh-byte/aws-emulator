@@ -111,11 +111,15 @@ pub(crate) fn savings_at(item: &Value, pointer: &str) -> f64 {
 }
 
 /// A preview request for every recommended action type the model declares, so
-/// the selection is narrowed by the SCOPE alone, optionally naming
-/// `organizationScope.accountIds`.
+/// the selection is narrowed by the SCOPE alone: an `organizationScope` naming
+/// `scope` in its `accountIds`, or — when the row names no account — a scope
+/// that includes nothing and therefore spans the organization. The member itself
+/// is always sent, because the model documents it as required for this rule
+/// type.
 fn preview_request(scope: Option<&str>) -> Value {
     let mut request = json!({
         "ruleType": "OrganizationRule",
+        "organizationScope": {},
         "recommendedActionTypes": RECOMMENDED_ACTION_TYPE_VALUES,
     });
     if let Some(account_id) = scope {
@@ -259,8 +263,8 @@ async fn every_selection_covers_the_accounts_reachable_at_the_time_of_the_call()
         // The summaries, over the very same actions.
         assert_summaries_cover(&router, &listed, case).await;
 
-        // A preview naming no scope spans the organization, which is every
-        // account the caller reaches.
+        // A preview whose scope includes nothing spans the organization, which
+        // is every account the caller reaches.
         let previewed = walk(
             &router,
             "ListAutomationRulePreview",
@@ -272,8 +276,8 @@ async fn every_selection_covers_the_accounts_reachable_at_the_time_of_the_call()
         assert_eq!(
             ids(&previewed),
             expected,
-            "case {case:?}: an unscoped preview must cover the actions of {reachable:?} and no \
-             others"
+            "case {case:?}: an organization-wide preview must cover the actions of \
+             {reachable:?} and no others"
         );
         let preview_summaries = walk(
             &router,

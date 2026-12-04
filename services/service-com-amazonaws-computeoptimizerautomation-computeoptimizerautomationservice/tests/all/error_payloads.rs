@@ -49,6 +49,19 @@ pub(crate) fn error_message(body: &Value) -> String {
         .to_string()
 }
 
+/// The validation report this service words ONE member a handler refused with:
+/// the member's path and the requirement it failed, with no value echoed.
+///
+/// `pub(crate)` and spelled out here rather than taken from the service, because
+/// the wording is what the suites assert; one copy, so the suites that assert a
+/// handler's refusal cannot drift apart over it.
+pub(crate) fn constraint_report(member: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+         {requirement}"
+    )
+}
+
 /// Assert a refusal's HTTP status, error code and exact message.
 fn assert_error(
     response: &(u16, Value),

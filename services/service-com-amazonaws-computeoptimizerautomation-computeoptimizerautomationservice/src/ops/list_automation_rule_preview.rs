@@ -14,9 +14,13 @@
 //! reported with the only client-input error this operation declares
 //! (`InvalidParameterValueException`):
 //!
-//! * an `organizationScope` sent with a rule type other than `OrganizationRule`, because
-//!   the scope names the accounts of an organization-wide preview and silently ignoring a
-//!   member the caller sent would be worse than reporting it;
+//! * an `organizationScope` that does not go with the `ruleType` it was sent with: the
+//!   model documents the member as required when the rule type is `OrganizationRule`
+//!   and as not to be specified for `AccountRule`, so a scope is refused BOTH when it
+//!   is missing from an organization-wide request (the selection would otherwise span
+//!   accounts the caller never named) and when it is sent with the account rule type
+//!   (the scope names the accounts of an organization-wide preview, and silently
+//!   ignoring a member the caller sent would be worse than reporting it);
 //! * an EMPTY `recommendedActionTypes`, because the member is required and names the
 //!   action types to include, so an empty list selects nothing: answering an empty page
 //!   would read as "your rule matches no resource" rather than "you asked for no action

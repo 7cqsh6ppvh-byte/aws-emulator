@@ -20,7 +20,8 @@
 //! table; the rows differ along what the rule generalises over: which optional
 //! member is spelled two ways (`criteria`, a criterion inside it,
 //! `organizationScope`), and whether the spelling difference is an absent
-//! member, an empty object or a rule type that derives the same account scope.
+//! member, an empty object, a reordered or repeat-carrying list, or a rule type
+//! that derives the same account scope.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomationservice::ops::types::{
@@ -156,9 +157,14 @@ fn account_preview(members: Value) -> Value {
 }
 
 /// An organization-wide preview of both action types, with `members` spliced in.
+///
+/// The rule type requires an `organizationScope`, and a scope that includes
+/// nothing spans the organization, so that is the scope a row gets unless it
+/// splices its own over it.
 fn organization_preview(members: Value) -> Value {
     let mut request = json!({
         "ruleType": "OrganizationRule",
+        "organizationScope": {},
         "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
     });
     splice(&mut request, members);
@@ -296,9 +302,15 @@ fn equivalent_spellings() -> Vec<(&'static str, Value, Value)> {
             })),
         ),
         (
-            "an organization scope absent and spelled as an empty object",
-            organization_preview(json!({})),
-            organization_preview(json!({ "organizationScope": {} })),
+            "an organization scope naming two accounts, reordered and carrying a repeat",
+            organization_preview(json!({
+                "organizationScope": { "accountIds": [caller_account_id(), MEMBER_ACCOUNT_ID] }
+            })),
+            organization_preview(json!({
+                "organizationScope": {
+                    "accountIds": [MEMBER_ACCOUNT_ID, caller_account_id(), caller_account_id()]
+                }
+            })),
         ),
         (
             "an account-scoped preview and an organization scope naming that one account",

@@ -593,23 +593,7 @@ async fn preview_selects_the_actions_the_request_describes() {
             vec![],
         ),
         (
-            "an OrganizationRule preview with no scope spans every account",
-            json!({
-                "ruleType": "OrganizationRule",
-                "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
-            }),
-            vec![
-                "RA00000000000001",
-                "RA00000000000002",
-                "RA00000000000003",
-                "RA00000000000004",
-                "RA00000000000005",
-                "RA00000000000006",
-            ],
-        ),
-        (
-            "an OrganizationRule preview whose scope names no accountIds spans every account, \
-             like a scope that is absent",
+            "an OrganizationRule preview whose scope names no accountIds spans every account",
             json!({
                 "ruleType": "OrganizationRule",
                 "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
@@ -806,6 +790,7 @@ async fn paging_walks_the_whole_selection_once_for_every_page_size() {
     let (router, _engine) = emulator_with(&inventory());
     let request = json!({
         "ruleType": "OrganizationRule",
+        "organizationScope": {},
         "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
     });
     let all: Vec<String> = previewed_ids(
@@ -911,6 +896,7 @@ async fn a_token_resumes_only_the_selection_it_was_taken_with() {
             "a token resumed with a different rule type",
             json!({
                 "ruleType": "OrganizationRule",
+                "organizationScope": {},
                 "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
                 "nextToken": token.clone(),
             }),

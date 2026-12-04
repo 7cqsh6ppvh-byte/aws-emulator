@@ -30,7 +30,9 @@
 //! sibling takes — one request cannot be valid for a preview and invalid for that
 //! preview's totals:
 //!
-//! * an `organizationScope` sent with a rule type other than `OrganizationRule`;
+//! * an `organizationScope` that does not go with the `ruleType` it was sent with:
+//!   missing from an `OrganizationRule` request, which the model documents the member
+//!   as required for, or sent with a rule type other than `OrganizationRule`;
 //! * an EMPTY `recommendedActionTypes`, which selects no action type at all;
 //! * a `criteria` this service cannot evaluate (a condition with no `comparison`, no
 //!   `values`, an operator from the wrong family, or a `resourceTag` condition with no

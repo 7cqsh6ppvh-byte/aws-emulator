@@ -41,7 +41,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::automation_events::{emulator, now_secs, seed, stored_event};
 use super::automation_rule_lifecycle::{call, error_code, member, string_member};
-use super::error_payloads::error_message;
+use super::error_payloads::{constraint_report, error_message};
 
 /// The two operations that report over the automation-event store: the listing
 /// and the summary of one and the same selection.
@@ -60,14 +60,6 @@ const UNRELATED_OU: &str = "ou-abcd-12345678";
 /// The requirement the service reports for a caller-supplied value list that
 /// carries nothing to act on.
 const MIN_LENGTH_REQUIREMENT: &str = "Member must have length greater than or equal to 1";
-
-/// The crate's validation report for one member a handler refused.
-fn constraint_report(member_name: &str, requirement: &str) -> String {
-    format!(
-        "1 validation error detected: Value at '{member_name}' failed to satisfy constraint: \
-         {requirement}"
-    )
-}
 
 /// One hour in seconds, the spacing the fixture's events are created at.
 const HOUR: i64 = 3_600;

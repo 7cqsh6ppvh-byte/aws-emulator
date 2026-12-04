@@ -388,10 +388,11 @@ async fn the_preview_summary_is_one_aggregate_row_per_selection() {
             aggregate(3, 115.0, 100.0, "USD", "BeforeDiscount"),
         ),
         (
-            "an organization preview with no scope spans every account the store holds \
-             actions for",
+            "an organization preview whose scope includes nothing spans every account the store \
+             holds actions for",
             json!({
                 "ruleType": "OrganizationRule",
+                "organizationScope": {},
                 "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
             }),
             aggregate(6, 124.5, 104.25, "USD", "BeforeDiscount"),
@@ -579,6 +580,7 @@ async fn the_row_totals_the_actions_the_unsummarised_preview_lists() {
             "the whole organization",
             json!({
                 "ruleType": "OrganizationRule",
+                "organizationScope": {},
                 "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
             }),
         ),
@@ -649,6 +651,7 @@ async fn summarising_writes_nothing() {
 
     let request = json!({
         "ruleType": "OrganizationRule",
+        "organizationScope": {},
         "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
         "maxResults": 1,
     });
@@ -689,6 +692,7 @@ async fn the_aggregate_row_fits_every_page_size_and_mints_no_token() {
     let (router, _engine) = emulator_with(&inventory());
     let request = json!({
         "ruleType": "OrganizationRule",
+        "organizationScope": {},
         "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
     });
     let unpaged = call_ok(&router, OPERATION, &request, "one unpaged page").await;
@@ -810,6 +814,7 @@ async fn a_token_resumes_only_the_selection_it_was_taken_with() {
             "a cursor presented with a different rule type",
             json!({
                 "ruleType": "OrganizationRule",
+                "organizationScope": {},
                 "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
                 "nextToken": cursor(1, OPERATION),
             }),
@@ -971,6 +976,7 @@ async fn max_results_honours_its_modelled_bounds() {
     let request = |max_results: i64| {
         json!({
             "ruleType": "OrganizationRule",
+            "organizationScope": {},
             "recommendedActionTypes": [UPGRADE, SNAPSHOT_AND_DELETE],
             "maxResults": max_results,
         })

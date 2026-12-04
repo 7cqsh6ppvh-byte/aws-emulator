@@ -305,17 +305,16 @@ async fn no_other_value_this_service_hands_out_carries_a_registration_credential
     }
 }
 
-/// A value that is NOT a registration credential: it carries neither the client id's
-/// prefix and Region tag nor a client secret's protected header, so a reader cannot take
-/// it for either member of a registration's pair.
+/// A value that is NOT a registration credential: it is not of the client id's FORM — the
+/// prefix TOGETHER WITH the Region-tagged body, which `client_id_names_region` reads as a
+/// whole — and carries no client secret's protected header, so a reader cannot take it for
+/// either member of a registration's pair. The prefix on its own is one character of the
+/// base64url alphabet any opaque value may be drawn starting with, so asserting that
+/// character alone would refuse one value in 64 for a reason that is not about the form.
 fn assert_other_form(case: &str, member: &str, value: &str, region: &str) {
     assert!(
-        !value.starts_with(CLIENT_ID_PREFIX),
-        "case {case:?}: {member} carries the clientId's prefix: {value:?}"
-    );
-    assert!(
         !client_id_names_region(value, region),
-        "case {case:?}: {member} carries the clientId's Region tag: {value:?}"
+        "case {case:?}: {member} has the clientId's Region-tagged form: {value:?}"
     );
     assert!(
         client_secret_protected_header(value).is_none(),

@@ -435,11 +435,13 @@ fn action_listing(operation: &'static str) -> Listing<'static> {
         },
         "ListAutomationRulePreview" => Listing {
             operation,
-            // An `OrganizationRule` preview naming no organization scope spans
-            // the organization, so the selection it pages is every action the
-            // caller may retrieve of the requested type.
+            // An `OrganizationRule` preview must name an organization scope, and
+            // a scope that includes nothing spans the organization, so the
+            // selection it pages is every action the caller may retrieve of the
+            // requested type.
             request: json!({
                 "ruleType": "OrganizationRule",
+                "organizationScope": {},
                 "recommendedActionTypes": [ACTION_TYPE],
             }),
             items: "previewResults",
