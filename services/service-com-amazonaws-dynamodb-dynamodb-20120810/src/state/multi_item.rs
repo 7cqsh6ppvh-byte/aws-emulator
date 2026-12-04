@@ -50,10 +50,14 @@ pub const MAX_BATCH_GET_RESPONSE_BYTES: i64 = 16 * 1024 * 1024;
 /// `BatchGetItem` refuses a repeated key the same way.
 pub const DUPLICATE_BATCH_KEYS_MESSAGE: &str = "Provided list of item keys contains duplicates";
 
-/// How a batch that addresses one table twice is refused: the rule the model states,
+/// How a batched READ that addresses one table twice is refused: the rule the model states,
 /// "Each table name or ARN can be used only once per BatchGetItem request"
-/// (`BatchGetItem$RequestItems`) — two map entries that resolve to the same table are
-/// one table addressed twice, whichever spelling each used.
+/// (`BatchGetItem$RequestItems`) — two map entries that resolve to the same table are one
+/// table addressed twice, whichever spelling each used.
+///
+/// The batched WRITE states no such rule: its own recorded behaviour SERVES a map whose two
+/// keys resolve to one table, applying exactly one of the entries
+/// ([`applied_batch_write_entries`]), so this sentence is the read's alone.
 pub const DUPLICATE_BATCH_TABLE_MESSAGE: &str =
     "Each table name or ARN can be used only once per request";
 
@@ -61,6 +65,22 @@ pub const DUPLICATE_BATCH_TABLE_MESSAGE: &str =
 /// lowerCamel path the request validator builds, which is what the recorded refusals of
 /// that member state.
 pub const REQUEST_ITEMS_MEMBER_PATH: &str = "requestItems";
+
+/// How a `BatchWriteItem` that asks for NO WRITE AT ALL is refused: the sentence
+/// `BatchWriteItem` states for the parameter it requires of its own accord, naming that
+/// parameter and the operation that requires it
+/// ([`parameter_required_for_operation_message`]) and echoing nothing of the request.
+///
+/// The batched WRITE words this absence itself, where the batched READ's map of the same
+/// name keeps the generic `@length`-minimum clause the validating walk states for it: one
+/// member name, one declared bound, two sentences. So the wording is stated HERE, once, and
+/// reached from both seams that can answer for the absence — this handler's own bound check
+/// ([`batch_write_requests_outside_bound`]), and the refusal seam a request the validating
+/// walk stopped ahead of the handler reaches (`src/service.rs`, which records which
+/// operations require which parameter this way).
+pub fn batch_write_request_items_required() -> String {
+    parameter_required_for_operation_message(REQUEST_ITEMS_MEMBER_PATH, BATCH_WRITE_CALL)
+}
 
 /// The table one entry of a `RequestItems` map addresses, or how a key that addresses
 /// none is refused.
@@ -165,11 +185,13 @@ fn write_requests_requirement_set() -> String {
 /// ([`too_many_batch_items`]) — which is how the batched READ refuses its own aggregate
 /// ceiling, and which echoes nothing of the request.
 ///
-/// The MAP's own `@length` minimum is the third refusal, and the only one a map whose every
-/// entry is inside the value bound can still break: a map carrying no entry at all. Its
-/// clause states the member and the bound alone, because what a clause echoes is the map the
-/// request sent ([`rendered_batch_write_request_items`]) and an empty map has nothing to
-/// show.
+/// A map carrying NO ENTRY AT ALL is the third refusal, and the only one a map whose every
+/// entry is inside the value bound can still break. It is not stated as a clause about the
+/// bound at all: this operation requires the parameter of its own accord, so a request that
+/// carries nothing for it is refused with the required-parameter sentence that operation
+/// states ([`batch_write_request_items_required`]) rather than with the `@length` minimum the
+/// map's own shape declares. The batched READ states the generic clause for the same absence
+/// of its own map, so the two are worded apart rather than together.
 ///
 /// WHY THIS SEAM QUOTES THE MAP AND THE FRAMEWORK'S DOES NOT. The bound on the write
 /// REQUESTS is the handler's to apply — the validating walk ahead of it length-checks the
@@ -199,18 +221,56 @@ pub fn batch_write_requests_outside_bound(
             &write_requests_requirement_set(),
         ));
     }
-    // The map's own minimum, which only a map carrying no entry at all reaches here.
+    // A request that asks for no write at all, which only a map carrying no entry reaches
+    // here: the parameter this operation requires itself carries nothing.
     if requested < MIN_BATCH_WRITE_REQUESTS {
-        return Some(invalid_member(
-            REQUEST_ITEMS_MEMBER_PATH,
-            None,
-            &min_length_requirement(MIN_BATCH_WRITE_REQUESTS),
+        return Some(RequestError::Validation(
+            batch_write_request_items_required(),
         ));
     }
     if requested > MAX_BATCH_WRITE_REQUESTS {
         return Some(too_many_batch_items(BATCH_WRITE_CALL));
     }
     None
+}
+
+/// Which entries of a `BatchWriteItem` `RequestItems` map are APPLIED, given every entry
+/// with the table its key RESOLVED to: exactly one entry per table, in the order the
+/// entries were resolved in.
+///
+/// The map is keyed by TABLE and a key takes a table's name or its ARN
+/// (`BatchWriteItem$RequestItems` is keyed by `TableArn`, and "You can also provide the
+/// Amazon Resource Name (ARN) of the table in this parameter"), so two keys can name ONE
+/// table — and one table is written once: of the entries that name the same table exactly
+/// one is applied IN FULL and the others are applied not at all, so the table never ends up
+/// holding a mix of two entries' writes. Every entry's requests are nevertheless counted
+/// against the ceiling on the operations one call may carry
+/// ([`batch_write_requests_outside_bound`]), which is a quota on what the CALL asked for
+/// rather than on what it applied.
+///
+/// WHICH entry wins is the one spelled as the table's own NAME where the map carries it,
+/// because that is the key form the response reports the applied entry's capacity and
+/// residue under; a table addressed by one key is that key's entry, whichever form it took.
+///
+/// `resolved` pairs each entry's resolved table name with the key the request spelled and
+/// the requests it carried. Nothing is cloned but the name, and the entries keep the order
+/// they were handed in, so a map's entries are applied in the order the caller's keys sort
+/// in rather than in the order a hash map iterates.
+pub fn applied_batch_write_entries<'requests>(
+    resolved: &[(String, &str, &'requests Vec<WriteRequest>)],
+) -> Vec<(String, &'requests Vec<WriteRequest>)> {
+    let mut applied: Vec<(String, &'requests Vec<WriteRequest>)> = Vec::new();
+    for (name, key, requests) in resolved {
+        match applied.iter_mut().find(|(entered, _)| entered == name) {
+            Some(entry) => {
+                if *key == name.as_str() {
+                    entry.1 = requests;
+                }
+            }
+            None => applied.push((name.clone(), requests)),
+        }
+    }
+    applied
 }
 
 /// A `BatchWriteItem`'s `RequestItems` map as the refusal of that member quotes it.

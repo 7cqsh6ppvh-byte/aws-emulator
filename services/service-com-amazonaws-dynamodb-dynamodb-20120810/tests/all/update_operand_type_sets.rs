@@ -13,10 +13,11 @@
 //! `DELETE` given a NUMBER or a STRING names the ADD-operand set, while a `DELETE` given
 //! any other type outside its domain — a binary scalar, a list, a map, a boolean, a null —
 //! names the DELETE-operand set, and `ADD` names its own set for every type it refuses.
-//! The type is spelled in ONE vocabulary whichever set the clause names: the documented
-//! `AttributeValue` type name in UPPER CASE, one word per part of it
-//! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`: "An
-//! attribute of type String Set" for `SS` is `STRING_SET`, `B` is `BINARY`, `L` is `LIST`).
+//! The type is spelled in ONE vocabulary whichever set the clause names: the NAME the data
+//! model gives that `AttributeValue` type (`smithy_query(query="shape",
+//! shape="com.amazonaws.dynamodb#AttributeValue")`: "An attribute of type String Set" for
+//! `SS`, targeting `StringSetAttributeValue`, is `StringSet`; `B` is `Binary` and `L` is
+//! `List`).
 //!
 //! The two domains come from the model's own doc for that member
 //! (`smithy_query(query="doc", shape="com.amazonaws.dynamodb#UpdateItemInput",
@@ -70,8 +71,8 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 /// One operand type: a value of that type, beside the name the value-operand clause spells
 /// it with.
 struct OperandType {
-    /// The name a value-operand clause gives it: the documented type name in UPPER CASE.
-    upper_case: &'static str,
+    /// The name a value-operand clause gives it: the type name the data model spells.
+    type_name: &'static str,
     value: Value,
 }
 
@@ -82,43 +83,43 @@ struct OperandType {
 fn every_attribute_type() -> Vec<OperandType> {
     vec![
         OperandType {
-            upper_case: "STRING",
+            type_name: "String",
             value: json!({"S": "text"}),
         },
         OperandType {
-            upper_case: "NUMBER",
+            type_name: "Number",
             value: json!({"N": "1"}),
         },
         OperandType {
-            upper_case: "BINARY",
+            type_name: "Binary",
             value: json!({"B": "AQI="}),
         },
         OperandType {
-            upper_case: "STRING_SET",
+            type_name: "StringSet",
             value: json!({"SS": ["c"]}),
         },
         OperandType {
-            upper_case: "NUMBER_SET",
+            type_name: "NumberSet",
             value: json!({"NS": ["3"]}),
         },
         OperandType {
-            upper_case: "BINARY_SET",
+            type_name: "BinarySet",
             value: json!({"BS": ["AwQ="]}),
         },
         OperandType {
-            upper_case: "MAP",
+            type_name: "Map",
             value: json!({"M": {"inner": {"S": "v"}}}),
         },
         OperandType {
-            upper_case: "LIST",
+            type_name: "List",
             value: json!({"L": [{"S": "v"}]}),
         },
         OperandType {
-            upper_case: "NULL",
+            type_name: "Null",
             value: json!({"NULL": true}),
         },
         OperandType {
-            upper_case: "BOOL",
+            type_name: "Boolean",
             value: json!({"BOOL": true}),
         },
     ]
@@ -136,8 +137,8 @@ const DELETE_TYPE_SET: &str = "ALLOWED_FOR_DELETE_OPERAND";
 /// The types whose refusal names [`ADD_TYPE_SET`] whichever operator refused them, as the
 /// recorded refusals state it: a NUMBER — the one type `ADD` takes and `DELETE` does not —
 /// and a STRING.
-const NAMES_THE_ADD_TYPE_SET: &[&str] = &["NUMBER", "STRING", "STRING_SET", "NUMBER_SET",
-                                          "BINARY_SET"];
+const NAMES_THE_ADD_TYPE_SET: &[&str] = &["Number", "String", "StringSet", "NumberSet",
+                                          "BinarySet"];
 
 /// The CLAUSE AWS states for an operand outside `operator`'s domain, without the envelope
 /// the operation counts it in: it names the operator that refused the operand, the
@@ -145,7 +146,7 @@ const NAMES_THE_ADD_TYPE_SET: &[&str] = &["NUMBER", "STRING", "STRING_SET", "NUM
 /// type names — the ADD-operand set for the types above, and otherwise the set the refusing
 /// operator's domain is published under.
 fn expected_clause(operator: &str, operand: &OperandType) -> String {
-    let type_set = if NAMES_THE_ADD_TYPE_SET.contains(&operand.upper_case) || operator == "ADD" {
+    let type_set = if NAMES_THE_ADD_TYPE_SET.contains(&operand.type_name) || operator == "ADD" {
         ADD_TYPE_SET
     } else {
         DELETE_TYPE_SET
@@ -153,7 +154,7 @@ fn expected_clause(operator: &str, operand: &OperandType) -> String {
     format!(
         "Incorrect operand type for operator or function; operator: {operator}, operand type: \
          {}, typeSet: {type_set}",
-        operand.upper_case
+        operand.type_name
     )
 }
 
@@ -201,11 +202,11 @@ fn operators() -> Vec<Operator> {
     vec![
         Operator {
             keyword: "ADD",
-            accepts: &["NUMBER", "STRING_SET", "NUMBER_SET", "BINARY_SET"],
+            accepts: &["Number", "StringSet", "NumberSet", "BinarySet"],
         },
         Operator {
             keyword: "DELETE",
-            accepts: &["STRING_SET", "NUMBER_SET", "BINARY_SET"],
+            accepts: &["StringSet", "NumberSet", "BinarySet"],
         },
     ]
 }
@@ -219,14 +220,14 @@ async fn an_operand_outside_its_operator_type_set_names_the_operator_and_the_set
             // The path is one the operator COULD be applied to — the seeded number for
             // `ADD`, the seeded string set for both — so a row that is refused is
             // refused for its operand's type and for nothing else.
-            let path = if operator.keyword == "ADD" && operand.upper_case == "NUMBER" {
+            let path = if operator.keyword == "ADD" && operand.type_name == "Number" {
                 "n"
             } else {
                 "ss"
             };
             let case = format!(
                 "{} {path} an operand of type {}",
-                operator.keyword, operand.upper_case
+                operator.keyword, operand.type_name
             );
             let request = json!({
                 "TableName": TABLE,
@@ -234,7 +235,7 @@ async fn an_operand_outside_its_operator_type_set_names_the_operator_and_the_set
                 "UpdateExpression": format!("{} {path} :v", operator.keyword),
                 "ExpressionAttributeValues": {":v": operand.value.clone()},
             });
-            if operator.accepts.contains(&operand.upper_case) {
+            if operator.accepts.contains(&operand.type_name) {
                 // A type the operator DOES take is not this refusal: it either applies
                 // or, where the type the item holds cannot be combined with it, states
                 // the class sentence that names neither operand.
@@ -270,7 +271,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "ADD over a stored number",
             "ADD",
-            "STRING",
+            "String",
             json!({"TableName": TABLE, "Key": key(),
                    "UpdateExpression": "ADD n :v",
                    "ExpressionAttributeValues": {":v": {"S": "c"}}}),
@@ -278,7 +279,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "ADD over a stored string set",
             "ADD",
-            "STRING",
+            "String",
             json!({"TableName": TABLE, "Key": key(),
                    "UpdateExpression": "ADD ss :v",
                    "ExpressionAttributeValues": {":v": {"S": "c"}}}),
@@ -286,7 +287,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "ADD over an attribute that is not there",
             "ADD",
-            "STRING",
+            "String",
             json!({"TableName": TABLE, "Key": key(),
                    "UpdateExpression": "ADD fresh :v",
                    "ExpressionAttributeValues": {":v": {"S": "c"}}}),
@@ -294,7 +295,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "ADD over a key that holds no item",
             "ADD",
-            "STRING",
+            "String",
             json!({"TableName": TABLE, "Key": empty_key(),
                    "UpdateExpression": "ADD fresh :v",
                    "ExpressionAttributeValues": {":v": {"S": "c"}}}),
@@ -302,7 +303,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "DELETE of a binary scalar from a stored binary set",
             "DELETE",
-            "BINARY",
+            "Binary",
             json!({"TableName": TABLE, "Key": key(),
                    "UpdateExpression": "DELETE bs :v",
                    "ExpressionAttributeValues": {":v": {"B": "AQI="}}}),
@@ -310,7 +311,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "DELETE of a binary scalar from a stored string set",
             "DELETE",
-            "BINARY",
+            "Binary",
             json!({"TableName": TABLE, "Key": key(),
                    "UpdateExpression": "DELETE ss :v",
                    "ExpressionAttributeValues": {":v": {"B": "AQI="}}}),
@@ -318,7 +319,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "DELETE of a list from an attribute that is not there",
             "DELETE",
-            "LIST",
+            "List",
             json!({"TableName": TABLE, "Key": key(),
                    "UpdateExpression": "DELETE fresh :v",
                    "ExpressionAttributeValues": {":v": {"L": [{"S": "v"}]}}}),
@@ -326,7 +327,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "DELETE of a number from a key that holds no item",
             "DELETE",
-            "NUMBER",
+            "Number",
             json!({"TableName": TABLE, "Key": empty_key(),
                    "UpdateExpression": "DELETE fresh :v",
                    "ExpressionAttributeValues": {":v": {"N": "3"}}}),
@@ -348,8 +349,8 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
     // stated it, which is how a transaction reports a failure its own action earned, which
     // is why the clause is matched rather than the whole message.
     for (operator, type_name, expression, operand) in [
-        ("ADD", "STRING", "ADD n :v", json!({"S": "c"})),
-        ("DELETE", "BINARY", "DELETE bs :v", json!({"B": "AQI="})),
+        ("ADD", "String", "ADD n :v", json!({"S": "c"})),
+        ("DELETE", "Binary", "DELETE bs :v", json!({"B": "AQI="})),
     ] {
         let (status, body) = call(
             &router,
@@ -415,10 +416,10 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
     );
 }
 
-/// The row of [`every_attribute_type`] whose ADD-operand name is `upper_case`.
-fn operand_of_type(upper_case: &str) -> OperandType {
+/// The row of [`every_attribute_type`] whose type name is `type_name`.
+fn operand_of_type(type_name: &str) -> OperandType {
     every_attribute_type()
         .into_iter()
-        .find(|operand| operand.upper_case == upper_case)
-        .unwrap_or_else(|| panic!("no operand type named {upper_case:?}"))
+        .find(|operand| operand.type_name == type_name)
+        .unwrap_or_else(|| panic!("no operand type named {type_name:?}"))
 }

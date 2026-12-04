@@ -2095,23 +2095,28 @@ fn appends_lists(member: &str) -> bool {
 }
 
 /// The data type a value-operand clause names, in the vocabulary that clause spells types
-/// with: the documented name of the `AttributeValue` type, UPPER CASE, one word per part
-/// of that name — "An attribute of type String Set" (`AttributeValue$SS`) is `STRING_SET`,
-/// `B` is `BINARY`, `L` is `LIST`. It is NOT the union member tag a type-mismatch clause
-/// reports ([`crate::state::attribute_value_type`]), which spells the same types `S`, `SS`
-/// and `L`.
-fn upper_case_operand_type(value: &AttributeValue) -> &'static str {
+/// with: the NAME the data model gives the `AttributeValue` type, spelled as the model
+/// spells it rather than as the wire tag the union carries.
+///
+/// Each name is the one the model's own member documentation states — "An attribute of type
+/// Binary" (`AttributeValue$B`) is `Binary`, "An attribute of type Boolean"
+/// (`AttributeValue$BOOL`) is `Boolean` — written as the one word the shape that member
+/// targets is named by (`BinaryAttributeValue`, `StringSetAttributeValue`), which is how a
+/// clause carries a type name in a slot of its own. It is NOT the union member tag a
+/// type-mismatch clause reports ([`crate::state::attribute_value_type`]), which spells the
+/// same types `S`, `SS` and `L`.
+fn operand_type_name(value: &AttributeValue) -> &'static str {
     match value {
-        AttributeValue::S(_) => "STRING",
-        AttributeValue::N(_) => "NUMBER",
-        AttributeValue::B(_) => "BINARY",
-        AttributeValue::Ss(_) => "STRING_SET",
-        AttributeValue::Ns(_) => "NUMBER_SET",
-        AttributeValue::Bs(_) => "BINARY_SET",
-        AttributeValue::M(_) => "MAP",
-        AttributeValue::L(_) => "LIST",
-        AttributeValue::Null(_) => "NULL",
-        AttributeValue::Bool(_) => "BOOL",
+        AttributeValue::S(_) => "String",
+        AttributeValue::N(_) => "Number",
+        AttributeValue::B(_) => "Binary",
+        AttributeValue::Ss(_) => "StringSet",
+        AttributeValue::Ns(_) => "NumberSet",
+        AttributeValue::Bs(_) => "BinarySet",
+        AttributeValue::M(_) => "Map",
+        AttributeValue::L(_) => "List",
+        AttributeValue::Null(_) => "Null",
+        AttributeValue::Bool(_) => "Boolean",
     }
 }
 
@@ -2223,7 +2228,8 @@ fn writes_an_operator(member: &str) -> bool {
 /// The refusal for an update operand of a type its operator cannot take at all: AWS
 /// names the OPERATOR the expression wrote, the offending operand's own type name and
 /// the value-operand type set the clause states ([`ValueOperand::names_the_set_of`]),
-/// each read off the request, behind the expression member that carried them.
+/// each read off the request, behind the expression member that carried them. The type is
+/// named as the data model names that type ([`operand_type_name`]).
 ///
 /// Stated that way for a member that writes an operator ([`writes_an_operator`]). The
 /// LEGACY per-attribute map writes no operator inside a text — it names its action per
@@ -2244,7 +2250,7 @@ fn incorrect_update_operand_type_for(
         &format!(
             "Incorrect operand type for operator or function; operator: {operator}, operand \
              type: {}, typeSet: {type_set}",
-            upper_case_operand_type(value),
+            operand_type_name(value),
         ),
     )
 }

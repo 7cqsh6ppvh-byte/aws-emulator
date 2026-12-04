@@ -21,12 +21,15 @@
 //! a source bucket the object store holds none of, a source the policies in force do not let
 //! the CALLER read — an import reads its source with the permissions of the principal that
 //! asked for it ([`crate::state::import_listing_denial`],
-//! [`crate::state::import_read_denial`]) — a target name that is already a
-//! table's, and a source carrying an item the table could not hold, each leave the import
-//! `FAILED` with the reason — the last of them after the items that DID pass validation
-//! were written, which is what `ErrorCount` counts. The one conflict answered to
-//! the caller is a target an import is still filling, which is the resource already being
-//! written that `ResourceInUseException` states.
+//! [`crate::state::import_read_denial`]) — and a source carrying an item the table could not
+//! hold, each leave the import `FAILED` with the reason — the last of them after the items
+//! that DID pass validation were written, which is what `ErrorCount` counts.
+//!
+//! A target name the account ALREADY HOLDS A TABLE OF is not one of them: it is answered to
+//! the caller, as the resource already being written that `ResourceInUseException` states,
+//! and no import is registered for it ([`target_in_use`]). Which table holds the name makes
+//! no difference — a settled one, one still being created, or one an earlier import is still
+//! filling are all a table of that name.
 //!
 //! The record the task leaves behind is [`crate::state::Import`], which `DescribeImport`
 //! and `ListImports` report, so the three of them answer one thing about one import.
@@ -349,10 +352,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )
         .map_err(sse_unresolved)?;
-        // The instant this import is recorded at, at the precision it is reported in, so
-        // the instant in its ARN, the instant it reports and the instant a client can
-        // send back are all the same one.
-        let started_at = crate::state::at_timestamp_precision(now);
 
         // The log group an import this call records reports its per-row errors in, made for
         // it where CloudWatch Logs holds log groups ([`crate::state::import_log_group`]).
@@ -377,10 +376,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Everything this call decides about the catalogue and the target name is decided
         // under the store's own guard, and the guard is released at the end of this
-        // block: reading the source below must run with no lock held, and so must the
-        // publication of a task's own log ([`crate::state::publish_import_log`]), which
-        // is why the conflict this block records is ANSWERED after it rather than inside.
-        let conflicted = {
+        // block: reading the source below must run with no lock held.
+        {
             let mut store = state.lock();
             store.apply_due_transitions(now);
             // "Providing a ClientToken makes the call to ImportTableInput idempotent,
@@ -398,47 +395,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // to, plus the catalogue's own.
             check_quotas(&store, &region)?;
             // "You attempted to recreate an existing table" (the `ResourceInUseException`
-            // doc): a target that IS already a table is refused outright. A target another
-            // import is still filling is not yet one — it is the table that import is
-            // creating — so that call is accepted and its own TASK is what runs into the
-            // name being taken, which fails it. Either way the table holding the name is
-            // left exactly as it is, and no source is read for a task with nowhere to put
-            // what it carries.
+            // doc): a target the account ALREADY HOLDS A TABLE OF is refused here and
+            // now, whatever that table is doing — settled, still being created, or being
+            // filled by an import that named it first. The name is the whole selector a
+            // created table is addressed by, so a second request for it asks to create a
+            // table that is already there; the refusal is synchronous, no import is
+            // registered for it, and the table holding the name is left exactly as it is.
             if store.contains_table(&region, &name) {
-                if !store.import_in_progress_for_table(&region, &name, now) {
-                    return Err(target_in_use(&name));
-                }
-                let import = recorded_import(
-                    &input,
-                    &region,
-                    &name,
-                    &compression,
-                    started_at,
-                    log_group(),
-                    TaskOutcome {
-                        failure: Some(crate::state::ImportFailure {
-                            code: crate::state::IMPORT_FAILURE_TABLE_ALREADY_EXISTS.to_string(),
-                            message: crate::state::table_already_exists_message(&name),
-                        }),
-                        ..TaskOutcome::default()
-                    },
-                );
-                let description = import.describe(now);
-                let published = import.clone();
-                store.insert_import(import);
-                Some((description, published))
-            } else {
-                None
+                return Err(target_in_use(&name));
             }
-        };
-        // The task that ran into the target name being taken reports itself in its own log
-        // group, with the guard released: it created no table, so the only rows it has to
-        // report are none and its record is the task beginning and the reason it failed.
-        if let Some((description, import)) = conflicted {
-            crate::state::publish_import_log(ctx.callback(), &import, &[]).await;
-            return Ok(ImportTableOutput {
-                import_table_description: description,
-            });
         }
 
         // The source objects this import reads, out of Amazon S3's own store on this
@@ -544,6 +509,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Err(failure) => (crate::state::ImportedData::default(), Some(failure)),
         };
 
+        // The instant this import is recorded at, at the precision it is reported in, so
+        // the instant in its ARN, the instant it reports and the instant a client can
+        // send back are all the same one.
         let started_at = crate::state::at_timestamp_precision(now);
         let mut table = crate::state::Table {
             arn: crate::state::table_arn(&region, &name),
@@ -635,37 +603,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             check_quotas(&store, &region)?;
             if store.contains_table(&region, &name) {
-                if !store.import_in_progress_for_table(&region, &name, now) {
-                    return Err(target_in_use(&name));
-                }
-                let import = recorded_import(
-                    &input,
-                    &region,
-                    &name,
-                    &compression,
-                    started_at,
-                    log_group(),
-                    TaskOutcome {
-                        failure: Some(crate::state::ImportFailure {
-                            code: crate::state::IMPORT_FAILURE_TABLE_ALREADY_EXISTS.to_string(),
-                            message: crate::state::table_already_exists_message(&name),
-                        }),
-                        ..TaskOutcome::default()
-                    },
-                );
-                let description = import.describe(now);
-                audited(Self::NAME, ctx, &import, 0);
-                let published = import.clone();
-                store.insert_import(import);
-                Settled {
-                    description,
-                    import: published,
-                    // A task that ran into the target name being taken wrote no row and
-                    // created no table of its own.
-                    dropped_rows: Vec::new(),
-                    created_table_encryption: None,
-                }
-            } else {
+                return Err(target_in_use(&name));
+            }
+            {
                 // The imported items are the store's own growth, so they are measured
                 // against the same budget an item write is, BEFORE the table is inserted.
                 if store.stored_bytes().saturating_add(table.stored_bytes)
@@ -874,9 +814,11 @@ fn requested_on_demand_ceilings(
 /// `ResourceInUseException` — "You attempted to recreate an existing table" — in the
 /// sentence this service states for a name that is already taken.
 ///
-/// A target another import is still FILLING is not refused here: it is not a table yet
-/// but the one that import is creating, so such a call is accepted and its task fails on
-/// the name ([`crate::state::IMPORT_FAILURE_TABLE_ALREADY_EXISTS`]).
+/// Every table of the name earns it, whatever that table is doing: a settled one, one a
+/// create is still settling, and one an earlier import is still filling are each a table
+/// the account already holds under the name this declaration asks for. The refusal is
+/// synchronous and registers no import, so the catalogue keeps reporting only the imports
+/// that were accepted.
 fn target_in_use(name: &str) -> ImportTableError {
     ImportTableErrorModeled::ResourceInUseException(ResourceInUseException {
         message: Some(crate::state::table_already_exists_message(name)),

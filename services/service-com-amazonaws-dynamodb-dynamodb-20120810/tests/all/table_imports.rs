@@ -21,10 +21,10 @@
 //!    answers the same import rather than starting a second one, and the same token with
 //!    any other parameter is refused with `ImportConflictException`;
 //! 4. an import creates a table, so what its target already IS decides the answer: a
-//!    target that is already a table is refused with `ResourceInUseException`, while a
-//!    target another import is still filling is not yet a table — that call is accepted
-//!    and its own task fails with `TableAlreadyExists`, leaving the table untouched — and
-//!    a declaration `CreateTable` would refuse is refused up front, in the same words;
+//!    target the account already holds a table of is refused with `ResourceInUseException`,
+//!    whatever that table is doing — settled, still being created, or still being filled by
+//!    an earlier import — leaving that table untouched and registering no import; and a
+//!    declaration `CreateTable` would refuse is refused up front, in the same words;
 //! 5. a source the object store holds no bucket for leaves the task `FAILED`, with the
 //!    reason it failed;
 //! 6. the readers answer from that one record: `DescribeImport` reports it by its
@@ -709,7 +709,7 @@ async fn a_client_token_makes_the_call_idempotent() {
 }
 
 #[tokio::test]
-async fn a_target_that_is_already_a_table_is_refused_and_one_still_being_imported_is_not() {
+async fn a_target_that_is_already_a_table_is_refused_whatever_that_table_is_doing() {
     let router = emulator_with_source().await;
     put_object(
         &router,
@@ -773,24 +773,44 @@ async fn a_target_that_is_already_a_table_is_refused_and_one_still_being_importe
         "a refused import records nothing, got {listed}"
     );
 
-    // A target another import is STILL FILLING is not yet a table: that call is accepted,
-    // and its own task is what fails on the name.
+    // A target an earlier import is STILL FILLING is a table of that name too: the second
+    // call is refused where the first was accepted, and registers nothing.
     let first = ok(&router, "ImportTable", simple_request("Racing")).await;
-    let second = ok(&router, "ImportTable", simple_request("Racing")).await;
-    assert_ne!(
-        import_arn(&second),
-        import_arn(&first),
-        "the second import of a target still being filled is one of its own, got {second}"
-    );
     assert_eq!(
-        described(&second)["ImportStatus"],
+        described(&first)["ImportStatus"],
         json!("IN_PROGRESS"),
-        "that import is accepted and runs, got {second}"
+        "the first import of a free name is accepted and runs, got {first}"
     );
+    let (status, second) = call(&router, "ImportTable", simple_request("Racing")).await;
     assert_eq!(
-        described(&second)["TableId"],
-        Value::Null,
-        "an import that created no table reports no TableId, got {second}"
+        (status, error_code(&second).as_str(), message(&second)),
+        (
+            400,
+            "ResourceInUseException",
+            "Table already exists: Racing".to_string()
+        ),
+        "case a target an import is still filling: expected the name to be in use, got \
+         {status} with {second}"
+    );
+    // The catalogue holds only the imports that were accepted: the one that created
+    // "Imported" and the one filling "Racing".
+    let listed = ok(&router, "ListImports", json!({})).await;
+    assert_eq!(
+        listed["ImportSummaryList"].as_array().map(Vec::len),
+        Some(2),
+        "a refused import registers nothing, got {listed}"
+    );
+    let racing = ok(
+        &router,
+        "ListImports",
+        json!({"TableArn": state::table_arn(REGION, "Racing")}),
+    )
+    .await;
+    assert_eq!(
+        racing["ImportSummaryList"].as_array().map(Vec::len),
+        Some(1),
+        "the target of the refused import has only the import that took the name, got \
+         {racing}"
     );
 
     settle().await;
@@ -806,34 +826,6 @@ async fn a_target_that_is_already_a_table_is_refused_and_one_still_being_importe
         winner["ImportStatus"],
         json!("COMPLETED"),
         "the import that took the name completes, got {winner}"
-    );
-    let loser = described(
-        &ok(
-            &router,
-            "DescribeImport",
-            json!({"ImportArn": import_arn(&second)}),
-        )
-        .await,
-    );
-    assert_eq!(
-        loser["ImportStatus"],
-        json!("FAILED"),
-        "the import that did not take the name fails, got {loser}"
-    );
-    assert_eq!(
-        loser["FailureCode"],
-        json!("TableAlreadyExists"),
-        "the record names the condition that failed it, got {loser}"
-    );
-    assert_eq!(
-        loser["FailureMessage"],
-        json!("Table already exists: Racing"),
-        "the record states the name was taken, got {loser}"
-    );
-    assert_eq!(
-        counter(&loser, "ProcessedItemCount"),
-        0,
-        "a task with nowhere to write reads nothing, got {loser}"
     );
 
     // And the table that held the name is exactly as it was: its own item is still served

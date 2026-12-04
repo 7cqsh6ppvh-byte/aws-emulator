@@ -25,6 +25,23 @@ pub fn missing_parameter_message(member: &str) -> String {
 /// validating walk spells it (lowerCamel).
 pub const KEY_SCHEMA_MEMBER_PATH: &str = "keySchema";
 
+/// The sentence an operation that requires a parameter OF ITS OWN states for a request
+/// that carries nothing for it.
+///
+/// Not a clause and not inside the `<N> validation error(s) detected: ` envelope, and it
+/// names the OPERATION the requirement belongs to: the parameter is required by that
+/// operation's own request code rather than by a bound the walk reports, so the whole
+/// message is this one sentence — the member as the validating walk spells it, then the
+/// operation that asked for it.
+///
+/// Which operations require which parameter this way is recorded in `src/service.rs`, beside
+/// the other refusal wordings that follow the operation served; the HANDLER of such an
+/// operation states the same sentence for a request that reaches it carrying nothing for the
+/// parameter, so the two readings of one absence cannot drift apart.
+pub fn parameter_required_for_operation_message(member: &str, operation: &str) -> String {
+    format!("The {member} parameter is required for {operation}")
+}
+
 /// The THIRD way the same absence is stated: the sentence the body READER itself raises
 /// for a member it ran out of entries for, which names the member and where in the body
 /// the read of the enclosing object stopped.

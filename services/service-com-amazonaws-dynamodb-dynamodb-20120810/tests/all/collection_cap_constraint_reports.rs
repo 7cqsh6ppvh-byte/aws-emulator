@@ -278,12 +278,10 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             report("requestItems", &at_most(25)),
         ),
         (
-            "a batched write naming no table at all, one below the same map's minimum",
-            "BatchWriteItem",
-            json!({"RequestItems": {}}),
-            report("requestItems", &at_least(1)),
-        ),
-        (
+            // A batched write naming no table at all is NOT one of these rows: that
+            // operation requires its request map of its own accord and words the absence
+            // in a sentence of its own, which names the operation
+            // (`tests/all/batch_write_table_key_forms.rs` pins it) rather than a bound.
             // The same member reached by giving the one table it names an empty list: that
             // is a bound on the map's VALUES rather than on its entries, so the clause
             // quotes the map and states the value shape's whole set.

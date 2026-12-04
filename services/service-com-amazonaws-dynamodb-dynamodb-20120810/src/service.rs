@@ -1204,6 +1204,56 @@ const OPERATION_WORDED_BOUNDS: &[(&str, &[WordedBound])] = &[
     ("UpdateContributorInsights", INSIGHTS_INDEX_NAME_BOUND),
 ];
 
+/// One parameter an operation requires OF ITS OWN ACCORD: the member path the validating
+/// walk reports it under, and the sentence that operation states for a request carrying
+/// nothing for it.
+type RequiredParameter = (&'static str, fn() -> String);
+
+/// No parameter of this operation is one the operation requires itself.
+const NO_REQUIRED_PARAMETERS: &[RequiredParameter] = &[];
+
+/// The map the batched WRITE states its operations in, which that operation requires of its
+/// own accord ([`crate::state::batch_write_request_items_required`]).
+const BATCH_WRITE_REQUEST_ITEMS: &[RequiredParameter] = &[(
+    crate::state::REQUEST_ITEMS_MEMBER_PATH,
+    crate::state::batch_write_request_items_required,
+)];
+
+/// The operations that refuse a request carrying NOTHING for a parameter of their own input
+/// with a required-parameter sentence of their own, in place of the clause the validating
+/// walk would render for the member being absent or for the collection it carried being
+/// empty.
+///
+/// The batched WRITE's `RequestItems` is such a parameter: a call that asks for no write at
+/// all is refused with the sentence that operation states for the parameter it requires
+/// ([`crate::state::batch_write_request_items_required`]) — no `<N> validation error(s)
+/// detected: ` envelope, no constraint and no bound, because the check that answers for it is
+/// the operation's own requirement and not that walk.
+///
+/// Keyed by the OPERATION as well as the member, because the batched READ's map of the SAME
+/// NAME under the same `@length` minimum (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#BatchGetRequestMap")` and `BatchWriteItemRequestMap` both
+/// give `@length` min 1) is recorded stating the walk's own clause for the same absence.
+/// Nothing in the model distinguishes the two — one member name, one trait, two sentences —
+/// so this table is the only place the difference is recorded, and an operation later
+/// observed to word a parameter of its own this way is a row here.
+/// `tests/all/collection_cap_constraint_reports.rs` and
+/// `tests/all/batch_write_table_key_forms.rs` read both sides back side by side.
+///
+/// NOT the same seam as [`OPERATION_WORDED_BOUNDS`], which restates a clause about a value
+/// the operation RESOLVED and found outside the bound it is held to: a row here answers for a
+/// parameter the request states nothing for, so there is no value to resolve.
+const OPERATION_REQUIRED_PARAMETERS: &[(&str, &[RequiredParameter])] =
+    &[("BatchWriteItem", BATCH_WRITE_REQUEST_ITEMS)];
+
+/// The parameters `operation` requires itself ([`OPERATION_REQUIRED_PARAMETERS`]).
+fn required_parameters(operation: &str) -> &'static [RequiredParameter] {
+    OPERATION_REQUIRED_PARAMETERS
+        .iter()
+        .find(|(named, _)| *named == operation)
+        .map_or(NO_REQUIRED_PARAMETERS, |(_, parameters)| *parameters)
+}
+
 /// The bounds `operation` words itself ([`OPERATION_WORDED_BOUNDS`]).
 fn worded_bounds(operation: &str) -> &'static [WordedBound] {
     OPERATION_WORDED_BOUNDS
@@ -1224,6 +1274,9 @@ struct ClauseForms {
     /// The members whose declared bound this operation states in a sentence of its own
     /// rather than as a clause at all ([`OPERATION_WORDED_BOUNDS`]).
     worded: &'static [WordedBound],
+    /// The parameters this operation requires of its own accord, whose absence it states in
+    /// a sentence of its own ([`OPERATION_REQUIRED_PARAMETERS`]).
+    required: &'static [RequiredParameter],
 }
 
 impl ClauseForms {
@@ -1240,6 +1293,32 @@ impl ClauseForms {
             .iter()
             .find(|(member, _)| alone && *member == leaf)
             .map_or(self.stated, |(_, form)| *form)
+    }
+
+    /// The sentence this operation states for a parameter of this refusal that it requires
+    /// of its own accord and the request carries nothing for, or `None` when the refusal is
+    /// about no such parameter.
+    ///
+    /// A parameter carries nothing in exactly two ways, and both are that one requirement
+    /// broken: the request states no value for the member at all, or it states a collection
+    /// with no entry in it — which the validating walk reports as the `@length` minimum of
+    /// the member's own shape. Every OTHER way the same member can be refused — a collection
+    /// past its maximum, a value inside it the walk refused — keeps the reading the walk
+    /// gives it, because the requirement this sentence states is not what such a request
+    /// broke.
+    fn required_parameter(self, violations: &[Violation]) -> Option<String> {
+        violations.iter().find_map(|violation| {
+            if !matches!(
+                violation.kind,
+                ViolationKind::MissingRequiredMember | ViolationKind::MinLength(_)
+            ) {
+                return None;
+            }
+            self.required
+                .iter()
+                .find(|(named, _)| *named == violation.path)
+                .map(|(_, stated)| stated())
+        })
     }
 
     /// The sentence this operation states for a member of this refusal whose declared bound
@@ -1269,6 +1348,7 @@ impl ClauseForms {
 /// The forms the refusals of `operation` take ([`CLAUSE_FORMS`]).
 fn clause_forms(operation: &str) -> ClauseForms {
     let worded = worded_bounds(operation);
+    let required = required_parameters(operation);
     CLAUSE_FORMS
         .iter()
         .find(|(named, _, _)| *named == operation)
@@ -1277,11 +1357,13 @@ fn clause_forms(operation: &str) -> ClauseForms {
                 stated: ClauseForm::PathAndValue,
                 otherwise: EVERY_MEMBER_ALIKE,
                 worded,
+                required,
             },
             |(_, stated, otherwise)| ClauseForms {
                 stated: *stated,
                 otherwise,
                 worded,
+                required,
             },
         )
 }
@@ -2310,6 +2392,14 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // by ([`TABLE_NAME_FORM_OPERATIONS`]).
     if let Some(refusal) = crate::state::validation_message(served_table_name_clauses()) {
         return Some(refusal);
+    }
+    // A parameter the served operation requires OF ITS OWN ACCORD, which the request carries
+    // nothing for: the sentence that requirement states, and nothing of any other member —
+    // the parameter is what the call would have done its work from
+    // ([`OPERATION_REQUIRED_PARAMETERS`]). It comes before every clause form, because the
+    // check that answers for it is not the validating walk whose forms those are.
+    if let Some(stated) = served_clause_form().required_parameter(violations) {
+        return Some(stated);
     }
     // A member whose DECLARED bound the served operation words itself is refused in that
     // check's own sentence rather than as the walk's clause about the end of the bound the

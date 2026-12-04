@@ -20,7 +20,7 @@
 //! `BackupsInputLimit` with `@range{min:1,max:100}` and `ListTables$Limit` targets
 //! `ListTablesInputLimit` with `@range{min:1,max:100}`
 //! (`smithy_query(query="operation", operation="Query,Scan,ListBackups,ListTables")`), and the
-//! same `RequestItems` map, `@length{min:1}` on both, is stated by its wire spelling on
+//! same `RequestItems` map, `@length` on both, is stated by its wire spelling on
 //! `BatchGetItem` and by the validator's path on `BatchWriteItem`. So the served OPERATION and
 //! the member together are the only thing the form can be read off, which is what the rows
 //! below read back.
@@ -274,21 +274,32 @@ async fn a_control_plane_listing_echoes_the_value_under_the_validators_path() {
 
     // And the batched WRITE, whose request map of the same name and the same bound is stated
     // by the validator's path with no value echoed: the third form, and the reason the form
-    // cannot be read off the member.
+    // cannot be read off the member. Read off the map's MAXIMUM, the end of that bound the
+    // operation states as a clause at all — the absence of the map is a parameter this
+    // operation requires of its own accord and words itself
+    // (`tests/all/batch_write_table_key_forms.rs`).
+    let tables: serde_json::Map<String, Value> = (0..26)
+        .map(|at| {
+            (
+                format!("{TABLE}{at}"),
+                json!([{"PutRequest": {"Item": {"pk": {"S": "one"}}}}]),
+            )
+        })
+        .collect();
     let stated = refusal(
         &router,
-        "a batched write's request map below its minimum",
+        "a batched write's request map past its maximum",
         "BatchWriteItem",
-        json!({"RequestItems": {}}),
+        json!({"RequestItems": Value::Object(tables)}),
     )
     .await;
     let expected = wire_form(
         "requestItems",
-        "Member must have length greater than or equal to 1",
+        "Member must have length less than or equal to 25",
     );
     assert_eq!(
         stated, expected,
-        "case \"a batched write's request map below its minimum\": expected the message \
+        "case \"a batched write's request map past its maximum\": expected the message \
          {expected:?}, got {stated:?}"
     );
 }

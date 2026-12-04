@@ -20,6 +20,15 @@
 //! `ResourceNotFoundException`; a table whose resource-based policy denies the caller
 //! `dynamodb:BatchWriteItem` is `AccessDeniedException`.
 //!
+//! `RequestItems` is keyed by TABLE and a key takes a table's name or its ARN, so two keys
+//! can resolve to ONE table: the request is SERVED and exactly one of those entries is
+//! applied in full, so the table never holds a mix of the two
+//! ([`crate::state::applied_batch_write_entries`]). Every entry's operations still count
+//! toward the ceiling of 25 one call may carry, which is a quota on what the call ASKED
+//! for. A call that asks for no write at all — no `RequestItems` at all, or a map carrying
+//! no entry — is refused with the required-parameter sentence this operation states for that
+//! map ([`crate::state::batch_write_request_items_required`]).
+//!
 //! "You can only request one of these operations, not both, in a single WriteRequest" (the
 //! `WriteRequest` doc), and "you cannot put and delete the same item in the same
 //! BatchWriteItem request" (this operation's own doc): a `WriteRequest` carrying neither or
@@ -302,10 +311,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names": the `@length` the model declares is on the write-request LIST one table
         // was given — a bound on the map's VALUES — while the ceiling of 25 is on the
         // OPERATIONS counted across every table the request grouped them under. So a batch
-        // that spreads 26 writes over two tables is refused for the CALL's quota, one that
-        // gives a single table 26 (or gives any table none) is refused for the value
-        // bound, and one that names no table at all is refused for the map's own minimum
-        // ([`crate::state::batch_write_requests_outside_bound`]).
+        // that spreads 26 writes over two tables is refused for the CALL's quota — counted
+        // over every entry, the two spellings of ONE table included — one that gives a
+        // single table 26 (or gives any table none) is refused for the value bound, and one
+        // that asks for no write at all is refused as the parameter this operation requires
+        // of its own accord ([`crate::state::batch_write_requests_outside_bound`]).
         let requested: usize = input.request_items.values().map(Vec::len).sum();
         if let Some(refusal) =
             crate::state::batch_write_requests_outside_bound(&input.request_items, requested)
@@ -397,27 +407,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             std::collections::BTreeSet::new();
         // `RequestItems` is keyed by TABLE, and the key accepts a table's name or its ARN —
         // "Each table name or ARN can be used only once per BatchGetItem request"
-        // (`BatchGetItem$RequestItems`) — so two keys that resolve to ONE table address one
-        // table twice and the whole request is refused, exactly as the batched READ refuses
-        // it ([`crate::state::DUPLICATE_BATCH_TABLE_MESSAGE`], the one sentence both
-        // batched operations state for this rule). The keys are walked in order, so which
-        // request earns the refusal does not depend on the request map's iteration order.
-        let mut entered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for (table_name, requests) in addressed {
-            // The clause a refused key earns quotes the map that key sat in, in the
-            // rendering the refusals of this member state
-            // ([`crate::state::rendered_batch_write_request_items`]).
-            let name = crate::state::batch_table_key(table_name, &region, || {
+        // (`BatchGetItem$RequestItems`) — so two keys can resolve to ONE table. Every key is
+        // resolved first, in the order the tables were walked in, so which refusal a key that
+        // names no table earns does not depend on the request map's iteration order.
+        //
+        // The clause a refused key earns quotes the map that key sat in, in the
+        // rendering the refusals of this member state
+        // ([`crate::state::rendered_batch_write_request_items`]).
+        let mut resolved: Vec<(String, &str, &Vec<WriteRequest>)> = Vec::new();
+        for (table_key, requests) in addressed {
+            let name = crate::state::batch_table_key(table_key, &region, || {
                 Some(crate::state::rendered_batch_write_request_items(
                     &input.request_items,
                 ))
             })
             .map_err(lift)?;
-            if !entered.insert(name.clone()) {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::DUPLICATE_BATCH_TABLE_MESSAGE,
-                ));
-            }
+            resolved.push((name, table_key.as_str(), requests));
+        }
+        // One table is written ONCE: of the entries that resolved to the same table exactly
+        // one is applied in full and the rest are applied not at all, so the table cannot end
+        // up holding a mix of two entries' writes
+        // ([`crate::state::applied_batch_write_entries`], which also decides WHICH of them is
+        // the one applied). The operations of EVERY entry were counted against this call's
+        // ceiling above, because that quota is on what the call asked for.
+        for (name, requests) in crate::state::applied_batch_write_entries(&resolved) {
             // The table and the caller's authorization for it are decided BEFORE any of
             // its requests is read: a table that is not there, or that the policies in
             // force do not let this caller write, is answered with that rather than with

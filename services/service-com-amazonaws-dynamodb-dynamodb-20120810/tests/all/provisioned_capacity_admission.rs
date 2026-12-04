@@ -16,7 +16,8 @@
 //!   served from, so a `Query` or a `Scan` naming one is refused rather than answered out
 //!   of a half-built index;
 //! * `RequestItems` is keyed by TABLE, and its key accepts a table's name or its ARN, so two
-//!   keys naming one table address one table twice and the request is refused whole.
+//!   keys naming one table resolve to one table and exactly one of the two entries is
+//!   applied in full.
 //!
 //! Everything is driven over the wire, so nothing is asserted that a client could not
 //! observe, and nothing waits on the wall clock: a status a caller must wait for is POLLED
@@ -307,110 +308,105 @@ async fn a_global_index_still_being_built_serves_no_read() {
     );
 }
 
+/// One row of the twice-keyed rule: the table the row writes, and the keys each of the two
+/// entries puts — one entry addressed by the table's NAME and the other by its ARN.
+struct TwiceKeyed {
+    case: &'static str,
+    table: &'static str,
+    under_name: &'static [&'static str],
+    under_arn: &'static [&'static str],
+}
+
 #[tokio::test]
-async fn request_items_naming_one_table_twice_is_refused() {
+async fn request_items_naming_one_table_twice_applies_exactly_one_entry() {
     let router = emulator();
-    let table = "KeyedTwice";
-    ok(
-        &router,
-        "CreateTable",
-        json!({
-            "TableName": table,
-            "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
-            "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
-            "BillingMode": "PAY_PER_REQUEST",
-        }),
-    )
-    .await;
-    let described = describe_when_active(&router, "the twice-keyed table", table).await;
-    let arn = described["TableArn"]
-        .as_str()
-        .expect("the description names the table's ARN")
-        .to_string();
 
-    // One write the request DOES ask for once, so the table is not empty for a reason of
-    // its own: the rows below must leave exactly this item behind.
-    ok(
-        &router,
-        "PutItem",
-        json!({"TableName": table, "Item": {"pk": {"S": "control"}}}),
-    )
-    .await;
-
-    // Each row names ONE table under two of the spellings its key accepts, in a different
-    // order and with a different number of operations on each side: the map is keyed by
-    // TABLE, so every one of them addresses one table twice and is refused whole.
+    // Each row names ONE table under two of the spellings its key accepts, with a different
+    // number of operations on each side: the map is keyed by TABLE, so every one of them
+    // resolves to one table and exactly one of its two entries is applied in full. Each row
+    // gets a table of its own, so one row's writes cannot be read back as another's.
     let put = |key: &str| json!({"PutRequest": {"Item": {"pk": {"S": key}}}});
-    let rows: Vec<(&str, Value)> = vec![
-        (
-            "the name first, then the ARN",
-            json!({table: [put("name-00"), put("name-01")],
-                   arn.clone(): [put("arn-00"), put("arn-01"), put("arn-02")]}),
-        ),
-        (
-            "the ARN first, then the name",
-            json!({arn.clone(): [put("arn-10")],
-                   table: [put("name-10"), put("name-11")]}),
-        ),
-        (
-            "a delete under one spelling and a put under the other",
-            json!({table: [{"DeleteRequest": {"Key": {"pk": {"S": "control"}}}}],
-                   arn.clone(): [put("arn-20")]}),
-        ),
+    let rows: [TwiceKeyed; 3] = [
+        TwiceKeyed {
+            case: "fewer under the name than under the ARN",
+            table: "KeyedTwiceNameFewer",
+            under_name: &["name-00", "name-01"],
+            under_arn: &["arn-00", "arn-01", "arn-02"],
+        },
+        TwiceKeyed {
+            case: "fewer under the ARN than under the name",
+            table: "KeyedTwiceArnFewer",
+            under_name: &["name-10", "name-11"],
+            under_arn: &["arn-10"],
+        },
+        TwiceKeyed {
+            case: "one put under each spelling",
+            table: "KeyedTwiceOneEach",
+            under_name: &["name-20"],
+            under_arn: &["arn-20"],
+        },
     ];
-    for (case, request_items) in rows {
-        let (status, body) = call(
+    for row in rows {
+        ok(
+            &router,
+            "CreateTable",
+            json!({
+                "TableName": row.table,
+                "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                "BillingMode": "PAY_PER_REQUEST",
+            }),
+        )
+        .await;
+        let described = describe_when_active(&router, row.case, row.table).await;
+        let arn = described["TableArn"]
+            .as_str()
+            .expect("the description names the table's ARN")
+            .to_string();
+        let requests = |keys: &[&str]| keys.iter().map(|key| put(key)).collect::<Vec<Value>>();
+        let answered = ok(
             &router,
             "BatchWriteItem",
-            json!({"RequestItems": request_items}),
+            json!({"RequestItems": {
+                row.table: requests(row.under_name),
+                arn: requests(row.under_arn),
+            }}),
         )
         .await;
         assert_eq!(
-            (status, error_code(&body).as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: one table addressed twice is refused, got {status} with {body}"
+            answered["UnprocessedItems"],
+            json!({}),
+            "case {:?}: the applied entry lands whole, got {answered}",
+            row.case
         );
-        assert_eq!(
-            crate::emulator::message(&body),
-            "Each table name or ARN can be used only once per request",
-            "case {case:?}: expected the once-per-request sentence, got {body}"
+
+        // Exactly ONE entry's keys are in the table, never a mix of the two.
+        let walked = ok(
+            &router,
+            "Scan",
+            json!({"TableName": row.table, "ConsistentRead": true,
+                   "ProjectionExpression": "pk"}),
+        )
+        .await;
+        let mut held: Vec<String> = walked["Items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|item| item["pk"]["S"].as_str().map(str::to_string))
+            .collect();
+        held.sort();
+        let sorted = |keys: &[&str]| {
+            let mut keys: Vec<String> = keys.iter().map(|key| (*key).to_string()).collect();
+            keys.sort();
+            keys
+        };
+        let (named, arned) = (sorted(row.under_name), sorted(row.under_arn));
+        assert!(
+            held == named || held == arned,
+            "case {:?}: expected exactly one entry's keys, {named:?} or {arned:?}, got \
+             {held:?}",
+            row.case
         );
     }
-
-    // A refused batch wrote nothing and removed nothing: the one item the control write
-    // stored is still all the table holds.
-    let walked = ok(
-        &router,
-        "Scan",
-        json!({"TableName": table, "ConsistentRead": true,
-               "ProjectionExpression": "pk"}),
-    )
-    .await;
-    let mut held: Vec<String> = walked["Items"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|item| item["pk"]["S"].as_str().map(str::to_string))
-        .collect();
-    held.sort();
-    assert_eq!(
-        held,
-        vec!["control".to_string()],
-        "case a refused batch: nothing of it was applied, the table holds {held:?}"
-    );
-
-    // And the SAME operations under ONE spelling are served, so the refusal is about the
-    // map's keys and not about the writes it carried.
-    let served = ok(
-        &router,
-        "BatchWriteItem",
-        json!({"RequestItems": {table: [put("name-00"), put("arn-00")]}}),
-    )
-    .await;
-    assert_eq!(
-        served["UnprocessedItems"],
-        json!({}),
-        "case one spelling: the same writes land whole, got {served}"
-    );
 }

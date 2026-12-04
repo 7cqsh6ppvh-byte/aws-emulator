@@ -670,13 +670,12 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
     // ends of the bound, the bound itself, and how the requests are spread over tables.
     let rows: Vec<(&str, Value, Option<Refusal>)> = vec![
         (
-            // The MAP's own minimum, which is the only bound a map carrying no entry can
-            // break: no value broke a constraint, so no value set is stated.
+            // A map carrying no entry asks for no write at all, which is the parameter this
+            // operation requires of its own accord carrying nothing: the required-parameter
+            // sentence, not a clause about the bound.
             "a map naming no table at all",
             json!({}),
-            Some(Refusal::Clause(format!(
-                "Member must have length greater than or equal to {least}"
-            ))),
+            Some(Refusal::Whole(REQUEST_ITEMS_REQUIRED_MESSAGE)),
         ),
         (
             "a map whose one table was given no request",
@@ -787,6 +786,12 @@ enum Refusal {
 /// counted across every table in the call — the same sentence the batched READ states for
 /// its own aggregate ceiling, with this call's name in it.
 const AGGREGATE_CEILING_MESSAGE: &str = "Too many items requested for the BatchWriteItem call";
+
+/// The sentence a batched write that asks for NO WRITE AT ALL is refused with: the
+/// required-parameter sentence this operation states for the map it carries its operations
+/// in, naming that parameter and the operation and echoing nothing of the request.
+const REQUEST_ITEMS_REQUIRED_MESSAGE: &str =
+    "The requestItems parameter is required for BatchWriteItem";
 
 /// The attribute-value frame the refusals of that member render a value in: every field of
 /// the service's own attribute value object, in its order, `field` carrying `value` and

@@ -68,18 +68,18 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 }
 
 /// Every `AttributeValue` type NEITHER update operator accepts, as a value of that type,
-/// beside the type name an operand-type clause spells it with — the documented type name in
-/// UPPER CASE (`smithy_query(query="shape",
+/// beside the type name an operand-type clause spells it with — the name the data model
+/// gives that type (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#AttributeValue")`) — and whether a clause about it names
 /// the ADD-operand set whichever operator refused it.
 fn operands_outside_both_domains() -> Vec<(&'static str, bool, Value)> {
     vec![
-        ("STRING", true, json!({"S": "text"})),
-        ("BINARY", false, json!({"B": "AQI="})),
-        ("MAP", false, json!({"M": {"inner": {"S": "v"}}})),
-        ("LIST", false, json!({"L": [{"S": "v"}]})),
-        ("NULL", false, json!({"NULL": true})),
-        ("BOOL", false, json!({"BOOL": true})),
+        ("String", true, json!({"S": "text"})),
+        ("Binary", false, json!({"B": "AQI="})),
+        ("Map", false, json!({"M": {"inner": {"S": "v"}}})),
+        ("List", false, json!({"L": [{"S": "v"}]})),
+        ("Null", false, json!({"NULL": true})),
+        ("Boolean", false, json!({"BOOL": true})),
     ]
 }
 
@@ -100,8 +100,8 @@ async fn a_value_operand_outside_its_operator_domain_names_the_set_its_type_name
     // the set the clause names follows the operand's own type.
     for operator in ["ADD", "DELETE"] {
         let path = if operator == "ADD" { "n" } else { "ss" };
-        for (upper_case, names_the_add_set, operand) in operands_outside_both_domains() {
-            let case = format!("{operator} {path} an operand of type {upper_case}");
+        for (type_name, names_the_add_set, operand) in operands_outside_both_domains() {
+            let case = format!("{operator} {path} an operand of type {type_name}");
             let (status, body) = call(
                 &router,
                 "UpdateItem",
@@ -118,7 +118,7 @@ async fn a_value_operand_outside_its_operator_domain_names_the_set_its_type_name
             } else {
                 DELETE_TYPE_SET
             };
-            let expected = operand_message(operator, upper_case, type_set);
+            let expected = operand_message(operator, type_name, type_set);
             assert_eq!(
                 (status, error_code(&body).as_str(), message(&body)),
                 (400, "ValidationException", expected.clone()),
@@ -141,7 +141,7 @@ async fn a_value_operand_outside_its_operator_domain_names_the_set_its_type_name
         }),
     )
     .await;
-    let expected = operand_message("DELETE", "NUMBER", ADD_TYPE_SET);
+    let expected = operand_message("DELETE", "Number", ADD_TYPE_SET);
     assert_eq!(
         (status, error_code(&body).as_str(), message(&body)),
         (400, "ValidationException", expected.clone()),
@@ -198,7 +198,7 @@ async fn the_operand_clause_does_not_depend_on_the_surface_that_carried_the_expr
     assert!(
         stated.contains(
             "Incorrect operand type for operator or function; operator: ADD, operand type: \
-             NULL, typeSet: ALLOWED_FOR_ADD_OPERAND"
+             Null, typeSet: ALLOWED_FOR_ADD_OPERAND"
         ),
         "case \"a transactional ADD of a NULL\": expected the operand-type clause, got {stated:?}"
     );
