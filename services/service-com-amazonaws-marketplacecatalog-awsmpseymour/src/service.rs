@@ -45,6 +45,12 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// This service's HAND-AUTHORED type module, declared from here because the generated
+/// `ops/types/mod.rs` is rewritten by every model update and would drop its `mod` line.
+/// See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The violation-path segment the boundary validator writes for a LIST element,
 /// which names no member of the request.
 const LIST_ELEMENT_SEGMENT: &str = "member";

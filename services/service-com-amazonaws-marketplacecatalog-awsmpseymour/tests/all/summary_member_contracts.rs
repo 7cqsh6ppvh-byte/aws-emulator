@@ -18,9 +18,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
-use service_com_amazonaws_marketplacecatalog_awsmpseymour::state::{
-    CHANGE_SET_APPLYING, CHANGE_SET_PREPARING,
-};
 use service_com_amazonaws_marketplacecatalog_awsmpseymour::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -85,7 +82,7 @@ const ENUMERATED_MEMBERS: &[(&str, &str, &str, &[&str], bool)] = &[
         "Offer",
         "TargetAgreementIntent",
         "/OfferSummary/TargetAgreementIntent",
-        &["Renew"],
+        &["Renew", "Amend"],
         false,
     ),
     (
@@ -169,10 +166,40 @@ const VISIBILITY_TYPES: &[(&str, &[&str], Option<&str>)] = &[
     ),
 ];
 
-/// How long after the start a change set has certainly ended its run: the two spans the
-/// implementation publishes, plus a margin for a slow machine.
-fn wait_for_the_end_of_the_run() {
-    std::thread::sleep(CHANGE_SET_PREPARING + CHANGE_SET_APPLYING + Duration::from_millis(400));
+/// The `ChangeStatus` values a change set's run has ENDED in: of the five the model
+/// publishes (`smithy_query(query="shape", shape="ChangeStatus")` reports `APPLYING`,
+/// `CANCELLED`, `FAILED`, `PREPARING`, `SUCCEEDED`), the three that are not a run still
+/// under way.
+const ENDED: &[&str] = &["CANCELLED", "FAILED", "SUCCEEDED"];
+
+/// How long [`await_the_end_of_the_run`] keeps looking before it calls a run stuck:
+/// generous room over the spans the implementation publishes, so a loaded or slow machine
+/// still reaches the end of a run that is progressing.
+const END_OF_RUN_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long to wait between two looks at a change set that is still running.
+const BETWEEN_LOOKS: Duration = Duration::from_millis(25);
+
+/// Look again at each change set until its run has ENDED, which is the condition the rows
+/// below are judged on — never for a fixed span, so the suite neither outruns a slow
+/// machine nor waits on a fast one.
+async fn await_the_end_of_the_run(router: &MultiServiceRouter, ids: &[String]) {
+    let deadline = std::time::Instant::now() + END_OF_RUN_DEADLINE;
+    for id in ids {
+        loop {
+            let described = describe_change_set(router, id).await;
+            let status = described.text("/Status");
+            if ENDED.contains(&status.as_str()) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "change set {id:?} never ended its run: last status {status:?} with {:?}",
+                described.body
+            );
+            tokio::time::sleep(BETWEEN_LOOKS).await;
+        }
+    }
 }
 
 /// One emulator: a router carrying only this service, over one shared engine.
@@ -335,7 +362,7 @@ async fn run_rows(router: &MultiServiceRouter, rows: &[Row]) -> Vec<String> {
         );
         ids.push(started.text("/ChangeSetId"));
     }
-    wait_for_the_end_of_the_run();
+    await_the_end_of_the_run(router, &ids).await;
     ids
 }
 

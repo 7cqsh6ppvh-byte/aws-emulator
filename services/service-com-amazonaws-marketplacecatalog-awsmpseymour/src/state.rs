@@ -20,20 +20,23 @@ use serde_json::{Map, Value};
 use crate::ops::types::{
     AccessDeniedException, AMISecuritySummary, AmiProductSummary, AssessmentSummary,
     AssessmentTargetFilter, AssessmentTargetSummary, ChangeSetSummaryListItem, ChangeSummary,
-    CHANGE_STATUS_VALUES,
     ContainerProductSummary, ContainerSecuritySummary, ControlAssessment, ControlError,
     ControlSummary, DataProductSummary, Entity, EntitySummary, ErrorDetail, ErrorScope,
     ExpressPrivateOfferConfigurationSummary, Filter, FrameworkFilters, FrameworkSummary,
     MachineLearningProductSummary, OfferSetSummary, OfferSummary, ResaleAuthorizationSummary,
     ResourceInUseException, ResourceNotFoundException, SaaSProductSummary,
-    SubsidiaryAuthorizationSummary, Tag,
-    ValidationException, AMI_PRODUCT_SORT_BY_VALUES, AMI_PRODUCT_VISIBILITY_STRING_VALUES,
-    CONTAINER_PRODUCT_SORT_BY_VALUES, CONTAINER_PRODUCT_VISIBILITY_STRING_VALUES,
-    DATA_PRODUCT_SORT_BY_VALUES, DATA_PRODUCT_VISIBILITY_STRING_VALUES,
-    EXPRESS_PRIVATE_OFFER_CONFIGURATION_SORT_BY_VALUES, MACHINE_LEARNING_PRODUCT_SORT_BY_VALUES,
-    MACHINE_LEARNING_PRODUCT_VISIBILITY_STRING_VALUES, OFFER_SET_SORT_BY_VALUES,
-    OFFER_SORT_BY_VALUES, RESALE_AUTHORIZATION_SORT_BY_VALUES, SAA_S_PRODUCT_SORT_BY_VALUES,
-    SAA_S_PRODUCT_VISIBILITY_STRING_VALUES, SUBSIDIARY_AUTHORIZATION_SORT_BY_VALUES,
+    SubsidiaryAuthorizationSummary, Tag, ValidationException, AMI_PRODUCT_SORT_BY_VALUES,
+    AMI_PRODUCT_VISIBILITY_STRING_VALUES, CHANGE_STATUS_VALUES, CONTAINER_PRODUCT_SORT_BY_VALUES,
+    CONTAINER_PRODUCT_VISIBILITY_STRING_VALUES, DATA_PRODUCT_SORT_BY_VALUES,
+    DATA_PRODUCT_VISIBILITY_STRING_VALUES, EXPRESS_PRIVATE_OFFER_CONFIGURATION_SORT_BY_VALUES,
+    EXPRESS_PRIVATE_OFFER_CONFIGURATION_STATE_STRING_VALUES,
+    MACHINE_LEARNING_PRODUCT_SORT_BY_VALUES, MACHINE_LEARNING_PRODUCT_VISIBILITY_STRING_VALUES,
+    OFFER_CREATED_BY_SOURCE_STRING_VALUES, OFFER_SET_SORT_BY_VALUES, OFFER_SET_STATE_STRING_VALUES,
+    OFFER_SORT_BY_VALUES, OFFER_STATE_STRING_VALUES, OFFER_TARGETING_STRING_VALUES,
+    OFFER_TARGET_AGREEMENT_INTENT_STRING_VALUES, RESALE_AUTHORIZATION_RESELLER_ROLE_STRING_VALUES,
+    RESALE_AUTHORIZATION_SORT_BY_VALUES, RESALE_AUTHORIZATION_STATUS_STRING_VALUES,
+    SAA_S_PRODUCT_SORT_BY_VALUES, SAA_S_PRODUCT_VISIBILITY_STRING_VALUES,
+    SUBSIDIARY_AUTHORIZATION_SORT_BY_VALUES, SUBSIDIARY_AUTHORIZATION_STATUS_STRING_VALUES,
 };
 mod assessment_controls;
 pub use assessment_controls::*;
@@ -3260,41 +3263,16 @@ const SUBSIDIARY_AUTHORIZATION_ID: DetailContract = DetailContract {
     items: None,
 };
 
-/// `OfferSummary$State`'s and `OfferSetSummary$State`'s published values:
-/// `OfferStateString` and `OfferSetStateString` enumerate the same two.
-pub const OFFER_STATE_VALUES: &[&str] = &["Draft", "Released"];
-
-/// `OfferSummary$Targeting`'s published values (`OfferTargetingString`).
-pub const OFFER_TARGETING_VALUES: &[&str] = &[
-    "BuyerAccounts",
-    "CountryCodes",
-    "None",
-    "ParticipatingPrograms",
-];
-
-/// `OfferSummary$TargetAgreementIntent`'s published values
-/// (`OfferTargetAgreementIntentString`).
-pub const OFFER_TARGET_AGREEMENT_INTENT_VALUES: &[&str] = &["Renew"];
-
-/// `OfferSummary$CreatedBySource`'s published values
-/// (`OfferCreatedBySourceString`).
-pub const OFFER_CREATED_BY_SOURCE_VALUES: &[&str] = &["AwsMarketplace", "Seller"];
-
-/// `ResaleAuthorizationSummary$Status`'s published values
-/// (`ResaleAuthorizationStatusString`).
-pub const RESALE_AUTHORIZATION_STATUS_VALUES: &[&str] = &["Active", "Draft", "Restricted"];
-
-/// `ResaleAuthorizationSummary$ResellerRole`'s published values
-/// (`ResaleAuthorizationResellerRoleString`).
-pub const RESALE_AUTHORIZATION_RESELLER_ROLE_VALUES: &[&str] = &["ChannelPartner", "Distributor"];
-
-/// `ExpressPrivateOfferConfigurationSummary$State`'s published values
-/// (`ExpressPrivateOfferConfigurationStateString`).
-pub const EXPRESS_PRIVATE_OFFER_CONFIGURATION_STATE_VALUES: &[&str] = &["ACTIVE", "INACTIVE"];
-
 /// The members `OfferSummary` reports besides the entity's `Name`, each with
 /// the contract its own target declares
 /// (`smithy_query(query="shape", shape="OfferSummary")`).
+///
+/// An ENUMERATED member's contract is the value set of the enum the model has it
+/// target, and that set is taken from the enum itself — the
+/// `<EnumName>_VALUES` constant `crate::ops::types` renders from the model — so a
+/// value the model publishes is admitted here without this table restating it.
+/// A set stated twice is a set that can be stated two ways, which is what a
+/// refreshed model does to a hand-written copy of one.
 const OFFER_SUMMARY_MEMBERS: &[(&str, DetailContract)] = &[
     ("ProductId", text(255)),
     ("ResaleAuthorizationId", id(255)),
@@ -3302,21 +3280,24 @@ const OFFER_SUMMARY_MEMBERS: &[(&str, DetailContract)] = &[
     ("ReleaseDate", INSTANT),
     ("AvailabilityEndDate", INSTANT),
     ("BuyerAccounts", list(ACCOUNT_ID, 26)),
-    ("State", choice(OFFER_STATE_VALUES)),
-    ("Targeting", list(choice(OFFER_TARGETING_VALUES), 4)),
+    ("State", choice(OFFER_STATE_STRING_VALUES)),
+    ("Targeting", list(choice(OFFER_TARGETING_STRING_VALUES), 4)),
     ("OfferSetId", OFFER_SET_ID),
     ("TargetAgreementId", text(64)),
     (
         "TargetAgreementIntent",
-        choice(OFFER_TARGET_AGREEMENT_INTENT_VALUES),
+        choice(OFFER_TARGET_AGREEMENT_INTENT_STRING_VALUES),
     ),
-    ("CreatedBySource", choice(OFFER_CREATED_BY_SOURCE_VALUES)),
+    (
+        "CreatedBySource",
+        choice(OFFER_CREATED_BY_SOURCE_STRING_VALUES),
+    ),
 ];
 
 /// The same for `OfferSetSummary`
 /// (`smithy_query(query="shape", shape="OfferSetSummary")`).
 const OFFER_SET_SUMMARY_MEMBERS: &[(&str, DetailContract)] = &[
-    ("State", choice(OFFER_STATE_VALUES)),
+    ("State", choice(OFFER_SET_STATE_STRING_VALUES)),
     ("ReleaseDate", INSTANT),
     ("AssociatedOfferIds", list(id(255), 10)),
     ("SolutionId", id(50)),
@@ -3331,13 +3312,13 @@ const RESALE_AUTHORIZATION_SUMMARY_MEMBERS: &[(&str, DetailContract)] = &[
     ("ManufacturerLegalName", text(255)),
     ("ResellerAccountID", ACCOUNT_ID),
     ("ResellerLegalName", text(255)),
-    ("Status", choice(RESALE_AUTHORIZATION_STATUS_VALUES)),
+    ("Status", choice(RESALE_AUTHORIZATION_STATUS_STRING_VALUES)),
     ("OfferExtendedStatus", text(255)),
     ("CreatedDate", INSTANT),
     ("AvailabilityEndDate", INSTANT),
     (
         "ResellerRole",
-        choice(RESALE_AUTHORIZATION_RESELLER_ROLE_VALUES),
+        choice(RESALE_AUTHORIZATION_RESELLER_ROLE_STRING_VALUES),
     ),
     ("SourceAuthorization", text(255)),
     ("IssuerAccountId", ACCOUNT_ID),
@@ -3350,15 +3331,9 @@ const EXPRESS_PRIVATE_OFFER_CONFIGURATION_SUMMARY_MEMBERS: &[(&str, DetailContra
     ("ProductId", id(255)),
     (
         "State",
-        choice(EXPRESS_PRIVATE_OFFER_CONFIGURATION_STATE_VALUES),
+        choice(EXPRESS_PRIVATE_OFFER_CONFIGURATION_STATE_STRING_VALUES),
     ),
 ];
-
-/// `SubsidiaryAuthorizationSummary$Status`'s published values: the three its
-/// own doc names ("Valid values are: `Draft` … `Active` … `Restricted`"),
-/// which are the values of `SubsidiaryAuthorizationStatusString`, the enum
-/// `SubsidiaryAuthorizationFilters$Status` selects on them through.
-pub const SUBSIDIARY_AUTHORIZATION_STATUS_VALUES: &[&str] = &["Active", "Draft", "Restricted"];
 
 /// The same for `SubsidiaryAuthorizationSummary`
 /// (`smithy_query(query="shape", shape="SubsidiaryAuthorizationSummary")`).
@@ -3367,7 +3342,10 @@ pub const SUBSIDIARY_AUTHORIZATION_STATUS_VALUES: &[&str] = &["Active", "Draft",
 /// so [`bounded`] is their whole contract: the model declares no `@pattern` for
 /// them, and this service adds none of its own.
 const SUBSIDIARY_AUTHORIZATION_SUMMARY_MEMBERS: &[(&str, DetailContract)] = &[
-    ("Status", choice(SUBSIDIARY_AUTHORIZATION_STATUS_VALUES)),
+    (
+        "Status",
+        choice(SUBSIDIARY_AUTHORIZATION_STATUS_STRING_VALUES),
+    ),
     ("ResourceId", bounded(255)),
     ("ResourceName", bounded(255)),
     ("SubsidiaryAccountId", ACCOUNT_ID),

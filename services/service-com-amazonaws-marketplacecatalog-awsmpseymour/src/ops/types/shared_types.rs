@@ -102,23 +102,12 @@ pub struct ListingRecommendationsSummary {
     pub entity_revision: Option<String>,
 }
 
-// `skip_validation` names both members: `Entity$Type` names an entity type at a SCHEMA
-// VERSION (`<EntityType>@<version>`), the form this service publishes and every real
-// caller sends, which the modelled `EntityType` pattern cannot state because it admits no
-// separator; and `Entity$Identifier` has two published forms (an entity id at an optional
-// revision, and a `$<ChangeName>.Entity.Identifier` reference to another change of the
-// same change set), both wider than the modelled pattern in the characters they admit.
-// Each is judged by the handler, which answers the modelled `ValidationException` and its
-// 422.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.marketplacecatalog#Entity",
-    skip_validation = ["Type", "Identifier"]
-)]
-#[derive(Debug, Clone, Default)]
-pub struct Entity {
-    pub r#type: String,
-    pub identifier: Option<String>,
-}
+// `Entity` is declared by hand, in
+// `crate::service::types_local::boundary_judged_shapes`: both its members are judged by a
+// HANDLER rather than by the boundary walk, which this file cannot record because it is
+// rendered afresh from the snapshot. Re-exported here so every module rendered against
+// the snapshot resolves it through `types/mod.rs` as before.
+pub use crate::service::types_local::boundary_judged_shapes::Entity;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#Filter")]
 #[derive(Debug, Clone, Default)]
@@ -127,20 +116,9 @@ pub struct Filter {
     pub value_list: Option<Vec<String>>,
 }
 
-// `skip_validation = ["SortBy"]`: the attributes a list orders by are the ones that list
-// publishes (`crate::state::entity_sort_attributes`, `crate::state::CHANGE_SET_SORT_BY`),
-// a set the modelled `@pattern` — any letters-only word — cannot state, so an attribute
-// outside it is refused by the handler with the modelled `ValidationException` and its
-// 422. `SortOrder` is a modelled enum and stays at the boundary.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.marketplacecatalog#Sort",
-    skip_validation = ["SortBy"]
-)]
-#[derive(Debug, Clone, Default)]
-pub struct Sort {
-    pub sort_by: Option<String>,
-    pub sort_order: Option<String>,
-}
+// `Sort` is declared by hand, beside `Entity` and for the same reason: `Sort$SortBy` is
+// judged by a HANDLER, against the attributes the list being called orders by.
+pub use crate::service::types_local::boundary_judged_shapes::Sort;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#Tag")]
 #[derive(Debug, Clone, Default)]
@@ -248,7 +226,7 @@ pub const OFFER_STATE_STRING_VALUES: &[&str] = &["Draft", "Released"];
 
 
 /// The values `OfferTargetAgreementIntentString` accepts on the wire.
-pub const OFFER_TARGET_AGREEMENT_INTENT_STRING_VALUES: &[&str] = &["Renew"];
+pub const OFFER_TARGET_AGREEMENT_INTENT_STRING_VALUES: &[&str] = &["Amend", "Renew"];
 
 
 /// The values `OfferTargetingString` accepts on the wire.
