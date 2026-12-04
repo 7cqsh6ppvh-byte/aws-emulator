@@ -7,10 +7,13 @@
 //! The rule this suite spans: a member is held to every requirement the model states for it
 //! on ONE pass of the request, so a value breaking several of them is refused with a clause
 //! per violation inside the `<N> validation error(s) detected: ` envelope, and the clauses
-//! about one member read in the order that pass evaluates them — the BOUND requirement
-//! (`@length`) before the `@pattern` requirement. It holds for a member whose expression the
-//! request boundary applies itself and for one whose expression it declares and cannot
-//! compile alike: `EventBridgeParameters$Source` and
+//! about one member read in the order this service's refusals of THAT position are recorded
+//! in — the BOUND requirement (`@length`) before the `@pattern` requirement everywhere but
+//! the positions recorded the other way round, of which `CreateSchedule`'s own `clientToken`
+//! is one (the orders themselves are spanned in `tests/all/recorded_clause_order.rs`). The
+//! accumulation holds for a member whose expression the request boundary applies itself and
+//! for one whose expression it declares and cannot compile alike:
+//! `EventBridgeParameters$Source` and
 //! `EventBridgePutEventsV2Parameters$Source` declare `@length 1..256` beside a `@pattern`
 //! written with look-around, which the engine that boundary compiles an expression with
 //! cannot express (`smithy_query(query="shape",
@@ -162,7 +165,8 @@ async fn the_clauses_of_several_members_follow_the_order_the_input_declares_them
     // of a member the boundary answers for and of one whose expression it cannot compile.
     // `CreateScheduleInput` declares `Target` before `ClientToken`
     // (`smithy_query(query="operation", operation="CreateSchedule")`), which is the order
-    // the clauses read in.
+    // the members read in; within each member the clauses read in this service's recorded
+    // order, which for `CreateSchedule`'s `clientToken` puts its expression clause first.
     const TOKEN_PATTERN: &str = "[a-zA-Z0-9-_]+";
     let case = "an empty source and an empty client token";
     let message = refusal_message(
@@ -183,12 +187,12 @@ async fn the_clauses_of_several_members_follow_the_order_the_input_declares_them
             SOURCE_PATH,
             &pattern_requirement(PUBLISHED_SOURCE_PATTERN),
         ),
+        clause("", "clientToken", &pattern_requirement(TOKEN_PATTERN)),
         clause(
             "",
             "clientToken",
             "Member must have length greater than or equal to 1",
         ),
-        clause("", "clientToken", &pattern_requirement(TOKEN_PATTERN)),
     ]);
     assert_eq!(
         message, expected,
@@ -222,12 +226,12 @@ async fn a_source_the_expression_admits_states_no_clause_about_itself() {
         ),
     ];
     let expected = envelope(&[
+        clause("", "clientToken", &pattern_requirement(TOKEN_PATTERN)),
         clause(
             "",
             "clientToken",
             "Member must have length greater than or equal to 1",
         ),
-        clause("", "clientToken", &pattern_requirement(TOKEN_PATTERN)),
     ]);
 
     for (case, block, source) in rows {

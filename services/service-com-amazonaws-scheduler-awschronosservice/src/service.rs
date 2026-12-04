@@ -67,6 +67,11 @@
 //! ones the walk found, so one member's every constraint is accounted for in one counted
 //! refusal.
 //!
+//! A fourth part is the ORDER two clauses about ONE member are stated in, which this service
+//! records per position rather than per constraint class ([`clause_order`]): the operation
+//! whose request was refused is known here and nowhere further down, so the sequence is
+//! settled on this seam, over the violations, before any clause is worded.
+//!
 //! [`StatedPerOperation`] is where they come from: each modelled operation is served wrapped
 //! in it, the wrapper asks `service_common::validation` for the framework's OWN violations
 //! against that operation's input schema — with how a clause may state each value, and the
@@ -86,6 +91,7 @@
 //! that one fact, and [`StatedPerOperation`] applies it to every response it answers with, so
 //! a refusal and a handler's error report their text in the SAME member.
 
+mod clause_order;
 mod error_detail;
 pub(crate) mod validation;
 
@@ -226,11 +232,13 @@ const MAX_RENDERED_POSITIONS: usize = 1024;
 /// walk DECLARES and cannot compile is applied over the same request
 /// ([`crate::state::unapplied_source_violations`]) and stated together with the clauses the
 /// walk did find (`service_common::unapplied_patterns::stated_together_keeping_clause_order`),
-/// in the order one refusal states them — the members as the operation's input shape declares
-/// them, and the clauses about ONE member as they were collected, which states a member's
-/// bound requirement before its expression requirement. A later layer could not do this: the
-/// bound alone has already refused such a request, so the clause about the expression would
-/// never be reached.
+/// which places the members as the operation's input shape declares them and leaves the
+/// clauses about ONE member as they were collected. The sequence of two clauses about one
+/// member is then this service's own recorded one ([`clause_order`]), which is the collected
+/// order — the bound requirement before the expression requirement — for every position but
+/// the ones recorded the other way round. A later layer could not account for the expression
+/// at all: the bound alone has already refused such a request, so the clause about the
+/// expression would never be reached.
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -251,11 +259,12 @@ fn stated_refusal<O: Operation>(
             service_common::validation_message::quoting_the_whole_submitted_value(quoted, &echo)
         })
         .collect();
-    let violations = service_common::unapplied_patterns::stated_together_keeping_clause_order(
+    let collected = service_common::unapplied_patterns::stated_together_keeping_clause_order(
         O::INPUT_SCHEMA,
         walked,
         crate::state::unapplied_source_violations::<O>(protocol, req),
     );
+    let violations = clause_order::in_recorded_clause_order(O::NAME, collected);
     let stated = validation::refusal(&violations, Some(O::INPUT_SCHEMA), &lists)?;
     Some((violations, stated))
 }

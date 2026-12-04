@@ -36,12 +36,13 @@
 //!    The set is the element shape's, not just the bound that happened to trip, so a clause
 //!    tells a caller what every element of that member has to satisfy; it is read off the
 //!    MODEL ([`stated_element_set`]), because a violation carries only what failed;
-//! 6. the clauses of ONE message state the requirements of a member in the order the
-//!    request-validation pass evaluated them — a member's BOUND requirement (`@length`,
-//!    `@range`) before that member's `@pattern` requirement, which is the order this
-//!    service's refusals are recorded stating two clauses about one value in. The members
-//!    themselves stay in the order the walk found them, which is the order the operation's
-//!    input shape declares them
+//! 6. the clauses of ONE message state the requirements of a member in the order this
+//!    service's refusals of THAT position are recorded in: the order the request-validation
+//!    pass evaluated them — a member's BOUND requirement (`@length`, `@range`) before that
+//!    member's `@pattern` requirement — everywhere but the positions recorded the other way
+//!    round, which are held as data beside this module
+//!    ([`super::clause_order`]). The members themselves stay in the order the walk found
+//!    them, which is the order the operation's input shape declares them
 //!    (`service_common::unapplied_patterns::stated_together_keeping_clause_order`, applied
 //!    where the violations are collected rather than here).
 //!
@@ -50,7 +51,8 @@
 //! which owns AWS's envelope, the clause and the nesting; this module states only the parts
 //! that are this service's — rules 3 and 4, and the collection a clause quotes. Rule 6 is
 //! about the violations rather than about a clause and is applied where they are collected
-//! ([`crate::service`]).
+//! ([`crate::service`]), which is also the only layer that knows WHICH operation was
+//! refused.
 //!
 //! The status (400) and the error code ([`VALIDATION_EXCEPTION`]) are what the framework
 //! already answers a constraint failure with on this `restJson1` service and are restated,
@@ -163,7 +165,7 @@ pub(super) fn refusal(
 /// are the shared renderer's, over the three choices this service makes — how a `@pattern` is
 /// quoted, which collection a grouped clause quotes, and what an element shape's constraint
 /// set reads as. The ORDER the clauses are stated in (rule 6) is the order the violations
-/// arrive in, which is where they are collected ([`crate::service`]).
+/// arrive in, settled where they are collected ([`crate::service`]).
 fn message(
     violations: &[Violation],
     input_schema: Option<&'static Schema>,
@@ -459,9 +461,9 @@ mod tests {
     }
 
     /// RULE 6 over the one member that declares both classes: the clauses about one member
-    /// are stated in the order the request-validation pass evaluated them — the BOUND
-    /// requirement before the `@pattern` requirement — which is the order they arrive in,
-    /// so this module states them without reordering either way.
+    /// are stated in the order they ARRIVE in — settled for the refused operation's own
+    /// position by [`super::super::clause_order`] — so this module states them without
+    /// reordering either way.
     #[test]
     fn the_clauses_about_one_member_are_stated_in_the_order_they_arrive() {
         let length = Violation {
