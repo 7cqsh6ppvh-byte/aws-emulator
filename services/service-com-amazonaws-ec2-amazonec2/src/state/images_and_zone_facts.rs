@@ -1092,6 +1092,49 @@ pub const MAX_IMAGES: usize = 4_096;
 /// work creates and small enough that the set cannot grow this process without limit.
 pub const MAX_REMEMBERED_IMAGE_IDENTIFIERS: usize = 4 * MAX_IMAGES;
 
+/// How far apart the identifiers this store allots to AMIs are: the values ONE hexadecimal
+/// digit of an id takes.
+///
+/// EC2 allots a resource identifier out of a space vastly wider than the resources an account
+/// holds, so two AMIs of an account never carry NEIGHBOURING identifiers: an id a caller
+/// derives from one AMI's by mistyping its last digit is an id the account holds no image
+/// under, and a request naming it is answered as an image that does not exist rather than
+/// served from the image next door. A dense count would hand the caller that neighbour
+/// instead, which is the reason an INSTANCE's identifier is drawn clear of the ones before it
+/// ([`ComAmazonawsEc2Amazonec2State::mint_instance_id`]) rather than counted up.
+///
+/// So every AMI identifier this store allots is a MULTIPLE of this figure above the one before
+/// it ([`ComAmazonawsEc2Amazonec2State::mint_image_id`]), which is what makes the LAST
+/// hexadecimal digit of an AMI id — the digit a typo lands on — one no other AMI of the
+/// account shares a prefix with: no two AMI ids here differ in that digit alone.
+pub const IMAGE_IDENTIFIER_SPACING: u64 = 16;
+
+/// The identifier the FIRST AMI this store allots one to carries.
+///
+/// High in the 64-bit space the long id form carries ([`LONG_RESOURCE_ID_DIGITS`] hexadecimal
+/// digits), so the digits of an AMI id read as an identifier rather than as a position in a
+/// sequence and no id the mint hands out sits beside the ids of the OTHER resources of this
+/// store, which are numbered from one ([`ComAmazonawsEc2Amazonec2State::next_id`]) — a value
+/// one digit from an AMI's id therefore names no resource of any kind.
+///
+/// Far BELOW the identifiers of the `ami-0123456789abcdef0` shape documentation examples and
+/// hand-written probes carry, which this service must go on reading as values it never issued
+/// ([`ComAmazonawsEc2Amazonec2State::image_identifier_was_never_issued`]): the whole run this
+/// mint can climb ([`MAX_IMAGE_IDENTIFIER_STEPS`] steps for each of [`MAX_IMAGES`] images)
+/// stays orders of magnitude under them.
+const FIRST_IMAGE_IDENTIFIER: u64 = 1 << 40;
+
+/// How many [`IMAGE_IDENTIFIER_SPACING`]s above the highest identifier already spent on an AMI
+/// the next one can be allotted.
+///
+/// The step VARIES inside that bound, so the digits of an AMI id are not read off the id
+/// before it the way a count would be — the reason the instance mint draws its step rather
+/// than adding one ([`MAX_INSTANCE_IDENTIFIER_STEP`]) — while the step stays a whole number of
+/// spacings, so the rule [`IMAGE_IDENTIFIER_SPACING`] states holds of every pair of AMI ids
+/// this store allots. Nothing is read off a clock or a random source, so the same sequence of
+/// calls allots the same ids.
+const MAX_IMAGE_IDENTIFIER_STEPS: u64 = 1 << 20;
+
 /// The code EC2 answers for an AMI id the account can see no image for.
 pub const INVALID_AMI_ID_NOT_FOUND: &str = "InvalidAMIID.NotFound";
 
@@ -1131,8 +1174,8 @@ pub fn image_id_is_well_formed(id: &str) -> bool {
 /// before it resolves anything: a long-form value whose obfuscated identifier this service
 /// never issued names no image it could ever have held, so it is no AMI id rather than an
 /// image the account cannot see
-/// ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`], where that clause and
-/// its reasoning live) — the `ami-0123456789abcdef0` shape documentation examples and
+/// ([`ComAmazonawsEc2Amazonec2State::image_identifier_was_never_issued`], where that clause
+/// and its reasoning live) — the `ami-0123456789abcdef0` shape documentation examples and
 /// hand-written probes reach for. The retired SHORT form carries no identifier to decode, so
 /// a short-form id the account can see no image for is reported absent, which is what the
 /// describes of this account's images were recorded answering for one.
@@ -1142,7 +1185,7 @@ pub fn image_id_is_well_formed(id: &str) -> bool {
 /// that RESOLVES the image it names, so that a value EC2 cannot read is told apart from an
 /// image that is not there.
 pub fn image_id_is_readable(store: &ComAmazonawsEc2Amazonec2State, id: &str) -> bool {
-    image_id_is_well_formed(id) && !store.long_form_id_was_never_issued(id)
+    image_id_is_well_formed(id) && !store.image_identifier_was_never_issued(id)
 }
 
 /// The id prefix of an Amazon Machine Image, as every reading of an AMI id here spells it.
@@ -1750,7 +1793,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // Counted BEFORE `spec` is taken apart below, so the charge covers what the
         // caller supplied rather than what survived into the record.
         let payload_bytes = image_payload_bytes(&spec);
-        let image_id = self.next_id("ami");
+        let image_id = self.mint_image_id();
         let ebs_backed = spec.root_device_type == IMAGE_ROOT_DEVICE_TYPE_EBS;
         // A snapshot is minted only for an image this module DERIVES the root mapping of:
         // the mappings a register supplied name the caller's own snapshots, so there is
@@ -2181,17 +2224,116 @@ impl ComAmazonawsEc2Amazonec2State {
     /// resolves anything ([`Self::id_was_issued`]), so a value that is merely IN the printed
     /// form — the `ami-0123456789abcdef0` shape documentation examples and hand-written
     /// probes reach for — is no AMI id at all and is answered `InvalidAMIID.Malformed`
-    /// without being looked up. The ids this service could have issued are the ones its mint
-    /// has counted, which includes every image it still holds and every image it has let go
-    /// of: an AMI that has been deprecated or deregistered keeps its id, so a question ABOUT
-    /// that id is still a question the service can read.
+    /// without being looked up. The ids this service could have issued are the ones its mints
+    /// have reached ([`Self::image_identifier_ceiling`]), which includes every image it still
+    /// holds and every image it has let go of: an AMI that has been deprecated or
+    /// deregistered keeps its id, so a question ABOUT that id is still a question the service
+    /// can read.
     ///
     /// Which operations read an `ImageId` this way is a fact of each operation's validator
     /// ([`issued_image_id_is_well_formed`] for the ones that read the FORM only, and
     /// [`require_visible_image`] for the ones that resolve an image and answer
     /// `InvalidAMIID.NotFound` for a readable id they cannot see).
     pub fn image_id_was_issued(&self, image_id: &str) -> bool {
-        self.id_was_issued(IMAGE_ID_PREFIX, image_id)
+        issued_long_id_is_well_formed(IMAGE_ID_PREFIX, image_id)
+            && !self.image_identifier_was_never_issued(image_id)
+    }
+
+    /// The highest identifier this store's mints have REACHED, counting the AMI mint's own run
+    /// of the identifier space beside the counter every other kind of resource is numbered
+    /// from.
+    ///
+    /// An AMI is allotted an identifier of its own ([`Self::mint_image_id`]) rather than the
+    /// next value of [`Self::next_id`]'s counter, so an AMI's identifier sits ABOVE that
+    /// counter: what this service may have issued is everything at or below the higher of the
+    /// two, which is what the readings of an AMI id ask about
+    /// ([`Self::image_identifier_was_never_issued`]).
+    ///
+    /// The AMI run reaches the END of the block it last allotted from
+    /// ([`IMAGE_IDENTIFIER_SPACING`]): the mint takes one identifier per block, so every value
+    /// of a block it has reached is a value an AMI id of this account could have carried — a
+    /// value there that no AMI carries is an image that is not there rather than an id this
+    /// service cannot read, which is the conservative direction every reader of an id takes
+    /// ([`Self::id_was_issued`]).
+    fn image_identifier_ceiling(&self) -> u64 {
+        let block_top = match self.highest_issued_image_identifier() {
+            0 => 0,
+            highest => highest
+                .saturating_sub(highest % IMAGE_IDENTIFIER_SPACING)
+                .saturating_add(IMAGE_IDENTIFIER_SPACING - 1),
+        };
+        self.id_counter.max(block_top)
+    }
+
+    /// The highest identifier this store has spent on an AMI, or `0` for a store that has
+    /// spent none.
+    ///
+    /// Read off the record of the spends themselves ([`Self::issued_image_identifiers`]),
+    /// which is kept by the one writer of an image ([`Self::insert_image`]): the set is
+    /// bounded by dropping its SMALLEST entries ([`Self::remember_image_identifier`]), so the
+    /// highest one is still the highest this store ever spent.
+    fn highest_issued_image_identifier(&self) -> u64 {
+        self.issued_image_identifiers
+            .iter()
+            .next_back()
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Mint the `ImageId` of one AMI: `ami-` and the next identifier of this store's own AMI
+    /// run, allotted clear of every identifier it has already spent on an AMI.
+    ///
+    /// The long form every AMI id EC2 issues takes — [`LONG_RESOURCE_ID_DIGITS`] lowercase
+    /// hexadecimal digits under a leading `0`, the form [`issued_image_id_is_well_formed`]
+    /// reads — of an identifier that is NOT the next value of a count: the first AMI of the
+    /// account is allotted [`FIRST_IMAGE_IDENTIFIER`] and each later one climbs a whole number
+    /// of [`IMAGE_IDENTIFIER_SPACING`]s above the highest already spent
+    /// ([`MAX_IMAGE_IDENTIFIER_STEPS`] at most), so no AMI can be handed an identifier another
+    /// already holds, no two AMI ids differ in their last hexadecimal digit alone and
+    /// publication order is still id order — the order `DescribeImages` reports and pages over.
+    ///
+    /// The climb is read off the identifier before it through the store's own spread
+    /// ([`spread_counter`], a bijection), so it is a fact of the allotments made rather than of
+    /// a clock or a random source: the same sequence of calls allots the same ids.
+    pub(super) fn mint_image_id(&mut self) -> String {
+        let identifier = self.allotted_image_identifier();
+        format!("{IMAGE_ID_PREFIX}-{identifier:017x}")
+    }
+
+    /// The identifier the next AMI of the account is allotted: a value a whole number of
+    /// spacings above every identifier already spent on an AMI, so it is both unused and no
+    /// neighbour of one.
+    ///
+    /// The arithmetic cannot leave the space: the run starts at [`FIRST_IMAGE_IDENTIFIER`],
+    /// each step is at most [`MAX_IMAGE_IDENTIFIER_STEPS`] spacings and the store admits at
+    /// most [`MAX_IMAGES`] images to allot for — a highest identifier far below the top of the
+    /// 64-bit space. The adds are written saturating all the same, so no allotment here can
+    /// overflow whatever those ceilings become.
+    fn allotted_image_identifier(&self) -> u64 {
+        let highest = self.highest_issued_image_identifier();
+        if highest == 0 {
+            return FIRST_IMAGE_IDENTIFIER;
+        }
+        let steps = 1 + spread_counter(highest) % MAX_IMAGE_IDENTIFIER_STEPS;
+        highest.saturating_add(steps.saturating_mul(IMAGE_IDENTIFIER_SPACING))
+    }
+
+    /// Whether `id` carries a LONG-form identifier this service has issued to NOTHING — a
+    /// value it cannot decode back to any AMI it could ever have held.
+    ///
+    /// The AMI reading of [`Self::long_form_id_was_never_issued`], asked against the
+    /// identifiers the AMI mint has reached as well as the counter every other kind is
+    /// numbered from ([`Self::image_identifier_ceiling`]): an AMI draws its identifier from
+    /// its own run of the space, so a value at or below the higher of the two is one this
+    /// service could have issued and is looked up, while one above it was issued to nothing at
+    /// all and is no AMI id, however well the printed form reads.
+    ///
+    /// The SHORT form carries no identifier to decode, and neither does a value outside the
+    /// printed long form, so this answers `false` for both: it adds the decode clause to an id
+    /// reader rather than replacing that reader's own question about the printed form.
+    pub fn image_identifier_was_never_issued(&self, id: &str) -> bool {
+        long_form_identifier(id)
+            .is_some_and(|identifier| identifier > u128::from(self.image_identifier_ceiling()))
     }
 
     /// Whether `image_id` is a long-form id whose identifier names a resource this service
@@ -2199,17 +2341,19 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// The AMI counterpart of [`Self::instance_id_identifier_was_never_issued`], read
     /// against the record this store keeps of the AMI ids it issued rather than against a
-    /// counter: every resource kind but the instance draws its identifiers from the ONE
-    /// [`Self::next_id`] counter, so the identifiers spent on AMIs are the ones the
+    /// counter: an AMI and an instance are allotted identifiers of their own
+    /// ([`Self::mint_image_id`], [`Self::mint_instance_id`]) while every other resource kind
+    /// is numbered from the ONE [`Self::next_id`] counter, so the identifiers spent on AMIs
+    /// are the ones the
     /// catalogue holds, the ones the Recycle Bin still holds — "it can be restored before its
     /// retention period expires" (`DeregisterImage`), so a recycled AMI's id is its own
     /// however invisible the image is — and the ones this store REMEMBERS having spent on an
     /// AMI ([`Self::issued_image_identifiers`]), which is what an AMI that has been
     /// deregistered and permanently deleted keeps: its id was an AMI's, so a question about
     /// that id is still a question about an AMI and is answered as an image the account cannot
-    /// see. A long-form value whose identifier the mint HAS reached while no AMI ever carried
-    /// it names another kind of resource, so it is no AMI id and is refused before any lookup;
-    /// one the mint has not reached is left to the lookup.
+    /// see. A long-form value whose identifier that COUNTER has reached while no AMI ever
+    /// carried it names another kind of resource, so it is no AMI id and is refused before any
+    /// lookup; one the counter has not reached is left to the lookup.
     pub fn image_id_identifies_another_resource(&self, image_id: &str) -> bool {
         if self.images.contains_key(image_id) || self.images_in_recycle_bin.contains_key(image_id)
         {

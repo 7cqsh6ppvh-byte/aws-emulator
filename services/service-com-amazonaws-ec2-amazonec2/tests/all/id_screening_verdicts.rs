@@ -62,15 +62,30 @@ fn long_id(prefix: &str, identifier: u64) -> String {
     )
 }
 
-/// The highest identifier this service's shared mint has handed out, read out of the store
-/// the handlers read.
+/// The highest identifier this service has handed out to a resource of ANY kind, read out of
+/// the store the handlers read.
+///
+/// The shared counter every kind is numbered from ([`Ec2State::id_counter`]) AND the AMI
+/// mint's own run of the identifier space: an AMI is allotted an identifier clear of the ones
+/// before it rather than the next value of that counter, so the counter alone is no longer the
+/// top of what this service has issued and a value just above it may still be one it could
+/// have handed out as an AMI id.
 fn issued_identifier(engine: &engine::InMemoryEngine) -> u64 {
-    engine.state::<Ec2State>().lock().id_counter
+    let state = engine.state::<Ec2State>();
+    let store = state.lock();
+    let highest_image_identifier = store
+        .images
+        .keys()
+        .filter_map(|image_id| ec2::state::long_form_identifier(image_id))
+        .filter_map(|identifier| u64::try_from(identifier).ok())
+        .max()
+        .unwrap_or_default();
+    store.id_counter.max(highest_image_identifier)
 }
 
-/// A long-form id of the kind `prefix` names whose identifier the mint has NOT reached, so
-/// this service issued it to nothing at all. Derived from the store's own counter, so it
-/// cannot drift from the mint.
+/// A long-form id of the kind `prefix` names whose identifier NO mint of this store has
+/// reached, so this service issued it to nothing at all. Derived from the store's own mints,
+/// so it cannot drift from them.
 fn never_issued(engine: &engine::InMemoryEngine, prefix: &str) -> String {
     long_id(prefix, issued_identifier(engine) + 1_000)
 }
