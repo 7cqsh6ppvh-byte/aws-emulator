@@ -4193,6 +4193,11 @@ mod network_and_delivery;
 /// whose arms live beside the deployment algorithm reach the same calls
 /// ([`super::provisioning::ec2_vpc_network`], [`super::provisioning::ec2_instance`]).
 pub(in crate::state) mod ec2_in_place;
+/// Applying a CHANGED `AWS::EKS::Cluster` declaration to the cluster a stack already has:
+/// the calls that type's updatable properties take a new value through, and the tag
+/// reconciliation its `Tags` property is applied by — the in-place half of the cluster's own
+/// arms in [`network_and_delivery`].
+mod eks_cluster_in_place;
 /// The Amazon EKS arms of the two types a stack declares ON a cluster — the add-on and the
 /// managed node group — beside the cluster's own arms in [`network_and_delivery`]: each is a
 /// child resource addressed by the cluster that holds it and its own name, which is a
@@ -4422,6 +4427,7 @@ use ec2_in_place::{
     applied_in_place, retag_ec2_resource, update_ec2_security_group, update_ec2_subnet,
     update_ec2_vpc,
 };
+use eks_cluster_in_place::*;
 use eks_cluster_workloads::*;
 use s3_table_buckets::*;
 use platform_services::*;

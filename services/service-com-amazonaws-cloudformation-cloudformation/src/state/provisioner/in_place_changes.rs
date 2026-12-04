@@ -1189,6 +1189,15 @@ impl Provisioner {
             Self::BatchSchedulingPolicy => {
                 update_batch_scheduling_policy(ctx, region, resource, declared).await
             }
+            // "Updates an Amazon EKS cluster configuration. Your cluster continues to
+            // function during the update": every property of an `AWS::EKS::Cluster` that
+            // `UpdateClusterConfig` takes a member for is applied to the cluster Amazon EKS
+            // already holds, and the Kubernetes version it runs through
+            // `UpdateClusterVersion` — so the cluster keeps its name, and with it the ARN,
+            // the API server endpoint, the certificate authority and the OIDC issuer URL
+            // the stack published ([`eks_cluster_in_place::update_eks_cluster`]). Its tags
+            // travel separately ([`Self::retag`]).
+            Self::EksCluster => update_eks_cluster(ctx, region, resource, declared).await,
             // A Kinesis resource policy is stored by `PutResourcePolicy` whether or not the
             // resource already carries one — an attach "replaces whatever policy the resource
             // carried" — so that one call is this type's update as well as its create, and a
@@ -1245,6 +1254,14 @@ impl Provisioner {
             // set a repository is to end up carrying is reconciled.
             Self::EcrRepository => {
                 retag_repository(ctx, region, resource, declared, propagated).await
+            }
+            // A cluster's tags are Amazon EKS's own `TagResource`/`UntagResource`:
+            // `CreateCluster`'s `tags` map applies to the cluster that call creates and to no
+            // cluster that already exists, and `UpdateClusterConfig` carries no tag member at
+            // all — so this is where the set a cluster is to end up carrying is reconciled
+            // ([`eks_cluster_in_place::retag_eks_cluster`]).
+            Self::EksCluster => {
+                Box::pin(retag_eks_cluster(ctx, region, resource, declared, propagated)).await
             }
             // A role's tags are IAM's own `TagRole`/`UntagRole`, which is also why
             // [`update_role`] does not carry them: this is the one place the tag set a role

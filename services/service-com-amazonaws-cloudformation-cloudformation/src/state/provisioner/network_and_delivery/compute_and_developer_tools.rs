@@ -211,6 +211,13 @@ pub(crate) const EKS_CLUSTER_ACTIVE: &str = "ACTIVE";
 /// The `Cluster$status` a created cluster starts in, which that create answers with.
 pub(crate) const EKS_CLUSTER_CREATING: &str = "CREATING";
 
+/// The `Cluster$status` a cluster is reported in while an update Amazon EKS has ACCEPTED is
+/// carried out: "cluster updates are asynchronous… during an update, the cluster status moves
+/// to UPDATING… when the update is complete… the cluster status moves to Active"
+/// (`UpdateClusterConfig`), so it is the status a change that has been accepted but not yet
+/// applied is waited out in.
+pub(crate) const EKS_CLUSTER_UPDATING: &str = "UPDATING";
+
 /// The `Cluster$status` a cluster whose delete Amazon EKS has ACCEPTED is reported in while
 /// the control plane is torn down: "the cluster stays in the DELETING status until the
 /// deletion completes" — the status [`eks_cluster_removal`] reads a still-pending removal in.
@@ -551,8 +558,13 @@ pub(crate) fn eks_cluster_attributes(cluster: &Value) -> BTreeMap<String, String
 /// cluster status to become `ACTIVE` before you can … add nodes" (`CreateCluster`), so
 /// `ACTIVE` is the state the resource's creation is finished in, `CREATING` the state it is
 /// still coming up in, and every other status is one no wait will bring a cluster out of: a
-/// cluster that failed, one being deleted or updated out of this stack's reach. A cluster
-/// that service no longer holds is in the same position, nothing being left to create it.
+/// cluster that failed or one being deleted. A cluster that service no longer holds is in the
+/// same position, nothing being left to create it.
+///
+/// `UPDATING` is a status a cluster reaches only through a change that has been accepted and
+/// not yet applied ([`EKS_CLUSTER_UPDATING`]), which is exactly the wait an in-place update
+/// of the resource is held open on ([`super::eks_cluster_in_place::update_eks_cluster`]), so
+/// it is pending here too rather than a state no wait brings the cluster out of.
 pub(crate) async fn eks_cluster_readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -566,6 +578,7 @@ pub(crate) async fn eks_cluster_readiness(
     match cluster.get("status").and_then(Value::as_str).unwrap_or_default() {
         EKS_CLUSTER_ACTIVE => Ok(Readiness::Ready),
         EKS_CLUSTER_CREATING => Ok(Readiness::Pending(EKS_CLUSTER_CREATING.to_string())),
+        EKS_CLUSTER_UPDATING => Ok(Readiness::Pending(EKS_CLUSTER_UPDATING.to_string())),
         other => Ok(Readiness::Failed(format!(
             "Amazon EKS reports cluster {physical_resource_id} as {other}"
         ))),
