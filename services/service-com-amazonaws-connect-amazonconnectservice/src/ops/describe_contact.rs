@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeContact
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeContact`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED. Reads one contact of an instance back: the chat `StartChatContact`
+//! recorded on that instance, projected onto the modelled `Contact`
+//! ([`crate::state::ChatContactRecord::to_contact`]).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeContact::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A reporting operation — "Describes the specified contact" — so it writes nothing and
+//! derives everything it reports from the stored record and the clock. A `ContactId` this
+//! instance does not hold, and an instance this account does not hold, are the same
+//! modelled `ResourceNotFoundException` (HTTP 404) in the one sentence this service states
+//! for a resource inside an instance; a path label the service could never have minted is
+//! the bad parameter it is (`InvalidParameterException`, HTTP 400) rather than a resource
+//! that happens to be missing.
+//!
+//! The chats this service records are the only contacts it holds: every other contact
+//! start (`StartTaskContact`, `StartOutboundVoiceContact` and the rest) is a scaffold of
+//! its own, so a contact one of them would have started resolves to nothing here until it
+//! is implemented — at which point it is this operation's reader too, because it reads the
+//! instance's own records rather than anything of its own.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +167,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeContact` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeContactErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeContact"))
+        // Which contact is reported follows the request's path labels and this service's
+        // own state, so nothing about the request's metadata is read.
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
+
+        // Both path labels are checked BEFORE any state is resolved, for the reason
+        // `DescribeQueue` gives for the same two-label read: a label the service could
+        // never have minted names no contact that could exist, whatever the store holds,
+        // so it is answered as the client-input fault it is rather than as a resource that
+        // happens to be missing. The constraints come off the request boundary for this
+        // (`skip_validation` in `super::types::describe_contact_types`) so the refusal is
+        // this operation's own modelled error rather than the framework's.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.contact_id) {
+            return Err(invalid_parameter("ContactId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeContactErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let store = state.lock();
+
+        // The instance is resolved on its own first, so a request naming an instance this
+        // account does not hold is refused rather than read as a contact lookup. Connect
+        // states ONE not-found sentence for every resource inside an instance
+        // (`crate::state::resource_not_found`), quoting nothing the request carried, so the
+        // refusal is the same words whether the instance or the contact inside it is the
+        // resource that resolved to nothing.
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            DescribeContactErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        let contact = instance
+            .chat_contacts
+            .get(&input.contact_id)
+            .ok_or_else(|| {
+                DescribeContactErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+            })?;
+
+        // The contact's ARN hangs off the instance that holds it, in the Region that
+        // instance was created in — the one stored on the record rather than the one this
+        // request happens to be signed for.
+        Ok(DescribeContactOutput {
+            contact: Some(contact.to_contact(&instance.region, &instance.id, now)),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot
+/// accept is refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> DescribeContactError {
+    DescribeContactErrorModeled::InvalidParameterException(crate::state::invalid_parameter(member))
+        .into()
 }

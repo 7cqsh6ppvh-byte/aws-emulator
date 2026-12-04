@@ -39,8 +39,9 @@ pub use chat_contacts::{
     attributes_problem, chat_attached_file_limits, chat_duration, chat_session_for,
     chat_session_state, connection_token_expiry, publish_chat_file_configuration,
     ChatContactRecord, ChatStreaming, ATTACHMENTS_STORAGE_RESOURCE_TYPE, CHAT_ATTACHMENT_SCOPE,
-    CHAT_CONTACTS_PER_INSTANCE_QUOTA, CHAT_DURATION_DEFAULT_MINUTES, CHAT_MESSAGE_CONTENT_TYPES,
-    MAX_ATTRIBUTES_BYTES, REQUIRED_MESSAGING_CONTENT_TYPE, SUPPORTED_MESSAGING_CONTENT_TYPES,
+    CHAT_CONTACTS_PER_INSTANCE_QUOTA, CHAT_CONTACT_INITIATION_METHOD, CHAT_DURATION_DEFAULT_MINUTES,
+    CHAT_MESSAGE_CONTENT_TYPES, MAX_ATTRIBUTES_BYTES, REQUIRED_MESSAGING_CONTENT_TYPE,
+    SUPPORTED_MESSAGING_CONTENT_TYPES,
 };
 
 /// The in-flight message processing a chat contact's messages run through: what
@@ -1874,6 +1875,19 @@ pub fn instance_arn(region: &str, instance_id: &str) -> String {
     ::engine::emulator_arn("connect", region, &format!("instance/{instance_id}"))
 }
 
+/// `arn:aws:connect:<region>:<account>:instance/<instanceId>/contact/<contactId>`.
+///
+/// A contact lives INSIDE an instance, so its ARN hangs off that instance's own — the
+/// form `Contact$Arn` reports and the form every other resource of an instance takes
+/// here ([`instance_arn`] plus the resource's own segment).
+pub fn contact_arn(region: &str, instance_id: &str, contact_id: &str) -> String {
+    ::engine::emulator_arn(
+        "connect",
+        region,
+        &format!("instance/{instance_id}/contact/{contact_id}"),
+    )
+}
+
 /// The service-linked role Connect reports for an instance, as an IAM ARN (IAM is
 /// global, so the region segment is empty).
 pub fn instance_service_role(instance_id: &str) -> String {
@@ -1932,19 +1946,33 @@ pub fn tags_in(tags: Option<HashMap<String, String>>) -> BTreeMap<String, String
     tags.unwrap_or_default().into_iter().collect()
 }
 
-/// Project stored tags back onto the wire. An untagged resource reports no `Tags`
-/// member at all rather than an empty map, which is also the only form the modelled
-/// `TagMap` (length 1..50) can take.
-pub fn tags_out(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
-    if tags.is_empty() {
+/// Project a stored map back onto the wire: a resource holding no entry reports that
+/// member not at all rather than an empty map.
+///
+/// One rule, written once, for every map this service stores and projects — a tag map
+/// ([`tags_out`]), a contact's attributes, a contact's segment attributes — because the
+/// reason is the same for all of them and does not depend on what the values are: the
+/// modelled maps that carry a `@length` minimum of 1 (`TagMap`, 1..50) cannot take the
+/// empty form at all, and a caller distinguishes "none" from "an empty one" by the
+/// member's absence.
+pub fn map_out<V: Clone>(stored: &BTreeMap<String, V>) -> Option<HashMap<String, V>> {
+    if stored.is_empty() {
         None
     } else {
         Some(
-            tags.iter()
+            stored
+                .iter()
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
         )
     }
+}
+
+/// Project stored tags back onto the wire. An untagged resource reports no `Tags`
+/// member at all rather than an empty map, which is also the only form the modelled
+/// `TagMap` (length 1..50) can take — [`map_out`] is that rule.
+pub fn tags_out(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
+    map_out(tags)
 }
 
 /// Encode a pagination cursor: the key of the last item on the page, in a form a

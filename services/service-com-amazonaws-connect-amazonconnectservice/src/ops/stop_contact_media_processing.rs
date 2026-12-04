@@ -149,6 +149,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        let now = ::std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StopContactMediaProcessingErrorModeled::InternalServiceException(
                 InternalServiceException {
@@ -244,6 +245,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The service that SENDS a chat message is the one that hands it to the processor, so
         // the stop also reaches the session it serves: a stopped chat hands over nothing more.
         contact.media_processing_stopped = true;
+        // The contact itself changed, so what a contact read reports as its last update
+        // moves with it.
+        contact.last_updated_at = now;
         crate::state::publish_message_processing(contact, &mut sessions);
 
         Ok(StopContactMediaProcessingOutput {})

@@ -276,6 +276,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             started_at: now,
         });
         contact.media_processing_stopped = false;
+        // The contact itself changed, so what a contact read reports as its last update
+        // moves with it.
+        contact.last_updated_at = now;
         crate::state::publish_message_processing(contact, &mut sessions);
 
         Ok(StartContactMediaProcessingOutput {})

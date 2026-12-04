@@ -454,6 +454,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             client_token: client_token.map(str::to_string),
             started_at: now,
+            last_updated_at: now,
             ends_at: now + crate::state::chat_duration(input.chat_duration_in_minutes),
             // A new chat processes its own messages only once a start says what with:
             // `StartContactMediaProcessing` records the processor, and

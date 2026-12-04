@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime};
 use ::service_com_amazonaws_connectparticipant_amazonconnectparticipantservicelambda as participant;
 
 use super::{ComAmazonawsConnectAmazonconnectserviceState, InstanceRecord};
-use crate::ops::types::SegmentAttributeValue;
+use crate::ops::types::{Contact, SegmentAttributeValue};
 
 /// How long a chat lasts when the request names no `ChatDurationInMinutes`.
 ///
@@ -126,6 +126,10 @@ pub struct ChatContactRecord {
     pub client_token: Option<String>,
     /// When the chat was started.
     pub started_at: SystemTime,
+    /// When this record was last written: the start itself, and then every later change
+    /// to the contact. It is what a contact read reports as `LastUpdateTimestamp`, so a
+    /// change to the contact has to move it or that member would report a stale instant.
+    pub last_updated_at: SystemTime,
     /// When the chat's own window closes: `started_at` plus its chat duration.
     pub ends_at: SystemTime,
     /// Whether a `StopContactMediaProcessing` has stopped this contact's in-flight message
@@ -155,7 +159,62 @@ impl ChatContactRecord {
     pub fn is_active(&self, now: SystemTime) -> bool {
         now < self.ends_at
     }
+
+    /// This contact as the modelled `Contact` a contact read reports, for the instance
+    /// `instance_id` of `region` that holds it, as of `now`.
+    ///
+    /// Every member is projected from this record or derived from the clock; a member
+    /// describing something this service does not record for a chat — a queue, an agent,
+    /// a recording, an evaluation, a contact's analytics — is reported by no member at
+    /// all rather than with a value nothing stands behind.
+    ///
+    /// * `InitiationMethod` is `API` and `Channel` is `CHAT`, because a chat recorded
+    ///   here was started by the `StartChatContact` API
+    ///   ([`CHAT_CONTACT_INITIATION_METHOD`], [`super::CHAT_CHANNEL`]).
+    /// * `InitiationTimestamp` is when that request arrived, which is what the member
+    ///   documents for a contact initiated by `API`.
+    /// * `DisconnectTimestamp` is the chat's own end, reported only once the clock has
+    ///   passed it: before that the chat is still running and nothing has disconnected.
+    ///   Closing the window is due at that instant whether or not anybody called, so
+    ///   reporting it writes nothing.
+    /// * `InitialContactId` is the chain's first contact, reported only when that is
+    ///   another contact — the member documents it for a contact "related to other
+    ///   contacts", and a chat that continues none is the first contact of its own chain.
+    ///   `PreviousContactId` is the past contact a persistent chat was rehydrated from,
+    ///   and `ContactAssociationId` is the root of the contact tree, which is that same
+    ///   chain's first contact for every contact of it.
+    /// * `Attributes` and `SegmentAttributes` are the maps the start recorded, reported
+    ///   by the one projection this service states for a stored map
+    ///   ([`super::map_out`]): a contact that holds none reports no member at all.
+    pub fn to_contact(&self, region: &str, instance_id: &str, now: SystemTime) -> Contact {
+        Contact {
+            arn: Some(super::contact_arn(region, instance_id, &self.id)),
+            id: Some(self.id.clone()),
+            initial_contact_id: (self.initial_contact_id != self.id)
+                .then(|| self.initial_contact_id.clone()),
+            previous_contact_id: self.continued_from_contact_id.clone(),
+            contact_association_id: Some(self.initial_contact_id.clone()),
+            initiation_method: Some(CHAT_CONTACT_INITIATION_METHOD.to_string()),
+            channel: Some(super::CHAT_CHANNEL.to_string()),
+            initiation_timestamp: Some(super::to_date_time(self.started_at)),
+            disconnect_timestamp: (!self.is_active(now))
+                .then(|| super::to_date_time(self.ends_at)),
+            last_update_timestamp: Some(super::to_date_time(self.last_updated_at)),
+            related_contact_id: self.related_contact_id.clone(),
+            customer_id: self.customer_id.clone(),
+            attributes: super::map_out(&self.attributes),
+            segment_attributes: super::map_out(&self.segment_attributes),
+            ..Contact::default()
+        }
+    }
 }
+
+/// `ContactInitiationMethod$API`, the value this service reports for every chat it
+/// records: the contact was initiated by a call to `StartChatContact`, and `API` is the
+/// member of that enum (`smithy_query(query="shape",shape="ContactInitiationMethod")`)
+/// the model's own `Contact$InitiationTimestamp` documentation describes a contact that
+/// arrived as a request under — "For `API`, this is when the request arrived".
+pub const CHAT_CONTACT_INITIATION_METHOD: &str = "API";
 
 /// `AttachmentScope$CHAT`, from the model's own enum (`EMAIL`, `CHAT`, `CASE`, `TASK`):
 /// "Attachments for chat conversations".
