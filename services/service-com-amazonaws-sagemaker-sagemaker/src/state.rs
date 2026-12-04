@@ -4509,26 +4509,48 @@ fn user_context_of(identity: crate::service::authorization::SigningIdentity) -> 
     }
 }
 
-/// A stored `SystemTime` as the modelled `Timestamp` the wire carries.
+/// The finest fractional part an epoch-seconds timestamp is carried with: one MILLISECOND.
+///
+/// A JSON timestamp member is rendered as epoch seconds whose fractional component is
+/// thousandths of a second, so a finer reading of the host clock is not a value this API
+/// answers with — whatever resolution the clock itself was read at.
+const WIRE_TIMESTAMP_RESOLUTION_NANOS: u32 = 1_000_000;
+
+/// A stored `SystemTime` as the modelled `Timestamp` the wire carries: the instant at the
+/// resolution a timestamp member is serialized with ([`WIRE_TIMESTAMP_RESOLUTION_NANOS`]).
+///
+/// The ONE reading of an instant into a modelled timestamp in this service, so every
+/// timestamp member of every response — and every value ordered or filtered against one
+/// ([`timestamp_key`]) — carries the same instant in the same form. The remainder finer than
+/// the resolution is DROPPED rather than rounded up: a fraction of a millisecond that has not
+/// elapsed yet is not an instant anything happened at, so an instant falls on the resolution
+/// step at or below it, and an instant already on one is unchanged.
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
+    let (secs, nanos) = epoch_offset(at);
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(
+        secs,
+        nanos - nanos % WIRE_TIMESTAMP_RESOLUTION_NANOS,
+    )
+}
+
+/// The instant `at` as whole seconds since the epoch plus a NON-NEGATIVE nanosecond
+/// remainder — the two parts a modelled timestamp is built from.
+///
+/// A host clock set before the epoch keeps its sign rather than being clamped to zero, which
+/// would report a time the resource was not created at; because the remainder is non-negative
+/// either way, the resolution above is taken in exactly one direction for both.
+fn epoch_offset(at: SystemTime) -> (i64, u32) {
     match at.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(since_epoch) => ::aws_smithy_types::DateTime::from_secs_and_nanos(
+        Ok(since_epoch) => (
             i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
             since_epoch.subsec_nanos(),
         ),
-        // A host clock set before the epoch: keep the sign rather than clamping the
-        // instant to zero and reporting a time the resource was not created at. Built
-        // from whole seconds plus a non-negative nanos remainder, so this branch is as
-        // lossless as the one above.
         Err(before_epoch) => {
             let magnitude = before_epoch.duration();
             let secs = i64::try_from(magnitude.as_secs()).unwrap_or(i64::MAX);
             match magnitude.subsec_nanos() {
-                0 => ::aws_smithy_types::DateTime::from_secs(-secs),
-                nanos => ::aws_smithy_types::DateTime::from_secs_and_nanos(
-                    -secs - 1,
-                    1_000_000_000 - nanos,
-                ),
+                0 => (-secs, 0),
+                nanos => (-secs - 1, 1_000_000_000 - nanos),
             }
         }
     }
