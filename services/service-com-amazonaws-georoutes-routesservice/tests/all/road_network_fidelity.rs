@@ -33,6 +33,11 @@
 //! * `SnappedGeometry` is "interpolated geometry for the snapped route": it runs along the
 //!   roads between consecutive snapped points, so it carries a vertex wherever the road
 //!   changes and is never a shortcut through the blocks between them;
+//! * a line reported for travel ALONG a road carries that road's own ALIGNMENT, at the
+//!   resolution the network holds it by — the vertices the carriageway is pinned down by,
+//!   which are the vertices a position is matched onto — so the line steps from one of them
+//!   to the next and bends off the grid line with the road, rather than running from junction
+//!   to junction along the grid's own arithmetic;
 //! * a position the service RESOLVED against the network is reported at the precision this
 //!   API expresses a position in — a match moves the coordinate ACROSS the road it matched
 //!   onto and leaves the one running along it where the caller put it, down to the last
@@ -50,8 +55,9 @@ use serde_json::{json, Value};
 // second time here.
 use crate::road_graph_metrics::{
     at_the_networks_precision, between_roads, on_a_carriageway_line, on_a_road, on_a_road_line,
-    runs_along_one_road, CARRIAGEWAY_BOW_M, KPH_TO_MPS, METRES_PER_DEGREE_LAT, POSITION_PRECISION,
-    ROAD_SPACING_DEG, STREET_SPEED_KPH,
+    runs_along_one_road, BLOCK_M, CARRIAGEWAY_BOW_M, CARRIAGEWAY_VERTICES_PER_BLOCK, KPH_TO_MPS,
+    MAX_SHAPE_POINTS, METRES_PER_DEGREE_LAT, POSITION_PRECISION, ROAD_SPACING_DEG,
+    STREET_SPEED_KPH,
 };
 use crate::routing::{
     decode_flexible_polyline, great_circle_m, int, position, post, routes_service, ISOLINES, MATRIX,
@@ -1580,5 +1586,314 @@ async fn a_sub_grid_move_of_the_submitted_position_moves_the_point_the_service_r
              alignment along the block, so it spans more than half a metre over the probes, got \
              {latitudes:?} spanning {spread_m:.3} m"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The alignment a reported line carries
+// ---------------------------------------------------------------------------
+
+/// One row of [`a_reported_line_carries_the_alignment_of_the_road_it_follows`]: the case, two
+/// positions that lie on ONE road of the network, and how many blocks of that road separate
+/// them.
+type AlignmentCase = (&'static str, [f64; 2], [f64; 2], f64);
+
+/// The rows: two positions on one road, spanning the orientation of that road (running
+/// east-west and north-south), the quadrant of the world, how far apart they are (1 to 8
+/// blocks) and whether they stand on an alignment vertex of the road or between two of them.
+fn alignment_cases() -> [AlignmentCase; 5] {
+    // A coordinate midway between two roads of the one orientation is matched onto the road
+    // of the other, and it stands on one of that road's own alignment vertices; a coordinate
+    // a fraction of the spacing off that midpoint stands between two of them.
+    let east_west = |longitude: f64, latitude: f64, blocks: f64, offset: f64| {
+        (
+            [between_roads(longitude) + offset, on_a_road(latitude)],
+            [
+                between_roads(longitude) + offset + blocks * ROAD_SPACING_DEG,
+                on_a_road(latitude),
+            ],
+        )
+    };
+    let north_south = |longitude: f64, latitude: f64, blocks: f64, offset: f64| {
+        (
+            [on_a_road(longitude), between_roads(latitude) + offset],
+            [
+                on_a_road(longitude),
+                between_roads(latitude) + offset + blocks * ROAD_SPACING_DEG,
+            ],
+        )
+    };
+    let one_block = east_west(-123.1017, 49.2823, 1.0, 0.0);
+    let four_blocks = east_west(-122.3321, 47.6060, 4.0, 0.0);
+    let two_blocks = north_south(-122.3421, 47.6097, 2.0, 0.0);
+    let eight_blocks = north_south(151.2093, -33.8688, 8.0, 0.0);
+    let off_the_vertices = east_west(2.2945, 48.8584, 3.0, 0.000_03);
+    [
+        ("one block apart on a road running east-west", one_block.0, one_block.1, 1.0),
+        ("four blocks apart on a road running east-west", four_blocks.0, four_blocks.1, 4.0),
+        ("two blocks apart on a road running north-south", two_blocks.0, two_blocks.1, 2.0),
+        (
+            "eight blocks apart on a road running north-south, southern hemisphere",
+            eight_blocks.0,
+            eight_blocks.1,
+            8.0,
+        ),
+        (
+            "three blocks apart, standing between the road's alignment vertices",
+            off_the_vertices.0,
+            off_the_vertices.1,
+            3.0,
+        ),
+    ]
+}
+
+/// A line this service reports for travel ALONG a road carries that road's own ALIGNMENT, at
+/// the resolution the network holds it: the vertices the carriageway is pinned down by, which
+/// are the same vertices a position is matched onto.
+///
+/// `SnappedGeometry` is documented "Interpolated geometry for the snapped route that is
+/// overlay-able onto a map" and a leg's `Geometry` is the line of that leg, so what both
+/// carry between two points of one road is the stretch of road between them — not the chord
+/// between the junctions that stretch passes, which the road leaves between every pair of
+/// them. Two things follow for every row, and neither depends on where the row is:
+///
+/// * the line steps no further than the spacing of those alignment vertices, a quarter of a
+///   block, so a stretch of road is reported with the vertices BETWEEN its junctions and not
+///   only with the junctions themselves;
+/// * the line BENDS off the road's grid line by the bow the carriageway runs with
+///   (`CARRIAGEWAY_BOW_M`), and by no more than twice it, so it follows the road rather than
+///   running straight along the grid's own arithmetic — a line of the grid's arithmetic would
+///   hold the coordinate across the road fixed for the whole stretch and its steps would
+///   carry no change in it at all.
+#[tokio::test]
+async fn a_reported_line_carries_the_alignment_of_the_road_it_follows() {
+    let router = routes_service();
+    // The alignment vertices of a road sit a quarter of a block apart, and a block is at most
+    // BLOCK_M on the ground; the slack is the tenth of a metre the geometry's own
+    // precision carries.
+    let widest_step_m = BLOCK_M / CARRIAGEWAY_VERTICES_PER_BLOCK + 0.5;
+
+    for (case, first, last, blocks) in alignment_cases() {
+        let (status, snap, _) = post(
+            &router,
+            SNAP,
+            &json!({
+                "TracePoints": [{ "Position": first }, { "Position": last }],
+                "SnappedGeometryFormat": "Simple",
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {snap:?}");
+        let snapped: Vec<[f64; 2]> = snap["SnappedTracePoints"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: SnappedTracePoints is required, got {snap:?}"))
+            .iter()
+            .map(|point| position(&point["SnappedPosition"], case))
+            .collect();
+        // The row's own claim: both positions are matched onto ONE road, so the whole line
+        // below follows that road and nothing else.
+        assert!(
+            snapped.len() == 2 && runs_along_one_road(snapped[0], snapped[1]),
+            "case {case:?}: the row's two positions lie on one road, so they are matched onto \
+             one road, got {snapped:?}"
+        );
+        let line: Vec<[f64; 2]> = snap["SnappedGeometry"]["LineString"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: the snapped line string is required, got {snap:?}"))
+            .iter()
+            .map(|vertex| position(vertex, case))
+            .collect();
+
+        // The line joins the two matched points the same answer reports: a position matched
+        // onto the road lies ON the line reported for it.
+        assert_eq!(
+            (line.first().copied(), line.last().copied()),
+            (Some(snapped[0]), Some(snapped[1])),
+            "case {case:?}: the line runs from the first snapped point to the last, got {line:?} \
+             for {snapped:?}"
+        );
+        // One vertex per alignment vertex of the stretch: a line reporting only the junctions
+        // would carry one per block.
+        let least = blocks * CARRIAGEWAY_VERTICES_PER_BLOCK;
+        assert!(
+            line.len() as f64 >= least,
+            "case {case:?}: the network holds {CARRIAGEWAY_VERTICES_PER_BLOCK} alignment \
+             vertices per block, so the line over {blocks} block(s) carries {least} at least, \
+             got {} in {line:?}",
+            line.len()
+        );
+        for (index, step) in line.windows(2).enumerate() {
+            let length_m = great_circle_m(step[0], step[1]);
+            assert!(
+                length_m <= widest_step_m,
+                "case {case:?}: step {index} of the line runs from one alignment vertex of the \
+                 road to the next, so it is no longer than {widest_step_m:.1} m, got \
+                 {length_m:.1} m from {:?} to {:?}",
+                step[0],
+                step[1]
+            );
+        }
+        // Every step between two alignment vertices moves in BOTH coordinates: the road bows
+        // off its grid line between the junctions that pin it down, so no step of the line
+        // holds the coordinate across the road where the grid's arithmetic put it.
+        for (index, step) in line[1..line.len() - 1].windows(2).enumerate() {
+            assert!(
+                (0..2).all(|axis| (step[0][axis] - step[1][axis]).abs() > 0.0),
+                "case {case:?}: the road bends between its junctions, so step {index} between \
+                 two of its alignment vertices moves in both coordinates, got {:?} to {:?}",
+                step[0],
+                step[1]
+            );
+        }
+        // How far the line bends off the road's grid line: the span of the coordinate ACROSS
+        // the road, which is the axis the line varies least in.
+        let span_m = |axis: usize| {
+            let (low, high) = line.iter().fold((f64::MAX, f64::MIN), |(low, high), vertex| {
+                (low.min(vertex[axis]), high.max(vertex[axis]))
+            });
+            let (mut from, mut to) = (line[0], line[0]);
+            from[axis] = low;
+            to[axis] = high;
+            great_circle_m(from, to)
+        };
+        let bend_m = span_m(0).min(span_m(1));
+        let (least_bend, most_bend) = (CARRIAGEWAY_BOW_M - 0.3, 2.0 * CARRIAGEWAY_BOW_M + 0.3);
+        assert!(
+            (least_bend..=most_bend).contains(&bend_m),
+            "case {case:?}: the line follows a carriageway that bows {CARRIAGEWAY_BOW_M} m off \
+             its grid line, so it spans {least_bend:.1}..{most_bend:.1} m across the road, got \
+             {bend_m:.2} m over {line:?}"
+        );
+    }
+}
+
+/// The same rule on the other line this service reports along the network: a leg's
+/// `Geometry`. The line a leg carries for travel along one road is that road's alignment too,
+/// so it steps from one alignment vertex to the next — the shared road geometry, reached
+/// through a second operation.
+#[tokio::test]
+async fn a_leg_geometry_steps_from_one_alignment_vertex_to_the_next() {
+    let router = routes_service();
+    let widest_step_m = BLOCK_M / CARRIAGEWAY_VERTICES_PER_BLOCK + 0.5;
+
+    for (case, origin, destination, _) in alignment_cases() {
+        let (status, answer, _) = post(
+            &router,
+            ROUTES,
+            &json!({ "Origin": origin, "Destination": destination, "LegGeometryFormat": "Simple" }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+        let line: Vec<[f64; 2]> = answer["Routes"][0]["Legs"][0]["Geometry"]["LineString"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: the leg's line string is required, got {answer:?}"))
+            .iter()
+            .map(|vertex| position(vertex, case))
+            .collect();
+        for (index, step) in line.windows(2).enumerate() {
+            let length_m = great_circle_m(step[0], step[1]);
+            assert!(
+                length_m <= widest_step_m,
+                "case {case:?}: step {index} of the leg's line runs from one alignment vertex of \
+                 the road to the next, so it is no longer than {widest_step_m:.1} m, got \
+                 {length_m:.1} m from {:?} to {:?}",
+                step[0],
+                step[1]
+            );
+        }
+    }
+}
+
+/// A stretch of road too long to report every alignment vertex of is reported on that road's
+/// JUNCTIONS — the vertices every block of its carriageway is pinned to its grid line in —
+/// taken every whole number of blocks, and never on points chosen between them.
+///
+/// This is the other half of the rule
+/// [`a_reported_line_carries_the_alignment_of_the_road_it_follows`] pins: the vertices of a
+/// reported line are the ROAD's own, and the bound on how many of them a line carries decides
+/// WHICH of them a long stretch keeps, not whether they are the road's. Thinning on whole
+/// blocks is what keeps a long line a sample of the carriageway: a stride that was not a whole
+/// number of blocks would report the sides of its bends alternately.
+///
+/// Rows span the orientation of the road, the hemisphere and how far past the bound the
+/// stretch reaches (a few times it, and a hundred times it).
+#[tokio::test]
+async fn a_stretch_too_long_for_its_whole_alignment_is_reported_on_its_junctions() {
+    let router = routes_service();
+    // name, the two points on one road, as (longitude, latitude) of the first and how many
+    // blocks of that road separate them — each more than MAX_SHAPE_POINTS alignment vertices.
+    let cases: [(&str, [f64; 2], [f64; 2], f64); 3] = [
+        (
+            "twelve blocks apart on a road running east-west",
+            [between_roads(-123.1017), on_a_road(49.2823)],
+            [between_roads(-123.1017) + 12.0 * ROAD_SPACING_DEG, on_a_road(49.2823)],
+            12.0,
+        ),
+        (
+            "sixty blocks apart on a road running north-south",
+            [on_a_road(-122.3421), between_roads(47.6097)],
+            [on_a_road(-122.3421), between_roads(47.6097) + 60.0 * ROAD_SPACING_DEG],
+            60.0,
+        ),
+        (
+            "two hundred blocks apart on a road running east-west, southern hemisphere",
+            [between_roads(151.2093), on_a_road(-33.8688)],
+            [between_roads(151.2093) + 200.0 * ROAD_SPACING_DEG, on_a_road(-33.8688)],
+            200.0,
+        ),
+    ];
+
+    for (case, first, last, blocks) in cases {
+        let (status, answer, _) = post(
+            &router,
+            SNAP,
+            &json!({
+                "TracePoints": [{ "Position": first }, { "Position": last }],
+                "SnappedGeometryFormat": "Simple",
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+        let line: Vec<[f64; 2]> = answer["SnappedGeometry"]["LineString"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: the snapped line string is required, got {answer:?}"))
+            .iter()
+            .map(|vertex| position(vertex, case))
+            .collect();
+
+        // However far the stretch runs, the line it is reported with is bounded: the two
+        // matched points and at most MAX_SHAPE_POINTS vertices of the road between them.
+        assert!(
+            line.len() <= MAX_SHAPE_POINTS + 2,
+            "case {case:?}: the vertices reported for one road are bounded by {MAX_SHAPE_POINTS}, \
+             so the line over {blocks} blocks carries at most {} vertices, got {}",
+            MAX_SHAPE_POINTS + 2,
+            line.len()
+        );
+        // Every vertex between the two matched points is a JUNCTION of the network: both of its
+        // coordinates are grid lines, which is where a crossing road pins this carriageway onto
+        // its own.
+        for (index, vertex) in line[1..line.len() - 1].iter().enumerate() {
+            assert!(
+                on_a_road_line(vertex[0]) && on_a_road_line(vertex[1]),
+                "case {case:?}: vertex {index} of a thinned line is a junction of the network, so \
+                 both of its coordinates are road lines, got {vertex:?}"
+            );
+        }
+        // And they are taken every whole number of blocks, so the line samples the carriageway
+        // rather than alternating between the sides of its bends.
+        for (index, step) in line[1..line.len() - 1].windows(2).enumerate() {
+            let along = (0..2)
+                .map(|axis| (step[0][axis] - step[1][axis]).abs())
+                .fold(0.0_f64, f64::max);
+            let blocks_apart = along / ROAD_SPACING_DEG;
+            assert!(
+                (blocks_apart - blocks_apart.round()).abs() < 0.01 && blocks_apart > 0.9,
+                "case {case:?}: step {index} of a thinned line runs a whole number of blocks \
+                 along the road, got {blocks_apart:.3} blocks from {:?} to {:?}",
+                step[0],
+                step[1]
+            );
+        }
     }
 }

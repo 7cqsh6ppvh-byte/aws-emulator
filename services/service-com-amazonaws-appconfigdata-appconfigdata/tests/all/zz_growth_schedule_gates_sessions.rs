@@ -58,9 +58,13 @@ const SETTLE_BY: Duration = Duration::from_secs(180);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// How many fresh sessions are sampled at each reading taken while the rollout is part-way
-/// through. Each session's position in the rollout is independent of every other's, so a
-/// handful per reading accumulated over the steps of a schedule splits with certainty.
-const SAMPLE_PER_READING: usize = 4;
+/// through. Each session's position in the rollout is independent of every other's, so the
+/// sample must be large enough that a reading at the SMALLEST share a schedule here grows
+/// through (a quarter of the fleet) cannot serve the previous version to every session of it:
+/// at a quarter, sixteen independent sessions all miss the new version about once in a
+/// hundred samples, and a schedule is read part-way through more than once, so the split is
+/// observed whatever the draw.
+const SAMPLE_PER_READING: usize = 16;
 
 /// How many fresh sessions are sampled once the rollout has reached every target, where
 /// every one of them must be served the new version.

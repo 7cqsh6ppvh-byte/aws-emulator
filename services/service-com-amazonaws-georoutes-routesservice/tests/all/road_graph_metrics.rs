@@ -189,7 +189,23 @@ pub(crate) fn pace_mps(posted_kph: f64, delay_s: f64, mode: &str) -> f64 {
 
 /// Metres a traveller runs between the junctions it gives way at, as `src/state.rs` holds
 /// it (`BLOCK_LENGTH_M`): the grid's spacing measured on the ground.
+///
+/// A degree of longitude is shorter than a degree of latitude everywhere but the equator, so
+/// this is also the LONGEST a block of this grid is on the ground: a block of a road running
+/// east-west is never longer than it.
 pub(crate) const BLOCK_M: f64 = ROAD_SPACING_DEG * METRES_PER_DEGREE_LAT;
+
+/// Vertices the network holds a carriageway's ALIGNMENT by per block of it, as `src/state.rs`
+/// holds it (`CARRIAGEWAY_VERTICES_PER_BLOCK`): the junction at each end of the block and the
+/// bends between them. A road IS the line through them, so this is the resolution of any
+/// geometry this service reports for travel along a road.
+pub(crate) const CARRIAGEWAY_VERTICES_PER_BLOCK: f64 = 4.0;
+
+/// Most alignment vertices a line this service reports carries along ONE road, as
+/// `src/state.rs` holds it (`MAX_SHAPE_POINTS`): a stretch carrying more of them than this is
+/// reported on its JUNCTIONS instead, so the vertices of a reported line are bounded by the
+/// network's own rule rather than by how far a request asked to travel.
+pub(crate) const MAX_SHAPE_POINTS: usize = 32;
 
 /// The slowest and the fastest pace, in metres per second, travel of `mode` can make on
 /// this network at `latitude`.

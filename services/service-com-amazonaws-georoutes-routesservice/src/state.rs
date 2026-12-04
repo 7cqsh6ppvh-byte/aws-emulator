@@ -2027,22 +2027,32 @@ pub fn road_path_between(from: &SnappedPosition, to: &SnappedPosition) -> Vec<Po
 
 /// Most shape points a line this service reports carries along ONE road of the network.
 ///
-/// A stretch of road passes a crossing every [`ROAD_SPACING_DEG`] along its own axis, and
-/// one long enough to pass more of them than this reports every nth instead — so the
-/// vertices of a reported line are bounded by this network's own rule rather than by how
-/// far a request asked to travel.
+/// The network holds a road's alignment by [`CARRIAGEWAY_VERTICES_PER_BLOCK`] vertices per
+/// block of it, and a stretch carrying more of them than this reports the junctions those
+/// blocks meet in instead — so the vertices of a reported line are bounded by this network's
+/// own rule rather than by how far a request asked to travel.
 const MAX_SHAPE_POINTS: usize = 32;
 
-/// The SHAPE POINTS of travel along ONE road of the network from `from` to `to`: the places
-/// that road meets the roads crossing it, in travel order, with the two ends themselves
-/// left out.
+/// The SHAPE POINTS of travel along ONE road of the network from `from` to `to`: the
+/// vertices the network holds that road's alignment by ([`carriageway_polyline`]) that lie
+/// strictly between the two ends, in travel order.
 ///
-/// A line reported along the network is the shape of the roads travelled and not the chord
-/// between the places travel joined and left them: the grid puts a crossing road every
-/// [`ROAD_SPACING_DEG`] along the axis a road runs on, and those crossings are the points
-/// the road is pinned down in, so a client drawing the line draws the road. Nothing here is
-/// chosen — the points are the network's own junctions, thinned to [`MAX_SHAPE_POINTS`]
-/// where a stretch passes more of them than that.
+/// A line reported along the network is the shape of the ROAD travelled and not the chord
+/// between the places travel joined and left it. The road is the line through the vertices
+/// the network pins its carriageway down by — the junction at each end of a block and the
+/// bend between them ([`carriageway_bow_deg`]) — and those are the same vertices a position
+/// is MATCHED onto ([`ComAmazonawsGeoroutesRoutesserviceState::snap`]), so a matched point
+/// lies on the line this service reports and a client drawing that line draws the road it
+/// was matched onto. Reporting only the junctions would report a line the road leaves
+/// between every pair of them: shorter than the road, straight where the road bends, and
+/// with no vertex off the grid's own arithmetic.
+///
+/// Nothing here is chosen — the points are the network's own alignment vertices, thinned to
+/// [`MAX_SHAPE_POINTS`] where a stretch carries more of them than that. The bound therefore
+/// decides WHICH of the road's vertices a long line keeps, never whether they are the road's:
+/// a stretch inside it is reported at the alignment's own resolution and a longer one on the
+/// junctions, which is a step change at the bound rather than a line growing coarser with
+/// every block.
 pub fn road_shape_points(orientation: RoadOrientation, from: Position, to: Position) -> Vec<Position> {
     let axis = orientation.axis();
     let (start, end) = (from[axis], to[axis]);
@@ -2050,33 +2060,44 @@ pub fn road_shape_points(orientation: RoadOrientation, from: Position, to: Posit
     if !span.is_finite() || span.abs() < POSITION_EPSILON {
         return Vec::new();
     }
-    // The crossings STRICTLY inside the stretch: the two ends are vertices of the line
-    // already, whether or not a crossing road sits on one of them.
+    // The alignment vertices STRICTLY inside the stretch, counted in the lattice the
+    // network holds the carriageway on: the two ends are vertices of the line already,
+    // whether or not one of the road's own sits on them.
+    let per_block = CARRIAGEWAY_VERTICES_PER_BLOCK as f64;
     let (lo, hi) = if span > 0.0 { (start, end) } else { (end, start) };
-    let (first, last) = (
-        road_index_at(lo).floor() + 1.0,
-        road_index_at(hi).ceil() - 1.0,
+    let (mut first, mut last) = (
+        (road_index_at(lo) * per_block).floor() + 1.0,
+        (road_index_at(hi) * per_block).ceil() - 1.0,
     );
+    let mut stride = 1.0;
+    if last - first + 1.0 > MAX_SHAPE_POINTS as f64 {
+        // A stretch carrying more of them than the bound reports its JUNCTIONS instead —
+        // the vertices every block of the carriageway is pinned to its grid line in — and
+        // every nth of those where even they are more than the bound. The thinning is on
+        // whole blocks, so what a long stretch reports is the alignment sampled where the
+        // road is pinned down rather than a line alternating between the sides its bends
+        // reach.
+        first = (road_index_at(lo).floor() + 1.0) * per_block;
+        last = (road_index_at(hi).ceil() - 1.0) * per_block;
+        let junctions = (last - first) / per_block + 1.0;
+        stride = per_block * (junctions / MAX_SHAPE_POINTS as f64).ceil().max(1.0);
+    }
     if last - first + 1.0 < 1.0 {
         return Vec::new();
     }
-    let stride = ((last - first + 1.0) / MAX_SHAPE_POINTS as f64).ceil().max(1.0);
     let across = orientation.crossing().axis();
     // Which road of the grid the stretch runs on. Its two ends lie on that road's
     // carriageway, which bows off its grid line by far less than half the spacing between
     // roads ([`CARRIAGEWAY_BOW_M`]), so the road nearest either end is this one.
-    let carriageway = road_coordinate(orientation, road_index_at(from[across]).round() as i64);
+    let index = road_index_at(from[across]).round() as i64;
     let mut points = Vec::new();
-    let mut index = if span > 0.0 { first } else { last };
-    while points.len() < MAX_SHAPE_POINTS && index >= first && index <= last {
-        let fraction = (road_line_at(index) - start) / span;
-        let mut point = interpolate(from, to, fraction.clamp(0.0, 1.0));
-        // A shape point is the place a crossing road PINS this carriageway down, so it is
-        // read off the road rather than interpolated between the stretch's two ends: those
-        // lie wherever the bow put them, and the line between them is not the road.
-        point[across] = carriageway;
-        points.push(round_to_network_precision(point));
-        index += if span > 0.0 { stride } else { -stride };
+    let mut at = if span > 0.0 { first } else { last };
+    while points.len() < MAX_SHAPE_POINTS && at >= first && at <= last {
+        // Read off the ROAD, at the point of it this lattice step names, rather than
+        // interpolated between the stretch's two ends: those lie wherever the bow put them,
+        // and the line between them is not the road.
+        points.push(carriageway_position(orientation, index, at / per_block));
+        at += if span > 0.0 { stride } else { -stride };
     }
     points
 }
