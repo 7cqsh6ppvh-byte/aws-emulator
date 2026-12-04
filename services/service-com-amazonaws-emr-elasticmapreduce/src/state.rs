@@ -289,6 +289,13 @@ pub use step_command_status::*;
 mod step_command_transfers;
 pub use step_command_transfers::*;
 
+/// The DATA CATALOG READS such a command line asks for — the AWS CLI's `aws glue` read
+/// commands, really made against this emulator's own Glue Data Catalog as the role the work
+/// runs as, so that catalog's own authorization decides them — split out and re-exported the
+/// same way.
+mod step_catalog_cli;
+pub use step_catalog_cli::*;
+
 /// The FILESYSTEMS a cluster's nodes hold — the cluster's own HDFS and each node's local disk,
 /// both of which outlive the one program that wrote to them — split out and re-exported the
 /// same way.

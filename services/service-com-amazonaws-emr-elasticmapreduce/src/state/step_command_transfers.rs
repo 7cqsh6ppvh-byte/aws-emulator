@@ -138,7 +138,10 @@ const STEP_CREDENTIAL_SOURCE: &str = "aws-emr-step-role";
 /// credentials" (AWS CLI). It is the detail of the transfer's own failure line, so a command
 /// run on an instance that obtained no credential for its instance profile exits
 /// [`TRANSFER_FAILED`] and its step FAILS ([`super::instance_profile_credentials`]).
-const NO_CREDENTIAL_LOCATED: &str = "Unable to locate credentials";
+/// `pub(super)` because the Data Catalog commands a command line also provides
+/// ([`super::step_catalog_cli`]) report the same wording for the same environment: one command
+/// line's calls all present the same credential, so a command that has none says so once.
+pub(super) const NO_CREDENTIAL_LOCATED: &str = "Unable to locate credentials";
 
 /// The AWS CLI as the environment of a step's command line provides it: the `aws s3`
 /// transfers of ONE command, made against this emulator's object store as the role the step

@@ -25,12 +25,15 @@
 //! cluster's bootstrap script is ([`super::bootstrap_run`]), seeded with what that NODE's local
 //! disk already holds and left holding what the command wrote
 //! ([`super::node_file_systems`]) — beside the programs the node's installed applications
-//! provide (the Hadoop distribution: [`super::hadoop_cli`]) and the TWO programs the
+//! provide (the Hadoop distribution: [`super::hadoop_cli`]) and the THREE programs the
 //! environment of a step's command line provides: the cluster's own SQL client
 //! ([`super::step_sql_cli`], which runs the statements it is given against the cluster's Hive
-//! metastore and the data under it) and the AWS CLI's Amazon S3 transfers
+//! metastore and the data under it), the AWS CLI's Amazon S3 transfers
 //! ([`super::step_command_transfers`]), which are really made against this emulator's own
-//! object store so the object a step's command line names exists once the step has run. Every
+//! object store so the object a step's command line names exists once the step has run, and
+//! the AWS CLI's Data Catalog reads ([`super::step_catalog_cli`]), which are really made
+//! against this emulator's own Glue Data Catalog as the role the step runs as so that
+//! catalog's own authorization decides them. Every
 //! command outside those, and every command FORM or
 //! expansion the session does not perform, is REFUSED with the status a shell gives a command
 //! it could not find, and the step then reports that its work was not run
@@ -281,24 +284,27 @@ pub struct CommandAnswer {
 /// statement answered, so it is what a client reading `FailureDetails` is told — the same
 /// error a step submitting that statement on its own reports.
 ///
-/// `objects` is the ONE program of the environment that reaches Amazon S3, so a command line
-/// that carries a file to or from it really carries it, and `sql` the cluster's SQL client, so
-/// a command line that runs statements really runs them. A command performed WITHOUT either —
-/// there is no runtime to make a call on — reaches no object store and no metastore, and such
-/// a command line is then one the session reports it could not run. `node` is the node the
-/// command line runs ON: the files its local disk already holds, which is what the session's
-/// tree starts with, and the programs its installed applications provide.
+/// `objects` is the program of the environment that reaches Amazon S3, so a command line that
+/// carries a file to or from it really carries it; `catalog` the one that reaches the AWS Glue
+/// Data Catalog, so a command line that reads the catalog really reads it
+/// ([`super::step_catalog_cli`]); and `sql` the cluster's SQL client, so a command line that
+/// runs statements really runs them. A command performed WITHOUT one of them — there is no
+/// runtime to make a call on — reaches that service not at all, and such a command line is then
+/// one the session reports it could not run. `node` is the node the command line runs ON: the
+/// files its local disk already holds, which is what the session's tree starts with, and the
+/// programs its installed applications provide.
 #[must_use]
 pub fn command_outcome(
     command: &StepCommand,
     objects: Option<StepObjectCli>,
+    catalog: Option<StepCatalogCli>,
     sql: Option<StepSqlCli>,
     node: StepNode,
 ) -> Option<CommandAnswer> {
     // Held beside the session, which takes the client itself: what the client answered about
     // a refused statement is read back out of it once the command has run.
     let driver = sql.clone();
-    let answered = performed_command(command, objects, sql, node)?;
+    let answered = performed_command(command, objects, catalog, sql, node)?;
     let log = StepRunLog {
         stdout: console_text(&answered.output),
         stderr: console_text(&answered.errors),
@@ -368,6 +374,7 @@ struct PerformedCommand {
 fn performed_command(
     command: &StepCommand,
     objects: Option<StepObjectCli>,
+    catalog: Option<StepCatalogCli>,
     sql: Option<StepSqlCli>,
     node: StepNode,
 ) -> Option<PerformedCommand> {
@@ -377,22 +384,19 @@ fn performed_command(
     };
     // The programs the environment of a step's command line provides, asked in order: the
     // programs the NODE's own applications installed (the Hadoop distribution), the cluster's
-    // SQL client and the AWS CLI's Amazon S3 transfers. Each answers only for its own names, so
-    // the order between them decides nothing.
-    let provided: Option<Box<dyn EnvironmentPrograms>> = match (sql, objects) {
-        (Some(sql), Some(objects)) => Some(layered(
-            Box::new(sql) as Box<dyn EnvironmentPrograms>,
-            Box::new(objects) as Box<dyn EnvironmentPrograms>,
-        )),
-        (Some(sql), None) => Some(Box::new(sql) as Box<dyn EnvironmentPrograms>),
-        (None, Some(objects)) => Some(Box::new(objects) as Box<dyn EnvironmentPrograms>),
-        (None, None) => None,
-    };
-    let programs: Option<Box<dyn EnvironmentPrograms>> = match (node.programs, provided) {
-        (Some(installed), Some(provided)) => Some(layered(installed, provided)),
-        (Some(installed), None) => Some(installed),
-        (None, provided) => provided,
-    };
+    // SQL client, the AWS CLI's Amazon S3 transfers and its Data Catalog reads. Each answers
+    // only for its own names and its own invocations of them, so the order between them decides
+    // nothing: the two halves of the CLI share the name the CLI is invoked by and each answers
+    // nothing for the other's command group, which is what the layering falls through on.
+    let programs: Option<Box<dyn EnvironmentPrograms>> = [
+        node.programs,
+        sql.map(|sql| Box::new(sql) as Box<dyn EnvironmentPrograms>),
+        objects.map(|objects| Box::new(objects) as Box<dyn EnvironmentPrograms>),
+        catalog.map(|catalog| Box::new(catalog) as Box<dyn EnvironmentPrograms>),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(layered);
     let mut session = match programs {
         Some(programs) => ShellSession::with_programs(BTreeMap::new(), config, programs),
         None => ShellSession::new(BTreeMap::new(), config),

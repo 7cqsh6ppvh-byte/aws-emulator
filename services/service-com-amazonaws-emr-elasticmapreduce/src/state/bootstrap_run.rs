@@ -36,12 +36,15 @@
 //!
 //! The SAME bounded session a `command-runner.jar` step's command line reaches
 //! ([`::service_common::posix_shell_session`], whose catalog of session-local utilities and
-//! whose bounds are stated there), with two programs its environment provides: the NODE's own
-//! instance metadata client ([`super::bootstrap_nodes`]) and the AWS CLI's Amazon S3 transfers
+//! whose bounds are stated there), with the programs its environment provides: the NODE's own
+//! instance metadata client ([`super::bootstrap_nodes`]), the AWS CLI's Amazon S3 transfers
 //! ([`super::step_command_transfers`]) — really made against this emulator's own object store,
 //! signed as the role the cluster's Amazon EC2 instances obtain from their instance profile
 //! ([`super::instance_profile_credentials`]), which is the credential a bootstrap action runs
-//! with. A script is performed as a SCRIPT rather than as one command line, so the session is
+//! with — and the CLI's Data Catalog reads ([`super::step_catalog_cli`]), made against this
+//! emulator's own catalog under that same credential, so the catalog's own authorization
+//! decides them. A script is performed as a SCRIPT rather than as one command line, so the
+//! session is
 //! given its own working tree ([`ShellSession::with_file_utilities`]) and with it the grammar's
 //! control flow and the file utilities a script is written in, and the file Amazon EMR
 //! publishes the node's role in ([`INSTANCE_INFO_PATH`]) is seeded into that tree. That tree
@@ -604,15 +607,14 @@ async fn performed_bootstrap_action<Eng: Send + Sync + 'static>(
     // budget, and presenting on every call it makes what the cluster's instances obtained from
     // their instance profile.
     let node = plan.node.clone();
-    let cli = step_object_cli(
-        engine,
-        ctx,
-        region,
-        credentials,
-        &format!("bootstrap-{}-{}", plan.position, node.key()),
-    );
+    let session_name = format!("bootstrap-{}-{}", plan.position, node.key());
+    let cli = step_object_cli(engine, ctx, region, credentials, &session_name);
+    // The other half of that CLI, built per run for the same reason and presenting the same
+    // credential: the Data Catalog reads the script asks for, really made against this
+    // emulator's own catalog ([`super::step_catalog_cli`]).
+    let catalog = step_catalog_cli(engine, ctx, region, credentials, &session_name);
     performed_on_its_own_thread(BOOTSTRAP_THREAD_NAME, TRANSFER_BUDGET, claim, move || {
-        performed_script(&script, &node, cli, disk)
+        performed_script(&script, &node, cli, catalog, disk)
     })
     .await
 }
@@ -682,6 +684,7 @@ fn performed_script(
     script: &str,
     node: &BootstrapNode,
     cli: Option<StepObjectCli>,
+    catalog: Option<StepCatalogCli>,
     disk: Vec<(String, String)>,
 ) -> PerformedBootstrapAction {
     // A script is written against storage, so the session is given a working tree of its own:
@@ -697,14 +700,15 @@ fn performed_script(
     };
     // The programs of the NODE the script runs on — its metadata client — beside the CLI its
     // environment provides, asked in that order, so the node's own program answers for a name
-    // they would both carry.
-    let programs: Box<dyn EnvironmentPrograms> = match cli {
-        Some(cli) => layered(
-            node.node_programs(),
-            Box::new(cli) as Box<dyn EnvironmentPrograms>,
-        ),
-        None => node.node_programs(),
-    };
+    // they would both carry. The two halves of the CLI each answer nothing for the other's
+    // command group, which is what the layering falls through on.
+    let programs: Box<dyn EnvironmentPrograms> = [
+        cli.map(|cli| Box::new(cli) as Box<dyn EnvironmentPrograms>),
+        catalog.map(|catalog| Box::new(catalog) as Box<dyn EnvironmentPrograms>),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(node.node_programs(), layered);
     let mut session =
         ShellSession::with_programs(BTreeMap::new(), config, programs).with_file_utilities();
     // What this node's local disk already holds, which the script finds on it: a node has

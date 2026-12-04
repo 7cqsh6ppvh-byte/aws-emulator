@@ -2067,6 +2067,63 @@ fn a_session_over_a_working_tree_performs_the_file_utilities() {
     );
 }
 
+/// RULE: a redirection that names a FILE is a read or a write of the session's TREE, so a
+/// session that works over its own working tree performs it — standard ERROR into a file of
+/// that tree, standard INPUT out of one, and the appending form of the first — exactly as a
+/// session given a machine's tree does. That is what makes a script that collects what a
+/// command reported into a file, and then carries that file somewhere, perform as written.
+///
+/// The rows differ along what the rule generalises over: WHICH descriptor the redirection
+/// names, whether the command wrote anything to it, the appending form, and reading a file
+/// back onto a command's standard input.
+#[test]
+fn a_session_over_a_working_tree_performs_the_redirections_that_name_a_file() {
+    let statuses = Statuses::default();
+    const NOT_FOUND: &str = "sh: definitely-not-a-program: command not found";
+    // (case, the program, the lines the file it is asked about holds afterwards)
+    let rows: [(&str, &str, &[&str]); 5] = [
+        (
+            "a command that wrote no diagnostic, whose file is opened all the same",
+            "true 2> err.txt; cat err.txt",
+            &[],
+        ),
+        (
+            "a command that wrote one",
+            "definitely-not-a-program 2> err.txt; cat err.txt",
+            &[NOT_FOUND],
+        ),
+        (
+            "the appending form over a file an earlier command left",
+            "echo held > err.txt; definitely-not-a-program 2>> err.txt; cat err.txt",
+            &["held", NOT_FOUND],
+        ),
+        (
+            "a file read back onto a command's standard input",
+            "echo kept > in.txt; cat < in.txt",
+            &["kept"],
+        ),
+        (
+            "both forms in one line, which is how a script reports what a command came to",
+            "echo first > out.txt 2> err.txt; cat out.txt < err.txt",
+            &["first"],
+        ),
+    ];
+    for (case, program, expected) in rows {
+        let mut held = working_tree_session();
+        let status = held.run(program);
+        assert_eq!(
+            status, statuses.success,
+            "case {case:?}: expected every command of the line to be performed, got {status}"
+        );
+        assert_eq!(
+            held.output(),
+            expected,
+            "case {case:?}: expected {expected:?} to have been written, got {:?}",
+            held.output()
+        );
+    }
+}
+
 /// RULE: the arithmetic a program computes with is bounded by the EXPRESSION it carries rather
 /// than by the nesting of a quoted word, so an expression a program BUILDS out of a column of
 /// values — one term per value — has the value that expression comes to.

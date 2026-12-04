@@ -3,9 +3,11 @@
 //! WHEN a step's command is answered for: the queue side of a `command-runner.jar` step.
 //!
 //! The status such a step ends in, and the session that answers it — a parse, a fixed
-//! allow-list of session-local utilities and the AWS CLI's Amazon S3 transfers, with NO host
-//! command, process or shell started anywhere — are [`super::step_command_status`]'s and
-//! [`super::step_command_transfers`]'s. This module is only about when that answer is given
+//! allow-list of session-local utilities, the AWS CLI's Amazon S3 transfers and its Data
+//! Catalog reads, with NO host
+//! command, process or shell started anywhere — are [`super::step_command_status`]'s,
+//! [`super::step_command_transfers`]'s and [`super::step_catalog_cli`]'s. This module is only
+//! about when that answer is given
 //! and what one call may spend giving it: a step's command is owed an answer from the instant
 //! its cluster STARTED the step, and the answer is given by the next operation that reports
 //! that step or its cluster, with no store guard held — exactly as a submitted Spark
@@ -88,9 +90,11 @@ impl ClusterRecord {
 /// what each answered.
 ///
 /// WHAT A COMMAND REACHES: a parse, a fixed allow-list of session-local utilities
-/// ([`super::step_command_status`], whose header states it in full) and the AWS CLI's Amazon
-/// S3 transfers ([`super::step_command_transfers`]), which are really made against this
-/// emulator's own object store over the in-process callback. No host command, process or
+/// ([`super::step_command_status`], whose header states it in full), the AWS CLI's Amazon
+/// S3 transfers ([`super::step_command_transfers`]) and its Data Catalog reads
+/// ([`super::step_catalog_cli`]), which are really made against this
+/// emulator's own object store and its own catalog over the in-process callback. No host
+/// command, process or
 /// shell is started, here or anywhere this calls. A command outside that list is refused with
 /// the status a shell gives a command it could not find, and its step then reports that its
 /// work was not run.
@@ -195,6 +199,12 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
         // The CLI this command's environment provides, built per command so each gets its own
         // transfer budget, and presenting that credential on every call it makes.
         let cli = step_object_cli(engine, ctx, region, &credentials, &plan.step_id);
+        // The other half of the CLI this command's environment provides, built per command for
+        // the same reason and presenting the same credential: the Data Catalog reads the command
+        // line asks for, really made against this emulator's own catalog as the role the step
+        // runs as, so that catalog's own authorization decides them
+        // ([`super::step_catalog_cli`]).
+        let catalog = step_catalog_cli(engine, ctx, region, &credentials, &plan.step_id);
         // The cluster's SQL client, built per command for the same reason: the statements it
         // runs read the relations' data through that same program, so one command's reads and
         // writes share its budget and its credential. What it may read and change in the
@@ -249,7 +259,7 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
         // What the node is called, kept here because the node itself is moved into the thread
         // the command is performed on.
         let node_key = node.key.clone();
-        let Some(outcome) = performed_command(&plan, cli, sql, node, claim).await else {
+        let Some(outcome) = performed_command(&plan, cli, catalog, sql, node, claim).await else {
             // Nothing answered: the step stays owed an answer, so a later call performs the
             // command rather than this one reporting an outcome nothing produced.
             continue;
@@ -291,6 +301,7 @@ fn claimed(cluster_id: &str, step_id: &str) -> Option<InFlight> {
 async fn performed_command(
     plan: &StepCommandPlan,
     cli: Option<StepObjectCli>,
+    catalog: Option<StepCatalogCli>,
     sql: StepSqlCli,
     node: StepNode,
     claim: InFlight,
@@ -302,7 +313,7 @@ async fn performed_command(
         // state saying its work was not run, never a status nothing produced — and leaves
         // the node's disk as it found it, because nothing ran to change it.
         let disk = node.disk.clone();
-        command_outcome(&command, cli, Some(sql), node).unwrap_or_else(|| CommandAnswer {
+        command_outcome(&command, cli, catalog, Some(sql), node).unwrap_or_else(|| CommandAnswer {
             outcome: not_executed(),
             disk,
         })

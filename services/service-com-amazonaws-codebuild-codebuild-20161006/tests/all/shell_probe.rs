@@ -32,12 +32,12 @@ fn command_failure(command: &str, status: i32) -> Value {
 /// RULE: a command FORM this environment does not perform is not performed at all — it
 /// answers the way a shell answers a command it cannot run, which fails the phase that
 /// ran it. Nothing here reaches a process, a socket or the host's environment, and no file
-/// of the HOST either: the files a build writes are its own session's
-/// (`buildspec_file_tree.rs` covers those), so a redirection that READS a path is still a
-/// form this environment does not perform.
+/// of the HOST either: the files a build writes are its own session's, and the redirections
+/// that name one of them — a command's diagnostics into a file, a file onto a command's
+/// standard input — are reads and writes of that tree, which `buildspec_file_tree.rs` covers.
 ///
-/// One row per containment the shell states: a function definition, an input redirection, a
-/// redirection of another descriptor, a tilde prefix and an appending assignment. (A command
+/// One row per containment the shell states: a function definition, a tilde prefix and an
+/// appending assignment. (A command
 /// SUBSTITUTION is performed — in this session, over the same catalog — and what it answers is
 /// `command_substitution.rs`'s subject; so is a SUBSHELL, which runs its list in an
 /// environment of its own; the control flow a buildspec's commands are written with, and the
@@ -48,8 +48,6 @@ async fn a_command_form_this_environment_does_not_perform_is_refused() {
     // (case, the command line the build phase runs)
     let rows = [
         ("a function definition", "run() { echo hi; }"),
-        ("a redirection reading a file", "echo marker < /etc/hostname"),
-        ("a redirection of another descriptor", "echo marker 2> errors.txt"),
         ("a tilde prefix", "echo ~/build"),
         ("an appending assignment", "PATH+=/opt/bin"),
     ];

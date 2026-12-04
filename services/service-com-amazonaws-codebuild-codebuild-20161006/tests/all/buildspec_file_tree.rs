@@ -9,16 +9,19 @@
 //! adding to what it holds — and a later command of the same build, in that phase or a
 //! later one, reads it back and succeeds; a path the build never wrote is one that command
 //! could not read, so it answers the status a shell answers for that and the phase carries
-//! it. The tree belongs to the one build: another build of another project does not see it.
+//! it. The redirections that name a FILE rather than a stream are reads and writes of that
+//! same tree — a command's DIAGNOSTICS into a file (`2>`, `2>>`) and a file onto a command's
+//! standard INPUT (`<`) — so they are performed over it too. The tree belongs to the one
+//! build: another build of another project does not see it.
 //!
 //! The rows differ along what the rule generalises over: which redirection operator the
-//! command used, how many commands wrote the file, which phase wrote and which read, how
+//! command used, which DESCRIPTOR it names, how many commands wrote the file, which phase
+//! wrote and which read, how
 //! the path is spelled, whether the path was ever written, and whether the words come from
 //! the session's variables.
 //!
-//! The command FORMS this environment does not perform — an input redirection, a
-//! redirection of another descriptor — are `shell_probe.rs`'s rows, and what a build's
-//! terminal status is made of is `buildspec_execution.rs`'s.
+//! The command FORMS this environment does not perform are `shell_probe.rs`'s rows, and what
+//! a build's terminal status is made of is `buildspec_execution.rs`'s.
 
 use serde_json::{json, Value};
 
@@ -156,6 +159,25 @@ async fn a_builds_commands_write_and_read_the_builds_own_files() {
             buildspec_for(&["echo built > output.txt", "cat output.txt missing.txt"]),
             "FAILED",
             "Error while executing command: cat output.txt missing.txt. Reason: exit status 1",
+        ),
+        (
+            "a file of the tree read onto a command's standard input",
+            buildspec_for(&["echo built > output.txt", "cat < output.txt"]),
+            "SUCCEEDED",
+            "",
+        ),
+        (
+            "a command's diagnostics redirected into a file, which a later command reads",
+            buildspec_for(&["echo built > output.txt 2> errors.txt", "cat errors.txt"]),
+            "SUCCEEDED",
+            "",
+        ),
+        (
+            "a command that failed, whose diagnostic the file it named holds",
+            buildspec_for(&["cat missing.txt 2> errors.txt", "cat errors.txt"]),
+            "FAILED",
+            "Error while executing command: cat missing.txt 2> errors.txt. Reason: exit \
+             status 1",
         ),
         (
             "a file the build wrote and then a command that fails on its own",

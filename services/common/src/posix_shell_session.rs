@@ -83,6 +83,14 @@
 //! another descriptor are forms no session performs, and a command a session did not run says
 //! why ([`ShellSession::not_performed`]).
 //!
+//! Such a session also performs the redirections that name a FILE of that tree: standard
+//! ERROR to one (`2> path`, `2>> path`) and standard INPUT from one (`< path`), beside the
+//! here-document and here-string forms that reach the same descriptor `<` does. Each of them
+//! is a read or a write of the one tree above — the very thing a program with storage is
+//! written round, which is why a script that collects what a command reported into a file and
+//! carries that file somewhere is performed as written rather than refused. A session with NO
+//! tree at all has no file to open, so for it these stay forms it performs nothing of.
+//!
 //! # A session that runs in a MACHINE's tree
 //!
 //! One kind of caller-supplied program is the program of a MACHINE the emulator holds — an
@@ -99,8 +107,9 @@
 //! * the WORKING DIRECTORY of the session, which `cd` changes and `pwd` writes: a path a
 //!   program names without a directory is resolved against it ([`ShellSession::at`]), which is
 //!   how a script written for a machine names a file it put somewhere;
-//! * the redirections that reach the tree's other descriptors: standard error to a file or a
-//!   device, and standard input from one — and the standard output of a whole COMPOUND
+//! * the redirections that reach the tree's other descriptors — standard error to a file or a
+//!   DEVICE, and standard input from one — which every session with a tree performs (above),
+//!   over whatever tree it has; and the standard output of a whole COMPOUND
 //!   command, which is how such a script writes one file out of several lines;
 //! * arithmetic expansion ([`super::posix_shell_arithmetic`]), which is how such a program
 //!   computes what it writes — performed by every session that works over a tree;
@@ -110,9 +119,9 @@
 //!
 //! None of that reaches a host path, a process or a socket: the tree is in memory, every
 //! entry of it was put there by the service that owns the machine, and a path it does not
-//! hold resolves to nothing. A session constructed WITHOUT one performs none of those forms,
-//! and every other redirection form (another file descriptor, a duplication, a
-//! here-document) is one no session performs.
+//! hold resolves to nothing. A session constructed WITHOUT one performs none of the forms
+//! above that are a MACHINE's own, and every other redirection form (another file descriptor,
+//! a duplication onto one) is one no session performs.
 //!
 //! # The programs the ENVIRONMENT provides
 //!
@@ -2478,7 +2487,10 @@ impl ShellSession {
     ///
     /// Only standard output is redirected here: a compound command redirecting another
     /// descriptor is a form this session does not perform, since the commands INSIDE it are
-    /// what redirect their own input and diagnostics.
+    /// what redirect their own input and diagnostics. NOTHING of such a command is performed,
+    /// so none of its redirections takes effect either: the diagnostic goes where this
+    /// session's diagnostics go rather than into a file a redirection this command never
+    /// performed named.
     fn run_redirected_compound(
         &mut self,
         compound: &::brush_parser::ast::CompoundCommand,
@@ -2487,16 +2499,16 @@ impl ShellSession {
         let mut redirections = Redirections::default();
         for redirect in redirects {
             if !self.apply_redirect(redirect, &mut redirections) {
-                return self.not_performed(REDIRECTION_NOT_PERFORMED, &redirections);
+                return self.not_performed(REDIRECTION_NOT_PERFORMED, &Redirections::default());
             }
         }
         let Some((path, append)) = redirections.out.take() else {
-            return self.not_performed(REDIRECTION_NOT_PERFORMED, &redirections);
+            return self.not_performed(REDIRECTION_NOT_PERFORMED, &Redirections::default());
         };
         if redirections != Redirections::default() {
             // Another descriptor was redirected beside standard output, which is not a
             // form performed here.
-            return self.not_performed(REDIRECTION_NOT_PERFORMED, &redirections);
+            return self.not_performed(REDIRECTION_NOT_PERFORMED, &Redirections::default());
         }
         // The refused-write flag is this command's own, exactly as it is for a redirected
         // simple command: one held for a command still running is restored after it.
@@ -3262,26 +3274,28 @@ impl ShellSession {
     /// WHICH forms are read is the shared reading of a redirection node
     /// ([`AppliedRedirect::of`]); which of them this SESSION performs is its own: every
     /// session performs the output redirections of standard output and the duplication of one
-    /// standard stream onto the other, while standard error to a file and standard input from
-    /// one are a MACHINE program's forms, so only a session given a machine's tree performs
-    /// them.
+    /// standard stream onto the other, while standard error to a FILE and standard input from
+    /// one are reads and writes of a TREE, so a session that works over one performs them
+    /// ([`Self::works_over_a_tree`]) — a machine's ([`Self::in_volume`]) or its own working one
+    /// ([`Self::with_file_utilities`]) — and a session with no tree at all, which has no file
+    /// to open, performs nothing of them.
     ///
-    /// A session given a machine's tree also performs the HERE-DOCUMENT and HERE-STRING
-    /// forms, whose text is written inside the command itself: `<<WORD` — with `<<-WORD`
+    /// A session that works over a tree also performs the HERE-DOCUMENT and HERE-STRING
+    /// forms, which reach the descriptor a `<` does: `<<WORD` — with `<<-WORD`
     /// stripping the leading tabs off each of its lines — and `<<<WORD` are the command's
-    /// standard input, which is how a machine's program writes a document it was given into a
-    /// file. A document whose delimiter was QUOTED (`<<'WORD'`) is taken literally, and an
-    /// unquoted one is expanded, as the shell specifies.
+    /// standard input, which is how a program written against storage writes a document it was
+    /// given into a file. A document whose delimiter was QUOTED (`<<'WORD'`) is taken
+    /// literally, and an unquoted one is expanded, as the shell specifies.
     fn apply_redirect(
         &mut self,
         redirect: &::brush_parser::ast::IoRedirect,
         redirections: &mut Redirections,
     ) -> bool {
-        let machine = self.volume.is_some();
+        let tree = self.works_over_a_tree();
         if let Some(here) = HereInput::of(redirect) {
             // A here-document reaches the descriptor a `<` does, so it is a form a session
             // that works over a tree performs.
-            if !machine {
+            if !tree {
                 return false;
             }
             // WHICH forms carry text, and what the shell does to each, is the shared reading
@@ -3316,7 +3330,7 @@ impl ShellSession {
         let Some(applied) = AppliedRedirect::of(*descriptor, kind, &expanded) else {
             return false;
         };
-        if !machine
+        if !tree
             && matches!(
                 applied,
                 AppliedRedirect::Input(_) | AppliedRedirect::Error(..)
