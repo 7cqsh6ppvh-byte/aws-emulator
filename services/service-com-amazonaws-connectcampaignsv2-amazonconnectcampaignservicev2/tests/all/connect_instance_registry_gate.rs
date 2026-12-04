@@ -21,10 +21,11 @@
 //!   refuse.
 //!
 //! The rows differ along what the rule generalises over: which operation of the class
-//! is called (all seven, spanning a write that mints a resource, the writes that
-//! configure the instance, a delete and the pure reads), how the instance came to be
-//! missing from the registry (removed after onboarding, or never held at all), the form
-//! of the instance id, and the region the request is signed for.
+//! is called (all eight, spanning a write that mints a resource, the writes that
+//! configure the instance, a delete and the pure reads — the read of the instance's own
+//! configuration among them), how the instance came to be missing from the registry
+//! (removed after onboarding, or never held at all), the form of the instance id, and
+//! the region the request is signed for.
 
 use std::time::{Duration, SystemTime};
 
@@ -125,14 +126,16 @@ fn campaign_body(instance: &str, name: &str) -> Value {
 /// fixture really set up, so the registry is the only difference between the two phases.
 ///
 /// The class is every operation that needs a USABLE instance: starting an onboarding
-/// job, creating a campaign, the instance-integration operations, and the two on the
-/// instance's communication limits. The status and the
+/// job, creating a campaign, the instance-integration operations, the two on the
+/// instance's communication limits, and the read of the instance's configuration. The
+/// status and the
 /// code are the class's; which sentence each one states is a fact of its own wire, and
 /// `instance_refusal_messages.rs` tables all of them.
 fn class_operations(instance: &str) -> Vec<ClassRow> {
     let onboarding = format!("/v2/connect-instance/{instance}/onboarding");
     let integrations = format!("/v2/connect-instance/{instance}/integrations");
     let limits = format!("/v2/connect-instance/{instance}/communication-limits");
+    let config = format!("/v2/connect-instance/{instance}/config");
     let onboarding_body = json!({"encryptionConfig": {"enabled": false}});
     vec![
         (
@@ -200,6 +203,12 @@ fn class_operations(instance: &str) -> Vec<ClassRow> {
             ("GET", limits.clone(), Value::Null),
             ("GET", limits, Value::Null),
             usability_sentence,
+        ),
+        (
+            "GetConnectInstanceConfig",
+            ("GET", config.clone(), Value::Null),
+            ("GET", config, Value::Null),
+            instance_config_not_found_message,
         ),
     ]
 }
@@ -772,6 +781,119 @@ async fn a_filtered_listing_follows_the_registry_too() {
             status, 200,
             "case {case:?}: expected the re-registered instance's listing to be served again, \
              got {status} {body}"
+        );
+    }
+}
+
+/// The READ of an instance's Campaigns configuration follows the registry exactly as the
+/// two writers hanging off that same stored configuration do: once the account no longer
+/// holds the instance all three answer the one refusal of this class — the 404
+/// `ResourceNotFoundException` carrying the configuration sentence — so a caller cannot
+/// be told the instance is configured by the read while every writer of that
+/// configuration refuses to touch it.
+///
+/// The read reports and writes nothing, so the refusal leaves the record where it was:
+/// the same configuration is projected again, byte for byte, as soon as the account holds
+/// the instance once more.
+///
+/// The rows differ along what the rule generalises over: the form of the instance id
+/// (`InstanceId`, len 1..256, pattern `^[-_.a-zA-Z0-9]+$`, from
+/// `smithy_query(query="operation", operation="GetConnectInstanceConfig")`) and the region
+/// the request is signed for.
+#[tokio::test]
+async fn the_config_read_follows_the_registry_and_agrees_with_the_writers_off_it() {
+    let rows: Vec<(&str, String, &str)> = vec![
+        ("one character (length minimum)", "a".to_string(), REGION),
+        (
+            "uuid form",
+            "33333333-4444-5555-6666-777777777777".to_string(),
+            OTHER_REGION,
+        ),
+        ("every admitted punctuation", "A-z_0.9".to_string(), REGION),
+        ("256 characters (length maximum)", "d".repeat(256), REGION),
+    ];
+
+    for (case, instance, region) in rows {
+        let (router, _engine) = router_with_engine();
+        let config = format!("/v2/connect-instance/{instance}/config");
+        let integrations = format!("/v2/connect-instance/{instance}/integrations");
+        onboard_instance(&router, region, &instance).await;
+
+        // Projected while both halves of usability hold, so whatever the second phase
+        // answers is about the registry and nothing else.
+        let (status, body) = call(&router, region, "GET", &config, &Value::Null).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the onboarded, registered instance's config to be \
+             reported, got {status} {body}"
+        );
+        let projected = body["connectInstanceConfig"].clone();
+        assert!(
+            projected.is_object(),
+            "case {case:?}: expected a connectInstanceConfig to compare later, got {body}"
+        );
+
+        assert!(
+            router.deregister_connect_instance(&instance),
+            "case {case:?}: the onboarded instance has a registry record to remove"
+        );
+
+        // The read and the two writes that hang off the very configuration it reports,
+        // each driven against the instance the account no longer holds.
+        let probes: Vec<(&str, &str, String, Value)> = vec![
+            (
+                "GetConnectInstanceConfig",
+                "GET",
+                config.clone(),
+                Value::Null,
+            ),
+            (
+                "PutConnectInstanceIntegration",
+                "PUT",
+                integrations.clone(),
+                json!({"integrationConfig": lambda_config(FIRST_FUNCTION)}),
+            ),
+            (
+                "DeleteConnectInstanceIntegration",
+                "POST",
+                format!("{integrations}/delete"),
+                json!({"integrationIdentifier": lambda_identifier(FIRST_FUNCTION)}),
+            ),
+        ];
+        let mut answers: Vec<(&str, (u16, String, String))> = Vec::new();
+        for (operation, method, path, body) in &probes {
+            let (status, answered) = call(&router, region, method, path, body).await;
+            let probe = format!("{case}: {operation}");
+            assert_instance_not_found(
+                &probe,
+                status,
+                &answered,
+                &instance_config_not_found_message(&instance),
+            );
+            answers.push((operation, refusal(&answered, status)));
+        }
+        let (first_operation, first) = answers
+            .first()
+            .cloned()
+            .expect("the configuration class has operations");
+        for (operation, answered) in &answers {
+            assert_eq!(
+                answered, &first,
+                "case {case:?}: expected {operation} to answer what {first_operation} \
+                 answers ({first:?}), got {answered:?}"
+            );
+        }
+
+        // The refused read reported nothing and wrote nothing: the account holds the
+        // instance again, and the configuration it projects is the one it projected
+        // before.
+        router.register_connect_instance(region, &instance);
+        let (status, body) = call(&router, region, "GET", &config, &Value::Null).await;
+        assert_eq!(
+            (status, &body["connectInstanceConfig"]),
+            (200, &projected),
+            "case {case:?}: expected the re-registered instance to project {projected} \
+             again, got {status} {body}"
         );
     }
 }

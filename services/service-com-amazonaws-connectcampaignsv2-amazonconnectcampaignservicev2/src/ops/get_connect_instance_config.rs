@@ -2,9 +2,13 @@
 
 //! @op GetConnectInstanceConfig
 //! Reports the config of a Connect instance onboarded to Campaigns, read out of the
-//! instance-onboarding store `StartInstanceOnboardingJob` writes. An instance with no
-//! finished onboarding job there — never onboarded, or a job still `IN_PROGRESS` — has
-//! no config, which is the modelled `ResourceNotFoundException` (HTTP 404).
+//! instance-onboarding store `StartInstanceOnboardingJob` writes. The config is one an
+//! instance USABLE by Campaigns holds, which takes both halves of that: an id the
+//! account's Amazon Connect registry holds
+//! (`crate::state::connect_instance_registry_refusal` reads it) AND a finished onboarding
+//! job for it in the request's region. An instance failing either half — one the account
+//! no longer holds, one never onboarded, or one whose job is still `IN_PROGRESS` — has no
+//! config, which is the modelled `ResourceNotFoundException` (HTTP 404).
 //!
 //! A pure report: the job's status is read off the stored due instant, so this writes
 //! nothing.
@@ -159,11 +163,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is resolved in the region this request was signed for: an instance
         // onboarded only through another region's endpoint has no config here.
         let region = crate::state::request_region(ctx);
+
+        // Reporting the config takes an instance that is USABLE by Campaigns, the same
+        // two halves the writers hanging off that same stored configuration ask. The
+        // registry half first, with no guard of this service's store held (the lock order
+        // that read requires): an id the account's Amazon Connect registry no longer holds
+        // has no config to report, however this service's own onboarding store still
+        // reads.
+        match crate::state::connect_instance_registry_refusal(
+            &*self.engine,
+            &input.connect_instance_id,
+        ) {
+            None => {}
+            Some(crate::state::ConnectInstanceRefusal::NoSuchInstance) => {
+                return Err(
+                    GetConnectInstanceConfigErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::instance_config_not_found_message(
+                                &input.connect_instance_id,
+                            ),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            Some(crate::state::ConnectInstanceRefusal::RegistryUnavailable) => {
+                return Err(
+                    GetConnectInstanceConfigErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: crate::state::INSTANCE_REGISTRY_UNAVAILABLE_MESSAGE
+                                .to_string(),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         let store = state.lock();
-        // A config exists once the instance's onboarding job has SUCCEEDED, so an
-        // instance that was never onboarded and one whose job is still IN_PROGRESS
-        // are both "no config" — the same 404 either way. `onboarded_instance` is the
-        // same predicate `CreateCampaign`'s gate asks, so the two cannot disagree.
+        // The other half: a config exists once the instance's onboarding job has
+        // SUCCEEDED, so an instance that was never onboarded and one whose job is still
+        // IN_PROGRESS are both "no config" — the same 404 either way. `onboarded_instance`
+        // is the same predicate `CreateCampaign`'s gate asks, so the two cannot disagree.
         let config = store
             .onboarded_instance(&region, &input.connect_instance_id, now)
             .map(crate::state::StoredInstanceOnboarding::to_config);
