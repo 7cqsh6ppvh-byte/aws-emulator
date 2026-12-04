@@ -29,6 +29,11 @@
 //! the account registered a provider for that issuer: registering one does not make the key
 //! readable.
 //!
+//! An issuer this emulator itself ISSUES for ([`emulator_issued_issuer`]) is never in that
+//! class, whichever of its tokens is presented: its issuances are recorded here and the keys
+//! it signs them with are held here, so a token naming it was always decided — the registry
+//! resolves it, or the bytes presented are not the bytes any live issuance of it vended.
+//!
 //! Each class is refused with the fixed text AWS words for THAT class
 //! ([`TokenDefect::message`]), so a caller can tell a token nothing signed (never
 //! retryable, a security event) from a token whose signature did not check out from a
@@ -143,8 +148,9 @@ pub enum TokenDefect {
     /// Verification material for the token was available — the key set its issuer publishes
     /// in this process, or this emulator's own record of having issued it — and it did not
     /// establish a trusted issuance: the signature does not check out against that key set,
-    /// or the account resolves no identity provider for the issuer the token names, so
-    /// nothing vouches for the issuance.
+    /// the account resolves no identity provider for the issuer the token names, so nothing
+    /// vouches for the issuance, or the issuer is one this emulator issues for and no live
+    /// issuance of it vended the bytes presented.
     NotValidated,
     /// The verification key could not be retrieved, so whether the issuer signed the token
     /// is UNDECIDED — the issuer publishes its key set outside this emulator, or the key it
@@ -381,7 +387,10 @@ fn scalar_values(value: &::serde_json::Value) -> Vec<String> {
 ///    [`TokenDefect::KeyUnretrievable`]: that key lives at the issuer's own endpoint, which
 ///    nothing here reaches, so NOTHING was decided about the token — and that is the answer
 ///    whether or not the account registered a provider for it, because registering one does
-///    not make the key readable; and
+///    not make the key readable — EXCEPT for an issuer this emulator itself issues the tokens
+///    of ([`emulator_issued_issuer`]), whose verification material is held in this process,
+///    so a token of it step 1 did not resolve WAS decided and is
+///    [`TokenDefect::NotValidated`]; and
 /// 7. a token of an issuer this emulator hosts is verified against the key set that issuer
 ///    publishes and accepted when the signature checks out AND the account resolves a
 ///    provider for the issuer; a signature that does not check out and an issuer the account
@@ -444,6 +453,17 @@ pub fn resolve<Eng: Send + Sync + 'static>(
         return Err(TokenDefect::StsIssued);
     }
     let Some(key_set) = published_key_set(engine, issuer) else {
+        if emulator_issued_issuer(issuer) {
+            // An issuer this emulator ITSELF issues for holds its verification material HERE:
+            // every issuance of it is recorded in the registry step 1 read, and the keys it
+            // signs them with are generated in this process. So a token naming it that the
+            // registry did not resolve was DECIDED — the bytes presented are not the bytes any
+            // issuance vended (a copy altered after the vend), or the issuance that vended
+            // them is one the issuer has given up — and it is refused as a token the exchange
+            // could not validate. The key-retrieval class would say nothing was decided at
+            // all, which is not true of an issuer whose issuances this emulator makes.
+            return Err(TokenDefect::NotValidated);
+        }
         // The issuer publishes its key set at its own endpoint, outside this emulator, and
         // nothing here can fetch it: the signature is unchecked, so the token must not be
         // federated — and the caller is told the key could not be retrieved rather than that
@@ -578,6 +598,25 @@ fn authentication_methods(claim: &::serde_json::Value) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// Whether `issuer` is one this emulator ITSELF issues web identity tokens for, so that what
+/// can be established about a token naming it is established in this process.
+///
+/// Amazon Cognito Identity's token issuer is such an issuer: `GetOpenIdToken` and
+/// `GetOpenIdTokenForDeveloperIdentity` mint the token of every identity pool of this account
+/// here, sign it with a key this process generated and publishes, and record the issuance in
+/// the registry [`resolve`] reads first — so there is no key of it left to be retrieved from
+/// anywhere, and a token of it the registry does not resolve is one the exchange decided
+/// against rather than one it could not decide. It is also the one issuer every account
+/// resolves without registering a provider ([`super::COGNITO_IDENTITY_PROVIDER_NAME`]).
+///
+/// Compared on the identifier the issuer's provider is KNOWN BY
+/// ([`super::web_identity_provider_name`]), so every spelling of the one issuer — with either
+/// URL scheme, with or without a trailing slash, or as the bare service principal a trust
+/// policy names — reads as that issuer.
+fn emulator_issued_issuer(issuer: &str) -> bool {
+    super::web_identity_provider_name(issuer) == super::COGNITO_IDENTITY_PROVIDER_NAME
 }
 
 /// Whether `issuer` is the web identity issuer the account's OUTBOUND federation vends

@@ -370,7 +370,10 @@ async fn a_vend_is_decided_on_the_methods_the_redeemed_token_was_issued_with() {
 /// One UNSIGNED `awsQuery` `AssumeRoleWithWebIdentity`, the request a client holding no
 /// credential sends: no `Authorization` header at all, addressed only by the emulator's own
 /// loopback authority, which names no service.
-async fn assume_role_with_web_identity(
+///
+/// `pub(crate)` so a sibling suite that redeems a minted token at STS itself makes the call
+/// through this one rather than a second copy of it.
+pub(crate) async fn assume_role_with_web_identity(
     emulator: &Emulator,
     role_arn: &str,
     session_name: &str,

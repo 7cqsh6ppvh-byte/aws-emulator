@@ -20,8 +20,10 @@
 //! account registered no provider for is `InvalidIdentityToken` naming that issuer; and a
 //! signed token of a resolvable issuer is verified against the key set that issuer publishes
 //! — which for an issuer OUTSIDE this emulator cannot be retrieved at all, the one class the
-//! key-retrieval message is worded for. `web_identity_verification.rs` owns the rows where
-//! the key set IS readable, because the issuer is a user pool this emulator serves.
+//! key-retrieval message is worded for, while a token of an issuer this emulator ITSELF
+//! issues for that no issuance of it vended is refused as one that could not be VALIDATED.
+//! `web_identity_verification.rs` owns the rows where the key set IS readable, because the
+//! issuer is a user pool this emulator serves.
 //!
 //! The rows differ along what those rules generalise over: for routing, which signal the
 //! request carries and which path and method it uses; for the token, its segment structure,
@@ -118,6 +120,13 @@ const UNSIGNED_TOKEN_MESSAGE: &str = "We don't accept unsigned JWTs";
 const UNVERIFIABLE_TOKEN_MESSAGE: &str =
     "Couldn't retrieve verification key from your identity provider, please reference \
      AssumeRoleWithWebIdentity documentation for requirements";
+
+/// How AWS words the refusal of a token verification material WAS available for that did not
+/// establish a trusted issuance — which is what a token of an issuer this emulator itself
+/// issues for is, when no issuance of that issuer vended it.
+const UNVALIDATED_TOKEN_MESSAGE: &str =
+    "The web identity token provided could not be validated. See the \
+     AssumeRoleWithWebIdentity documentation for requirements.";
 
 /// The issuer every Amazon Cognito identity pool's tokens name, which an account can
 /// federate without registering an OpenID Connect provider for it.
@@ -242,6 +251,9 @@ async fn an_unsigned_assume_role_with_web_identity_is_classified_by_its_token() 
             format!("must be before the expiration date/time {expired_at}"),
         ),
         (
+            // Unexpired, and of the issuer this emulator itself issues the tokens of: no
+            // issuance of that issuer vended these bytes, which is a token the exchange
+            // decided against rather than a key it could not read.
             "a fractional expiry still in the future",
             token(
                 valid_header,
@@ -251,7 +263,7 @@ async fn an_unsigned_assume_role_with_web_identity_is_classified_by_its_token() 
                 ),
             ),
             "InvalidIdentityToken",
-            UNVERIFIABLE_TOKEN_MESSAGE.to_string(),
+            UNVALIDATED_TOKEN_MESSAGE.to_string(),
         ),
         (
             // Not a NumericDate at all, so the token carries no readable expiry.
@@ -289,17 +301,20 @@ async fn an_unsigned_assume_role_with_web_identity_is_classified_by_its_token() 
             UNVERIFIABLE_TOKEN_MESSAGE.to_string(),
         ),
         (
-            "a signature nothing here can verify, from the Cognito issuer",
+            // The issuer this emulator issues for: its issuances are recorded here and the
+            // keys it signs them with are held here, so a token of it no issuance vended is
+            // refused as one that could not be VALIDATED.
+            "a signature no issuance of the Cognito issuer made",
             token(valid_header, &unexpired(COGNITO_ISSUER)),
             "InvalidIdentityToken",
-            UNVERIFIABLE_TOKEN_MESSAGE.to_string(),
+            UNVALIDATED_TOKEN_MESSAGE.to_string(),
         ),
         (
             // Another registered algorithm: the rule is not keyed on one of them.
-            "an ES256 signature nothing here can verify",
+            "an ES256 signature no issuance of that issuer made",
             token(r#"{"alg":"ES256","typ":"JWT"}"#, &unexpired(COGNITO_ISSUER)),
             "InvalidIdentityToken",
-            UNVERIFIABLE_TOKEN_MESSAGE.to_string(),
+            UNVALIDATED_TOKEN_MESSAGE.to_string(),
         ),
         (
             // Inside the modelled 4..20000 length, past the bound the shared token
