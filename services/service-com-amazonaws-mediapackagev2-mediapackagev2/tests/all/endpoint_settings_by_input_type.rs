@@ -26,13 +26,25 @@
 //! The rows span the model's whole `InputType` enum (HLS | CMAF | MULTIVIEW) plus the
 //! absent case its doc defaults to HLS, and vary the endpoint's container type, the
 //! manifest families it publishes and the value of the restricted setting.
+//!
+//! The parent channel restricts an endpoint's settings by its `OutputLockingMode` as well
+//! as by its `InputType`, so the same rule is asserted over that member too, in the two
+//! tables at the end of this suite: the failover settings are carried only by the
+//! endpoints of a channel whose locking mode supports failover
+//! (`smithy_query(query="doc", shape="CreateChannelRequest", member="OutputLockingMode")`:
+//! `EPOCH_LOCKED` "supports cross-region synchronization and failover", `NON_EPOCH_LOCKED`
+//! "does not support cross-region synchronization or failover"), and the model declares
+//! `NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION` for the combination it
+//! refuses. The sibling restriction the same channel member states, for
+//! `Segment.OutputTimestampMode`, is the suite
+//! `tests/all/segment_output_timestamp_mode.rs`.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_mediapackagev2_mediapackagev2::state::{
     origin_endpoint_input_type_violation, SubmittedOriginEndpointMembers,
 };
 
-use crate::channel_lifecycle::{error_type, Emulator};
+use crate::channel_lifecycle::{at, error_type, minimal_endpoint, Emulator};
 use crate::multiview_configuration_validation::multiview;
 
 /// The CMAF channels a multiview row lists as tile sources:
@@ -486,6 +498,264 @@ fn a_multiview_channels_endpoint_carries_no_mss_manifest() {
                 violation.is_none(),
                 "case {label:?}: expected no refusal, got {violation:?}"
             ),
+        }
+    }
+}
+
+/// The member path either of the failover settings' refusals is stated at (lowerCamel, as
+/// the wire names the member).
+const FAILOVER_MEMBER: &str = "forceEndpointErrorConfiguration";
+
+/// The `ValidationExceptionType` the model declares for failover settings on the endpoint
+/// of a channel whose output locking mode supports no failover.
+const NON_EPOCH_LOCKED_WITH_FAILOVER: &str =
+    "NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION";
+
+/// Every failover condition the model publishes, from its `EndpointErrorCondition` enum
+/// (`smithy_query(query="shape", shape="EndpointErrorCondition")`).
+const CONDITIONS: [&str; 4] = [
+    "STALE_MANIFEST",
+    "INCOMPLETE_MANIFEST",
+    "MISSING_DRM_KEY",
+    "SLATE_INPUT",
+];
+
+/// One row of the output-locking-mode table: the parent channel the endpoint hangs under,
+/// the container type it is created with, the failover block its create submits, and the
+/// `ValidationExceptionType` the combination is refused with — `None` when the parent's
+/// locking mode lets the endpoint carry what it submitted.
+struct FailoverCase {
+    label: &'static str,
+    channel: Value,
+    container: &'static str,
+    failover: Option<Value>,
+    refused_with: Option<&'static str>,
+}
+
+/// A CMAF channel in each locking mode it may have — named explicitly, and left to the
+/// service's documented default — plus a channel that carries no locking mode at all, with
+/// the submitted failover block varying over one condition, over every condition the enum
+/// publishes, over a block that names none, and over no block at all.
+fn failover_cases() -> Vec<FailoverCase> {
+    vec![
+        FailoverCase {
+            label: "one failover condition under a channel that is not epoch-locked",
+            channel: json!({"InputType": "CMAF", "OutputLockingMode": "NON_EPOCH_LOCKED"}),
+            container: "CMAF",
+            failover: Some(json!({"EndpointErrorConditions": [CONDITIONS[0]]})),
+            refused_with: Some(NON_EPOCH_LOCKED_WITH_FAILOVER),
+        },
+        FailoverCase {
+            label: "every published failover condition under a channel that is not \
+                    epoch-locked",
+            channel: json!({"InputType": "CMAF", "OutputLockingMode": "NON_EPOCH_LOCKED"}),
+            container: "ISM",
+            failover: Some(json!({"EndpointErrorConditions": CONDITIONS})),
+            refused_with: Some(NON_EPOCH_LOCKED_WITH_FAILOVER),
+        },
+        FailoverCase {
+            // The restriction is on the SETTING being configured at all, so a block that
+            // names no condition is refused exactly as one that names four.
+            label: "a failover block naming no condition under a channel that is not \
+                    epoch-locked",
+            channel: json!({"InputType": "CMAF", "OutputLockingMode": "NON_EPOCH_LOCKED"}),
+            container: "TS",
+            failover: Some(json!({})),
+            refused_with: Some(NON_EPOCH_LOCKED_WITH_FAILOVER),
+        },
+        FailoverCase {
+            label: "no failover block at all under a channel that is not epoch-locked",
+            channel: json!({"InputType": "CMAF", "OutputLockingMode": "NON_EPOCH_LOCKED"}),
+            container: "CMAF",
+            failover: None,
+            refused_with: None,
+        },
+        FailoverCase {
+            label: "failover conditions under a channel locked to the epoch explicitly",
+            channel: json!({"InputType": "CMAF", "OutputLockingMode": "EPOCH_LOCKED"}),
+            container: "TS",
+            failover: Some(json!({"EndpointErrorConditions": [CONDITIONS[3], CONDITIONS[1]]})),
+            refused_with: None,
+        },
+        FailoverCase {
+            // "If you don't specify a value, the default is `EPOCH_LOCKED`", so this
+            // channel supports failover as surely as the row above it.
+            label: "failover conditions under a CMAF channel naming no locking mode",
+            channel: json!({"InputType": "CMAF"}),
+            container: "ISM",
+            failover: Some(json!({"EndpointErrorConditions": [CONDITIONS[2]]})),
+            refused_with: None,
+        },
+        FailoverCase {
+            // A channel whose input type carries no locking mode at all is judged by its
+            // input type instead: the member's other parent-side restriction.
+            label: "failover conditions under a channel that carries no locking mode",
+            channel: json!({"InputType": "HLS"}),
+            container: "TS",
+            failover: Some(json!({"EndpointErrorConditions": [CONDITIONS[0]]})),
+            refused_with: Some("ONLY_CMAF_INPUT_TYPE_ALLOW_FORCE_ENDPOINT_ERROR_CONFIGURATION"),
+        },
+    ]
+}
+
+/// RULE, on the create — the failover settings are carried only by the endpoints of a
+/// channel whose output locking mode supports failover: elsewhere the create is refused
+/// with the model's own discriminator and mints nothing, and an endpoint the rule accepts
+/// reports exactly the block it was created with on every projection.
+#[tokio::test]
+async fn an_endpoints_failover_settings_follow_the_parent_channels_output_locking_mode() {
+    let emulator = Emulator::new();
+
+    for (index, case) in failover_cases().into_iter().enumerate() {
+        let label = case.label;
+        let group = format!("failover-group-{index}");
+        let channel = format!("failover-channel-{index}");
+        let endpoint = format!("failover-endpoint-{index}");
+        parent_chain(&emulator, label, &group, &channel, case.channel).await;
+
+        let mut body = minimal_endpoint(case.container);
+        if let Some(failover) = case.failover.clone() {
+            body["ForceEndpointErrorConfiguration"] = failover;
+        }
+        let (status, created) = emulator
+            .create_endpoint(&group, &channel, &endpoint, body)
+            .await;
+
+        match case.refused_with {
+            Some(expected_type) => {
+                assert_refused(label, status, &created, expected_type, FAILOVER_MEMBER);
+                let (status, read) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+                assert_eq!(
+                    status, 404,
+                    "case {label:?}: a refused create must mint nothing, got {status} {read}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: CreateOriginEndpoint expected 200, got {status} {created}"
+                );
+                let (status, read) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: GetOriginEndpoint expected 200, got {status} {read}"
+                );
+                let expected = case.failover.clone().unwrap_or(Value::Null);
+                for (projection, body) in [("the create", &created), ("the read", &read)] {
+                    assert_eq!(
+                        at(body, "/ForceEndpointErrorConfiguration"),
+                        expected,
+                        "case {label:?}: {projection} must report the failover settings as \
+                         {expected}, got {body}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// RULE, through the update — `UpdateOriginEndpoint` writes the same setting, so it reads
+/// the same restriction: a failover block is refused on the endpoint of a channel whose
+/// locking mode supports no failover, with the endpoint (and its entity tag) left as the
+/// create stored it, and accepted on one whose mode does, where the stored block reads
+/// back and an update that omits the member clears it.
+#[tokio::test]
+async fn an_update_reads_the_same_output_locking_mode_restriction() {
+    // (label, the parent channel, whether its locking mode supports failover)
+    let rows: [(&str, Value, bool); 2] = [
+        (
+            "an update under a channel that is not epoch-locked",
+            json!({"InputType": "CMAF", "OutputLockingMode": "NON_EPOCH_LOCKED"}),
+            false,
+        ),
+        (
+            "an update under a channel locked to the epoch",
+            json!({"InputType": "CMAF", "OutputLockingMode": "EPOCH_LOCKED"}),
+            true,
+        ),
+    ];
+
+    for (index, (label, channel_body, supports_failover)) in rows.into_iter().enumerate() {
+        let emulator = Emulator::new();
+        let group = format!("failover-update-group-{index}");
+        let channel = format!("failover-update-channel-{index}");
+        let endpoint = "failover-update-endpoint";
+        parent_chain(&emulator, label, &group, &channel, channel_body).await;
+        let (status, created) = emulator
+            .create_endpoint(&group, &channel, endpoint, minimal_endpoint("CMAF"))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: CreateOriginEndpoint expected 200, got {status} {created}"
+        );
+        assert_eq!(
+            at(&created, "/ForceEndpointErrorConfiguration"),
+            Value::Null,
+            "case {label:?}: a create naming no failover settings must store none, got {created}"
+        );
+
+        let mut body = minimal_endpoint("CMAF");
+        body["ForceEndpointErrorConfiguration"] = force_endpoint_error();
+        let (status, updated) = emulator
+            .update_endpoint(&group, &channel, endpoint, body, &[])
+            .await;
+
+        if !supports_failover {
+            assert_refused(
+                label,
+                status,
+                &updated,
+                NON_EPOCH_LOCKED_WITH_FAILOVER,
+                FAILOVER_MEMBER,
+            );
+            let (status, read) = emulator.get_endpoint(&group, &channel, endpoint).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the endpoint must still be readable, got {status} {read}"
+            );
+            assert_eq!(
+                read["ETag"], created["ETag"],
+                "case {label:?}: a refused update must not rotate the entity tag, got {read}"
+            );
+            assert_eq!(
+                at(&read, "/ForceEndpointErrorConfiguration"),
+                Value::Null,
+                "case {label:?}: a refused update must store no failover settings, got {read}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 200,
+            "case {label:?}: UpdateOriginEndpoint expected 200, got {status} {updated}"
+        );
+        let (_, read) = emulator.get_endpoint(&group, &channel, endpoint).await;
+        for (projection, body) in [("the update", &updated), ("the read", &read)] {
+            assert_eq!(
+                at(body, "/ForceEndpointErrorConfiguration"),
+                force_endpoint_error(),
+                "case {label:?}: {projection} must report the failover settings the update \
+                 stored, got {body}"
+            );
+        }
+
+        // An update carries the whole packaging configuration, so one that omits the
+        // member clears it.
+        let (status, cleared) = emulator
+            .update_endpoint(&group, &channel, endpoint, minimal_endpoint("CMAF"), &[])
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: UpdateOriginEndpoint expected 200, got {status} {cleared}"
+        );
+        let (_, read) = emulator.get_endpoint(&group, &channel, endpoint).await;
+        for (projection, body) in [("the update", &cleared), ("the read", &read)] {
+            assert_eq!(
+                at(body, "/ForceEndpointErrorConfiguration"),
+                Value::Null,
+                "case {label:?}: {projection} must report no failover settings after an \
+                 update that omits them, got {body}"
+            );
         }
     }
 }

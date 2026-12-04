@@ -36,6 +36,11 @@
 //!   `ONLY_NON_EPOCH_LOCKED_ALLOW_OUTPUT_TIMESTAMP_MODE` `CreateOriginEndpoint` answers,
 //!   because the restriction is read in one place
 //!   ([`crate::state::output_timestamp_mode_violation`]);
+//! * a `ForceEndpointErrorConfiguration` on an endpoint whose channel's output locking
+//!   mode supports no failover — the same 400 `ValidationException` /
+//!   `NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION` `CreateOriginEndpoint`
+//!   answers, read in one place
+//!   ([`crate::state::force_endpoint_error_configuration_violation`]);
 //! * a setting named for an endpoint whose parent channel's `InputType` may not carry it
 //!   at all — the stream-name output mode
 //!   (`ONLY_HLS_INPUT_TYPE_ALLOW_STREAM_NAME_OUTPUT_MODE`), the failover settings
@@ -558,6 +563,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(rejection) = crate::state::output_timestamp_mode_violation(
             input.segment.as_ref(),
+            channel_output_locking_mode.as_deref(),
+        ) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // The second restriction the same channel member states: a channel whose output
+        // locking mode supports no failover has endpoints that carry no failover settings,
+        // so a submitted block is refused here — off the same reading the create reads —
+        // rather than replacing the stored one with conditions the service could never
+        // honour.
+        if let Some(rejection) = crate::state::force_endpoint_error_configuration_violation(
+            input.force_endpoint_error_configuration.as_ref(),
             channel_output_locking_mode.as_deref(),
         ) {
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());

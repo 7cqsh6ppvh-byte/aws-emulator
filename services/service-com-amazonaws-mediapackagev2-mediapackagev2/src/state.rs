@@ -100,6 +100,14 @@ pub const OUTPUT_TIMESTAMP_MODE_LOCKING_MODE: &str = "NON_EPOCH_LOCKED";
 /// value, the default is PASSTHROUGH".
 pub const DEFAULT_OUTPUT_TIMESTAMP_MODE: &str = "PASSTHROUGH";
 
+/// The `OutputLockingMode` a channel has to carry for the origin endpoints under it to
+/// carry failover settings at all: the model's `OutputLockingMode` doc gives this value
+/// "epoch-locked behavior ... This mode supports cross-region synchronization and
+/// failover" and the other one "non-epoch-locked behavior ... This mode does not support
+/// cross-region synchronization or failover". The other of the two values the
+/// `OutputLockingMode` enum publishes.
+pub const FAILOVER_OUTPUT_LOCKING_MODE: &str = "EPOCH_LOCKED";
+
 /// How many ingest endpoints a channel that receives ingest of its own is given.
 /// MediaPackage v2 hands such a channel a redundant pair, which is why `IngestEndpoints`
 /// is a list rather than a single URL.
@@ -356,6 +364,9 @@ pub const VALIDATION_MULTIVIEW_INPUT_TYPE_WITH_NON_EPOCH_LOCKED: &str =
 /// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
 pub const VALIDATION_MULTIVIEW_SOURCE_NON_EPOCH_LOCKED: &str =
     "MULTIVIEW_SOURCE_NON_EPOCH_LOCKED";
+/// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
+pub const VALIDATION_NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION: &str =
+    "NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION";
 
 /// The 409 for a conditional update that lost the race: the entity tag the caller
 /// presented is no longer the committed one.
@@ -1912,13 +1923,75 @@ pub fn output_timestamp_mode_violation(
     }
     Some(validation_failed(
         "segment.outputTimestampMode",
-        &format!(
-            "OutputTimestampMode can only be configured when the channel OutputLockingMode \
-             is {OUTPUT_TIMESTAMP_MODE_LOCKING_MODE}. To use OutputTimestampMode, create an \
-             origin endpoint on a channel with {OUTPUT_TIMESTAMP_MODE_LOCKING_MODE} output \
-             locking mode"
+        &output_locking_mode_requirement(
+            "OutputTimestampMode",
+            OUTPUT_TIMESTAMP_MODE_LOCKING_MODE,
         ),
         VALIDATION_ONLY_NON_EPOCH_LOCKED_ALLOW_OUTPUT_TIMESTAMP_MODE,
+    ))
+}
+
+/// How this service states that an origin-endpoint setting needs a particular parent
+/// `OutputLockingMode`: which setting it is, the mode a channel has to have for its
+/// endpoints to carry it, and what to do about it.
+///
+/// Written once because the model states TWO restrictions on an endpoint's settings by
+/// its channel's output locking mode — the segment output-timestamp mode
+/// ([`output_timestamp_mode_violation`]) and the failover settings
+/// ([`force_endpoint_error_configuration_violation`]) — so the two cannot be worded two
+/// ways. The sentence is the one every other restriction of this kind states
+/// ([`origin_endpoint_input_type_violation`]) one level out, at the channel member that
+/// decides it.
+fn output_locking_mode_requirement(setting: &str, required_mode: &str) -> String {
+    format!(
+        "{setting} can only be configured when the channel OutputLockingMode is \
+         {required_mode}. To use {setting}, create an origin endpoint on a channel with \
+         {required_mode} output locking mode"
+    )
+}
+
+/// Whether an origin endpoint on a channel with this output locking mode may carry
+/// failover settings at all.
+///
+/// `ForceEndpointErrorConfiguration` is "the failover settings for the endpoint", and the
+/// `OutputLockingMode` doc says a channel in the other mode "does not support cross-region
+/// synchronization or failover" — so the endpoints of such a channel may carry no failover
+/// settings, which is the combination the model declares one
+/// `ValidationExceptionType` for. A channel that carries no output locking mode at all
+/// ([`materialized_output_locking_mode`]) is not judged by this restriction: whether its
+/// endpoints may carry failover settings is decided by its `InputType` instead
+/// ([`origin_endpoint_input_type_violation`]), which is the only restriction such a
+/// channel's mode could stand in for.
+pub fn channel_carries_force_endpoint_error_configuration(
+    channel_output_locking_mode: Option<&str>,
+) -> bool {
+    channel_output_locking_mode.is_none_or(|mode| mode == FAILOVER_OUTPUT_LOCKING_MODE)
+}
+
+/// The refusal for a request that configures an endpoint's failover settings on a channel
+/// whose output locking mode supports no failover, or `None` when the channel's mode does
+/// — the `ValidationExceptionType` the model declares for exactly this combination.
+///
+/// Read through [`channel_carries_force_endpoint_error_configuration`] and shared by the
+/// endpoint's create and its update, so a stored failover block and a refused one can
+/// never disagree about which channels carry the member: no endpoint ever reports failover
+/// conditions its channel could not honour.
+pub fn force_endpoint_error_configuration_violation(
+    submitted: Option<&ForceEndpointErrorConfiguration>,
+    channel_output_locking_mode: Option<&str>,
+) -> Option<ValidationException> {
+    if submitted.is_none()
+        || channel_carries_force_endpoint_error_configuration(channel_output_locking_mode)
+    {
+        return None;
+    }
+    Some(validation_failed(
+        FORCE_ENDPOINT_ERROR_CONFIGURATION_MEMBER,
+        &output_locking_mode_requirement(
+            FORCE_ENDPOINT_ERROR_CONFIGURATION_LABEL,
+            FAILOVER_OUTPUT_LOCKING_MODE,
+        ),
+        VALIDATION_NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION,
     ))
 }
 
@@ -3481,6 +3554,17 @@ struct OriginEndpointInputTypeRule {
 /// restriction cannot drift apart.
 const INPUT_TYPES_EXCEPT_MULTIVIEW: &[&str] = &["HLS", "CMAF"];
 
+/// The member path of an origin endpoint's failover settings, as a validation message
+/// names it (lowerCamel, as on the wire). Written once: the setting is restricted twice,
+/// by the parent channel's `InputType` ([`ORIGIN_ENDPOINT_INPUT_TYPE_RULES`]) and by its
+/// `OutputLockingMode` ([`force_endpoint_error_configuration_violation`]), and both
+/// refusals path it the same.
+const FORCE_ENDPOINT_ERROR_CONFIGURATION_MEMBER: &str = "forceEndpointErrorConfiguration";
+
+/// What that setting is called in the sentence either of its refusals states — written
+/// once beside the member path, for the same reason.
+const FORCE_ENDPOINT_ERROR_CONFIGURATION_LABEL: &str = "ForceEndpointErrorConfiguration";
+
 /// Every parent-`InputType` restriction the model states for an origin endpoint's
 /// settings, one row per `ValidationExceptionType` that names one.
 ///
@@ -3506,10 +3590,10 @@ const ORIGIN_ENDPOINT_INPUT_TYPE_RULES: &[OriginEndpointInputTypeRule] = &[
         present: |submitted| submitted.stream_name_output_mode,
     },
     OriginEndpointInputTypeRule {
-        member: "forceEndpointErrorConfiguration",
+        member: FORCE_ENDPOINT_ERROR_CONFIGURATION_MEMBER,
         allowed: &["CMAF"],
         exception_type: "ONLY_CMAF_INPUT_TYPE_ALLOW_FORCE_ENDPOINT_ERROR_CONFIGURATION",
-        label: "ForceEndpointErrorConfiguration",
+        label: FORCE_ENDPOINT_ERROR_CONFIGURATION_LABEL,
         present: |submitted| submitted.force_endpoint_error_configuration,
     },
     OriginEndpointInputTypeRule {

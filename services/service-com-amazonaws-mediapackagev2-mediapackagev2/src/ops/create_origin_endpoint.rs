@@ -28,7 +28,12 @@
 //! Against the parents: a `Segment.OutputTimestampMode` is refused on a channel whose
 //! output locking mode may not carry the member
 //! ([`crate::state::output_timestamp_mode_violation`], a 400 `ValidationException` /
-//! `ONLY_NON_EPOCH_LOCKED_ALLOW_OUTPUT_TIMESTAMP_MODE`), and every setting the model
+//! `ONLY_NON_EPOCH_LOCKED_ALLOW_OUTPUT_TIMESTAMP_MODE`), a
+//! `ForceEndpointErrorConfiguration` is refused on a channel whose output locking mode
+//! supports no failover
+//! ([`crate::state::force_endpoint_error_configuration_violation`], a 400
+//! `ValidationException` / `NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION`),
+//! and every setting the model
 //! restricts to particular parent-channel input types — the stream-name output mode, the
 //! failover settings, and the ISM container, low-latency HLS and MSS manifests and
 //! startover window a multiview channel's endpoint may not carry — is refused through
@@ -448,6 +453,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialised by.
         if let Some(rejection) = crate::state::output_timestamp_mode_violation(
             input.segment.as_ref(),
+            channel.output_locking_mode.as_deref(),
+        ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // The second restriction the same channel member states: a channel whose output
+        // locking mode supports no failover has endpoints that carry no failover settings,
+        // so a submitted block is refused here rather than stored as conditions the
+        // service could never honour — through the same reading of the restriction the
+        // update reads.
+        if let Some(rejection) = crate::state::force_endpoint_error_configuration_violation(
+            input.force_endpoint_error_configuration.as_ref(),
             channel.output_locking_mode.as_deref(),
         ) {
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
