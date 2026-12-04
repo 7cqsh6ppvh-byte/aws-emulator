@@ -29,6 +29,7 @@ use service_com_amazonaws_pricingplanmanager_awspricingplanmanager::state::{
     FREE_PLAN_TIER, PLAN_TIERS_ASCENDING,
 };
 
+use super::approve_status_admission::expected_approval_refusal;
 use super::subscription_wire_form::{call, create, create_body, router, Answer};
 
 /// The modelled statuses this suite distinguishes (`smithy_query(query="shape",
@@ -229,9 +230,9 @@ fn every_published_tier_is_covered_without_the_member() {
 }
 
 /// The approval step the default decides: a subscription the create held is activated by
-/// `ApprovePaidSubscription`, and one the create activated refuses that call as the
-/// modelled conflict. So the documented approval flow is reachable for a request that
-/// simply omitted `approvalMode` on a paid tier.
+/// `ApprovePaidSubscription`, and one the create activated is not in the state that call
+/// requires, so it answers the modelled business-rule refusal. So the documented approval
+/// flow is reachable for a request that simply omitted `approvalMode` on a paid tier.
 #[tokio::test]
 async fn the_approval_step_is_reachable_exactly_for_the_rows_the_create_held() {
     let router = router();
@@ -275,21 +276,23 @@ async fn the_approval_step_is_reachable_exactly_for_the_rows_the_create_held() {
             );
         } else {
             assert_eq!(
-                approved.status, 409,
+                (approved.status, approved.error_code.as_deref()),
+                (400, Some("ValidationException")),
                 "case {label}: an already active subscription has nothing to approve, got \
                  {} {:?}",
-                approved.status, approved.body
-            );
-            assert_eq!(
-                approved.error_code.as_deref(),
-                Some("ConflictException"),
-                "case {label}: unexpected error code for {:?}",
+                approved.status,
                 approved.body
+            );
+            let expected = expected_approval_refusal(&arn, ACTIVE);
+            let message = approved.message(&label);
+            assert_eq!(
+                message, expected,
+                "case {label}: expected {expected:?}, got {message:?}"
             );
             assert_eq!(
                 approved.opt_string("resourceId"),
                 Some(arn),
-                "case {label}: the conflict must name the subscription, got {:?}",
+                "case {label}: the refusal must name the subscription, got {:?}",
                 approved.body
             );
         }

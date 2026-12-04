@@ -10,10 +10,12 @@
 //! subscriptions, the cancellation is scheduled to take effect at the end of the current
 //! billing period … For subscriptions in `PENDING_APPROVAL` status, the subscription is
 //! deleted immediately without scheduling"
-//! (`smithy_query(query="doc", shape="CancelSubscription")`) — and it documents the status a
-//! caller has to wait out before asking for anything else: "`SYNC_IN_PROGRESS` — A change is
-//! being applied to the subscription. Wait for the operation to complete before making
-//! additional changes." (`smithy_query(query="doc", shape="Status")`).
+//! (`smithy_query(query="doc", shape="CancelSubscription")`), "Approves a subscription that
+//! is in `PENDING_APPROVAL` status, activating it and starting billing"
+//! (`smithy_query(query="doc", shape="ApprovePaidSubscription")`) — and it documents the
+//! status a caller has to wait out before asking for anything else: "`SYNC_IN_PROGRESS` — A
+//! change is being applied to the subscription. Wait for the operation to complete before
+//! making additional changes." (`smithy_query(query="doc", shape="Status")`).
 //!
 //! So the record's STATUS is weighed before a mutator writes anything, and a status the
 //! operation's own documentation names no branch for is the modelled business-rule refusal
@@ -35,11 +37,13 @@
 use super::Status;
 use crate::ops::types::ValidationException;
 
-/// The status every change to a subscription is admitted in: the one in which "the
+/// The status a change to a live subscription is admitted in: the one in which "the
 /// subscription is active and resources are covered by flat-rate pricing"
-/// (`smithy_query(query="doc", shape="Status")`). Every mutator admits it; a mutator with a
-/// second documented branch adds that branch's status to it
-/// ([`SubscriptionChange::admitted_statuses`]).
+/// (`smithy_query(query="doc", shape="Status")`). Every mutator that acts on a subscription
+/// already in service admits it, and a mutator with a second documented branch adds that
+/// branch's status to it ([`SubscriptionChange::admitted_statuses`]); the change that takes
+/// a subscription INTO service — the approval — is the one the model names no active branch
+/// for, so it is admitted in the status the create held the record in instead.
 pub const CHANGE_ADMITTING_STATUS: Status = Status::Active;
 
 /// What a request asks to change about a stored subscription.
@@ -54,6 +58,8 @@ pub enum SubscriptionChange {
     Resources,
     /// The subscription's life (`CancelSubscription`).
     Cancellation,
+    /// The subscription's entry into service (`ApprovePaidSubscription`).
+    Approval,
 }
 
 impl SubscriptionChange {
@@ -69,6 +75,11 @@ impl SubscriptionChange {
             // period" and "For subscriptions in PENDING_APPROVAL status, the subscription is
             // deleted immediately without scheduling".
             Self::Cancellation => &[CHANGE_ADMITTING_STATUS, Status::PendingApproval],
+            // One documented branch, and no other: "Approves a subscription that is in
+            // PENDING_APPROVAL status, activating it and starting billing"
+            // (`smithy_query(query="doc", shape="ApprovePaidSubscription")`) — there is
+            // nothing to approve in a subscription that is not waiting for approval.
+            Self::Approval => &[Status::PendingApproval],
         }
     }
 
@@ -77,6 +88,7 @@ impl SubscriptionChange {
         match self {
             Self::Resources => "change the resources of",
             Self::Cancellation => "cancel",
+            Self::Approval => "approve",
         }
     }
 
@@ -86,6 +98,7 @@ impl SubscriptionChange {
         match self {
             Self::Resources => "its resources can be changed",
             Self::Cancellation => "it can be cancelled",
+            Self::Approval => "it can be approved",
         }
     }
 }
@@ -186,6 +199,26 @@ mod tests {
                 status: Status::Failed,
                 admitted: false,
             },
+            Case {
+                change: SubscriptionChange::Approval,
+                status: Status::PendingApproval,
+                admitted: true,
+            },
+            Case {
+                change: SubscriptionChange::Approval,
+                status: Status::Active,
+                admitted: false,
+            },
+            Case {
+                change: SubscriptionChange::Approval,
+                status: Status::SyncInProgress,
+                admitted: false,
+            },
+            Case {
+                change: SubscriptionChange::Approval,
+                status: Status::Failed,
+                admitted: false,
+            },
         ];
 
         for case in cases {
@@ -230,6 +263,22 @@ mod tests {
                 format!(
                     "Cannot cancel subscription {ARN}: the subscription is SYNC_IN_PROGRESS; \
                      it can be cancelled only while it is ACTIVE or PENDING_APPROVAL."
+                ),
+            ),
+            (
+                SubscriptionChange::Approval,
+                Status::Active,
+                format!(
+                    "Cannot approve subscription {ARN}: the subscription is ACTIVE; it can be \
+                     approved only while it is PENDING_APPROVAL."
+                ),
+            ),
+            (
+                SubscriptionChange::Approval,
+                Status::Failed,
+                format!(
+                    "Cannot approve subscription {ARN}: the subscription is FAILED; it can be \
+                     approved only while it is PENDING_APPROVAL."
                 ),
             ),
         ];

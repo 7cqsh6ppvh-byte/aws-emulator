@@ -3,7 +3,8 @@
 //! @op ApprovePaidSubscription
 //!
 //! Moves a `PENDING_APPROVAL` subscription to `ACTIVE` under `If-Match`. A subscription
-//! in any other status is a conflict.
+//! in any other status is not in the state this operation requires, which is the modelled
+//! business-rule refusal every mutator of a subscription answers it with.
 //!
 //! ## Shape of an operation
 //!
@@ -202,19 +203,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // "Approves a subscription that is in PENDING_APPROVAL status": there is nothing
-        // to approve in any other status, so the request conflicts with the current state
-        // of the resource.
-        if record.status != crate::state::Status::PendingApproval {
-            let status = record.status.wire();
-            return Err(ApprovePaidSubscriptionErrorModeled::ConflictException(
-                ConflictException {
-                    message: format!(
-                        "the subscription is {status}; only a PENDING_APPROVAL subscription \
-                         can be approved"
-                    ),
-                    resource_id: arn,
-                },
+        // A change is made from a state this operation acts on: the model documents exactly
+        // one branch for the approval — "Approves a subscription that is in PENDING_APPROVAL
+        // status, activating it and starting billing" — so a record in any other status is
+        // not in the state this operation requires, which is the modelled business-rule
+        // refusal (`ValidationException`, HTTP 400, "… the subscription might not be in the
+        // required state for this operation") and not the conflict, which answers a request
+        // weighed against the record's current VERSION or against a change already in
+        // flight on it. The status is weighed by the same rule every other mutator of a
+        // subscription asks, so no two of them read one record's state differently.
+        if !crate::state::status_admits_change(
+            crate::state::SubscriptionChange::Approval,
+            record.status,
+        ) {
+            return Err(ApprovePaidSubscriptionErrorModeled::ValidationException(
+                crate::state::status_admission_refusal(
+                    crate::state::SubscriptionChange::Approval,
+                    &arn,
+                    record.status,
+                ),
             )
             .into());
         }

@@ -30,6 +30,9 @@ use service_com_amazonaws_pricingplanmanager_awspricingplanmanager::state::{
 // response reader, the router or the create helper. Making a pending change's
 // confirmation due belongs to the suite that owns that rule.
 use super::scheduled_change_confirmation::make_confirmation_due;
+// The sentence a subscription that is not in the state an approval requires is refused
+// with belongs to the suite that owns that rule, so this one asserts the same text.
+use super::approve_status_admission::expected_approval_refusal;
 // The sentence AWS states a plan-tier incompatibility with is the suite that owns that
 // wording's, so this one asserts against the same expected text.
 use super::plan_tier_incompatibility_refusal::incompatible_with_tier;
@@ -885,8 +888,9 @@ pub(crate) async fn poll_until_absent(
 // ---------------------------------------------------------------------------
 
 /// `ApprovePaidSubscription` moves a `PENDING_APPROVAL` subscription to `ACTIVE`, and a
-/// subscription in any other status conflicts — including a second approval of the one
-/// it just activated.
+/// subscription in any other status is not in the state the operation requires — including
+/// a second approval of the one it just activated, which is the modelled business-rule
+/// refusal the suite owning that rule (`approve_status_admission`) states.
 #[tokio::test]
 async fn approve_activates_a_pending_subscription_once() {
     let router = router();
@@ -937,20 +941,23 @@ async fn approve_activates_a_pending_subscription_once() {
         let again = call(
             &router,
             "ApprovePaidSubscription",
-            json!({"arn": arn}),
+            json!({"arn": arn.clone()}),
             Some(&new_etag),
         )
         .await;
         assert_eq!(
-            again.status, 409,
-            "case {tier}: approving an already-active subscription must conflict, got {} {:?}",
-            again.status, again.body
-        );
-        assert_eq!(
-            again.error_code.as_deref(),
-            Some("ConflictException"),
-            "case {tier}: unexpected error code for {:?}",
+            (again.status, again.error_code.as_deref()),
+            (400, Some("ValidationException")),
+            "case {tier}: approving an already-active subscription must be refused as a \
+             business-rule failure, got {} {:?}",
+            again.status,
             again.body
+        );
+        let expected = expected_approval_refusal(&arn, "ACTIVE");
+        let message = again.message(tier);
+        assert_eq!(
+            message, expected,
+            "case {tier}: expected {expected:?}, got {message:?}"
         );
     }
 }
@@ -958,7 +965,7 @@ async fn approve_activates_a_pending_subscription_once() {
 /// An ACTIVE subscription created under IMMEDIATE has nothing to approve, for every
 /// tier the service publishes.
 #[tokio::test]
-async fn approving_an_active_subscription_conflicts() {
+async fn approving_an_active_subscription_is_refused() {
     let router = router();
     // The published tier ladder, read from the service's own catalogue rather than
     // repeated here.
@@ -969,14 +976,22 @@ async fn approving_an_active_subscription_conflicts() {
         let answer = call(
             &router,
             "ApprovePaidSubscription",
-            json!({"arn": arn}),
+            json!({"arn": arn.clone()}),
             Some(&etag),
         )
         .await;
+        let expected = expected_approval_refusal(&arn, "ACTIVE");
         assert_eq!(
-            answer.status, 409,
+            (answer.status, answer.error_code.as_deref()),
+            (400, Some("ValidationException")),
             "case {tier}: an ACTIVE subscription cannot be approved, got {} {:?}",
-            answer.status, answer.body
+            answer.status,
+            answer.body
+        );
+        let message = answer.message(tier);
+        assert_eq!(
+            message, expected,
+            "case {tier}: expected {expected:?}, got {message:?}"
         );
     }
 }

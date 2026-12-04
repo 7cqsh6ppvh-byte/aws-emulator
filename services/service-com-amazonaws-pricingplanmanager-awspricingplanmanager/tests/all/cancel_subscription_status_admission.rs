@@ -32,6 +32,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::subscription_lifecycle::{
     create_body_naming, distribution, hosted_zone, key_value_store, poll_until_active, web_acl,
 };
+use super::approve_status_admission::expected_approval_refusal;
 use super::subscription_wire_form::{call, create, router, Answer};
 
 /// The status a cancellation schedules a change from, the one in which "the subscription is
@@ -406,9 +407,10 @@ async fn cancellation_is_admitted_only_in_the_statuses_the_model_acts_on() {
 }
 
 /// At one instant, against one record, every mutator of a subscription reads its status the
-/// same way: a record still applying a change refuses the cancellation and refuses either
-/// direction of resource change, each with the modelled business-rule failure naming that
-/// same status — no two mutators disagree about whether the record admits a change.
+/// same way: a record still applying a change refuses the cancellation, refuses the
+/// approval and refuses either direction of resource change, each with the modelled
+/// business-rule failure naming that same status — no two mutators disagree about whether
+/// the record admits a change.
 #[tokio::test]
 async fn every_mutator_reads_one_record_state_the_same_way() {
     let dist = distribution("E1AGREE");
@@ -435,6 +437,11 @@ async fn every_mutator_reads_one_record_state_the_same_way() {
             "CancelSubscription",
             json!({"arn": subject.arn.clone()}),
             expected_refusal(&subject.arn, SYNC_IN_PROGRESS),
+        ),
+        (
+            "ApprovePaidSubscription",
+            json!({"arn": subject.arn.clone()}),
+            expected_approval_refusal(&subject.arn, SYNC_IN_PROGRESS),
         ),
         (
             "AssociateResourcesToSubscription",
