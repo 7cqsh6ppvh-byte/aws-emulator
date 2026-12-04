@@ -21,6 +21,8 @@ pub struct UpdateProfileInput {
     pub managed_policy_arns: Option<Vec<String>>,
     pub duration_seconds: Option<i32>,
     pub accept_role_session_name: Option<bool>,
+    pub alias_name: Option<String>,
+    pub tip_configuration: Option<TipConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#ProfileDetailResponse")]

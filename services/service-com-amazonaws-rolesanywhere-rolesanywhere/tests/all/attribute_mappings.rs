@@ -1277,11 +1277,12 @@ async fn one_unusable_rule_refuses_the_whole_request_and_maps_nothing() {
 /// and the pair of whole-value anchors is the model's wrapping, not part of the expression.
 const PUBLISHED_RESOURCE_NAME_PATTERN: &str = "[ a-zA-Z0-9-_]*";
 
-/// The expression `TrustAnchorArn` publishes: the model declares
-/// `@pattern("^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*)$")`
-/// (`smithy_query(query="operation", operation="ImportCrl")`), the same wrapping dropped.
+/// The expression `TrustAnchorIdentifierArn` publishes: the model declares
+/// `@pattern("^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*|:alias/trust-anchor/.*)$")`
+/// (`smithy_query(query="shape", shape="ImportCrlRequest")`, member `trustAnchorArn`), the
+/// same wrapping dropped.
 const PUBLISHED_TRUST_ANCHOR_ARN_PATTERN: &str =
-    r"arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*)";
+    r"arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*|:alias/trust-anchor/.*)";
 
 /// The id expression the model declares for every member that addresses one of this
 /// service's resources, which the model leaves UNANCHORED
@@ -1302,10 +1303,11 @@ const PUBLISHED_TRUST_ANCHOR_ID_PATTERN: &str =
 /// resource's own ARN, or an alias of it, in any partition, Region and account the ARN form
 /// admits.
 ///
-/// The ARN half is this service's own ARN form, as the model writes it for the ARN members
-/// that carry one (`smithy_query(query="shape", shape="TrustAnchorArn,ProfileArn")`:
-/// `^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*)$` and `(:profile.*)`), with the
-/// resource and its alias spelled out.
+/// For a profile, a trust anchor and a certificate revocation list the MODEL states that
+/// alternation itself, as the `@pattern` of `ProfileIdentifier`, `TrustAnchorIdentifier` and
+/// `CrlIdentifier` (`smithy_query(query="shape", shape="ProfileIdentifier")`); for a subject,
+/// whose shape states the id alone, the service publishes it. Either way one expression
+/// reaches the caller, which is what this one text holds every row to.
 fn published_resource_id_pattern(resource: &str) -> String {
     format!(
         "({MODELLED_UUID_PATTERN}|arn:aws(-[^:]+)?:rolesanywhere(:.*){{2}}\
@@ -1465,6 +1467,11 @@ fn pattern_cases() -> Vec<RefusalCase> {
 /// list, a subject), the binding the id arrived in (an `@httpLabel` on four of them, a body
 /// member on one), and the operation that addressed it (a read, an update, a write of
 /// another resource's settings).
+///
+/// A member whose shape admits the id ALONE publishes that id expression and nothing more:
+/// the notification-settings row addresses its trust anchor by a `Uuid`
+/// (`smithy_query(query="shape", shape="PutNotificationSettingsRequest")`), not by the
+/// identifier shape the path-label rows carry, so what it publishes is what it accepts.
 fn resource_id_cases() -> Vec<RefusalCase> {
     vec![
         RefusalCase {
@@ -1477,7 +1484,7 @@ fn resource_id_cases() -> Vec<RefusalCase> {
             requirement: pattern_requirement(&published_resource_id_pattern("trust-anchor")),
         },
         RefusalCase {
-            label: "a trust anchor addressed by a BODY member",
+            label: "a trust anchor addressed by a BODY member that admits the id alone",
             method: "PATCH",
             uri: "/put-notifications-settings".to_string(),
             body: Some(json!({
@@ -1488,7 +1495,7 @@ fn resource_id_cases() -> Vec<RefusalCase> {
             })),
             value: UPPERCASE_UUID.to_string(),
             member_path: "trustAnchorId",
-            requirement: pattern_requirement(&published_resource_id_pattern("trust-anchor")),
+            requirement: pattern_requirement(MODELLED_UUID_PATTERN),
         },
         RefusalCase {
             label: "a profile addressed by a path label",

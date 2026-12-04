@@ -80,6 +80,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum DeleteTrustAnchorErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -142,7 +143,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_trust_anchor(ctx, &input.trust_anchor_id),
+            &crate::state::authorization::addressed_trust_anchor(
+                &*self.engine,
+                ctx,
+                &input.trust_anchor_id,
+            ),
         ) {
             return Err(DeleteTrustAnchorErrorModeled::AccessDeniedException(denied).into());
         }
@@ -152,17 +157,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The output's `trustAnchor` is `@required`, so the deleted record is what the
-        // response is built from — removed first, then projected.
-        let record = store
-            .trust_anchors
-            .remove(&input.trust_anchor_id)
-            .ok_or_else(|| {
-                DeleteTrustAnchorErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::addressed_trust_anchor_not_found_message()),
-                    },
-                )
-            })?;
+        // response is built from — removed first, then projected. All three forms the
+        // identifier accepts resolve to the id the store is keyed by, so a delete by ARN
+        // or by alias ARN removes the same record a delete by id does.
+        let not_found = || {
+            DeleteTrustAnchorErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::addressed_trust_anchor_not_found_message()),
+            })
+        };
+        let key = store
+            .trust_anchor_key(&input.trust_anchor_id)
+            .ok_or_else(not_found)?;
+        let record = store.trust_anchors.remove(&key).ok_or_else(not_found)?;
 
         Ok(DeleteTrustAnchorOutput {
             trust_anchor: record.to_detail(),

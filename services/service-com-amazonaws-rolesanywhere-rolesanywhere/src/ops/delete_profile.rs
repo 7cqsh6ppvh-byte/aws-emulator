@@ -79,6 +79,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum DeleteProfileErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -141,7 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_profile(ctx, &input.profile_id),
+            &crate::state::authorization::addressed_profile(&*self.engine, ctx, &input.profile_id),
         ) {
             return Err(DeleteProfileErrorModeled::AccessDeniedException(denied).into());
         }
@@ -151,18 +152,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The response carries the profile that was deleted, so the removed record is
-        // what it is built from — removed first, then projected. An id no stored profile
-        // carries is refused with the same ARN-keyed wording the read path words.
-        let record = store.profiles.remove(&input.profile_id).ok_or_else(|| {
+        // what it is built from — removed first, then projected. All three forms the
+        // identifier accepts resolve to the id the store is keyed by, so a delete by ARN
+        // or by alias ARN removes the same record a delete by id does; an identifier no
+        // stored profile answers to is refused with the same ARN-keyed wording the read
+        // path words.
+        let not_found = || {
             DeleteProfileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: Some(crate::state::arn_not_found_message(
-                    &crate::state::profile_arn(
+                    &crate::state::addressed_arn(
                         &crate::state::request_region(ctx.parts()),
+                        crate::state::ResourceKind::Profile,
                         &input.profile_id,
                     ),
                 )),
             })
-        })?;
+        };
+        let key = store.profile_key(&input.profile_id).ok_or_else(not_found)?;
+        let record = store.profiles.remove(&key).ok_or_else(not_found)?;
 
         Ok(DeleteProfileOutput {
             profile: Some(record.to_detail()),

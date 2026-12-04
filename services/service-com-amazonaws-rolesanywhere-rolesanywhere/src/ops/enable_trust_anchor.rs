@@ -83,6 +83,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum EnableTrustAnchorErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -145,7 +146,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_trust_anchor(ctx, &input.trust_anchor_id),
+            &crate::state::authorization::addressed_trust_anchor(
+                &*self.engine,
+                ctx,
+                &input.trust_anchor_id,
+            ),
         ) {
             return Err(EnableTrustAnchorErrorModeled::AccessDeniedException(denied).into());
         }
@@ -154,18 +159,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut store = state.lock();
 
-        // An id no stored trust anchor carries — never created, or already deleted — is
-        // a 404, never an enable that lands nowhere.
-        let record = store
-            .trust_anchors
-            .get_mut(&input.trust_anchor_id)
-            .ok_or_else(|| {
-                EnableTrustAnchorErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::addressed_trust_anchor_not_found_message()),
-                    },
-                )
-            })?;
+        // An identifier no stored trust anchor answers to — never created, already
+        // deleted, or an alias ARN nothing holds — is a 404, never an enable that lands
+        // nowhere. All three forms the member accepts resolve to the id the store is
+        // keyed by.
+        let not_found = || {
+            EnableTrustAnchorErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::addressed_trust_anchor_not_found_message()),
+            })
+        };
+        let key = store
+            .trust_anchor_key(&input.trust_anchor_id)
+            .ok_or_else(not_found)?;
+        let record = store.trust_anchors.get_mut(&key).ok_or_else(not_found)?;
 
         // The whole effect of the operation: certificates in this anchor's chain are
         // again authorized for trust validation. It writes the flag rather than toggling

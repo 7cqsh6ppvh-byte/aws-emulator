@@ -50,6 +50,9 @@
 //!
 //! ## Input
 //!
+//! * `aliasName` (AliasName, len 0..256) — An alias for the certificate revocation list
+//!   (CRL). When you set an alias, the response includes the alias ARN of the CRL in
+//!   aliasArn. …
 //! * `crlData` (Blob) **required** — The x509 v3 specified certificate revocation list (CRL).
 //! * `enabled` (Boolean) — Specifies whether the certificate revocation list (CRL) is
 //!   enabled.
@@ -57,9 +60,12 @@
 //!   the certificate revocation list (CRL).
 //! * `tags` (TagList, len 0..200) — A list of tags to attach to the certificate revocation
 //!   list (CRL).
-//! * `trustAnchorArn` (TrustAnchorArn, len 1..1011, pattern
-//!   ^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*)$) **required** — The ARN of the
-//!   TrustAnchor the certificate revocation list (CRL) will provide revocation for.
+//! * `trustAnchorArn` (TrustAnchorIdentifierArn, len 1..1011, pattern
+//!   ^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*|:alias/trust-anchor/.*)$)
+//!   **required** — The ARN of the trust anchor that the certificate revocation list (CRL)
+//!   provides revocation for. Specify the trust anchor ARN that contains the trust anchor ID.
+//!   This parameter doesn't support alias ARNs. If you specify an alias ARN, the request fails
+//!   with ResourceNotFoundException.
 //!
 //! ## Output
 //!
@@ -103,6 +109,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum ImportCrlErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 
@@ -191,12 +198,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // The alias an import asks for is judged before anything is stored, exactly as
+        // `CreateProfile` judges one: an alias is unique among the certificate revocation
+        // lists this account holds in this Region.
+        let alias = crate::state::alias_write(
+            input.alias_name.as_deref(),
+            &store.aliases_in_use(crate::state::ResourceKind::Crl, None),
+        )
+        .map_err(|message| {
+            ImportCrlErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        })?;
         // The trust anchor the request names has to exist: `trustAnchorArn` is a
         // REFERENCE, and this service resolves it before it stores a CRL against it, so a
         // stale or mistyped ARN is reported missing instead of producing a CRL that
         // revokes for nothing. The id the ARN carries is the lookup key — the same key
         // every trust-anchor operation resolves by, and the only part of the reference
-        // the refusal names.
+        // the refusal names. An ALIAS ARN carries no such id, so it resolves to nothing:
+        // "This parameter doesn't support alias ARNs. If you specify an alias ARN, the
+        // request fails with ResourceNotFoundException"
+        // (`smithy_query(query="doc", shape="ImportCrlRequest", member="trustAnchorArn")`).
         let trust_anchor_id = crate::state::trust_anchor_id_in_arn(&input.trust_anchor_arn);
         if !store.trust_anchors.contains_key(trust_anchor_id) {
             return Err(ImportCrlErrorModeled::ResourceNotFoundException(
@@ -221,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let crl_id = store.mint_uuid();
-        let record = crate::state::CrlRecord {
+        let mut record = crate::state::CrlRecord {
             crl_arn: crate::state::crl_arn(&region, &crl_id),
             crl_id: crl_id.clone(),
             name: input.name,
@@ -237,8 +259,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             trust_anchor_arn: input.trust_anchor_arn,
             created_at: now,
             updated_at: now,
+            // Attached below, from the judgement above.
+            alias_name: None,
             tags,
         };
+        alias.apply(&mut record.alias_name);
         let crl = record.to_detail();
         store.crls.insert(crl_id, record);
 

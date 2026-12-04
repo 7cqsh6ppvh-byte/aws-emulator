@@ -81,6 +81,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum GetTrustAnchorErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 
@@ -144,7 +145,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_trust_anchor(ctx, &input.trust_anchor_id),
+            &crate::state::authorization::addressed_trust_anchor(
+                &*self.engine,
+                ctx,
+                &input.trust_anchor_id,
+            ),
         ) {
             return Err(GetTrustAnchorErrorModeled::AccessDeniedException(denied).into());
         }
@@ -153,13 +158,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let store = state.lock();
 
-        // An id no stored trust anchor carries — never created, or already deleted — is
-        // a 404, never a canned success.
-        let record = store.trust_anchors.get(&input.trust_anchor_id).ok_or_else(|| {
+        // An identifier no stored trust anchor answers to — never created, already
+        // deleted, or an alias ARN nothing holds — is a 404, never a canned success. All
+        // three forms the member accepts resolve to the id the store is keyed by.
+        let not_found = || {
             GetTrustAnchorErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: Some(crate::state::addressed_trust_anchor_not_found_message()),
             })
-        })?;
+        };
+        let key = store
+            .trust_anchor_key(&input.trust_anchor_id)
+            .ok_or_else(not_found)?;
+        let record = store.trust_anchors.get(&key).ok_or_else(not_found)?;
 
         Ok(GetTrustAnchorOutput {
             trust_anchor: record.to_detail(),

@@ -86,6 +86,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 #[derive(Debug)]
 pub enum ListCrlsErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 

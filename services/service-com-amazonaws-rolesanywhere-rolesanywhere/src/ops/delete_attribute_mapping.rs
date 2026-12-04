@@ -86,6 +86,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum DeleteAttributeMappingErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 
@@ -149,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_profile(ctx, &input.profile_id),
+            &crate::state::authorization::addressed_profile(&*self.engine, ctx, &input.profile_id),
         ) {
             return Err(DeleteAttributeMappingErrorModeled::AccessDeniedException(denied).into());
         }
@@ -158,16 +159,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut store = state.lock();
 
-        // An id no stored profile carries — never created, or already deleted — is a 404:
-        // there are no mapping rules to delete from. `ResourceNotFoundException$message` is
+        // An identifier no stored profile answers to — never created, already deleted, or
+        // an alias ARN nothing holds — is a 404: there are no mapping rules to delete
+        // from. All three forms the member accepts resolve to the id the store is keyed
+        // by. `ResourceNotFoundException$message` is
         // optional (`smithy_query(query="shape", shape="ResourceNotFoundException")`) and
         // this path sends none, so the refusal discloses nothing about a profile that does
         // not exist — not even the ARN its id would carry.
-        let record = store.profiles.get_mut(&input.profile_id).ok_or(
+        let not_found = || {
             DeleteAttributeMappingErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException { message: None },
-            ),
-        )?;
+            )
+        };
+        let key = store.profile_key(&input.profile_id).ok_or_else(not_found)?;
+        let record = store.profiles.get_mut(&key).ok_or_else(not_found)?;
 
         crate::state::delete_attribute_mapping(
             &mut record.attribute_mappings,

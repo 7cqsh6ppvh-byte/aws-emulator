@@ -90,6 +90,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 #[derive(Debug)]
 pub enum ListSubjectsErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 

@@ -55,6 +55,10 @@
 //!
 //! ## Input
 //!
+//! * `aliasName` (AliasName, len 0..256) — An alias for the trust anchor. When you set an
+//!   alias, the response includes the alias ARN of the trust anchor in aliasArn. …
+//! * `crlDpRevocationEnabled` (Boolean) — Specifies whether the trust anchor checks
+//!   certificate revocation status against CRL distribution points.
 //! * `enabled` (Boolean) — Specifies whether the trust anchor is enabled.
 //! * `name` (ResourceName, len 1..255, pattern ^[ a-zA-Z0-9-_]*$) **required** — The name of
 //!   the trust anchor.
@@ -92,6 +96,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 #[derive(Debug)]
 pub enum CreateTrustAnchorErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 
@@ -205,6 +210,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
         let mut store = state.lock();
+        // The alias a create asks for is judged before anything is stored, exactly as
+        // `CreateProfile` judges one: an alias is unique among the trust anchors this
+        // account holds in this Region.
+        let alias = crate::state::alias_write(
+            input.alias_name.as_deref(),
+            &store.aliases_in_use(crate::state::ResourceKind::TrustAnchor, None),
+        )
+        .map_err(|message| {
+            CreateTrustAnchorErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        })?;
         // Both caller-driven stores are bounded by an entry count, refused here before
         // anything is inserted, so repeating this call cannot grow the store without
         // limit. This operation models no quota error, so the refusal is its own
@@ -230,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &mut notification_settings,
             input.notification_settings.unwrap_or_default(),
         );
-        let record = crate::state::TrustAnchorRecord {
+        let mut record = crate::state::TrustAnchorRecord {
             trust_anchor_arn: crate::state::trust_anchor_arn(&region, &trust_anchor_id),
             trust_anchor_id: trust_anchor_id.clone(),
             name: input.name,
@@ -239,14 +256,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // anchor: the member is optional, and `DisableTrustAnchor` is the way to
             // turn one off afterwards.
             enabled: input.enabled.unwrap_or(true),
-            // No member of this service's surface asks for CRL-distribution-point
-            // revocation, so a created anchor does not check one.
-            crl_dp_revocation_enabled: false,
+            // "Specifies whether the trust anchor checks certificate revocation status
+            // against CRL distribution points"
+            // (`smithy_query(query="shape", shape="TrustAnchorDetail")`, member
+            // `crlDpRevocationEnabled`): the request's own choice, and no check at all
+            // for a request that makes none.
+            crl_dp_revocation_enabled: input.crl_dp_revocation_enabled.unwrap_or(false),
             created_at: now,
             updated_at: now,
             notification_settings,
+            // Attached below, from the judgement above.
+            alias_name: None,
             tags,
         };
+        alias.apply(&mut record.alias_name);
         let trust_anchor = record.to_detail();
         store.trust_anchors.insert(trust_anchor_id, record);
 

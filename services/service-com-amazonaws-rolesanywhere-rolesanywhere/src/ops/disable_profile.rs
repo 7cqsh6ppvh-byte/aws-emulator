@@ -81,6 +81,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum DisableProfileErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -144,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_profile(ctx, &input.profile_id),
+            &crate::state::authorization::addressed_profile(&*self.engine, ctx, &input.profile_id),
         ) {
             return Err(DisableProfileErrorModeled::AccessDeniedException(denied).into());
         }
@@ -153,20 +154,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut store = state.lock();
 
-        // An id no stored profile carries — never created, or already deleted — is a
-        // 404, never a canned success: there is nothing to disable. The refusal reports
-        // the profile by the ARN the id names in this request's Region, the wording this
-        // service words an ARN-keyed miss with.
-        let record = store.profiles.get_mut(&input.profile_id).ok_or_else(|| {
+        // An identifier no stored profile answers to — never created, already deleted, or
+        // an alias ARN nothing holds — is a 404, never a canned success: there is nothing
+        // to disable. All three forms the member accepts resolve to the id the store is
+        // keyed by. The refusal reports the profile by the ARN the request named it with,
+        // the wording this service words an ARN-keyed miss with.
+        let not_found = || {
             DisableProfileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: Some(crate::state::arn_not_found_message(
-                    &crate::state::profile_arn(
+                    &crate::state::addressed_arn(
                         &crate::state::request_region(ctx.parts()),
+                        crate::state::ResourceKind::Profile,
                         &input.profile_id,
                     ),
                 )),
             })
-        })?;
+        };
+        let key = store.profile_key(&input.profile_id).ok_or_else(not_found)?;
+        let record = store.profiles.get_mut(&key).ok_or_else(not_found)?;
 
         // "When disabled, temporary credential requests with this profile fail": the
         // whole effect is this flag, which every profile read reports. It writes the flag

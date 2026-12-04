@@ -23,5 +23,7 @@ pub struct CreateProfileInput {
     pub enabled: Option<bool>,
     pub tags: Option<Vec<Tag>>,
     pub accept_role_session_name: Option<bool>,
+    pub alias_name: Option<String>,
+    pub tip_configuration: Option<TipConfiguration>,
 }
 

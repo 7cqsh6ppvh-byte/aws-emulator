@@ -53,11 +53,17 @@
 //!
 //! ## Input
 //!
+//! * `aliasName` (AliasName, len 0..256) — The alias for the trust anchor. To set or change
+//!   the alias, specify the new alias name; to remove it, specify an empty string; to keep
+//!   the current alias, omit this parameter. …
+//! * `crlDpRevocationEnabled` (Boolean) — Specifies whether the trust anchor checks
+//!   certificate revocation status against CRL distribution points.
 //! * `name` (ResourceName, len 1..255, pattern ^[ a-zA-Z0-9-_]*$) — The name of the trust
 //!   anchor.
 //! * `source` (Source) — The trust anchor type and its related certificate data.
-//! * `trustAnchorId` (Uuid, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12})
-//!   **required** — The unique identifier of the trust anchor.
+//! * `trustAnchorId` (TrustAnchorIdentifier, len 1..1011) **required** — The trust anchor to
+//!   act on. You can specify the trust anchor ID, the trust anchor ARN, or the alias ARN of
+//!   the trust anchor. …
 //!
 //! ## Output
 //!
@@ -90,6 +96,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum UpdateTrustAnchorErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 
@@ -154,7 +161,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_trust_anchor(ctx, &input.trust_anchor_id),
+            &crate::state::authorization::addressed_trust_anchor(
+                &*self.engine,
+                ctx,
+                &input.trust_anchor_id,
+            ),
         ) {
             return Err(UpdateTrustAnchorErrorModeled::AccessDeniedException(denied).into());
         }
@@ -186,31 +197,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut store = state.lock();
 
-        // An id no stored trust anchor carries — never created, or already deleted — is
-        // a 404, never an update that lands nowhere.
-        let record = store
-            .trust_anchors
-            .get_mut(&input.trust_anchor_id)
-            .ok_or_else(|| {
-                UpdateTrustAnchorErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::addressed_trust_anchor_not_found_message()),
-                    },
-                )
-            })?;
+        // An identifier no stored trust anchor answers to — never created, already
+        // deleted, or an alias ARN nothing holds — is a 404, never an update that lands
+        // nowhere. All three forms the member accepts resolve to the id the store is
+        // keyed by.
+        let not_found = || {
+            UpdateTrustAnchorErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::addressed_trust_anchor_not_found_message()),
+            })
+        };
+        let key = store
+            .trust_anchor_key(&input.trust_anchor_id)
+            .ok_or_else(not_found)?;
 
-        // Both members are optional: this is a partial update, so only what the request
-        // carried is written.
+        // The alias this update asks for is judged before anything is written, against
+        // every alias the OTHER trust anchors of this account and Region hold — so
+        // re-sending the alias this anchor already carries is not a collision with
+        // itself, and a name another anchor holds is refused rather than attached twice.
+        let alias = crate::state::alias_write(
+            input.alias_name.as_deref(),
+            &store.aliases_in_use(crate::state::ResourceKind::TrustAnchor, Some(&key)),
+        )
+        .map_err(|message| {
+            UpdateTrustAnchorErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        })?;
+
+        let record = store.trust_anchors.get_mut(&key).ok_or_else(not_found)?;
+
+        // Every member but the addressed identifier is optional: this is a partial
+        // update, so only what the request carried is written.
         if let Some(name) = input.name {
             record.name = name;
         }
         if let Some(source) = input.source {
             record.source = source;
         }
+        if let Some(crl_dp_revocation_enabled) = input.crl_dp_revocation_enabled {
+            record.crl_dp_revocation_enabled = crl_dp_revocation_enabled;
+        }
+        // The alias is written last, and reports the one it displaced: a response names
+        // `previousAliasName` only where this very request changed or removed an alias
+        // the anchor already had.
+        let previous_alias_name = alias.apply(&mut record.alias_name);
         record.updated_at = ::std::time::SystemTime::now();
 
-        Ok(UpdateTrustAnchorOutput {
-            trust_anchor: record.to_detail(),
-        })
+        let mut trust_anchor = record.to_detail();
+        trust_anchor.previous_alias_name = previous_alias_name;
+        Ok(UpdateTrustAnchorOutput { trust_anchor })
     }
 }

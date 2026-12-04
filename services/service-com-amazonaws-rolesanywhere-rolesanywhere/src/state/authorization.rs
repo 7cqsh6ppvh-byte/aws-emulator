@@ -53,10 +53,13 @@
 //!
 //! The resource is what the request ADDRESSES, in the one ARN form this namespace publishes
 //! for that kind of resource ([`super::profile_arn`], [`super::trust_anchor_arn`],
-//! [`super::crl_arn`], [`super::subject_arn`]): built from the identifier the request
-//! carried and the Region it was signed for, never resolved out of the store, so the
-//! decision is the same whether or not that resource exists here and a refusal tells an
-//! unauthorized caller nothing about what this account holds. The three ARN-addressed
+//! [`super::crl_arn`], [`super::subject_arn`]) — the form that carries the resource's ID,
+//! because an ALIAS ARN is explicitly not one a policy may be written with. An identifier that
+//! already names a stored resource, by its ARN or by its alias ARN, is resolved to that
+//! resource's own ARN ([`addressed_profile`]); any other identifier is judged as the ARN its
+//! own form names in the Region the request was signed for, so a request about a resource this
+//! account does not hold is still decided, and a refusal tells an unauthorized caller nothing
+//! about what it holds. The three ARN-addressed
 //! tagging operations are decided against the ARN the request itself names. A call that
 //! addresses no single resource of its own — one that CREATES a resource whose id does not
 //! exist yet, or one that reports the account's — is decided against the COLLECTION it adds
@@ -114,36 +117,71 @@ pub fn action_for(operation: &str) -> String {
     format!("{ACTION_PREFIX}:{operation}")
 }
 
-/// The profile this request ADDRESSES by id, in the Region it was signed for: the ARN the
-/// decision about such a request is taken against.
+/// The profile this request ADDRESSES, in the ARN form a policy statement has to name.
+///
+/// The identifier a request addresses a profile by is its id, its ARN or its ALIAS ARN, and
+/// an alias ARN is not a name a policy may be written with — "Don't use the alias ARN in
+/// Identity and Access Management (IAM) policies. A policy statement that names an alias ARN
+/// doesn't apply to the resource that holds the alias. Write policies with the ARN that
+/// contains the resource ID instead."
+/// (`smithy_query(query="shape", shape="ProfileDetail")`, member `aliasArn`) — so whichever
+/// of the three forms the request carried, the decision is taken against the ARN of the
+/// profile that form resolves to, which is the one a statement can cover. An identifier no
+/// stored profile answers to resolves to nothing, and is judged as the ARN its own form names,
+/// so a decision is still taken before anything is read back to the caller.
 #[must_use]
-pub fn addressed_profile(
+pub fn addressed_profile<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    profile_id: &str,
+    profile_identifier: &str,
 ) -> String {
-    super::profile_arn(&super::request_region(ctx.parts()), profile_id)
+    addressed_resource(engine, ctx, super::ResourceKind::Profile, profile_identifier)
 }
 
-/// The trust anchor this request addresses by id. The mirror of [`addressed_profile`].
+/// The trust anchor this request addresses. The mirror of [`addressed_profile`].
 #[must_use]
-pub fn addressed_trust_anchor(
+pub fn addressed_trust_anchor<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    trust_anchor_id: &str,
+    trust_anchor_identifier: &str,
 ) -> String {
-    super::trust_anchor_arn(&super::request_region(ctx.parts()), trust_anchor_id)
+    addressed_resource(
+        engine,
+        ctx,
+        super::ResourceKind::TrustAnchor,
+        trust_anchor_identifier,
+    )
 }
 
-/// The certificate revocation list this request addresses by id. The mirror of
+/// The certificate revocation list this request addresses. The mirror of
 /// [`addressed_profile`].
 #[must_use]
-pub fn addressed_crl(
+pub fn addressed_crl<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    crl_id: &str,
+    crl_identifier: &str,
 ) -> String {
-    super::crl_arn(&super::request_region(ctx.parts()), crl_id)
+    addressed_resource(engine, ctx, super::ResourceKind::Crl, crl_identifier)
 }
 
-/// The subject this request addresses by id. The mirror of [`addressed_profile`].
+/// The ARN the decision about a request addressing one resource of `kind` is taken against:
+/// the ARN the resource the identifier resolves to carries, else the ARN that identifier's
+/// own form names in the Region the request was signed for.
+fn addressed_resource<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    kind: super::ResourceKind,
+    identifier: &str,
+) -> String {
+    super::service_state(engine)
+        .and_then(|state| state.lock().addressed_resource_arn(kind, identifier))
+        .unwrap_or_else(|| {
+            super::addressed_arn(&super::request_region(ctx.parts()), kind, identifier)
+        })
+}
+
+/// The subject this request addresses by id. The mirror of [`addressed_profile`], for the one
+/// resource of this service a request can address only by its id.
 #[must_use]
 pub fn addressed_subject(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -156,20 +194,32 @@ pub fn addressed_subject(
 /// addresses no single profile — creating one, listing them — is decided against.
 #[must_use]
 pub fn any_profile(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    addressed_profile(ctx, EVERY_ID)
+    super::addressed_arn(
+        &super::request_region(ctx.parts()),
+        super::ResourceKind::Profile,
+        EVERY_ID,
+    )
 }
 
 /// Every trust anchor of this account in that Region. The mirror of [`any_profile`].
 #[must_use]
 pub fn any_trust_anchor(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    addressed_trust_anchor(ctx, EVERY_ID)
+    super::addressed_arn(
+        &super::request_region(ctx.parts()),
+        super::ResourceKind::TrustAnchor,
+        EVERY_ID,
+    )
 }
 
 /// Every certificate revocation list of this account in that Region. The mirror of
 /// [`any_profile`].
 #[must_use]
 pub fn any_crl(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    addressed_crl(ctx, EVERY_ID)
+    super::addressed_arn(
+        &super::request_region(ctx.parts()),
+        super::ResourceKind::Crl,
+        EVERY_ID,
+    )
 }
 
 /// Every subject of this account in that Region. The mirror of [`any_profile`].
@@ -184,11 +234,10 @@ pub fn any_subject(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Strin
 /// `operation` is the operation's own name ([`smithy_server_runtime::Operation::NAME`]) and
 /// `resource` the ARN the request ADDRESSES (see the module docs).
 ///
-/// Asked BEFORE this service's store is read or written, and with the identifier the request
-/// carried rather than one resolved from a stored record, so the decision does not depend on
-/// whether that resource exists — which is what keeps a refused call from telling an
-/// unauthorized caller whether it does, and what puts this refusal ahead of every refusal
-/// about the resource itself.
+/// Asked BEFORE this service's store is read or written, and about the resource the request
+/// addressed rather than about anything it would read back, so a refused call tells an
+/// unauthorized caller nothing about the resource itself — which is what puts this refusal
+/// ahead of every refusal about the resource.
 ///
 /// Resolving the caller goes through the token service's own resolution, which first
 /// materialises the session expiries the clock has already made due; that write is owed at

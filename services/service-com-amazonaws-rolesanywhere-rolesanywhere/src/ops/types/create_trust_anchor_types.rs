@@ -17,7 +17,9 @@ pub struct CreateTrustAnchorInput {
     pub name: String,
     pub source: Source,
     pub enabled: Option<bool>,
+    pub crl_dp_revocation_enabled: Option<bool>,
     pub tags: Option<Vec<Tag>>,
     pub notification_settings: Option<Vec<NotificationSetting>>,
+    pub alias_name: Option<String>,
 }
 

@@ -87,6 +87,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum GetCrlErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -149,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_crl(ctx, &input.crl_id),
+            &crate::state::authorization::addressed_crl(&*self.engine, ctx, &input.crl_id),
         ) {
             return Err(GetCrlErrorModeled::AccessDeniedException(denied).into());
         }
@@ -159,18 +160,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let store = state.lock();
 
-        // An id no stored CRL carries — never imported, or already deleted — is a 404,
-        // never a canned success. The refusal names the resource that is missing by the
-        // ARN the requested id would carry, which is the only part of it that says WHAT
-        // was not found.
-        let record = store.crls.get(&input.crl_id).ok_or_else(|| {
+        // An identifier no stored CRL answers to — never imported, already deleted, or an
+        // alias ARN nothing holds — is a 404, never a canned success. All three forms the
+        // member accepts resolve to the id the store is keyed by. The refusal names the
+        // resource that is missing by the ARN the request carried, which is the only part
+        // of it that says WHAT was not found.
+        let not_found = || {
             GetCrlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::arn_not_found_message(&crate::state::crl_arn(
-                    &region,
-                    &input.crl_id,
-                ))),
+                message: Some(crate::state::arn_not_found_message(
+                    &crate::state::addressed_arn(
+                        &region,
+                        crate::state::ResourceKind::Crl,
+                        &input.crl_id,
+                    ),
+                )),
             })
-        })?;
+        };
+        let key = store.crl_key(&input.crl_id).ok_or_else(not_found)?;
+        let record = store.crls.get(&key).ok_or_else(not_found)?;
 
         Ok(GetCrlOutput {
             crl: record.to_detail(),

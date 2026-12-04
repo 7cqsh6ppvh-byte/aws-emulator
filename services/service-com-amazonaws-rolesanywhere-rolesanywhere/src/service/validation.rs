@@ -17,12 +17,13 @@
 //!   CHECK still runs the model's pattern as written; only the quoting drops the pair, and
 //!   an expression the model leaves unanchored is quoted exactly as declared.
 //! * a member that ADDRESSES one of this service's resources by its id publishes a WIDER
-//!   expression than the model's id expression: the service accepts either that id or a
-//!   reference to the resource it names — the resource's own ARN, or an alias of it — so
-//!   the expression such a clause quotes is the grouped alternation of the two
-//!   ([`published_pattern`]). The model declares only the id half, because the reference
-//!   half is not expressible as one `Uuid` shape; the CHECK is still the model's, so which
-//!   values are admitted does not change, only what the refusal reports as acceptable.
+//!   expression than the model's id expression WHERE the model declares only that id: the
+//!   service accepts either the id or a reference to the resource it names — the resource's
+//!   own ARN, or an alias of it — so the expression such a clause quotes is the grouped
+//!   alternation of the two ([`published_pattern`]). A member whose own shape already
+//!   declares the alternation needs nothing added: its `@pattern` is quoted as the model
+//!   declares it. Either way the CHECK is the model's, so which values are admitted does not
+//!   change, only what the refusal reports as acceptable.
 //! * a value outside an enumerated type is refused naming the values that type admits in
 //!   the order the front door's own TABLE of them is walked — ascending bucket, the bucket
 //!   being the low bits of the value's string hash
@@ -48,24 +49,23 @@
 use ::service_common::validation_message::{aws_validation_refusal, in_hashed_enum_order};
 use ::smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
-/// The resources of this service a member can ADDRESS by id, each paired with the resource
-/// segment its own ARNs carry.
+/// The resources of this service a member can ADDRESS by an id the MODEL states alone, each
+/// paired with the resource segment its own ARNs carry.
+///
+/// A member whose shape already states the whole alternation it accepts — `ProfileIdentifier`,
+/// `TrustAnchorIdentifier` and `CrlIdentifier`, each
+/// `@pattern("^(<uuid>|arn:…:(<resource>|alias/<resource>)/.*)$")`
+/// (`smithy_query(query="shape", shape="ProfileIdentifier,TrustAnchorIdentifier,CrlIdentifier")`)
+/// — is NOT named here: there is nothing to widen, and widening it again would quote the
+/// reference half twice.
 ///
 /// Source: this service's ARN forms, which are the ones its handlers mint and report —
-/// `crate::state::trust_anchor_arn`, `profile_arn`, `crl_arn` and `subject_arn`, over the
-/// `TrustAnchorArn` / `ProfileArn` patterns the model declares
-/// (`smithy_query(query="shape", shape="TrustAnchorArn,ProfileArn")`:
-/// `^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*)$` and `(:profile.*)`). Every
-/// member named here targets the modelled `Uuid`
+/// `crate::state::subject_arn` and its siblings, over the ARN patterns the model declares
+/// for the members that carry one. Every member named here targets the modelled `Uuid`
 /// (`smithy_query(query="shape", shape="Uuid")`), wherever the request carries it — in the
 /// URI as an `@httpLabel` or in the body — so one resource's id is refused alike whichever
 /// operation addressed it.
-const ADDRESSED_RESOURCES: &[(&str, &str)] = &[
-    ("trustAnchorId", "trust-anchor"),
-    ("profileId", "profile"),
-    ("crlId", "crl"),
-    ("subjectId", "subject"),
-];
+const ADDRESSED_RESOURCES: &[(&str, &str)] = &[("subjectId", "subject")];
 
 /// How this service states `refusal`, or `None` to keep the framework's own wording.
 pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
@@ -99,9 +99,9 @@ pub(crate) fn stated(violation: &Violation) -> Violation {
     }
 }
 
-/// The expression this service publishes for a member that addresses one of its resources
-/// by id, or `None` for every other member — whose `@pattern` is quoted as the model
-/// declares it, less the whole-value anchors.
+/// The expression this service publishes for a member that addresses one of its resources by
+/// an id its own shape states alone, or `None` for every other member — whose `@pattern` is
+/// quoted as the model declares it, less the whole-value anchors.
 ///
 /// The published expression is the grouped alternation of the id expression the model
 /// declares for the member and the reference to the resource that id names: the resource's

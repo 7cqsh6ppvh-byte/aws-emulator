@@ -17,6 +17,7 @@ pub struct UpdateCrlInput {
     pub crl_id: String,
     pub name: Option<String>,
     pub crl_data: Option<Vec<u8>>,
+    pub alias_name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#CrlDetailResponse")]

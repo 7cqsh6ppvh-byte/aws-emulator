@@ -19,5 +19,6 @@ pub struct ImportCrlInput {
     pub enabled: Option<bool>,
     pub tags: Option<Vec<Tag>>,
     pub trust_anchor_arn: String,
+    pub alias_name: Option<String>,
 }
 

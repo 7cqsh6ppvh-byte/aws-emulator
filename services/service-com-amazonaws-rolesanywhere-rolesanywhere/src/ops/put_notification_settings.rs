@@ -87,6 +87,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum PutNotificationSettingsErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 
@@ -150,7 +151,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_trust_anchor(ctx, &input.trust_anchor_id),
+            &crate::state::authorization::addressed_trust_anchor(
+                &*self.engine,
+                ctx,
+                &input.trust_anchor_id,
+            ),
         ) {
             return Err(PutNotificationSettingsErrorModeled::AccessDeniedException(denied).into());
         }

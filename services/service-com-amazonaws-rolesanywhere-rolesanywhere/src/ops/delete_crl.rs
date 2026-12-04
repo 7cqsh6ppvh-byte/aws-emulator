@@ -81,6 +81,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum DeleteCrlErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -143,7 +144,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_crl(ctx, &input.crl_id),
+            &crate::state::authorization::addressed_crl(&*self.engine, ctx, &input.crl_id),
         ) {
             return Err(DeleteCrlErrorModeled::AccessDeniedException(denied).into());
         }
@@ -155,16 +156,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The delete is what makes the CRL gone: the record leaves the store, so every
         // later read of this id answers 404 and its ARN stops resolving for the tag
-        // operations. An id that is not stored — never imported, or deleted by an earlier
-        // call — is the modelled 404, named by the ARN the requested id would carry.
-        let record = store.crls.remove(&input.crl_id).ok_or_else(|| {
+        // operations. All three forms the identifier accepts resolve to the id the store
+        // is keyed by, so a delete by ARN or by alias ARN removes the same record a delete
+        // by id does; an identifier nothing answers to — never imported, or deleted by an
+        // earlier call — is the modelled 404, named by the ARN the request carried.
+        let not_found = || {
             DeleteCrlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::arn_not_found_message(&crate::state::crl_arn(
-                    &region,
-                    &input.crl_id,
-                ))),
+                message: Some(crate::state::arn_not_found_message(
+                    &crate::state::addressed_arn(
+                        &region,
+                        crate::state::ResourceKind::Crl,
+                        &input.crl_id,
+                    ),
+                )),
             })
-        })?;
+        };
+        let key = store.crl_key(&input.crl_id).ok_or_else(not_found)?;
+        let record = store.crls.remove(&key).ok_or_else(not_found)?;
 
         // `DeleteCrl` answers with `CrlDetailResponse`, i.e. "the state of the certificate
         // revocation list (CRL) after a read or write operation" — the record as it stood

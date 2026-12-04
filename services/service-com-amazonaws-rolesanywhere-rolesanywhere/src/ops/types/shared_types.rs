@@ -30,6 +30,13 @@ pub struct ResourceNotFoundException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#ServiceUnavailableException")]
+#[derive(Debug, Clone, Default)]
+pub struct ServiceUnavailableException {
+    pub message: String,
+    pub retry_after_seconds: Option<i32>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#ValidationException")]
 #[derive(Debug, Clone, Default)]
 pub struct ValidationException {
@@ -55,20 +62,13 @@ pub struct TrustAnchorDetail {
     pub name: Option<String>,
     pub source: Option<Source>,
     pub enabled: Option<bool>,
+    pub crl_dp_revocation_enabled: Option<bool>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
     pub notification_settings: Option<Vec<NotificationSettingDetail>>,
-    /// Whether the trust anchor checks a presented certificate against the CRL
-    /// distribution points the certificate names.
-    ///
-    /// The vendored `smithy-model/` snapshot of this service does not declare this member
-    /// (`smithy_query(query="shape", shape="TrustAnchorDetail")` lists the eight above),
-    /// while the service it emulates is RECORDED serving it on every `TrustAnchorDetail`
-    /// it answers with — so a client reading it off a real response finds it absent here.
-    /// It is served from the stored record like every other member; the hand-declared
-    /// schema in [`super::date_time_wire`] is what puts it on the wire, and it goes away
-    /// on its own once the snapshot catches up.
-    pub crl_dp_revocation_enabled: Option<bool>,
+    pub alias_name: Option<String>,
+    pub alias_arn: Option<String>,
+    pub previous_alias_name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#Source")]
@@ -115,6 +115,9 @@ pub struct CrlDetail {
     pub trust_anchor_arn: Option<String>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub alias_name: Option<String>,
+    pub alias_arn: Option<String>,
+    pub previous_alias_name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#ScalarCrlRequest")]
@@ -128,6 +131,14 @@ pub struct GetCrlInput {
 pub struct ListCrlsInput {
     pub next_token: Option<String>,
     pub page_size: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#TipConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct TipConfiguration {
+    pub status: String,
+    pub subject_type: Option<String>,
+    pub subject_source: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#ProfileDetailResponse")]
@@ -155,6 +166,10 @@ pub struct ProfileDetail {
     pub duration_seconds: Option<i32>,
     pub accept_role_session_name: Option<bool>,
     pub attribute_mappings: Option<Vec<AttributeMapping>>,
+    pub alias_name: Option<String>,
+    pub alias_arn: Option<String>,
+    pub tip_configuration: Option<TipConfiguration>,
+    pub previous_alias_name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#AttributeMapping")]
@@ -198,6 +213,18 @@ pub const NOTIFICATION_CHANNEL_VALUES: &[&str] = &["ALL"];
 
 /// The values `NotificationEvent` accepts on the wire.
 pub const NOTIFICATION_EVENT_VALUES: &[&str] = &["CA_CERTIFICATE_EXPIRY", "END_ENTITY_CERTIFICATE_EXPIRY"];
+
+
+/// The values `TipStatus` accepts on the wire.
+pub const TIP_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `TipSubjectSource` accepts on the wire.
+pub const TIP_SUBJECT_SOURCE_VALUES: &[&str] = &["x509SAN/URI", "x509Subject/CN"];
+
+
+/// The values `TipSubjectType` accepts on the wire.
+pub const TIP_SUBJECT_TYPE_VALUES: &[&str] = &["user", "workload"];
 
 
 /// The values `TrustAnchorType` accepts on the wire.

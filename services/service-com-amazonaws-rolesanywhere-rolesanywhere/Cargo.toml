@@ -51,6 +51,9 @@ aws-sdk-acmpca = { version = "1", default-features = false, features = ["rt-toki
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so a new suite needs no hand-written
+# `mod` line.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # Writes the CA and end-entity certificates the native session suite presents, so the

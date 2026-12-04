@@ -73,16 +73,16 @@ const NAME_PATTERN: &str = "[ a-zA-Z0-9-_]*";
 const CRL_DATA_MIN_LENGTH: usize = 1;
 const CRL_DATA_MAX_LENGTH: usize = 300_000;
 
-/// `Uuid` is `@length(36, 36)` with
-/// `@pattern("[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}")`, and `crlId` targets it.
-const UUID_LENGTH: usize = 36;
+/// `CrlIdentifier`, the shape `crlId` targets, is `@length(1, 1011)` with the alternation
+/// pattern below (`smithy_query(query="shape", shape="CrlIdentifier")`); the id branch of
+/// that alternation is the 36-character `Uuid` form, so a value of another SHAPE is outside
+/// the pattern rather than outside the length.
+const CRL_IDENTIFIER_MAX_LENGTH: usize = 1011;
 
 /// The expression a refusal of a `crlId` PUBLISHES: a member that addresses a resource by
 /// its id accepts either that id or a reference to the certificate revocation list it names
 /// — that list's own ARN, or an alias of it — so the clause quotes the grouped alternation
-/// of the two, whose first branch is the modelled `Uuid` expression above and whose second
-/// is this service's own ARN form for a CRL (`crate::state::crl_arn` mints
-/// `arn:aws:rolesanywhere:<region>:<account>:crl/<id>`).
+/// of the two, which is `CrlIdentifier`'s own `@pattern` less the whole-value anchors.
 const PUBLISHED_CRL_ID_PATTERN: &str =
     "([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}\
      :(crl|alias/crl)/.*)";
@@ -812,21 +812,21 @@ async fn update_crl_refuses_input_outside_the_published_constraints_and_stores_n
             ),
         ),
         (
-            "crl-id-one-character-short",
-            "0".repeat(UUID_LENGTH - 1),
+            "crl-id-one-character-short-of-the-id-form",
+            "0".repeat(35),
             json!({"name": "renamed"}),
             format!(
-                "at 'crlId' failed to satisfy constraint: Member must have length greater than or \
-                 equal to {UUID_LENGTH}"
+                "at 'crlId' failed to satisfy constraint: Member must satisfy regular expression \
+                 pattern: {PUBLISHED_CRL_ID_PATTERN}"
             ),
         ),
         (
-            "crl-id-one-character-long",
-            "0".repeat(UUID_LENGTH + 1),
+            "crl-id-one-character-past-the-length-ceiling",
+            "0".repeat(CRL_IDENTIFIER_MAX_LENGTH + 1),
             json!({"name": "renamed"}),
             format!(
                 "at 'crlId' failed to satisfy constraint: Member must have length less than or \
-                 equal to {UUID_LENGTH}"
+                 equal to {CRL_IDENTIFIER_MAX_LENGTH}"
             ),
         ),
         (

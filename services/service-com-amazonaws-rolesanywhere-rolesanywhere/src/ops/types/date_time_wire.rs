@@ -28,9 +28,7 @@
 //! name as the model spells it), a `SCHEMA` naming them in that order, the
 //! `<SHAPE>_SCHEMA` static and the `SerializableStruct` / `DeserializableStruct` pair.
 //! Each member list is the model's, member for member: same shape ids, same wire names,
-//! same order, same shape types. The ONE exception is marked where it is declared:
-//! `TrustAnchorDetail$crlDpRevocationEnabled`, which the vendored model snapshot does not
-//! carry while the recorded service answers with it.
+//! same order, same shape types.
 //!
 //! WHAT IS DELIBERATELY ABSENT.
 //!
@@ -65,7 +63,7 @@
 
 use super::{
     AttributeMapping, CredentialSummary, CrlDetail, InstanceProperty, NotificationSettingDetail,
-    ProfileDetail, Source, SubjectDetail, SubjectSummary, TrustAnchorDetail,
+    ProfileDetail, Source, SubjectDetail, SubjectSummary, TipConfiguration, TrustAnchorDetail,
 };
 
 /// The `ShapeType` one member kind names. Mirrors the vendored codegen's
@@ -337,6 +335,16 @@ ra_schema_and_codec!(
     (M_TRUST_ANCHOR_ARN, trust_anchor_arn, "trustAnchorArn", 5, opt, string),
     (M_CREATED_AT, created_at, "createdAt", 6, opt, date_time),
     (M_UPDATED_AT, updated_at, "updatedAt", 7, opt, date_time),
+    (M_ALIAS_NAME, alias_name, "aliasName", 8, opt, string),
+    (M_ALIAS_ARN, alias_arn, "aliasArn", 9, opt, string),
+    (
+        M_PREVIOUS_ALIAS_NAME,
+        previous_alias_name,
+        "previousAliasName",
+        10,
+        opt,
+        string
+    ),
 );
 
 ra_schema_and_codec!(
@@ -348,25 +356,33 @@ ra_schema_and_codec!(
     (M_NAME, name, "name", 2, opt, string),
     (M_SOURCE, source, "source", 3, opt, struct_of(Source)),
     (M_ENABLED, enabled, "enabled", 4, opt, boolean),
-    (M_CREATED_AT, created_at, "createdAt", 5, opt, date_time),
-    (M_UPDATED_AT, updated_at, "updatedAt", 6, opt, date_time),
-    (
-        M_NOTIFICATION_SETTINGS,
-        notification_settings,
-        "notificationSettings",
-        7,
-        opt,
-        list_of_struct(NotificationSettingDetail)
-    ),
-    // Not in the vendored model snapshot, but on every recorded `TrustAnchorDetail` the
-    // real service answers with; see the member's own note on the struct.
     (
         M_CRL_DP_REVOCATION_ENABLED,
         crl_dp_revocation_enabled,
         "crlDpRevocationEnabled",
-        8,
+        5,
         opt,
         boolean
+    ),
+    (M_CREATED_AT, created_at, "createdAt", 6, opt, date_time),
+    (M_UPDATED_AT, updated_at, "updatedAt", 7, opt, date_time),
+    (
+        M_NOTIFICATION_SETTINGS,
+        notification_settings,
+        "notificationSettings",
+        8,
+        opt,
+        list_of_struct(NotificationSettingDetail)
+    ),
+    (M_ALIAS_NAME, alias_name, "aliasName", 9, opt, string),
+    (M_ALIAS_ARN, alias_arn, "aliasArn", 10, opt, string),
+    (
+        M_PREVIOUS_ALIAS_NAME,
+        previous_alias_name,
+        "previousAliasName",
+        11,
+        opt,
+        string
     ),
 );
 
@@ -415,6 +431,24 @@ ra_schema_and_codec!(
         13,
         opt,
         list_of_struct(AttributeMapping)
+    ),
+    (M_ALIAS_NAME, alias_name, "aliasName", 14, opt, string),
+    (M_ALIAS_ARN, alias_arn, "aliasArn", 15, opt, string),
+    (
+        M_TIP_CONFIGURATION,
+        tip_configuration,
+        "tipConfiguration",
+        16,
+        opt,
+        struct_of(TipConfiguration)
+    ),
+    (
+        M_PREVIOUS_ALIAS_NAME,
+        previous_alias_name,
+        "previousAliasName",
+        17,
+        opt,
+        string
     ),
 );
 

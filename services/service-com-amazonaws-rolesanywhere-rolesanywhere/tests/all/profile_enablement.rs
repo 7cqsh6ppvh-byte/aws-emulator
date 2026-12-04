@@ -46,43 +46,57 @@ const UNMINTED_IDS: [(&str, &str); 3] = [
     ("all-f-id", "ffffffff-ffff-ffff-ffff-ffffffffffff"),
 ];
 
-/// The modelled bounds of `Uuid`, from
-/// `smithy_query(query="operation", operation="EnableProfile")`: `@length(36, 36)` and
-/// `@pattern("[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}")`.
-const UUID_LENGTH: usize = 36;
+/// The modelled bounds of `ProfileIdentifier`, the shape every member that addresses a
+/// profile targets, from `smithy_query(query="shape", shape="ProfileIdentifier")`:
+/// `@length(1, 1011)` and the alternation pattern below. The id branch of that alternation
+/// is `@pattern("[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}")`, a 36-character form, so a
+/// value of any other SHAPE is outside the pattern rather than outside the length.
+const PROFILE_IDENTIFIER_MAX_LENGTH: usize = 1011;
 
 /// The expression a refusal of a `profileId` PUBLISHES: a member that addresses a resource
 /// by its id accepts either that id or a reference to the profile it names — the profile's
-/// own ARN, or an alias of it — so the clause quotes the grouped alternation of the two.
-/// The modelled `Uuid` expression above is its first branch; the ARN branch is this
-/// service's own profile ARN form (`smithy_query(query="shape", shape="ProfileArn")`:
-/// `^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:profile.*)$`).
+/// own ARN, or an alias of it — so the clause quotes the grouped alternation of the two,
+/// which is `ProfileIdentifier`'s own `@pattern` less the whole-value anchors
+/// (`smithy_query(query="shape", shape="ProfileIdentifier")`).
 const PUBLISHED_PROFILE_ID_PATTERN: &str =
     "([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}\
      :(profile|alias/profile)/.*)";
 
-/// Ids OUTSIDE the modelled `Uuid` form, with the constraint clause the boundary refusal
-/// has to state: too short by one, too long by one, uppercase hex, no separators, and not a
-/// uuid at all.
-fn malformed_ids() -> Vec<(&'static str, String)> {
-    let too_short = format!(
-        "at 'profileId' failed to satisfy constraint: Member must have length greater than or \
-         equal to {UUID_LENGTH}"
-    );
-    let too_long = format!(
-        "at 'profileId' failed to satisfy constraint: Member must have length less than or equal \
-         to {UUID_LENGTH}"
-    );
+/// Ids OUTSIDE what `ProfileIdentifier` admits, with the constraint clause the boundary
+/// refusal has to state: a uuid one character short, one character long, uppercase hex, one
+/// without separators, a value that is no identifier at all — none of which is the id form
+/// or an ARN, so each breaks the pattern — and one past the published length bound.
+fn malformed_ids() -> Vec<(String, String)> {
     let outside_pattern = format!(
         "at 'profileId' failed to satisfy constraint: Member must satisfy regular expression \
          pattern: {PUBLISHED_PROFILE_ID_PATTERN}"
     );
+    let too_long = format!(
+        "at 'profileId' failed to satisfy constraint: Member must have length less than or equal \
+         to {PROFILE_IDENTIFIER_MAX_LENGTH}"
+    );
     vec![
-        ("0123abcd-4567-89ef-0123-456789abcde", too_short.clone()),
-        ("0123abcd-4567-89ef-0123-456789abcdef0", too_long),
-        ("0123ABCD-4567-89EF-0123-456789ABCDEF", outside_pattern.clone()),
-        ("0123abcd456789ef0123456789abcdef0123", outside_pattern),
-        ("not-a-uuid", too_short),
+        (
+            "0123abcd-4567-89ef-0123-456789abcde".to_string(),
+            outside_pattern.clone(),
+        ),
+        (
+            "0123abcd-4567-89ef-0123-456789abcdef0".to_string(),
+            outside_pattern.clone(),
+        ),
+        (
+            "0123ABCD-4567-89EF-0123-456789ABCDEF".to_string(),
+            outside_pattern.clone(),
+        ),
+        (
+            "0123abcd456789ef0123456789abcdef0123".to_string(),
+            outside_pattern.clone(),
+        ),
+        ("not-a-uuid".to_string(), outside_pattern),
+        (
+            "a".repeat(PROFILE_IDENTIFIER_MAX_LENGTH + 1),
+            too_long,
+        ),
     ]
 }
 
@@ -677,11 +691,12 @@ async fn enable_profile_refuses_an_id_that_resolves_to_nothing() {
     }
 
     for (id, expected_clause) in malformed_ids() {
-        let answer = client.enable_profile(id).await;
+        let answer = client.enable_profile(&id).await;
         assert_eq!(
             (answer.status, answer.error_code.as_str()),
             (400, "ValidationException"),
-            "case {id:?}: an id outside the modelled Uuid form must be refused, got {answer:?}"
+            "case {id:?}: an id outside what ProfileIdentifier admits must be refused, got \
+             {answer:?}"
         );
         assert!(
             answer

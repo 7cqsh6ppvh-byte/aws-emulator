@@ -28,65 +28,65 @@ contents — read that shape in the model above when you need its own members.
 - **Traits:** @readonly
 - **Input:** `resourceArn` (string, len 1..1011, @httpQuery(resourceArn), required)
 - **Output:** `tags` (list<Tag>, len 0..200)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## PutNotificationSettings
 
 - **Route:** `PATCH /put-notifications-settings`
 - **Input:** `trustAnchorId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, required), `notificationSettings` (list<NotificationSetting>, len 0..50, required)
 - **Output:** `trustAnchor` (TrustAnchorDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## ResetNotificationSettings
 
 - **Route:** `PATCH /reset-notifications-settings`
 - **Input:** `trustAnchorId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, required), `notificationSettingKeys` (list<NotificationSettingKey>, len 0..50, required)
 - **Output:** `trustAnchor` (TrustAnchorDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## TagResource
 
 - **Route:** `POST /TagResource -> 201`
 - **Input:** `resourceArn` (string, len 1..1011, required), `tags` (list<Tag>, len 0..200, required)
 - **Output:** (no members)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `TooManyTagsException (HTTP 400)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `TooManyTagsException (HTTP 400)`, `ValidationException (HTTP 400)`
 
 ## UntagResource
 
 - **Route:** `POST /UntagResource -> 200`
 - **Input:** `resourceArn` (string, len 1..1011, required), `tagKeys` (list<string>, len 0..200, required)
 - **Output:** (no members)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## ImportCrl
 
 - **Route:** `POST /crls -> 201`
-- **Input:** `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$, required), `crlData` (blob, required), `enabled` (boolean), `tags` (list<Tag>, len 0..200), `trustAnchorArn` (string, len 1..1011, pattern ^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*)$, required)
+- **Input:** `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$, required), `crlData` (blob, required), `enabled` (boolean), `tags` (list<Tag>, len 0..200), `trustAnchorArn` (string, len 1..1011, pattern ^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*|:alias/trust-anchor/.*)$, required), `aliasName` (string, len 0..256, pattern ^(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?$)
 - **Output:** `crl` (CrlDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## GetCrl
 
 - **Route:** `GET /crl/{crlId}`
 - **Traits:** @readonly
-- **Input:** `crlId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `crlId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(crl|alias/crl)/.*)$, @httpLabel, required)
 - **Output:** `crl` (CrlDetail, required)
-- **Errors:** `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## UpdateCrl
 
 - **Route:** `PATCH /crl/{crlId}`
-- **Input:** `crlId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required), `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$), `crlData` (blob)
+- **Input:** `crlId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(crl|alias/crl)/.*)$, @httpLabel, required), `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$), `crlData` (blob), `aliasName` (string, len 0..256, pattern ^(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?$)
 - **Output:** `crl` (CrlDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## DeleteCrl
 
 - **Route:** `DELETE /crl/{crlId}`
 - **Traits:** @idempotent
-- **Input:** `crlId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `crlId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(crl|alias/crl)/.*)$, @httpLabel, required)
 - **Output:** `crl` (CrlDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## ListCrls
 
@@ -94,52 +94,52 @@ contents — read that shape in the model above when you need its own members.
 - **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=crls), @readonly
 - **Input:** `nextToken` (string, @httpQuery(nextToken)), `pageSize` (integer, @httpQuery(pageSize))
 - **Output:** `nextToken` (string), `crls` (list<CrlDetail>)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## DisableCrl
 
 - **Route:** `POST /crl/{crlId}/disable`
-- **Input:** `crlId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `crlId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(crl|alias/crl)/.*)$, @httpLabel, required)
 - **Output:** `crl` (CrlDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## EnableCrl
 
 - **Route:** `POST /crl/{crlId}/enable`
-- **Input:** `crlId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `crlId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(crl|alias/crl)/.*)$, @httpLabel, required)
 - **Output:** `crl` (CrlDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## CreateProfile
 
 - **Route:** `POST /profiles -> 201`
-- **Input:** `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$, required), `requireInstanceProperties` (boolean), `sessionPolicy` (string), `roleArns` (list<string>, len 0..250, required), `managedPolicyArns` (list<string>, len 0..50), `durationSeconds` (integer), `enabled` (boolean), `tags` (list<Tag>, len 0..200), `acceptRoleSessionName` (boolean)
+- **Input:** `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$, required), `requireInstanceProperties` (boolean), `sessionPolicy` (string), `roleArns` (list<string>, len 0..250, required), `managedPolicyArns` (list<string>, len 0..50), `durationSeconds` (integer), `enabled` (boolean), `tags` (list<Tag>, len 0..200), `acceptRoleSessionName` (boolean), `aliasName` (string, len 0..256, pattern ^(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?$), `tipConfiguration` (TipConfiguration)
 - **Output:** `profile` (ProfileDetail)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## GetProfile
 
 - **Route:** `GET /profile/{profileId}`
 - **Traits:** @readonly
-- **Input:** `profileId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `profileId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(profile|alias/profile)/.*)$, @httpLabel, required)
 - **Output:** `profile` (ProfileDetail)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## UpdateProfile
 
 - **Route:** `PATCH /profile/{profileId}`
 - **Traits:** @idempotent
-- **Input:** `profileId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required), `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$), `sessionPolicy` (string), `roleArns` (list<string>, len 0..250), `managedPolicyArns` (list<string>, len 0..50), `durationSeconds` (integer), `acceptRoleSessionName` (boolean)
+- **Input:** `profileId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(profile|alias/profile)/.*)$, @httpLabel, required), `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$), `sessionPolicy` (string), `roleArns` (list<string>, len 0..250), `managedPolicyArns` (list<string>, len 0..50), `durationSeconds` (integer), `acceptRoleSessionName` (boolean), `aliasName` (string, len 0..256, pattern ^(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?$), `tipConfiguration` (TipConfiguration)
 - **Output:** `profile` (ProfileDetail)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## DeleteProfile
 
 - **Route:** `DELETE /profile/{profileId}`
 - **Traits:** @idempotent
-- **Input:** `profileId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `profileId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(profile|alias/profile)/.*)$, @httpLabel, required)
 - **Output:** `profile` (ProfileDetail)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## ListProfiles
 
@@ -147,37 +147,37 @@ contents — read that shape in the model above when you need its own members.
 - **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=profiles), @readonly
 - **Input:** `nextToken` (string, @httpQuery(nextToken)), `pageSize` (integer, @httpQuery(pageSize))
 - **Output:** `nextToken` (string), `profiles` (list<ProfileDetail>)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## DeleteAttributeMapping
 
 - **Route:** `DELETE /profiles/{profileId}/mappings`
 - **Traits:** @idempotent
-- **Input:** `profileId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required), `certificateField` (string, one of: x509Issuer | x509SAN | x509Subject, @httpQuery(certificateField), required), `specifiers` (list<string>, @httpQuery(specifiers))
+- **Input:** `profileId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(profile|alias/profile)/.*)$, @httpLabel, required), `certificateField` (string, one of: x509Issuer | x509SAN | x509Subject, @httpQuery(certificateField), required), `specifiers` (list<string>, @httpQuery(specifiers))
 - **Output:** `profile` (ProfileDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## DisableProfile
 
 - **Route:** `POST /profile/{profileId}/disable`
-- **Input:** `profileId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `profileId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(profile|alias/profile)/.*)$, @httpLabel, required)
 - **Output:** `profile` (ProfileDetail)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## EnableProfile
 
 - **Route:** `POST /profile/{profileId}/enable`
-- **Input:** `profileId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `profileId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(profile|alias/profile)/.*)$, @httpLabel, required)
 - **Output:** `profile` (ProfileDetail)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## PutAttributeMapping
 
 - **Route:** `PUT /profiles/{profileId}/mappings`
 - **Traits:** @idempotent
-- **Input:** `profileId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required), `certificateField` (string, one of: x509Issuer | x509SAN | x509Subject, required), `mappingRules` (list<MappingRule>, required)
+- **Input:** `profileId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(profile|alias/profile)/.*)$, @httpLabel, required), `certificateField` (string, one of: x509Issuer | x509SAN | x509Subject, required), `mappingRules` (list<MappingRule>, required)
 - **Output:** `profile` (ProfileDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## GetSubject
 
@@ -185,7 +185,7 @@ contents — read that shape in the model above when you need its own members.
 - **Traits:** @readonly
 - **Input:** `subjectId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
 - **Output:** `subject` (SubjectDetail)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## ListSubjects
 
@@ -193,38 +193,38 @@ contents — read that shape in the model above when you need its own members.
 - **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=subjects), @readonly
 - **Input:** `nextToken` (string, @httpQuery(nextToken)), `pageSize` (integer, @httpQuery(pageSize))
 - **Output:** `subjects` (list<SubjectSummary>), `nextToken` (string)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## CreateTrustAnchor
 
 - **Route:** `POST /trustanchors -> 201`
-- **Input:** `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$, required), `source` (Source, required), `enabled` (boolean), `tags` (list<Tag>, len 0..200), `notificationSettings` (list<NotificationSetting>, len 0..50)
+- **Input:** `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$, required), `source` (Source, required), `enabled` (boolean), `crlDpRevocationEnabled` (boolean), `tags` (list<Tag>, len 0..200), `notificationSettings` (list<NotificationSetting>, len 0..50), `aliasName` (string, len 0..256, pattern ^(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?$)
 - **Output:** `trustAnchor` (TrustAnchorDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## GetTrustAnchor
 
 - **Route:** `GET /trustanchor/{trustAnchorId}`
 - **Traits:** @readonly
-- **Input:** `trustAnchorId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `trustAnchorId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(trust-anchor|alias/trust-anchor)/.*) …, @httpLabel, required)
 - **Output:** `trustAnchor` (TrustAnchorDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## UpdateTrustAnchor
 
 - **Route:** `PATCH /trustanchor/{trustAnchorId}`
 - **Traits:** @idempotent
-- **Input:** `trustAnchorId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required), `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$), `source` (Source)
+- **Input:** `trustAnchorId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(trust-anchor|alias/trust-anchor)/.*) …, @httpLabel, required), `name` (string, len 1..255, pattern ^[ a-zA-Z0-9-_]*$), `source` (Source), `crlDpRevocationEnabled` (boolean), `aliasName` (string, len 0..256, pattern ^(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?$)
 - **Output:** `trustAnchor` (TrustAnchorDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## DeleteTrustAnchor
 
 - **Route:** `DELETE /trustanchor/{trustAnchorId}`
 - **Traits:** @idempotent
-- **Input:** `trustAnchorId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `trustAnchorId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(trust-anchor|alias/trust-anchor)/.*) …, @httpLabel, required)
 - **Output:** `trustAnchor` (TrustAnchorDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## ListTrustAnchors
 
@@ -232,18 +232,18 @@ contents — read that shape in the model above when you need its own members.
 - **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=trustAnchors), @readonly
 - **Input:** `nextToken` (string, @httpQuery(nextToken)), `pageSize` (integer, @httpQuery(pageSize))
 - **Output:** `nextToken` (string), `trustAnchors` (list<TrustAnchorDetail>)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ServiceUnavailableException (HTTP 503)`, `ValidationException (HTTP 400)`
 
 ## DisableTrustAnchor
 
 - **Route:** `POST /trustanchor/{trustAnchorId}/disable`
-- **Input:** `trustAnchorId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `trustAnchorId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(trust-anchor|alias/trust-anchor)/.*) …, @httpLabel, required)
 - **Output:** `trustAnchor` (TrustAnchorDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`
 
 ## EnableTrustAnchor
 
 - **Route:** `POST /trustanchor/{trustAnchorId}/enable`
-- **Input:** `trustAnchorId` (string, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}, @httpLabel, required)
+- **Input:** `trustAnchorId` (string, len 1..1011, pattern ^([a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}|arn:aws(-[^:]+)?:rolesanywhere(:.*){2}:(trust-anchor|alias/trust-anchor)/.*) …, @httpLabel, required)
 - **Output:** `trustAnchor` (TrustAnchorDetail, required)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`

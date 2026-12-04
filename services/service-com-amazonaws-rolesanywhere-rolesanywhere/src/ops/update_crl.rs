@@ -50,9 +50,12 @@
 //!
 //! ## Input
 //!
+//! * `aliasName` (AliasName, len 0..256) — The alias for the certificate revocation list
+//!   (CRL). To set or change the alias, specify the new alias name; to remove it, specify an
+//!   empty string; to keep the current alias, omit this parameter. …
 //! * `crlData` (Blob) — The x509 v3 specified certificate revocation list (CRL).
-//! * `crlId` (Uuid, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12})
-//!   **required** — The unique identifier of the certificate revocation list (CRL).
+//! * `crlId` (CrlIdentifier, len 1..1011) **required** — The certificate revocation list
+//!   (CRL) to act on. You can specify the CRL ID, the CRL ARN, or the alias ARN of the CRL. …
 //! * `name` (ResourceName, len 1..255, pattern ^[ a-zA-Z0-9-_]*$) — The name of the Crl.
 //!
 //! ## Output
@@ -86,6 +89,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum UpdateCrlErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 
@@ -149,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_crl(ctx, &input.crl_id),
+            &crate::state::authorization::addressed_crl(&*self.engine, ctx, &input.crl_id),
         ) {
             return Err(UpdateCrlErrorModeled::AccessDeniedException(denied).into());
         }
@@ -160,16 +164,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
-        // An id no stored CRL carries is the modelled 404, named by the ARN the requested
-        // id would carry — the same refusal the read and the delete word.
-        let record = store.crls.get_mut(&input.crl_id).ok_or_else(|| {
+        // An identifier no stored CRL answers to — never imported, already deleted, or an
+        // alias ARN nothing holds — is the modelled 404, named by the ARN the request
+        // carried: the same refusal the read and the delete word. All three forms the
+        // member accepts resolve to the id the store is keyed by.
+        let not_found = || {
             UpdateCrlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::arn_not_found_message(&crate::state::crl_arn(
-                    &region,
-                    &input.crl_id,
-                ))),
+                message: Some(crate::state::arn_not_found_message(
+                    &crate::state::addressed_arn(
+                        &region,
+                        crate::state::ResourceKind::Crl,
+                        &input.crl_id,
+                    ),
+                )),
+            })
+        };
+        let key = store.crl_key(&input.crl_id).ok_or_else(not_found)?;
+
+        // The alias this update asks for is judged before anything is written, against
+        // every alias the OTHER certificate revocation lists of this account and Region
+        // hold — so re-sending the alias this one already carries is not a collision with
+        // itself, and a name another list holds is refused rather than attached twice.
+        let alias = crate::state::alias_write(
+            input.alias_name.as_deref(),
+            &store.aliases_in_use(crate::state::ResourceKind::Crl, Some(&key)),
+        )
+        .map_err(|message| {
+            UpdateCrlErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
             })
         })?;
+
+        let record = store.crls.get_mut(&key).ok_or_else(not_found)?;
 
         // Each member is optional, so the request names WHICH parts of the CRL it
         // replaces: a member it carries is written, a member it omits keeps the value the
@@ -181,13 +207,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(crl_data) = input.crl_data {
             record.crl_data = crl_data;
         }
+        // The alias is written last, and reports the one it displaced: a response names
+        // `previousAliasName` only where this very request changed or removed an alias
+        // the list already had.
+        let previous_alias_name = alias.apply(&mut record.alias_name);
         // `updatedAt` is "the ISO-8601 timestamp when the certificate revocation list
         // (CRL) was last updated" (`smithy_query(query="shape", shape="CrlDetail")`), so
         // the write that serves this call is what it reports; `createdAt` never moves.
         record.updated_at = now;
 
-        Ok(UpdateCrlOutput {
-            crl: record.to_detail(),
-        })
+        let mut crl = record.to_detail();
+        crl.previous_alias_name = previous_alias_name;
+        Ok(UpdateCrlOutput { crl })
     }
 }

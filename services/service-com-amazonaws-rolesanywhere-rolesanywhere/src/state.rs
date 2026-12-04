@@ -39,6 +39,11 @@ mod caller_identity;
 /// source of that type.
 pub mod private_ca;
 
+/// The alias a trust anchor, a profile or a certificate revocation list carries, and the
+/// resource id, resource ARN and alias ARN a request may address one of them by.
+pub mod aliases;
+
+pub use aliases::*;
 pub use caller_identity::*;
 pub use subjects::*;
 
@@ -49,8 +54,8 @@ use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
     AttributeMapping, CrlDetail, MappingRule, NotificationSetting, NotificationSettingDetail,
-    NotificationSettingKey, ProfileDetail, Source, SourceData, Tag, TrustAnchorDetail,
-    NOTIFICATION_EVENT_VALUES, TRUST_ANCHOR_TYPE_VALUES,
+    NotificationSettingKey, ProfileDetail, Source, SourceData, Tag, TipConfiguration,
+    TrustAnchorDetail, NOTIFICATION_EVENT_VALUES, TRUST_ANCHOR_TYPE_VALUES,
 };
 
 /// The ARN service namespace (`OPERATIONS.md`: "ARN namespace: `rolesanywhere`").
@@ -151,11 +156,19 @@ pub struct TrustAnchorRecord {
     /// modelled `NotificationEvent` from the moment it is created. See
     /// [`default_notification_details`].
     pub notification_settings: Vec<NotificationSettingDetail>,
+    /// The alias this trust anchor carries, or `None` while it carries none. See
+    /// [`alias_write`] for what a write may leave here.
+    pub alias_name: Option<String>,
     pub tags: Vec<Tag>,
 }
 
 impl TrustAnchorRecord {
     /// The `TrustAnchorDetail` every trust-anchor operation returns.
+    ///
+    /// `previousAliasName` is left off: it belongs to the response of an update that
+    /// changed or removed an alias, and is written there by the handler that performed
+    /// the change (`smithy_query(query="doc", shape="TrustAnchorDetail",
+    /// member="previousAliasName")`).
     pub fn to_detail(&self) -> TrustAnchorDetail {
         TrustAnchorDetail {
             trust_anchor_id: Some(self.trust_anchor_id.clone()),
@@ -167,7 +180,19 @@ impl TrustAnchorRecord {
             updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
             notification_settings: Some(self.notification_settings.clone()),
             crl_dp_revocation_enabled: Some(self.crl_dp_revocation_enabled),
+            alias_name: self.alias_name.clone(),
+            alias_arn: self.alias_arn(),
+            previous_alias_name: None,
         }
+    }
+
+    /// The alias ARN this trust anchor answers to, or `None` while it carries no alias.
+    pub fn alias_arn(&self) -> Option<String> {
+        held_alias_arn(
+            &self.trust_anchor_arn,
+            ResourceKind::TrustAnchor,
+            self.alias_name.as_deref(),
+        )
     }
 }
 
@@ -188,13 +213,17 @@ pub struct CrlRecord {
     pub trust_anchor_arn: String,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
+    /// The alias this certificate revocation list carries, or `None` while it carries
+    /// none. See [`alias_write`] for what a write may leave here.
+    pub alias_name: Option<String>,
     /// Tags the import carried. `CrlDetail` models no tag member, so they are reachable
     /// only through `ListTagsForResource`.
     pub tags: Vec<Tag>,
 }
 
 impl CrlRecord {
-    /// The `CrlDetail` every CRL operation returns.
+    /// The `CrlDetail` every CRL operation returns. `previousAliasName` is left off for
+    /// the reason [`TrustAnchorRecord::to_detail`] states.
     pub fn to_detail(&self) -> CrlDetail {
         CrlDetail {
             crl_id: Some(self.crl_id.clone()),
@@ -205,7 +234,16 @@ impl CrlRecord {
             trust_anchor_arn: Some(self.trust_anchor_arn.clone()),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
             updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            alias_name: self.alias_name.clone(),
+            alias_arn: self.alias_arn(),
+            previous_alias_name: None,
         }
+    }
+
+    /// The alias ARN this certificate revocation list answers to, or `None` while it
+    /// carries no alias.
+    pub fn alias_arn(&self) -> Option<String> {
+        held_alias_arn(&self.crl_arn, ResourceKind::Crl, self.alias_name.as_deref())
     }
 }
 
@@ -238,6 +276,15 @@ pub struct ProfileRecord {
     /// [`put_attribute_mapping`] / [`delete_attribute_mapping`] are the only other
     /// writers.
     pub attribute_mappings: Vec<AttributeMapping>,
+    /// The alias this profile carries, or `None` while it carries none. See
+    /// [`alias_write`] for what a write may leave here.
+    pub alias_name: Option<String>,
+    /// The trusted identity propagation settings this profile holds, or `None` while it
+    /// holds none: "If you omit this parameter, the profile doesn't use TIP"
+    /// (`smithy_query(query="doc", shape="CreateProfileRequest",
+    /// member="tipConfiguration")`), so a profile created without the member holds no
+    /// settings at all rather than disabled ones.
+    pub tip_configuration: Option<TipConfiguration>,
     pub tags: Vec<Tag>,
 }
 
@@ -264,7 +311,20 @@ impl ProfileRecord {
             duration_seconds: Some(self.duration_seconds),
             accept_role_session_name: Some(self.accept_role_session_name),
             attribute_mappings: Some(self.attribute_mappings.clone()),
+            alias_name: self.alias_name.clone(),
+            alias_arn: self.alias_arn(),
+            tip_configuration: self.tip_configuration.clone(),
+            previous_alias_name: None,
         }
+    }
+
+    /// The alias ARN this profile answers to, or `None` while it carries no alias.
+    pub fn alias_arn(&self) -> Option<String> {
+        held_alias_arn(
+            &self.profile_arn,
+            ResourceKind::Profile,
+            self.alias_name.as_deref(),
+        )
     }
 }
 

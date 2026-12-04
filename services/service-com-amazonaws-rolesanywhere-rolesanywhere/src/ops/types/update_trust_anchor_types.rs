@@ -17,6 +17,8 @@ pub struct UpdateTrustAnchorInput {
     pub trust_anchor_id: String,
     pub name: Option<String>,
     pub source: Option<Source>,
+    pub crl_dp_revocation_enabled: Option<bool>,
+    pub alias_name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rolesanywhere#TrustAnchorDetailResponse")]

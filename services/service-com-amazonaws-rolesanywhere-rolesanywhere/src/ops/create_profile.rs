@@ -51,6 +51,10 @@
 //!
 //! * `acceptRoleSessionName` (Boolean) — Used to determine if a custom role session name will
 //!   be accepted in a temporary credential request.
+//! * `aliasName` (AliasName, len 0..256) — An alias for the profile. When you set an alias, the
+//!   response includes the alias ARN of the profile in aliasArn. …
+//! * `tipConfiguration` (TipConfiguration) — The trusted identity propagation (TIP) settings
+//!   for the profile. …
 //! * `durationSeconds` (Integer) — Used to determine how long sessions vended using this
 //!   profile are valid for. See the Expiration section of the CreateSession API documentation
 //!   page for more details. In requests, if this value is not provided, the default value
@@ -97,6 +101,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 #[derive(Debug)]
 pub enum CreateProfileErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 
@@ -195,6 +200,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let created_by = crate::state::caller_principal_arn(&*self.engine, ctx);
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // The alias a create asks for is judged before anything is stored: an alias is
+        // unique among the profiles this account holds in this Region, and a name no
+        // resource may carry is refused outright, so no profile is created holding an
+        // alias a later read could resolve to two resources. A request that carries no
+        // `aliasName`, or an empty one, creates the profile without an alias.
+        let alias = crate::state::alias_write(
+            input.alias_name.as_deref(),
+            &store.aliases_in_use(crate::state::ResourceKind::Profile, None),
+        )
+        .map_err(|message| {
+            CreateProfileErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        })?;
         // Both caller-driven stores are bounded by an entry count, refused here before
         // anything is inserted, so repeating this call cannot grow the store without
         // limit. This operation models no quota error, so the refusal is its own
@@ -209,7 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let profile_id = store.mint_uuid();
-        let record = crate::state::ProfileRecord {
+        let mut record = crate::state::ProfileRecord {
             profile_arn: crate::state::profile_arn(&region, &profile_id),
             profile_id: profile_id.clone(),
             name: input.name,
@@ -240,8 +259,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A new profile already maps its certificate fields: the service's own
             // defaults, which the mapping operations then compose on top of.
             attribute_mappings: crate::state::default_attribute_mappings(),
+            // Attached below, from the judgement above.
+            alias_name: None,
+            // "If you omit this parameter, the profile doesn't use TIP"
+            // (`CreateProfileRequest$tipConfiguration` doc), so the member is stored
+            // exactly as the request left it.
+            tip_configuration: input.tip_configuration,
             tags,
         };
+        alias.apply(&mut record.alias_name);
         let profile = record.to_detail();
         store.profiles.insert(profile_id, record);
 

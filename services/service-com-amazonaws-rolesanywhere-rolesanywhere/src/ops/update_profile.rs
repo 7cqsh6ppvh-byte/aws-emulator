@@ -64,6 +64,9 @@
 //!
 //! * `acceptRoleSessionName` (Boolean) — Used to determine if a custom role session name will
 //!   be accepted in a temporary credential request.
+//! * `aliasName` (AliasName, len 0..256) — The alias for the profile. To set or change the
+//!   alias, specify the new alias name; to remove it, specify an empty string; to keep the
+//!   current alias, omit this parameter. …
 //! * `durationSeconds` (Integer) — Used to determine how long sessions vended using this
 //!   profile are valid for. See the Expiration section of the CreateSession API documentation
 //!   page for more details. In requests, if this value is not provided, the default value
@@ -71,12 +74,15 @@
 //! * `managedPolicyArns` (ManagedPolicyList, len 0..50) — A list of managed policy ARNs that
 //!   apply to the vended session credentials.
 //! * `name` (ResourceName, len 1..255, pattern ^[ a-zA-Z0-9-_]*$) — The name of the profile.
-//! * `profileId` (Uuid, len 36..36, pattern [a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12})
-//!   **required** — The unique identifier of the profile.
+//! * `profileId` (ProfileIdentifier, len 1..1011) **required** — The profile to act on. You
+//!   can specify the profile ID, the profile ARN, or the alias ARN of the profile. …
 //! * `roleArns` (RoleArnList, len 0..250) — A list of IAM roles that this profile can assume
 //!   in a temporary credential request.
 //! * `sessionPolicy` (String) — A session policy that applies to the trust boundary of the
 //!   vended session credentials.
+//! * `tipConfiguration` (TipConfiguration) — The trusted identity propagation (TIP) settings
+//!   for the profile. The settings that you specify replace the current settings, and a field
+//!   that you omit returns to its default. …
 //!
 //! ## Output
 //!
@@ -108,6 +114,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum UpdateProfileErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
     ValidationException(ValidationException),
 }
 
@@ -172,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_profile(ctx, &input.profile_id),
+            &crate::state::authorization::addressed_profile(&*self.engine, ctx, &input.profile_id),
         ) {
             return Err(UpdateProfileErrorModeled::AccessDeniedException(denied).into());
         }
@@ -195,14 +202,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut store = state.lock();
 
+        // An identifier no stored profile answers to — never created, already deleted, or
+        // an alias ARN nothing holds — is a 404, never an update that lands nowhere. All
+        // three forms the member accepts resolve to the id the store is keyed by. The
+        // refusal reports the profile by the ARN the request named it with, the wording
+        // this service words an ARN-keyed miss with.
+        let not_found = || {
+            UpdateProfileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::arn_not_found_message(
+                    &crate::state::addressed_arn(
+                        &crate::state::request_region(ctx.parts()),
+                        crate::state::ResourceKind::Profile,
+                        &input.profile_id,
+                    ),
+                )),
+            })
+        };
+        let key = store.profile_key(&input.profile_id).ok_or_else(not_found)?;
+
         // A role ARN is claimed by at most ONE profile, so a submitted list whose role
         // ARNs are not unique — one that names an ARN twice, or one that names an ARN some
         // other stored profile already references — is refused rather than written, and
-        // judged against the store before the addressed record is resolved, just as the
-        // shape of the list is. The refusal's wording is fixed: it reports no submitted
-        // value and no identifier.
+        // judged against the store before anything is written, just as the shape of the
+        // list is. The addressed profile is excluded, so re-sending the list it already
+        // holds is not a duplicate of itself. The refusal's wording is fixed: it reports
+        // no submitted value and no identifier.
         if let Some(role_arns) = input.role_arns.as_deref() {
-            if store.role_arns_not_unique(&input.profile_id, role_arns) {
+            if store.role_arns_not_unique(&key, role_arns) {
                 return Err(UpdateProfileErrorModeled::ValidationException(ValidationException {
                     message: Some(crate::state::ROLE_ARNS_NOT_UNIQUE_MESSAGE.to_string()),
                 })
@@ -210,20 +236,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // An id no stored profile carries — never created, or already deleted — is a
-        // 404, never an update that lands nowhere. The refusal reports the profile by
-        // the ARN the id names in this request's Region, the wording this service words
-        // an ARN-keyed miss with.
-        let record = store.profiles.get_mut(&input.profile_id).ok_or_else(|| {
-            UpdateProfileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::arn_not_found_message(
-                    &crate::state::profile_arn(
-                        &crate::state::request_region(ctx.parts()),
-                        &input.profile_id,
-                    ),
-                )),
+        // The alias this update asks for is judged before anything is written, against
+        // every alias the OTHER profiles of this account and Region hold — so re-sending
+        // the alias this profile already carries is not a collision with itself, and a
+        // name another profile holds is refused rather than attached twice.
+        let alias = crate::state::alias_write(
+            input.alias_name.as_deref(),
+            &store.aliases_in_use(crate::state::ResourceKind::Profile, Some(&key)),
+        )
+        .map_err(|message| {
+            UpdateProfileErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
             })
         })?;
+
+        let record = store.profiles.get_mut(&key).ok_or_else(not_found)?;
 
         // Every member but the addressed id is optional: this is a partial update, so
         // only what the request carried is written, and a member the request omits keeps
@@ -248,14 +275,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(accept_role_session_name) = input.accept_role_session_name {
             record.accept_role_session_name = accept_role_session_name;
         }
+        // "The settings that you specify replace the current settings, and a field that
+        // you omit returns to its default. If you omit this parameter, the TIP settings
+        // don't change." (`smithy_query(query="doc", shape="UpdateProfileRequest",
+        // member="tipConfiguration")`) — so a submitted configuration is written whole,
+        // which is what leaves an omitted FIELD of it at its default.
+        if let Some(tip_configuration) = input.tip_configuration {
+            record.tip_configuration = Some(tip_configuration);
+        }
+        // The alias is written last, and reports the one it displaced: a response names
+        // `previousAliasName` only where this very request changed or removed an alias
+        // the profile already had.
+        let previous_alias_name = alias.apply(&mut record.alias_name);
         // `enabled` is not a member of this request — `DisableProfile` / `EnableProfile`
         // are what move it — so an update of a disabled profile leaves it disabled; the
         // same holds for `requireInstanceProperties`, the identifiers, the creating
         // account, the attribute mappings, the tags and the instant of creation.
         record.updated_at = ::std::time::SystemTime::now();
 
+        let mut profile = record.to_detail();
+        profile.previous_alias_name = previous_alias_name;
         Ok(UpdateProfileOutput {
-            profile: Some(record.to_detail()),
+            profile: Some(profile),
         })
     }
 }

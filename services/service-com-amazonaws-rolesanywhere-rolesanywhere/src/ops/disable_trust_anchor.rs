@@ -83,6 +83,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rolesanywhere-rolesanyw
 pub enum DisableTrustAnchorErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceUnavailableException(ServiceUnavailableException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -146,7 +147,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::addressed_trust_anchor(ctx, &input.trust_anchor_id),
+            &crate::state::authorization::addressed_trust_anchor(
+                &*self.engine,
+                ctx,
+                &input.trust_anchor_id,
+            ),
         ) {
             return Err(DisableTrustAnchorErrorModeled::AccessDeniedException(denied).into());
         }
@@ -155,25 +160,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut store = state.lock();
 
-        // An id no stored trust anchor carries — never created, or already deleted — is
-        // a 404, never a disable that lands nowhere. This path's refusal is scoped to the
+        // An identifier no stored trust anchor answers to — never created, already
+        // deleted, or an alias ARN nothing holds — is a 404, never a disable that lands
+        // nowhere. This path's refusal is scoped to the
         // operation: the service prefixes the fixed trust-anchor miss wording with what it
         // was doing, so a failed disable reads differently from a failed read of the same
         // missing anchor.
-        let record = store
-            .trust_anchors
-            .get_mut(&input.trust_anchor_id)
-            .ok_or_else(|| {
-                DisableTrustAnchorErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(
-                            crate::state::scoped_addressed_trust_anchor_not_found_message(
-                                "disabling",
-                            ),
-                        ),
-                    },
-                )
-            })?;
+        let not_found = || {
+            DisableTrustAnchorErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::scoped_addressed_trust_anchor_not_found_message(
+                    "disabling",
+                )),
+            })
+        };
+        let key = store
+            .trust_anchor_key(&input.trust_anchor_id)
+            .ok_or_else(not_found)?;
+        let record = store.trust_anchors.get_mut(&key).ok_or_else(not_found)?;
 
         // The whole effect of the operation: this anchor is no longer authorized for
         // trust validation. It writes the flag rather than toggling it, so a second call
