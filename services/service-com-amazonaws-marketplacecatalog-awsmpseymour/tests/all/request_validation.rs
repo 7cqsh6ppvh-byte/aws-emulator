@@ -849,12 +849,15 @@ async fn a_versioned_entity_type_reaches_the_rules_behind_it() {
 }
 
 /// RULE 4: a batch read reports each entry's own failure in `Errors`, keyed by the id
-/// that was asked for — whether that entry named a missing entity or an id that is no
-/// entity id at all — and serves the rest of the batch, so one bad entry costs the caller
-/// nothing but that entry.
+/// that was asked for, and serves the rest of the batch, so one entry the catalog does not
+/// hold costs the caller nothing but that entry — while an entry whose `EntityId` is no
+/// entity id at all is no key that map can hold, so it is refused for the whole call.
 ///
-/// The rows differ along the mix: a missing id alone, two of them, a malformed id alone,
-/// both together, and both together beside an entity the catalog holds.
+/// The rows differ along the mix: a missing id alone, two of them, one beside an entity
+/// the catalog holds, and a batch every entry of which resolves; then, for the refusal,
+/// along the way an id can fail the published syntax — a character it admits nowhere, one
+/// the wider shape admits, a value too short, a boundary character and a value past the
+/// published length — each asked alone and beside entries that would have resolved.
 #[tokio::test]
 async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
     let router = emulator();
@@ -894,8 +897,6 @@ async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
     const MISSING: &str = "prod-abc123";
     /// A second one, so a row can carry two.
     const MISSING_TWO: &str = "prod-abc124";
-    /// An id that is no entity id at all, reported under the value that was sent.
-    const MALFORMED: &str = "bad entity id!";
 
     /// One row of the batch table: the case, the ids the batch asks for, the ids that
     /// must land in `EntityDetails`, and the `(id, ErrorCode)` pairs that must land in
@@ -936,30 +937,6 @@ async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
             vec![held.clone()],
             vec![],
         ),
-        (
-            "a malformed id alone",
-            vec![MALFORMED.to_string()],
-            vec![],
-            vec![(MALFORMED, "ValidationException")],
-        ),
-        (
-            "a missing id and a malformed one",
-            vec![MISSING.to_string(), MALFORMED.to_string()],
-            vec![],
-            vec![
-                (MISSING, "ResourceNotFoundException"),
-                (MALFORMED, "ValidationException"),
-            ],
-        ),
-        (
-            "a held entity beside both failures",
-            vec![held.clone(), MISSING.to_string(), MALFORMED.to_string()],
-            vec![held.clone()],
-            vec![
-                (MISSING, "ResourceNotFoundException"),
-                (MALFORMED, "ValidationException"),
-            ],
-        ),
     ];
 
     for (case, requested, served, failed) in rows {
@@ -998,18 +975,61 @@ async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
                 answer.body
             );
             let message = answer.text(&format!("/Errors/{entity_id}/ErrorMessage"));
-            let expected = if *code == "ValidationException" {
-                format!(
-                    "Requested entity id '{entity_id}' is invalid. \
-                     It should match with {ENTITY_ID_PATTERN}."
-                )
-            } else {
-                format!("Requested entity '{entity_id}' does not exist.")
-            };
             assert_eq!(
-                message, expected,
+                message,
+                format!("Requested entity '{entity_id}' does not exist."),
                 "case {case:?}: entry {entity_id:?}'s message must be built from the \
                  request, got {message:?}"
+            );
+        }
+    }
+
+    // An `EntityId` that is no entity id at all is no key the `Errors` map reporting it
+    // could be keyed by (`Errors` keys target `EntityId` itself), so the whole call is
+    // refused with the sentence a single read of the same id answers, and nothing of the
+    // batch is reported.
+    let past_bound = "a".repeat(256);
+    let malformed = [
+        "bad entity id!",
+        "prod_abcdef",
+        "ab",
+        "-prod-abcdef",
+        past_bound.as_str(),
+    ];
+    for entity_id in malformed {
+        for beside in [
+            Vec::new(),
+            vec![held.clone()],
+            vec![held.clone(), MISSING.to_string()],
+        ] {
+            let case = format!(
+                "the malformed id {entity_id:?} beside {} entries that would resolve",
+                beside.len()
+            );
+            let mut requested = vec![entity_id.to_string()];
+            requested.extend(beside);
+            let answer = batch_read(&router, &requested).await;
+            assert_eq!(
+                (answer.status, answer.error_code(), answer.message()),
+                (
+                    422,
+                    "ValidationException",
+                    format!(
+                        "[Requested entity id '{entity_id}' is invalid. \
+                         It should match with {ENTITY_ID_PATTERN}.]"
+                    )
+                ),
+                "case {case:?}: an id no entry could be keyed by must be refused for the \
+                 call, got {} {:?} with {:?}",
+                answer.status,
+                answer.error_code(),
+                answer.body
+            );
+            assert!(
+                answer.body.pointer("/Errors").is_none()
+                    && answer.body.pointer("/EntityDetails").is_none(),
+                "case {case:?}: a refused call reports no entry at all, got {:?}",
+                answer.body
             );
         }
     }

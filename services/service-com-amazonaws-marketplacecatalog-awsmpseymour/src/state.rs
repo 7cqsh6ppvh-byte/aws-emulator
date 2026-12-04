@@ -4622,29 +4622,11 @@ pub fn is_entity_id(value: &str) -> bool {
 /// The length half of [`is_entity_id`], named on its own because it is the half
 /// that bounds a RESPONSE as well as a request: `EntityId` is the key shape of
 /// the maps a batch read answers with, so a value outside this length is one no
-/// answer can report under itself.
+/// answer can report under itself. The form half ([`is_entity_id`]'s pattern)
+/// bounds that same key, so the two are judged together, by the one predicate,
+/// and a value failing either is refused rather than reported.
 fn is_entity_id_length(value: &str) -> bool {
     (1..=ENTITY_MEMBER_MAX).contains(&value.chars().count())
-}
-
-/// The length check every member naming an entity runs on a submitted id, and
-/// the fault for one outside it.
-///
-/// A member whose boundary validation this service replaces with a predicate of
-/// its own is still bounded by the modelled `@length` of the shape it targets
-/// ([`ENTITY_MEMBER_MAX`]), and that same shape keys the `EntityDetails` /
-/// `Errors` maps of a batch read: a value outside the length can therefore
-/// neither be accepted nor reported back under itself, so it is refused for the
-/// whole call — with the fault a single read of that id raises
-/// ([`invalid_entity_id`]) — before anything is read. Which strings of that
-/// length are entity ids at all is the other half of the judgement
-/// ([`is_entity_id`]), and that one a batch read may report per entry.
-pub fn check_entity_id_length(entity_id: &str) -> Result<(), ValidationException> {
-    if is_entity_id_length(entity_id) {
-        Ok(())
-    } else {
-        Err(invalid_entity_id(entity_id))
-    }
 }
 
 /// The modelled `ValidationException` payload for an entity id outside
@@ -4653,25 +4635,19 @@ pub fn check_entity_id_length(entity_id: &str) -> Result<(), ValidationException
 ///
 /// The message is built from the request: it names the rejected id and the
 /// pattern the service requires, which is what lets a caller correct the call.
-pub fn invalid_entity_id(entity_id: &str) -> ValidationException {
-    validation_message(invalid_entity_id_message(entity_id))
-}
-
-/// The sentence that states `entity_id` is not an entity id, shared by the
-/// top-level `ValidationException` a single entity read answers and the
-/// `BatchDescribeErrorDetail$ErrorMessage` the batch read reports for the same
-/// entry — so one read and a batch of them state a malformed id identically.
 ///
-/// The id is quoted through [`quoting`], so however long a value was sent the
-/// sentence stays inside the length of the member that carries it — the 2048 of
-/// `ExceptionMessageContent` on one path and of
-/// `BatchDescribeErrorMessageContent` on the other.
-pub fn invalid_entity_id_message(entity_id: &str) -> String {
-    quoting(
+/// Every read and write of this service that is addressed by an entity id
+/// refuses one through here — a single entity read, a batch of them, an
+/// assessment started against one, a list filtered by one — so they all state a
+/// malformed id identically. The id is quoted through [`quoting`], so however
+/// long a value was sent the sentence stays inside the 2048 of the
+/// `ExceptionMessageContent` that carries it.
+pub fn invalid_entity_id(entity_id: &str) -> ValidationException {
+    validation_message(quoting(
         "Requested entity id '",
         entity_id,
         &format!("' is invalid. It should match with {ENTITY_ID_PATTERN}."),
-    )
+    ))
 }
 
 /// The modelled `ValidationException` payload for a request value outside the
@@ -4773,16 +4749,12 @@ pub fn entity_missing_message(entity_id: &str) -> String {
 /// only) and answers one in the `Errors` map instead, keyed by the entity id,
 /// carrying the name of the error a single read of that entity would have
 /// raised.
-pub const BATCH_ERROR_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
-
-/// The `BatchDescribeErrorDetail$ErrorCode` for an entry whose `EntityId` is not
-/// an entity id at all.
 ///
-/// A batch read reports a malformed entry the same way it reports a missing one
-/// — per entry, under the id that was asked for, carrying the name of the error a
-/// single read of that entry would have raised — so one bad entry never costs the
-/// caller the results for the good ones in the same batch.
-pub const BATCH_ERROR_VALIDATION: &str = "ValidationException";
+/// It is the ONLY code that channel carries: an entry is reported under its own
+/// `EntityId`, and the key of that map targets the `EntityId` shape, so a value
+/// outside that shape is one no entry can be keyed by and is refused for the
+/// whole call instead ([`invalid_entity_id`]).
+pub const BATCH_ERROR_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The modelled `ResourceNotFoundException` payload for a resource ARN that
 /// names a resource of this catalog the store does not hold.

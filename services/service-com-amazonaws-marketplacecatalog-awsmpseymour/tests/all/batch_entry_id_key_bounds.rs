@@ -3,20 +3,21 @@
 //! What a batch read may KEY its answer by, end to end over HTTP.
 //!
 //! RULE: a member whose boundary validation this service replaces with a predicate of its
-//! own is still bounded by the modelled `@length` of the shape it targets, and for
-//! `EntityRequest$EntityId` that shape (`EntityId`, `@length(min: 1, max: 255)`) is also
-//! the KEY shape of the `EntityDetails` and `Errors` maps the call answers with
+//! own is still bounded by the modelled shape it targets, and for `EntityRequest$EntityId`
+//! that shape (`EntityId`, `@length(min: 1, max: 255)` with
+//! `@pattern("^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$")`) is also the KEY shape of the
+//! `EntityDetails` and `Errors` maps the call answers with
 //! (`smithy_query(query="shape", shape="EntityId,Errors,EntityDetails")`). An id outside
-//! that length is therefore one no answer could report under itself: it is refused for the
-//! whole call, with the fault a single read of the same id raises, before any entity is
-//! read — and only an id inside that length is reported per entry, under the id that was
-//! asked for.
+//! that shape — by its length or by its form — is therefore one no answer could report
+//! under itself: it is refused for the whole call, with the fault a single read of the same
+//! id raises, before any entity is read — and only an id the key shape admits is reported
+//! per entry, under the id that was asked for.
 //!
 //! The rows span what the rule generalises over: the size of the submitted id (at the
 //! bound, one past it, far past it, empty), its form (an id the catalog holds, a
-//! well-formed id it does not, an id outside the published form), where in the request
-//! list it sits (first, last, alone, beside entries that resolve), and how many entries
-//! the batch carries (one, two, and the modelled maximum of twenty).
+//! well-formed id it does not, ids broken each way the published form excludes), where in
+//! the request list it sits (first, last, alone, beside entries that resolve), and how many
+//! entries the batch carries (one, two, and the modelled maximum of twenty).
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -218,21 +219,17 @@ async fn held_entity(router: &MultiServiceRouter) -> String {
         .unwrap_or_else(|| panic!("the applied change set must leave one entity: {:?}", listed.body))
 }
 
-/// RULE: every key a batch read answers with is inside the modelled length of the key
-/// shape, and is one of the ids that were asked for — so an entry inside that length is
-/// reported under its own id, whatever its form, and an entry outside it refuses the whole
-/// call instead of becoming a key the map's shape cannot hold.
+/// RULE: every key a batch read answers with is a value the key shape admits, and is one
+/// of the ids that were asked for — so an entry the shape admits is reported under its own
+/// id, and an entry outside it refuses the whole call instead of becoming a key the map's
+/// shape cannot hold.
 #[tokio::test]
-async fn every_key_a_batch_read_answers_is_one_asked_for_and_inside_the_key_length() {
+async fn every_key_a_batch_read_answers_is_one_asked_for_and_inside_the_key_shape() {
     let router = emulator();
     let held = held_entity(&router).await;
 
     /// A well-formed id no change set ever created.
     const MISSING: &str = "prod-keybounds01";
-    /// An id outside the published form, inside the key's modelled length.
-    const MALFORMED: &str = "bad entity id!";
-    /// A second one, carrying the `_` that `ResourceId` admits and `EntityId` refuses.
-    const UNDERSCORE: &str = "ent_1";
 
     // (case, the ids one batch asks for)
     let served: Vec<(String, Vec<String>)> = vec![
@@ -244,15 +241,11 @@ async fn every_key_a_batch_read_answers_is_one_asked_for_and_inside_the_key_leng
             vec![held.clone(), MISSING.to_string()],
         ),
         (
-            "an id outside the published form, inside the length".to_string(),
-            vec![MALFORMED.to_string()],
+            "an id carrying the separators the form admits in the middle".to_string(),
+            vec!["a0.b-c/d1".to_string()],
         ),
         (
-            "an id carrying an underscore, inside the length".to_string(),
-            vec![UNDERSCORE.to_string()],
-        ),
-        (
-            "every entry the list may carry, each inside the length".to_string(),
+            "every entry the list may carry, each inside the shape".to_string(),
             (0..ENTITY_REQUEST_LIST_MAX)
                 .map(|index| format!("prod-keybounds{index:02}"))
                 .collect(),
@@ -263,7 +256,7 @@ async fn every_key_a_batch_read_answers_is_one_asked_for_and_inside_the_key_leng
         let answer = batch_read(&router, &asked).await;
         assert_eq!(
             answer.status, 200,
-            "case {case:?}: a batch read of entries inside the key length answers 200, got \
+            "case {case:?}: a batch read of entries the key shape admits answers 200, got \
              {} with {:?}",
             answer.status, answer.body
         );
@@ -298,22 +291,28 @@ async fn every_key_a_batch_read_answers_is_one_asked_for_and_inside_the_key_leng
     }
 }
 
-/// RULE: an id outside the modelled length of the key shape refuses the WHOLE call with
-/// the fault a single read of the same id raises, reports no entry at all, and leaves the
-/// catalog as it was — wherever in the request list that entry sits and whatever resolves
-/// beside it.
+/// RULE: an id outside the key shape refuses the WHOLE call with the fault a single read
+/// of the same id raises, reports no entry at all, and leaves the catalog as it was —
+/// wherever in the request list that entry sits and whatever resolves beside it.
 #[tokio::test]
-async fn an_id_outside_the_key_length_refuses_the_whole_batch_read() {
+async fn an_id_outside_the_key_shape_refuses_the_whole_batch_read() {
     let router = emulator();
     let held = held_entity(&router).await;
 
-    // The sizes the rule generalises over: one character past the bound, far past it, and
-    // the empty id the key shape's `@length(min: 1)` excludes.
+    // What the rule generalises over: the sizes the key shape's `@length` excludes — one
+    // character past the bound, far past it, and the empty id its `min: 1` excludes — and
+    // the forms its `@pattern` excludes: a character the pattern admits nowhere, one the
+    // wider `ResourceId` admits, a separator at an edge, and a value too short.
     let outside = [
         entity_id(ENTITY_ID_MAX + 1),
         entity_id(1024),
         entity_id(ENTITY_ID_MAX * 20),
         String::new(),
+        "bad entity id!".to_string(),
+        "ent_1".to_string(),
+        "-ab1".to_string(),
+        "ab1.".to_string(),
+        "ab".to_string(),
     ];
 
     for id in outside {
@@ -324,13 +323,13 @@ async fn an_id_outside_the_key_length_refuses_the_whole_batch_read() {
             ("last, beside the held entity", vec![held.clone(), id.clone()]),
         ];
         for (position, asked) in batches {
-            let case = format!("an id of {} characters, {position}", id.chars().count());
+            let case = format!("the id {id:?} ({} characters), {position}", id.chars().count());
             let refused = batch_read(&router, &asked).await;
             assert_eq!(
                 (refused.status, refused.error_code()),
                 (422, "ValidationException"),
-                "case {case:?}: an id outside the key's modelled length must be refused \
-                 for the whole call, got {} {:?} with {:?}",
+                "case {case:?}: an id outside the key's own shape must be refused for the \
+                 whole call, got {} {:?} with {:?}",
                 refused.status,
                 refused.error_code(),
                 refused.body
@@ -364,20 +363,21 @@ async fn an_id_outside_the_key_length_refuses_the_whole_batch_read() {
 }
 
 /// RULE, across the two read paths: a single read and a batch read of the SAME id outside
-/// the key's modelled length answer the same fault, so neither path accepts a value the
-/// other refuses.
+/// the key's own shape answer the same fault, so neither path accepts a value the other
+/// refuses.
 #[tokio::test]
-async fn one_read_and_a_batch_of_them_refuse_the_same_over_long_id() {
+async fn one_read_and_a_batch_of_them_refuse_the_same_id() {
     let router = emulator();
 
     for id in [
         entity_id(ENTITY_ID_MAX + 1),
         entity_id(1024),
-        // An over-long id outside the published form too, so the rule is the length and
-        // not the characters.
+        // Over-long AND outside the published form, so one answer covers both halves.
         format!("{}!", entity_id(ENTITY_ID_MAX)),
+        // Inside the length, outside the form: the other half on its own.
+        "ent_1".to_string(),
     ] {
-        let case = format!("an id of {} characters", id.chars().count());
+        let case = format!("the id {id:?} ({} characters)", id.chars().count());
         let single = call(
             &router,
             "GET",

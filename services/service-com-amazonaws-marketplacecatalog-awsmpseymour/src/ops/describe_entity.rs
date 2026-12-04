@@ -182,9 +182,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the model's own `EntityId` shape states and inside that shape's
         // `@length` — BEFORE any lookup, so an id outside it is refused as a 422
         // `ValidationException` naming the syntax it had to satisfy, and only a
-        // well-formed one reaches the lookup that answers 404. That is the same
-        // judgement, in the same two answers, a batch read of the same id makes
-        // per entry.
+        // well-formed one reaches the lookup that answers 404. A batch read
+        // reaches the same verdict about the same id, and refuses one outside
+        // the form in this same sentence.
         if !crate::state::is_entity_id(&input.entity_id) {
             return Err(DescribeEntityErrorModeled::ValidationException(
                 crate::state::invalid_entity_id(&input.entity_id),

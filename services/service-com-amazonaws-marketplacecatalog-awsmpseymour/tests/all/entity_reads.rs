@@ -15,8 +15,9 @@
 //!    the lookup that answers 404 `ResourceNotFoundException`.
 //! 2. A batch read degrades PER ENTRY: it reports both `EntityDetails` and `Errors`,
 //!    empty maps included, with every entity the catalog holds under its id in the first
-//!    and every entry it cannot serve under the id that was asked for in the second —
-//!    whether that entry named a missing entity or an id that is no entity id at all.
+//!    and every entity it does not hold under the id that was asked for in the second.
+//!    Both maps are keyed by `EntityId`, so an entry whose id is outside that shape is
+//!    refused for the whole call instead — rule 1, for the batch path.
 //! 3. A list reports what the store holds for the type and filters asked for — an empty
 //!    `EntitySummaryList` (present, not absent) when nothing matches — and refuses a
 //!    `Sort$SortBy` outside the attributes it documents with a 422.
@@ -494,45 +495,49 @@ async fn a_batch_read_reports_held_entities_and_an_error_for_the_rest() {
     }
 }
 
-/// A batch entry whose id is not in the `EntityId` form is reported PER ENTRY in
-/// `Errors` — under the id that was asked for, with the `ValidationException` code a
-/// single read of that id would have raised — and the call itself succeeds, so the
-/// entries beside it are still served.
+/// A batch entry whose id is not in the `EntityId` form is refused for the whole call,
+/// with the `ValidationException` a single read of that id raises: both maps of the answer
+/// are keyed by `EntityId` itself, so such a value is one no entry of the answer could be
+/// reported under, and nothing of the batch is served.
 #[tokio::test]
-async fn a_batch_entry_with_a_malformed_entity_id_is_reported_per_entry() {
+async fn a_batch_entry_with_a_malformed_entity_id_refuses_the_call() {
     let router = emulator();
     let held = created_entity(&router, "AmiProduct", "batch-partial").await;
     for entity_id in ["a", "prod_abcdef", "-prod-abcdef", "bad entity id!"] {
         let answer =
             batch_describe_entities(&router, &[held.clone(), entity_id.to_string()]).await;
         assert_eq!(
-            answer.status, 200,
-            "case {entity_id:?}: a batch carrying a malformed id must still answer 200, \
-             got {} with {:?}",
+            (answer.status, answer.error_code()),
+            (422, "ValidationException"),
+            "case {entity_id:?}: an id no entry of the answer could be keyed by must be \
+             refused for the call, got {} {:?} with {:?}",
             answer.status,
+            answer.error_code(),
             answer.body
         );
-        assert_eq!(
-            answer.text(&format!("/Errors/{entity_id}/ErrorCode")),
-            "ValidationException",
-            "case {entity_id:?}: the malformed entry must be reported under its own id \
-             with the ValidationException code, got {:?}",
+        let message = answer.text("/Message");
+        assert!(
+            message.contains(ENTITY_ID_PATTERN) && message.contains(entity_id),
+            "case {entity_id:?}: the refusal must name the id and quote the required \
+             form, got {:?}",
             answer.body
         );
         assert!(
-            answer
-                .text(&format!("/Errors/{entity_id}/ErrorMessage"))
-                .contains(ENTITY_ID_PATTERN),
-            "case {entity_id:?}: the per-entry message must quote the required form, \
-             got {:?}",
+            answer.body.pointer("/EntityDetails").is_none()
+                && answer.body.pointer("/Errors").is_none(),
+            "case {entity_id:?}: a refused call serves no entry at all, got {:?}",
             answer.body
         );
+
+        // The entity the other entry asked for is still served once the malformed entry
+        // is gone: the refusal is about the request, not about the catalog.
+        let served = batch_describe_entities(&router, std::slice::from_ref(&held)).await;
         assert_eq!(
-            answer.keys("/EntityDetails"),
+            served.keys("/EntityDetails"),
             vec![held.clone()],
-            "case {entity_id:?}: the entity the other entry asked for must still be \
-             served, and the malformed one must not appear in EntityDetails, got {:?}",
-            answer.body
+            "case {entity_id:?}: the batch without the malformed entry must serve the \
+             held entity, got {:?}",
+            served.body
         );
     }
 }

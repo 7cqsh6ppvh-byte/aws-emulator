@@ -15,10 +15,10 @@
 //!
 //! The rows span the class the rule generalises over: each line terminator the single-line
 //! rule excludes, the operation and member that carried it (query-bound and body-bound,
-//! top level and nested), the length of the value, and the four channels a quoted value
+//! top level and nested), the length of the value, and the three channels a quoted value
 //! reaches a caller through — the top-level `ValidationException` of a handler, the
-//! request-boundary refusal of a member held to its modelled `@pattern`, the per-entry
-//! `Errors` of a batch read, and the `ErrorDetailList` of a change that failed.
+//! request-boundary refusal of a member held to its modelled `@pattern`, and the
+//! `ErrorDetailList` of a change that failed.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler and serialization.
@@ -401,11 +401,12 @@ async fn a_cut_quote_of_a_value_carrying_a_line_break_stays_one_line() {
     }
 }
 
-/// RULE, on the per-entry channel: a batch read reports a malformed entry in `Errors`, and
-/// that entry's `ErrorMessage` is held to the single line its own
-/// `BatchDescribeErrorMessageContent` declares.
+/// RULE, on the batch read: an entry whose `EntityId` carries a line terminator is no
+/// entity id at all, and it is no key the `Errors` map that would report it can be keyed
+/// by either, so the call is refused — in a `Message` held to the single line its own
+/// shape declares, with the terminator escaped.
 #[tokio::test]
-async fn a_batch_entry_error_message_stays_one_line() {
+async fn a_batch_read_refusing_an_entry_stays_one_line() {
     let router = emulator();
 
     for (terminator, character, escape) in LINE_TERMINATORS {
@@ -421,37 +422,24 @@ async fn a_batch_entry_error_message_stays_one_line() {
         )
         .await;
         assert_eq!(
-            answer.status, 200,
-            "case {case:?}: a batch read answers 200 whatever its entries resolve to, got \
-             {} with {:?}",
-            answer.status, answer.body
-        );
-        let errors = answer
-            .body
-            .pointer("/Errors")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(
-            errors.len(),
-            1,
-            "case {case:?}: the one malformed entry must be reported once, got {:?}",
+            (answer.status, answer.error_code()),
+            (422, "ValidationException"),
+            "case {case:?}: an id no answer of this operation could be keyed by must be \
+             the modelled 422, got {} {:?} with {:?}",
+            answer.status,
+            answer.error_code(),
             answer.body
         );
-        let detail = errors
-            .values()
-            .next()
-            .expect("the one reported entry is present");
-        assert_eq!(
-            detail["ErrorCode"].as_str().unwrap_or_default(),
-            "ValidationException",
-            "case {case:?}: a malformed id is a validation failure, got {detail:?}"
-        );
-        let message = detail["ErrorMessage"].as_str().unwrap_or_default();
-        assert_single_line(&case, message);
         assert!(
-            message.starts_with("Requested entity id '"),
-            "case {case:?}: the entry must state why it failed, got {message:?}"
+            answer.body.pointer("/Errors").is_none(),
+            "case {case:?}: a refused call reports no entry at all, got {:?}",
+            answer.body
+        );
+        let message = answer.message();
+        assert_single_line(&case, &message);
+        assert!(
+            message.contains("Requested entity id '"),
+            "case {case:?}: the refusal must state why it failed, got {message:?}"
         );
         assert!(
             message.contains(&format!("a{escape}b")),

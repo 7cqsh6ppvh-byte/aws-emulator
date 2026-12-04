@@ -501,63 +501,66 @@ async fn a_change_set_reports_no_entity_type_past_the_modelled_length() {
     );
 }
 
-/// RULE, per batch entry: the modelled `@length` of the shape an entry's `EntityId`
-/// targets is the length of the `Errors` / `EntityDetails` KEY the answer would report it
-/// under, so an id outside that length is refused for the whole call (422
-/// `ValidationException`, the sentence a single read of it raises) and only an id inside it
-/// is reported per entry, under the id that was asked for.
+/// RULE, for the `EntityRequest$EntityId` of a batch read: the id is bounded by the
+/// modelled `@length` of `EntityId`, which is the very shape that types the `Errors` and
+/// `EntityDetails` map keys this operation reports an entry under — so an id outside that
+/// length is refused for the whole call, in the sentence a single read of it raises,
+/// rather than reported back as a key no `EntityId` can be, while an id AT the bound
+/// reaches the lookup and is reported under itself.
+///
+/// The rows differ along the size of the submitted id — at the bound, one past it, far
+/// past it, and the empty id the shape's `@length(min: 1)` excludes — and along what sits
+/// beside it in the batch, so the bound is asserted on a one-entry call and on a mixed
+/// one.
 #[tokio::test]
 async fn a_batch_read_bounds_each_entity_id_by_its_modelled_length() {
     let router = emulator();
 
+    // At the bound: a well-formed id the catalog does not hold, reported per entry.
     let inside = entity_id(ENTITY_MEMBER_MAX);
     let answer = call(
         &router,
         "POST",
         "/BatchDescribeEntities",
-        Some(json!({
-            "EntityRequestList": [{"Catalog": CATALOG, "EntityId": inside}]
-        })),
+        Some(json!({"EntityRequestList": [{"Catalog": CATALOG, "EntityId": inside}]})),
     )
     .await;
     assert_eq!(
         answer.status, 200,
-        "an entry inside the bound is answered per entry, got {} with {:?}",
+        "an id at the modelled bound reaches the lookup, got {} with {:?}",
         answer.status, answer.body
     );
-    let case = format!("entry of {} characters", inside.chars().count());
-    let reported_code = answer.text(&format!("/Errors/{inside}/ErrorCode"));
     assert_eq!(
-        reported_code, "ResourceNotFoundException",
-        "case {case:?}: the entry must carry the code a single read of it would raise, got \
-         {reported_code:?} in {:?}",
+        answer.text(&format!("/Errors/{inside}/ErrorCode")),
+        "ResourceNotFoundException",
+        "an id at the bound the catalog does not hold is reported missing under itself, \
+         got {:?}",
         answer.body
     );
-    let reported_message = answer.text(&format!("/Errors/{inside}/ErrorMessage"));
     assert_eq!(
-        reported_message,
+        answer.text(&format!("/Errors/{inside}/ErrorMessage")),
         format!("Requested entity '{inside}' does not exist."),
-        "case {case:?}: the entry's message must be built from the request, got \
-         {reported_message:?}"
+        "the entry's message must be built from the request, got {:?}",
+        answer.body
     );
 
-    // An id outside the bound: one past it, far past it, and the empty id the key shape's
-    // `@length(min: 1)` excludes — each alone and each beside an entry inside the bound,
-    // so the refusal is the whole call's rather than one entry's.
-    for id in [
+    // Outside the bound: one past it, far past it, and the empty id the key shape's
+    // `@length(min: 1)` excludes — each alone and each beside an entry at the bound, so
+    // the refusal is the whole call's rather than one entry's.
+    for past in [
         entity_id(ENTITY_MEMBER_MAX + 1),
         entity_id(1024),
         String::new(),
     ] {
         for beside in [false, true] {
             let case = format!(
-                "entry of {} characters{}",
-                id.chars().count(),
-                if beside { ", beside a good one" } else { "" }
+                "an entry of {} characters{}",
+                past.chars().count(),
+                if beside { ", beside one at the bound" } else { " alone" }
             );
-            let mut entries = vec![json!({"Catalog": CATALOG, "EntityId": id})];
+            let mut entries = vec![json!({"Catalog": CATALOG, "EntityId": past})];
             if beside {
-                entries.push(json!({"Catalog": CATALOG, "EntityId": inside}));
+                entries.insert(0, json!({"Catalog": CATALOG, "EntityId": inside}));
             }
             let refused = call(
                 &router,
@@ -570,7 +573,8 @@ async fn a_batch_read_bounds_each_entity_id_by_its_modelled_length() {
                 (refused.status, refused.error_code()),
                 (422, "ValidationException"),
                 "case {case:?}: an id outside the modelled length of the key it would be \
-                 reported under must be refused, got {} {:?} with {:?}",
+                 reported under cannot be reported at all, so it is refused for the call, \
+                 got {} {:?} with {:?}",
                 refused.status,
                 refused.error_code(),
                 refused.body
@@ -582,13 +586,14 @@ async fn a_batch_read_bounds_each_entity_id_by_its_modelled_length() {
                 "case {case:?}: the refusal must stay inside its modelled \
                  {EXCEPTION_MESSAGE_MAX} characters, got {length}"
             );
-            assert!(
-                message.starts_with("[Requested entity id '")
-                    && message.ends_with(&format!(
-                        "' is invalid. It should match with {ENTITY_ID_PATTERN}.]"
-                    )),
+            assert_eq!(
+                message,
+                format!(
+                    "[Requested entity id '{past}' is invalid. It should match with \
+                     {ENTITY_ID_PATTERN}.]"
+                ),
                 "case {case:?}: the refusal must be the sentence a single read of that id \
-                 raises, got {message:?}"
+                 raises, naming the id and the syntax it had to satisfy, got {message:?}"
             );
             assert!(
                 refused.body.pointer("/Errors").is_none()
