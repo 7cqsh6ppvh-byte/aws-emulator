@@ -468,7 +468,7 @@ async fn an_unresumable_next_token_is_refused() {
 /// the modelled `UninitializedAccountException` (400) — whether or not the store holds
 /// records for it, and for any `accountID`.
 ///
-/// A freshly started emulator has initialized no account, which the harness asserts before
+/// The served account's initialization is taken back out first, which the harness asserts before
 /// that refusal is read.
 #[tokio::test]
 async fn describe_source_servers_refuses_an_uninitialized_account() {

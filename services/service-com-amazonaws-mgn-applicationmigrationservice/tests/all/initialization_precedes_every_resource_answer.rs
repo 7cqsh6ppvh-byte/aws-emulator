@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHERE the account-initialization gate sits in the order a request is answered in, on a
-//! FRESHLY started emulator.
+//! WHERE the account-initialization gate sits in the order a request is answered in.
 //!
 //! RULE: Application Migration Service is account-scoped — `InitializeService` "initialize[s]
-//! Application Migration Service" for the account a request acts on — so NO account is
-//! initialized until that call has run for it, the account this emulator serves included, and
-//! every operation whose model declares `UninitializedAccountException` refuses with it (HTTP
-//! 400) until then. The gate sits in ONE place in the order: AFTER the modelled field
+//! Application Migration Service" for the account a request acts on — so every operation
+//! whose model declares `UninitializedAccountException` refuses with it (HTTP
+//! 400) while the account it acts on is not initialized. The gate sits in ONE place in the
+//! order: AFTER the modelled field
 //! constraints of the request's own members, which the front end refuses with its own code
 //! whatever the account's state is, and AHEAD of every per-resource
 //! answer, so an id nothing holds is answered by the gate rather than by the absence of the
 //! resource. Once the account is initialized, each of those requests is answered by the
 //! operation's own contract instead.
+//!
+//! The account this emulator SERVES is initialized from the moment its store exists, so the
+//! rows below take that initialization back out first (`Mgn::withdraw_initialization`) to
+//! reach the gate's refusal at all.
 //!
 //! The rows differ along what the rule generalises over: WHICH answer the request would get on
 //! an initialized account (a created resource, a resource-not-found, a listing, a modelled
@@ -103,20 +106,22 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: on a fresh emulator every one of those requests is the account gate's refusal, and
-/// once `InitializeService` has run for the account each is the operation's own answer — the
-/// per-resource ones included, which is what shows the gate is read ahead of the lookup.
+/// RULE: while nothing has initialized the account, every one of those requests is the
+/// account gate's refusal, and once `InitializeService` has run for it each is the operation's
+/// own answer — the per-resource ones included, which is what shows the gate is read ahead of
+/// the lookup.
 #[tokio::test]
 async fn every_gated_request_is_the_gate_until_the_account_is_initialized() {
     for row in rows() {
-        // One fresh emulator per row: the rule is about the answer a store nothing has called
-        // gives, which only an untouched store can be asked.
+        // One emulator per row, with the served account's initialization withdrawn: the rule
+        // is about the answer a store that is initialized in no account gives.
         let mgn = Mgn::new();
+        mgn.withdraw_initialization();
         let (status, answer) = mgn.call(row.operation, &row.body).await;
         assert_eq!(
             (status, error_code(&answer)),
             (400, UNINITIALIZED),
-            "case {:?}: a fresh emulator has initialized no account, so {} must be refused, \
+            "case {:?}: an account nothing has initialized means {} must be refused, \
              got {status} with {answer:?}",
             row.case,
             row.operation
@@ -159,7 +164,9 @@ async fn every_gated_request_is_the_gate_until_the_account_is_initialized() {
 #[tokio::test]
 async fn a_malformed_member_is_refused_ahead_of_the_gate() {
     let mgn = Mgn::new();
-
+    // The gate's refusal is only reachable for an account nothing has initialized, and the
+    // account this emulator serves is initialized from the moment its store exists.
+    mgn.withdraw_initialization();
     let malformed = json!({"name": "migration-connector", "ssmInstanceID": MALFORMED_INSTANCE});
     let (status, answer) = mgn.call("CreateConnector", &malformed).await;
     assert_eq!(

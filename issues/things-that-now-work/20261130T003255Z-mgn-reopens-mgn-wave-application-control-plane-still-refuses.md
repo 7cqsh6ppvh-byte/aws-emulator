@@ -61,3 +61,37 @@ Model support (services/service-com-amazonaws-mgn-applicationmigrationservice/sm
 2. Satisfy the mgn account-initialization prerequisite for the caller's account: POST /InitializeService (it must answer 204).
 3. Call CreateWave(name=<fresh name>) and CreateApplication(name=<fresh name>) with no accountID. The emulator answers HTTP 400 / UninitializedAccountException / 'Account not initialized'; AWS answers 201 with the minted waveID / applicationID.
 4. Re-replay mgn.archive-wave-with-active-application-rejected, mgn.archived-application-refuses-update-until-unarchived-rejected and mgn.delete-wave-detaches-its-applications; ALL THREE must pass before closing.
+
+## Resolution (Cause 1 of 1 fixed)
+
+The gate refuses exactly an account this service holds no initialization of, and the ONE account
+this emulator presents credentials for — the account every request to it is signed for and every
+operation of it is served against — is an onboarded account: initializing the service is a one-time
+account-level act, not a per-process one, so that account is initialized in this service from the
+moment its store exists. The set the gate reads (`InitializedAccounts`) defaulted to EMPTY, so
+`is_initialized` answered false for the served account and every account-gated handler refused a
+client's first call; its `Default` now holds that account and no other, so an account an `accountID`
+member names — which this emulator holds no credentials to initialize — still answers the modelled
+`UninitializedAccountException`, and withdrawing the record still closes the gate.
+
+Nothing else changed: every gated handler already read that one record, `InitializeService` keeps its
+whole contract (it establishes the service-linked role and the server instance profiles in the
+account's IAM, answers the modelled `ValidationException` naming what it could not create, and is
+idempotent — it now finds the served account already recorded), and no response of any other
+operation moved.
+
+Both of this issue's replay keys (`mgn|CreateWave|UninitializedAccountException`,
+`mgn|CreateApplication|UninitializedAccountException`) are reported `fixed`. The three checks now get
+past the creates and fail further along on two scaffold stubs the closed gate used to hide, neither of
+them a key of this issue: `AssociateApplications` (owned by
+`20261129T163350Z-mgn-s3-implement-mgn-associateapplications-the-operation-is-an-unimplemented.md`)
+and `ArchiveApplication` (still carrying its scaffold header in `src/ops/archive_application.rs`).
+
+Tests: `tests/all/served_account_needs_no_onboarding.rs` is new — a table over the gated entry points
+and request forms asserting that a client's first call builds its migration plan (each record read
+back through this service's own listings), that an account this emulator does not serve is refused,
+and that withdrawing the record refuses while `InitializeService` records it again.
+`tests/all/account_gate_serves_the_served_account.rs` asserted the defect itself (that a fresh
+emulator must refuse its own account), so its first test now asserts the rule in both directions;
+`tests/all/initialization_precedes_every_resource_answer.rs` withdraws the served account's record to
+reach the gate, its own rule (where the gate sits in the order a request is answered in) unchanged.

@@ -327,7 +327,7 @@ async fn every_call_that_serves_mints_a_template_of_its_own() {
 /// While the account is not initialized, the create is the modelled refusal and stores
 /// nothing.
 ///
-/// A freshly started emulator has initialized no account, which the harness asserts before
+/// The served account's initialization is taken back out first, which the harness asserts before
 /// that refusal is read.
 #[tokio::test]
 async fn an_uninitialized_account_is_refused_and_stores_nothing() {

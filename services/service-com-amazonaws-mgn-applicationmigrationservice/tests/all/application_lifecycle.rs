@@ -262,11 +262,11 @@ pub(crate) fn error_code(body: &Value) -> &str {
 /// if something recorded it, so the account gate's refusal is reachable for the account this
 /// emulator serves.
 ///
-/// A store that has just come up holds NO initialized account (see the service's
-/// `InitializedAccounts`), so this is only needed where something already recorded one — and
-/// it is the ONE place that seam lives, so the three harnesses of this test target (`Mgn`
-/// here, `account_initialization::Emulator`, `request_authorization::Emulator`) establish that
-/// precondition alike.
+/// A store that has just come up holds the initialization of the account this emulator
+/// SERVES (see the service's `InitializedAccounts`), so this is the seam a row that needs an
+/// uninitialized account goes through — and it is the ONE place that seam lives, so the
+/// three harnesses of this test target (`Mgn` here, `account_initialization::Emulator`,
+/// `request_authorization::Emulator`) establish that precondition alike.
 pub(crate) fn withdraw_initialization(store: &engine::ServiceState<MgnState>) {
     let mut store = store.lock();
     store.initialized_accounts.remove(EMULATOR_ACCOUNT);
@@ -791,7 +791,7 @@ async fn modelled_input_constraints_are_refused() {
 /// answers the modelled `UninitializedAccountException` (400) — and initializing one
 /// account does not initialize another.
 ///
-/// A freshly started emulator has initialized no account, which
+/// The served account's initialization is taken back out first, which
 /// [`Mgn::withdraw_initialization`] asserts before the refusal is read.
 #[tokio::test]
 async fn application_operations_refuse_an_uninitialized_account() {

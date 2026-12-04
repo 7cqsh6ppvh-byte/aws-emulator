@@ -415,7 +415,7 @@ async fn another_account_s_template_does_not_count_toward_this_account_s_quota()
 /// The account gate stays ahead of the quota: an uninitialized account is told it is
 /// uninitialized, even when the store already holds a template of it.
 ///
-/// A freshly started emulator has initialized no account, which the harness asserts before
+/// The served account's initialization is taken back out first, which the harness asserts before
 /// that refusal is read.
 #[tokio::test]
 async fn an_uninitialized_account_is_refused_ahead_of_the_quota() {

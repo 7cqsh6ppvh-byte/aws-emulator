@@ -452,7 +452,7 @@ async fn an_id_the_account_holds_no_template_of_is_refused_and_removes_nothing()
 /// answered both for an id the store does hold and for one it does not, and the refusal
 /// removes nothing.
 ///
-/// A freshly started emulator has initialized no account, which the harness asserts before
+/// The served account's initialization is taken back out first, which the harness asserts before
 /// that refusal is read.
 #[tokio::test]
 async fn an_uninitialized_account_is_refused_before_the_lookup() {

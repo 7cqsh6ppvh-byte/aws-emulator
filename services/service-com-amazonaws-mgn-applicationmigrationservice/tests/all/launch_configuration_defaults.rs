@@ -394,7 +394,7 @@ async fn an_unknown_source_server_and_an_uninitialized_account_are_refused() {
     }
 
     let fresh = Mgn::new();
-    // A freshly started emulator has initialized no account, which this asserts, so the
+    // The served account's initialization is taken back out, which this asserts, so the
     // account gate's refusal is reachable for the account it serves.
     fresh.withdraw_initialization();
     seed_source_servers(&fresh, 1);
