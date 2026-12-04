@@ -4,13 +4,13 @@
 //! awaiting its subscriber's confirmation into one SNS delivers to.
 //!
 //! The rule under test: a subscription awaiting confirmation is confirmed ONLY by the
-//! confirmation token this service minted for it, presented together with the ARN of
-//! the topic that subscription belongs to — the confirmation publishes the
-//! subscription's ARN and leaves it a confirmed subscription of the topic, and is
-//! idempotent in that token — while a token no endpoint of the named topic was sent is
-//! refused as bad input (HTTP 400 / `InvalidParameter`), a `TopicArn` the account holds
-//! no topic for is the modelled lookup miss (HTTP 404 / `NotFound`), and a value that is
-//! not an ARN at all is bad input too. No refused call changes any subscription.
+//! confirmation token this service minted for it — the token identifies that subscription
+//! whatever `TopicArn` is presented beside it, the confirmation publishes the subscription's
+//! ARN and leaves it a confirmed subscription of its topic, and is idempotent in that token —
+//! while a token no endpoint was ever sent is refused as bad input (HTTP 400 /
+//! `InvalidParameter`), a `TopicArn` the account holds no topic for is the modelled lookup
+//! miss (HTTP 404 / `NotFound`), and a value that is not an ARN at all is bad input too. No
+//! refused call changes any subscription.
 //!
 //! The rows differ along what the rule generalises over: the protocol whose subscriber
 //! has to confirm and the form of its endpoint, whether `AuthenticateOnUnsubscribe` is
@@ -135,9 +135,9 @@ async fn the_token_minted_for_a_subscription_confirms_it_and_the_call_is_idempot
     let sns = Sns::new();
 
     for (index, (protocol, endpoint)) in CONFIRMABLE.iter().enumerate() {
-        // Half the rows ask for `AuthenticateOnUnsubscribe`, which is accepted and
-        // withholds nothing: every request this emulator serves is signed by the one
-        // identity it publishes credentials for.
+        // Half the rows ask for `AuthenticateOnUnsubscribe`, which is what makes the
+        // confirmation an AUTHENTICATED one and is read back as
+        // `ConfirmationWasAuthenticated`.
         let authenticate = index % 2 == 0;
         let case = format!("{protocol} -> {endpoint} (AuthenticateOnUnsubscribe={authenticate})");
         let topic = sns.topic(&format!("confirm-{index:02}")).await;
@@ -201,8 +201,9 @@ async fn the_token_minted_for_a_subscription_confirms_it_and_the_call_is_idempot
             attributes
                 .get("ConfirmationWasAuthenticated")
                 .map(String::as_str),
-            Some("true"),
-            "case {case:?}: expected ConfirmationWasAuthenticated=true, got {attributes:?}"
+            Some(if authenticate { "true" } else { "false" }),
+            "case {case:?}: ConfirmationWasAuthenticated must follow the confirmation's \
+             AuthenticateOnUnsubscribe, got {attributes:?}"
         );
         let listed = sns
             .call("ListSubscriptionsByTopic", &[("TopicArn", &topic)])
@@ -314,16 +315,16 @@ async fn each_token_confirms_only_the_subscription_it_was_minted_for() {
     }
 }
 
-/// A token no endpoint of the named topic was sent is refused as bad input, with the
-/// sentence its own condition carries, and leaves every subscription exactly as it was.
+/// A token no endpoint was ever sent is refused as bad input, with the sentence its own
+/// condition carries, and leaves every subscription exactly as it was.
 ///
 /// The rows are the shapes a wrong token takes, on both sides of the MATERIAL boundary: a
 /// value written in a confirmation token's own material (hexadecimal) at a width no token is
 /// issued at is a token that reached the call damaged and carries the member's parameter
-/// sentence, while every other value — a token-width run never minted, the token of a
-/// subscription of ANOTHER topic, the minted token with one character changed (the value is
-/// opaque, so only equality against it counts), and equally a word, whitespace or the
-/// subscription's own ARN — carries the fixed invalid-token sentence.
+/// sentence, while every other value — a token-width run never minted, the minted token with
+/// one character changed (the value is opaque, so only equality against it counts), and
+/// equally a word, whitespace or the subscription's own ARN — carries the fixed invalid-token
+/// sentence.
 #[tokio::test]
 async fn a_token_no_endpoint_of_the_topic_was_sent_is_refused() {
     let sns = Sns::new();
@@ -347,7 +348,6 @@ async fn a_token_no_endpoint_of_the_topic_was_sent_is_refused() {
     )
     .await;
     let token = token_of(&sns, "the subscription under test", &arn);
-    let other_token = token_of(&sns, "a subscription of another topic", &other_arn);
 
     // The minted token with ONE character changed: the token is opaque, so nothing but
     // equality against the minted value may confirm anything.
@@ -380,11 +380,6 @@ async fn a_token_no_endpoint_of_the_topic_was_sent_is_refused() {
         (
             "the right width, never minted",
             never_minted.as_str(),
-            INVALID_CONFIRMATION_TOKEN_REFUSAL,
-        ),
-        (
-            "another topic's token",
-            other_token.as_str(),
             INVALID_CONFIRMATION_TOKEN_REFUSAL,
         ),
         (
@@ -448,7 +443,7 @@ async fn a_token_no_endpoint_of_the_topic_was_sent_is_refused() {
         Some(false),
         "a queue subscription must be confirmed when it is created"
     );
-    for presented in [token.as_str(), never_minted.as_str()] {
+    for presented in [never_minted.as_str(), altered.as_str()] {
         let answer = confirm(&sns, &[("TopicArn", &queue_topic), ("Token", presented)]).await;
         assert_eq!(
             answer.status, 400,

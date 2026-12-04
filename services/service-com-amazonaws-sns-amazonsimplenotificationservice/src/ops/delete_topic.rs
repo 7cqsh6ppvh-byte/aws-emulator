@@ -237,8 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|sub| sub.arn.clone())
                 .collect();
             for arn in orphaned {
-                store.subscriptions.remove(&arn);
-                store.forget_deliveries(&arn);
+                store.remove_subscription(&arn);
             }
             // And the topic's message archive goes with it: there is no topic left to
             // replay its messages to a subscription of.

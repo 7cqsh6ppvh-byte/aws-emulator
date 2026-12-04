@@ -1664,6 +1664,36 @@ pub const ENDPOINT_ATTRIBUTE: &str = "Endpoint";
 pub const PENDING_CONFIRMATION_ATTRIBUTE: &str = "PendingConfirmation";
 pub const CONFIRMATION_WAS_AUTHENTICATED_ATTRIBUTE: &str = "ConfirmationWasAuthenticated";
 
+/// Whether the request that CONFIRMED `subscription` was an authenticated one, which is what
+/// [`CONFIRMATION_WAS_AUTHENTICATED_ATTRIBUTE`] reports: "`ConfirmationWasAuthenticated` –
+/// `true` if the subscription confirmation request was authenticated"
+/// (`GetSubscriptionAttributesResponse$Attributes` doc).
+///
+/// Read off WHAT confirmed the subscription, which is one of three things:
+///
+/// * nothing yet — a subscription still awaiting its subscriber has had no confirmation
+///   request at all, so there is none to have been authenticated;
+/// * the API call that created it — a subscription SNS confirms itself is sent no token
+///   ([`SubscriptionRecord::confirmation_token`]), so the account's own signed `Subscribe` is
+///   what confirmed it;
+/// * a `ConfirmSubscription` presenting that token, which is an authenticated confirmation
+///   only where it asked that unsubscribes of the subscription be authenticated — "disallows
+///   unauthenticated unsubscribes of the subscription … if the value of this parameter is true
+///   and the request has an Amazon Web Services signature, then only the topic owner and the
+///   subscription owner can unsubscribe the endpoint"
+///   (`ConfirmSubscriptionInput$AuthenticateOnUnsubscribe` doc) — which is the standing
+///   [`SubscriptionRecord::authenticate_on_unsubscribe`] holds.
+///
+/// So the attribute is the one place a client can read whether a subscription is protected
+/// against an unauthenticated unsubscribe, and it reports what the delete itself gates on
+/// (`crate::ops::unsubscribe`) rather than merely that a confirmation happened.
+pub fn confirmation_was_authenticated(subscription: &SubscriptionRecord) -> bool {
+    if subscription.pending_confirmation {
+        return false;
+    }
+    subscription.confirmation_token.is_none() || subscription.authenticate_on_unsubscribe
+}
+
 /// The subscription attribute naming WHO created the subscription — the principal whose
 /// call to `Subscribe` minted it, which is what a client auditing a topic's subscribers
 /// reads. Computed from the record rather than stored by a caller, so it is not in
@@ -3888,6 +3918,12 @@ pub struct ComAmazonawsSnsAmazonsimplenotificationserviceState {
     /// cancellations and written through [`deactivated_subscription::Deactivated::keep`],
     /// never by hand.
     pub deactivated_subscriptions: deactivated_subscription::Deactivated,
+    /// The confirmation tokens whose subscription has been REMOVED: what lets
+    /// `ConfirmSubscription` answer a token that resolves to a subscription no longer there as
+    /// the modelled lookup miss rather than as a token that confirms nothing. Bounded at
+    /// [`MAX_RECORDS_PER_STORE`] tokens and written through [`Self::remove_subscription`],
+    /// never by hand.
+    pub retired_confirmation_tokens: confirmation_token::RetiredTokens,
     /// Backs the `SequenceNumber` a FIFO topic's `Publish` returns: this service's run of
     /// numbers, which every message group's numbers increase along ([`fifo_sequence`]).
     pub fifo_sequences: fifo_sequence::Sequences,
@@ -4216,6 +4252,24 @@ impl ComAmazonawsSnsAmazonsimplenotificationserviceState {
                 self.retained_delivery_bytes.saturating_sub(released);
         }
         self.delivery_order.retain(|arn| arn != subscription_arn);
+    }
+
+    /// Remove the subscription `subscription_arn` names, and everything that goes with it: the
+    /// log of what was delivered to it, and the standing of the confirmation token it was
+    /// minted with, which from now on resolves to a subscription that no longer exists
+    /// ([`confirmation_token::RetiredTokens`]).
+    ///
+    /// The ONE way a subscription record leaves the store, so every delete — a subscription's
+    /// own and the ones a topic's delete takes with it — retires its token, and
+    /// `ConfirmSubscription` can tell a token whose subscription is gone from one that was
+    /// never minted.
+    pub fn remove_subscription(&mut self, subscription_arn: &str) -> Option<SubscriptionRecord> {
+        let removed = self.subscriptions.remove(subscription_arn)?;
+        self.forget_deliveries(subscription_arn);
+        if let Some(token) = &removed.confirmation_token {
+            self.retired_confirmation_tokens.retire(token.clone());
+        }
+        Some(removed)
     }
 
     /// Drop this subscription's oldest retained delivery, keeping the eviction order

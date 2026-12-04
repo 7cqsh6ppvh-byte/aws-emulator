@@ -12,8 +12,8 @@
 //!   ([`CONFIRMATION_TOKEN_HEX_CHARS`]) is a token that reached the call damaged: a
 //!   confirmation link truncated or run together by whatever carried it, so the request member
 //!   is at fault and it is refused with the bare parameter sentence `Invalid parameter: Token`;
-//! * every OTHER value that matches no pending confirmation of the topic named faults the
-//!   token: an expired, superseded or foreign confirmation link, and equally a word, a URL or
+//! * every OTHER value that resolves to no subscription of this service faults the
+//!   token: an expired or superseded confirmation link, and equally a word, a URL or
 //!   an ARN presented where a token belongs, refused with the wholly fixed `Invalid token`.
 //!
 //! Neither sentence takes any part from the request: the token is a short-lived secret sent to
@@ -24,8 +24,8 @@
 //! of and one past a token's width), and — on the other side of the boundary — values not of
 //! that material at all (a bare word, whitespace, a URL, an ARN, a token's width of
 //! non-hexadecimal characters) beside tokens AT the issued width that confirm nothing (a run of
-//! one hexadecimal digit, the same in upper case, another topic's real token, and a real token
-//! with one character changed). No refused call confirms anything.
+//! one hexadecimal digit, the same in upper case, and a real token with one character changed).
+//! No refused call confirms anything.
 //!
 //! The second table takes the same rule over the PRODUCT of the two dimensions it turns on —
 //! every width around and far below the issued one, in lower-case hexadecimal, upper-case
@@ -97,7 +97,7 @@ fn pending(sns: &Sns, arn: &str) -> bool {
     sns.state().lock().subscriptions[arn].pending_confirmation
 }
 
-/// Every value that is not a confirmation token of the topic named is refused with the
+/// Every value that is not a confirmation token this service minted is refused with the
 /// sentence its own condition carries, and nothing is confirmed.
 #[tokio::test]
 async fn the_two_token_refusals_carry_their_own_sentences() {
@@ -112,12 +112,8 @@ async fn the_two_token_refusals_carry_their_own_sentences() {
         subscribe(&sns, &topic, "http", "http://example.test/hook").await,
         subscribe(&sns, &topic, "email", "ops@example.test").await,
     ];
-    // A subscription of ANOTHER topic: its token is a real token, for a topic this call
-    // does not name.
-    let foreign_token = {
-        let elsewhere = subscribe(&sns, &other, "https", "https://elsewhere.test/hook").await;
-        token_of(&sns, &elsewhere)
-    };
+    // A subscription of ANOTHER topic, left awaiting confirmation throughout: no refused
+    // value may confirm it either.
     let elsewhere = subscribe(&sns, &other, "http", "http://elsewhere.test/hook").await;
 
     // A real token with ONE character changed: of the form, and the value of nothing.
@@ -182,11 +178,6 @@ async fn the_two_token_refusals_carry_their_own_sentences() {
         (
             "a token's width in upper-case hexadecimal",
             token_width_upper,
-            INVALID_TOKEN,
-        ),
-        (
-            "the token of another topic's subscription",
-            foreign_token,
             INVALID_TOKEN,
         ),
         (

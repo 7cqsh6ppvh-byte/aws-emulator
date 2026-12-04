@@ -256,9 +256,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state::PENDING_CONFIRMATION_ATTRIBUTE.into(),
             state::attribute_flag(subscription.pending_confirmation),
         );
+        // Whether the confirmation itself was AUTHENTICATED, which is a property of the
+        // request that confirmed the subscription and not of the fact that one did
+        // ([`state::confirmation_was_authenticated`]).
         attributes.insert(
             state::CONFIRMATION_WAS_AUTHENTICATED_ATTRIBUTE.into(),
-            state::attribute_flag(!subscription.pending_confirmation),
+            state::attribute_flag(state::confirmation_was_authenticated(subscription)),
         );
         // Raw message delivery is reported whether or not it was set: a subscription
         // whose owner has set none delivers SNS's JSON envelope, which is the

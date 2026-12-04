@@ -159,17 +159,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// `Subscribe` becomes one SNS delivers to, and its ARN is published in place of
     /// the `pending confirmation` sentinel every report carried until now.
     ///
-    /// The token is matched against the one sent to an endpoint OF THE TOPIC NAMED, so
-    /// a token of another topic's subscription confirms nothing here. Idempotent in
-    /// that token: the operation models no "already confirmed" error and its output
-    /// carries no state, so re-presenting a token whose subscription is already
-    /// confirmed answers with the same ARN and leaves it confirmed.
+    /// The token is matched against the one sent to the endpoint of the subscription that
+    /// minted it, WHEREVER that subscription is: a confirmation token identifies its own
+    /// subscription, so the `TopicArn` this call names is not part of the match and a token
+    /// presented beside another topic's ARN still confirms the subscription it belongs to, and
+    /// reports that subscription's ARN. Idempotent in that token: the operation models no
+    /// "already confirmed" error and its output carries no state, so re-presenting a token
+    /// whose subscription is already confirmed answers with the same ARN and leaves it
+    /// confirmed.
     ///
     /// A `TopicArn` that is not an ARN at all is bad input, refused before the store is
     /// consulted; a topic this account holds no record of is the modelled
-    /// `NotFoundException` (HTTP 404); and a token no endpoint of that topic was sent
-    /// is bad input too (`InvalidParameterException`, HTTP 400), since a token is
-    /// opaque and the caller has nothing to look up with it.
+    /// `NotFoundException` (HTTP 404); a token that resolves to a subscription this service
+    /// no longer holds is that same lookup miss, stated of the subscription
+    /// ([`state::SUBSCRIPTION_DOES_NOT_EXIST`]); and a token no endpoint was ever sent is bad
+    /// input (`InvalidParameterException`, HTTP 400), since a token is opaque and the caller
+    /// has nothing to look up with it.
     ///
     /// That last refusal is TWO conditions with two sentences under the one status and
     /// code, told apart by the MATERIAL the value is written in
@@ -256,15 +261,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(state::flag_attribute_value)
             .map(|value| value == state::attribute_flag(true));
 
-        // The subscription of THIS topic whose endpoint was sent this token. The token
-        // is compared whole: nothing is parsed out of it, so a token that is not one
+        // The subscription whose endpoint was sent this token, whichever topic it is a
+        // subscription of: the token identifies the subscription that minted it, so the
+        // `TopicArn` this call names is no part of the match — one endpoint subscribed to
+        // several topics confirms each token with whichever topic ARN it has at hand. The
+        // token is compared whole: nothing is parsed out of it, so a token that is not one
         // this service minted matches nothing.
         let confirmed = store
             .subscriptions
             .values_mut()
             .find(|subscription| {
-                subscription.topic_arn == input.topic_arn
-                    && subscription.confirmation_token.as_deref() == Some(input.token.as_str())
+                subscription.confirmation_token.as_deref() == Some(input.token.as_str())
             })
             .map(|subscription| {
                 // The confirmation is what makes SNS deliver to the endpoint, and what
@@ -286,10 +293,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // subscription it cancelled, which is why that message exists at all
             // (`Unsubscribe`: "so that the endpoint owner can easily resubscribe to the topic
             // if the Unsubscribe request was unintended").
-            let Some(mut restored) = store
-                .deactivated_subscriptions
-                .take(&input.topic_arn, &input.token)
-            else {
+            let Some(mut restored) = store.deactivated_subscriptions.take(&input.token) else {
+                // A token this service really minted, for a subscription it no longer holds,
+                // resolves to a subscription that does not exist — the modelled lookup miss,
+                // stated of the subscription rather than of the topic, which is what a client
+                // tells a deleted subscription from a corrupt confirmation link on. Every
+                // other value is a token that confirms nothing.
+                if store.retired_confirmation_tokens.holds(&input.token) {
+                    return Err(ConfirmSubscriptionErrorModeled::NotFoundException(
+                        NotFoundException {
+                            message: Some(state::SUBSCRIPTION_DOES_NOT_EXIST.to_string()),
+                        },
+                    )
+                    .into());
+                }
                 return Err(ConfirmSubscriptionErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         message: Some(state::INVALID_CONFIRMATION_TOKEN_REFUSAL.to_string()),

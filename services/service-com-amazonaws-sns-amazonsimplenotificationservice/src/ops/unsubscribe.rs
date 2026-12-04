@@ -321,14 +321,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> Unsubscribe<Eng> 
         // subscription is already gone — a repeated teardown, or one whose topic was
         // deleted with its subscriptions — leaves nothing to do and is answered the
         // same way as the delete that did the work.
-        let Some(removed) = store.subscriptions.remove(&input.subscription_arn) else {
+        let Some(removed) = store.remove_subscription(&input.subscription_arn) else {
             return Ok(None);
         };
         // The messages delivered to a subscription go with it, but the topic keeps
         // counting the deletion: that is its `SubscriptionsDeleted` attribute, which the
         // topic takes up once the count settles rather than as part of this call
         // ([`state::SUBSCRIPTION_DELETION_SETTLES_AFTER`]).
-        store.forget_deliveries(&input.subscription_arn);
         if let Some(topic) = store.topics.get_mut(&removed.topic_arn) {
             topic.count_deleted_subscription();
         }

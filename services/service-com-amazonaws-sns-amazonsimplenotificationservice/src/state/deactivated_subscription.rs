@@ -119,22 +119,16 @@ impl Deactivated {
         }
     }
 
-    /// The subscription `token` restores on `topic_arn`, taken out of this store — so one
-    /// cancellation is restored once and the token then confirms nothing.
+    /// The subscription `token` restores, taken out of this store — so one cancellation is
+    /// restored once and the token then confirms nothing.
     ///
-    /// The topic is part of the match because `ConfirmSubscription` names one: a token
-    /// presented against another topic restores nothing, exactly as a pending
-    /// confirmation's does not.
-    pub fn take(&mut self, topic_arn: &str, token: &str) -> Option<SubscriptionRecord> {
-        let belongs = self
-            .held
-            .get(token)
-            .is_some_and(|subscription| subscription.topic_arn == topic_arn);
-        if !belongs {
-            return None;
-        }
+    /// Keyed on the TOKEN alone: a confirmation token identifies the subscription that minted
+    /// it, whatever `TopicArn` the `ConfirmSubscription` presenting it names
+    /// ([`crate::ops::confirm_subscription`]).
+    pub fn take(&mut self, token: &str) -> Option<SubscriptionRecord> {
+        let taken = self.held.remove(token)?;
         self.order.retain(|held| held != token);
-        self.held.remove(token)
+        Some(taken)
     }
 }
 
@@ -213,8 +207,9 @@ mod tests {
         }
     }
 
-    /// RULE: a cancellation is restored by the token it carried, once, and only against the
-    /// topic the subscription was to.
+    /// RULE: a cancellation is restored by the token it carried, once, and by no other value —
+    /// the token identifies the subscription it cancelled, so the topic the confirmation names
+    /// is no part of the match.
     #[test]
     fn a_cancellation_is_restored_by_its_own_token_once() {
         let mut deactivated = Deactivated::default();
@@ -234,23 +229,17 @@ mod tests {
         };
         deactivated.keep("a-token".to_string(), record.clone());
         assert!(
-            deactivated
-                .take("arn:aws:sns:us-east-1:000000000000:another", "a-token")
-                .is_none(),
-            "case 'another topic': a token restores nothing on a topic it is not of"
-        );
-        assert!(
-            deactivated.take(&record.topic_arn, "not-the-token").is_none(),
+            deactivated.take("not-the-token").is_none(),
             "case 'another token': only the token the cancellation carried restores it"
         );
-        let restored = deactivated.take(&record.topic_arn, "a-token");
+        let restored = deactivated.take("a-token");
         assert_eq!(
             restored.map(|held| held.arn),
             Some(record.arn.clone()),
             "case 'the cancellation's own token': expected the subscription it cancelled"
         );
         assert!(
-            deactivated.take(&record.topic_arn, "a-token").is_none(),
+            deactivated.take("a-token").is_none(),
             "case 'the same token twice': a cancellation is restored once"
         );
     }

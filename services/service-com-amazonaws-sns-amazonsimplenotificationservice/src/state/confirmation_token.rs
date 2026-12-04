@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The MATERIAL a subscription confirmation token is written in, and the two sentences
-//! `ConfirmSubscription` tells its two refusals apart with.
+//! The MATERIAL a subscription confirmation token is written in, the sentences
+//! `ConfirmSubscription` tells its refusals apart with, and the tokens whose subscription is
+//! gone ([`RetiredTokens`]).
 //!
 //! The token is opaque — `smithy_query(query="shape",shape="token")` reports a plain string
 //! with no length and no pattern, and `ConfirmSubscriptionInput$Token` documents only
@@ -21,13 +22,18 @@
 //!   refused with the service's bare parameter sentence
 //!   ([`malformed_confirmation_token_refusal`]);
 //! * every other value carries no confirmation material this service can match — a token of
-//!   the issued width that confirms nothing (expired, already superseded, or a foreign
-//!   topic's), and equally a word, a URL or an ARN presented where a token belongs — and is
-//!   refused as the token that confirms nothing
-//!   ([`super::INVALID_CONFIRMATION_TOKEN_REFUSAL`]).
+//!   the issued width that confirms nothing (expired or already superseded), and equally a
+//!   word, a URL or an ARN presented where a token belongs — and is refused as the token that
+//!   confirms nothing ([`super::INVALID_CONFIRMATION_TOKEN_REFUSAL`]).
 //!
 //! The judgement reads only the value, never the store, so a token this service never minted
 //! is still told apart from a damaged one.
+//!
+//! What the STORE then adds is the third condition: a token this service really minted, for a
+//! subscription that has since been removed, resolves to a subscription that no longer exists
+//! rather than to nothing at all ([`RetiredTokens`]).
+
+use std::collections::HashSet;
 
 use super::*;
 
@@ -79,4 +85,92 @@ pub fn malformed_confirmation_token_refusal() -> String {
 pub fn confirmation_token_form_refusal(value: &str) -> Option<String> {
     (is_confirmation_token_material(value) && !is_confirmation_token_form(value))
         .then(malformed_confirmation_token_refusal)
+}
+
+/// The tokens this service minted whose SUBSCRIPTION no longer exists, oldest first.
+///
+/// A confirmation token identifies the subscription that minted it, so a token presented after
+/// that subscription has been removed is not a value that confirms nothing: it resolves to a
+/// subscription that is gone, which is the modelled lookup miss
+/// ([`super::SUBSCRIPTION_DOES_NOT_EXIST`]) and not a fault of the request's parameters. Once
+/// the record is gone the token on it is gone with it, so remembering the token is what keeps
+/// the two conditions apart.
+///
+/// Bounded like every other caller-grown store here ([`super::MAX_RECORDS_PER_STORE`]): a
+/// delete is one call's work, so the oldest token is forgotten once the store is full, and a
+/// forgotten one is refused as the token that confirms nothing — exactly as an expired one is.
+#[derive(Debug, Default)]
+pub struct RetiredTokens {
+    held: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl RetiredTokens {
+    /// Record that the subscription `token` was minted for no longer exists, dropping the
+    /// oldest token once the store holds [`super::MAX_RECORDS_PER_STORE`] of them.
+    pub fn retire(&mut self, token: String) {
+        if self.held.insert(token.clone()) {
+            self.order.push_back(token);
+        }
+        while self.order.len() > MAX_RECORDS_PER_STORE {
+            if let Some(oldest) = self.order.pop_front() {
+                self.held.remove(&oldest);
+            }
+        }
+    }
+
+    /// Whether `token` was minted for a subscription this store remembers as removed.
+    #[must_use]
+    pub fn holds(&self, token: &str) -> bool {
+        self.held.contains(token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the tokens of removed subscriptions are remembered, and the store stays bounded —
+    /// once it is full the oldest token is forgotten and reads as one this service never
+    /// minted. The rows differ along how many tokens were retired: one, the store's whole
+    /// ceiling, and one past it.
+    #[test]
+    fn a_retired_token_is_remembered_until_the_store_is_full() {
+        let mut retired = RetiredTokens::default();
+        retired.retire("one".to_string());
+        // Retiring the same token twice is one record, so a repeated delete cannot grow the
+        // store.
+        retired.retire("one".to_string());
+        assert!(
+            retired.holds("one"),
+            "case 'one retired token': expected the token to be remembered"
+        );
+        assert!(
+            !retired.holds("never-minted"),
+            "case 'a token nobody retired': expected it not to be remembered"
+        );
+
+        for index in 0..MAX_RECORDS_PER_STORE {
+            retired.retire(format!("token-{index}"));
+        }
+        assert!(
+            !retired.holds("one"),
+            "case 'one past the ceiling': expected the oldest token to be forgotten"
+        );
+        assert!(
+            retired.holds(&format!("token-{}", MAX_RECORDS_PER_STORE - 1)),
+            "case 'the newest token': expected it to be remembered, got {} held",
+            retired.held.len()
+        );
+        assert_eq!(
+            retired.held.len(),
+            retired.order.len(),
+            "the index and the eviction order must hold the same tokens"
+        );
+        assert!(
+            retired.order.len() <= MAX_RECORDS_PER_STORE,
+            "expected at most {MAX_RECORDS_PER_STORE} tokens, got {}",
+            retired.order.len()
+        );
+    }
 }
