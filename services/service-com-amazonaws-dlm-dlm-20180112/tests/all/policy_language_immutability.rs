@@ -3,13 +3,13 @@
 //! Which KIND of policy a stored lifecycle policy is, across an update, end to
 //! end over HTTP.
 //!
-//! The rule under test: the kind of policy a record is — a DEFAULT policy or a
-//! CUSTOM one, which `PolicyDetails$PolicyLanguage` names ("`SIMPLIFIED` To
-//! create a default policy", "`STANDARD` To create a custom policy") — is decided
-//! when the policy is created and an update cannot change it
-//! (`UpdateLifecyclePolicyRequest$PolicyDetails`: "You cannot update the policy
-//! type or the resource type"). So an update whose configuration states the other
-//! kind's language is refused with the modelled client error and writes nothing,
+//! The rule under test: the kind of policy a record is — which
+//! `PolicyDetails$PolicyLanguage` names a language for ("`SIMPLIFIED` To create a
+//! default or MultiAvailabilityZone policy", "`STANDARD` To create a custom
+//! policy") — is decided when the policy is created and an update cannot change
+//! it (`UpdateLifecyclePolicyRequest$PolicyDetails`: "You cannot update the policy
+//! type or the resource type"). So an update whose configuration states another
+//! language is refused with the modelled client error and writes nothing,
 //! and an accepted update stores and reports a configuration materialized for the
 //! kind the policy IS, whether or not the structure restated the language.
 //!
@@ -20,11 +20,13 @@
 //!
 //! The rows span what the rule generalises over: both members of the policy
 //! language catalog as the STORED language and as the STATED one, each kind of
-//! policy the service stores (a default policy of either
+//! policy this file covers (a default policy of either
 //! `DefaultPolicyTypeValues` member, stated in either of the two places a create
 //! may state it, and a custom snapshot, AMI and event-based policy), and all
 //! three ways an update's configuration can state the language: the policy's own,
-//! the other kind's, and none at all.
+//! another one, and none at all. The policy of the MultiAvailabilityZone class,
+//! whose configuration is written in the simplified language without its being a
+//! default policy, is covered by `policy_language_kinds.rs`.
 
 use std::sync::Arc;
 
@@ -41,16 +43,16 @@ const REGION: &str = "us-west-2";
 const OTHER_REGION: &str = "eu-west-1";
 
 /// Every `PolicyLanguageValues` member, from
-/// `smithy_query(query="shape", shape="PolicyLanguageValues")`: the kind of
-/// policy each one names is `PolicyDetails$PolicyLanguage`'s documentation —
-/// `SIMPLIFIED` "To create a default policy", `STANDARD` "To create a custom
-/// policy".
+/// `smithy_query(query="shape", shape="PolicyLanguageValues")`: the kinds of
+/// policy each one names are `PolicyDetails$PolicyLanguage`'s documentation —
+/// `SIMPLIFIED` "To create a default or MultiAvailabilityZone policy", `STANDARD`
+/// "To create a custom policy".
 const POLICY_LANGUAGE_VALUES: &[&str] = &["SIMPLIFIED", "STANDARD"];
 
-/// The language a DEFAULT policy's configuration names.
+/// The language a DEFAULT policy's configuration is written in.
 const DEFAULT_POLICY_LANGUAGE: &str = "SIMPLIFIED";
 
-/// The language a CUSTOM policy's configuration names.
+/// The language a CUSTOM policy's configuration is written in.
 const CUSTOM_POLICY_LANGUAGE: &str = "STANDARD";
 
 /// The modelled client error this service answers for a refused parameter, its
@@ -188,7 +190,7 @@ fn at(value: &Value, pointer: &str) -> Value {
     value.pointer(pointer).cloned().unwrap_or(Value::Null)
 }
 
-/// The catalog member that is not `language` — the other kind's language.
+/// The catalog member that is not `language` — another kind's language.
 fn other_language(language: &str) -> &'static str {
     POLICY_LANGUAGE_VALUES
         .iter()
@@ -376,8 +378,8 @@ fn with_language(details: &Value, language: Option<&str>) -> Value {
     details
 }
 
-/// An update whose configuration states the language of the OTHER kind of policy
-/// is refused, and writes nothing.
+/// An update whose configuration states another language is refused, and writes
+/// nothing.
 #[tokio::test]
 async fn an_update_cannot_change_the_kind_of_policy_a_record_is() {
     let router = emulator();

@@ -156,15 +156,44 @@ pub const VOLUME_DEFAULT_POLICY_TYPE: &str = "VOLUME";
 /// manages it.
 pub const DEFAULT_POLICY_MANAGED_TYPES: [&str; 2] = [DEFAULT_POLICY_TYPE, IMAGE_POLICY_TYPE];
 
-/// The `PolicyLanguage` value that marks a policy as a DEFAULT policy:
+/// The `PolicyLanguage` the configuration of TWO kinds of policy is written in:
 /// `PolicyDetails$PolicyLanguage` documents `SIMPLIFIED` as "To create a default
-/// policy" and `STANDARD` as "To create a custom policy".
+/// or MultiAvailabilityZone policy" (`smithy_query(query="doc",
+/// shape="PolicyDetails", member="PolicyLanguage")`).
 pub const SIMPLIFIED_POLICY_LANGUAGE: &str = "SIMPLIFIED";
 
-/// The `PolicyLanguage` value that marks a policy as a CUSTOM one:
+/// The `PolicyLanguage` the remaining kind's configuration is written in:
 /// `PolicyDetails$PolicyLanguage` documents `STANDARD` as "To create a custom
 /// policy".
 pub const STANDARD_POLICY_LANGUAGE: &str = "STANDARD";
+
+/// The `PolicyLanguage` the configuration of a policy that is (or is not) a
+/// DEFAULT policy and does (or does not) carry the MultiAvailabilityZone class
+/// is written in — the ONE derivation of the member, read by every write that
+/// stores a configuration and by every read that reports one.
+///
+/// `PolicyDetails$PolicyLanguage` names a LANGUAGE, and the sentence it gives
+/// each value names the kinds of policy whose configuration is written in that
+/// language: `SIMPLIFIED` "To create a default or MultiAvailabilityZone policy"
+/// — TWO kinds — against `STANDARD` "To create a custom policy". So the
+/// language is not a second name for the one flag [`LifecyclePolicyRecord`]
+/// keeps for "is this a default policy": a MultiAvailabilityZone policy, the
+/// policy [`MULTI_AVAILABILITY_ZONE_POLICY_CLASS`] creates, is not a default
+/// policy (`LifecyclePolicy$DefaultPolicy` reports "`false` - the policy is a
+/// custom policy or a MultiAvailabilityZone policy") and its configuration is
+/// written in `SIMPLIFIED` all the same.
+///
+/// Both facts come from the policy itself: whether it is a default policy, and
+/// whether its class is the one that creates a MultiAvailabilityZone policy
+/// ([`multi_availability_zone_policy`]), which a create states and no update can
+/// change.
+pub fn policy_language_for(default_policy: bool, multi_availability_zone: bool) -> &'static str {
+    if default_policy || multi_availability_zone {
+        SIMPLIFIED_POLICY_LANGUAGE
+    } else {
+        STANDARD_POLICY_LANGUAGE
+    }
+}
 
 /// The policy type of an event-based policy: `PolicyDetails$PolicyType`
 /// documents `EVENT_BASED_POLICY` as the type that "performs specific actions
@@ -479,8 +508,30 @@ pub enum PolicyKind<'resource_type> {
     Default {
         resource_type: Option<&'resource_type str>,
     },
-    /// A CUSTOM policy, whose own configuration states its type.
-    Custom,
+    /// A CUSTOM policy, whose own configuration states its type, beside whether
+    /// it carries the MultiAvailabilityZone class.
+    ///
+    /// A policy of that class is not a default policy
+    /// (`LifecyclePolicy$DefaultPolicy`: "`false` - the policy is a custom policy
+    /// or a MultiAvailabilityZone policy"), so it is configured from the same
+    /// members a custom policy is; the one member the two differ in is the
+    /// LANGUAGE their configuration is written in
+    /// ([`policy_language_for`]), which the class decides.
+    Custom { multi_availability_zone: bool },
+}
+
+impl PolicyKind<'_> {
+    /// The `PolicyLanguage` a configuration stored for a policy of this kind
+    /// states, by the member's one derivation ([`policy_language_for`]).
+    pub fn policy_language(&self) -> &'static str {
+        let (default_policy, multi_availability_zone) = match *self {
+            PolicyKind::Default { .. } => (true, false),
+            PolicyKind::Custom {
+                multi_availability_zone,
+            } => (false, multi_availability_zone),
+        };
+        policy_language_for(default_policy, multi_availability_zone)
+    }
 }
 
 /// The kind of DEFAULT policy a request describes, or why the `PolicyType` its
@@ -575,11 +626,12 @@ pub fn no_default_policy_manages(stated: &str) -> InvalidRequestException {
 ///
 /// What is stamped, and why:
 ///
-/// * `PolicyLanguage` — the language the policy's kind names, which
-///   `PolicyDetails$PolicyLanguage` documents: `SIMPLIFIED` "To create a default
-///   policy" and `STANDARD` "To create a custom policy". Stamping it is what
-///   leaves no stored configuration whose language contradicts the kind of policy
-///   holding it.
+/// * `PolicyLanguage` — the language the policy's configuration is written in,
+///   which `PolicyDetails$PolicyLanguage` documents: `SIMPLIFIED` "To create a
+///   default or MultiAvailabilityZone policy" and `STANDARD` "To create a custom
+///   policy" ([`policy_language_for`], the one derivation of the member).
+///   Stamping it is what leaves no stored configuration whose language
+///   contradicts the policy holding it.
 /// * `PolicyType` — the type the policy MANAGES, by the same rule: for a DEFAULT
 ///   policy the type the kind of default policy it is manages
 ///   ([`default_policy_managed_type`]), and for a custom one the documented
@@ -613,6 +665,11 @@ pub fn materialized_policy_details(
     mut details: PolicyDetails,
     kind: PolicyKind<'_>,
 ) -> PolicyDetails {
+    // The language the policy's configuration is written in, which every kind of
+    // policy carries: stamped once, from the kind's own derivation of the member
+    // ([`PolicyKind::policy_language`]), so no stored configuration's language
+    // contradicts the policy holding it.
+    details.policy_language = Some(kind.policy_language().to_string());
     if let PolicyKind::Default { resource_type } = kind {
         // A DEFAULT policy's configuration, which carries none of the custom
         // members stamped below — and none of the members a custom policy alone
@@ -625,11 +682,9 @@ pub fn materialized_policy_details(
         // request may name the type or the kind, and one naming a type the kind
         // it asks for does not manage is refused before anything is stored
         // ([`default_policy_kind`]).
-        details.policy_language = Some(SIMPLIFIED_POLICY_LANGUAGE.to_string());
         details.policy_type = Some(default_policy_managed_type(resource_type).to_string());
         return details;
     }
-    details.policy_language = Some(STANDARD_POLICY_LANGUAGE.to_string());
 
     // `PolicyType` — the documented default for a configuration that names no
     // type: "The default is `EBS_SNAPSHOT_MANAGEMENT`." It is stamped here, so
@@ -923,7 +978,9 @@ impl LifecyclePolicyRecord {
         stated_resource_type: Option<&'kind str>,
     ) -> PolicyKind<'kind> {
         if !self.default_policy {
-            return PolicyKind::Custom;
+            return PolicyKind::Custom {
+                multi_availability_zone: self.multi_availability_zone(),
+            };
         }
         PolicyKind::Default {
             resource_type: stated_resource_type.or(self.default_policy_type.as_deref()),
@@ -988,21 +1045,33 @@ impl LifecyclePolicyRecord {
         self.date_modified = now;
     }
 
-    /// The `PolicyLanguage` this policy's KIND names:
-    /// `PolicyDetails$PolicyLanguage` documents `SIMPLIFIED` as "To create a
-    /// default policy" and `STANDARD` as "To create a custom policy", so the
-    /// language is the wire name of the one flag the record keeps for it rather
-    /// than a second, independently stored value that could contradict it.
+    /// Whether this policy carries the class that creates a
+    /// MultiAvailabilityZone policy, which is a kind of policy in its own right:
+    /// not a default policy (`LifecyclePolicy$DefaultPolicy` reports "`false` -
+    /// the policy is a custom policy or a MultiAvailabilityZone policy"), and the
+    /// kind the `[MultiAvailabilityZone policies only]` members belong to.
     ///
-    /// The kind is decided when the policy is created and an update cannot change
-    /// it ([`immutable_member_changed`]), so this is also the only language a
-    /// request addressing this policy may state.
+    /// The class is fixed when the policy is created
+    /// (`UpdateLifecyclePolicyRequest` declares no `PolicyClass` member), so this
+    /// is a fact about the record rather than about any request addressing it.
+    pub fn multi_availability_zone(&self) -> bool {
+        multi_availability_zone_policy(self.policy_class.as_deref())
+    }
+
+    /// The `PolicyLanguage` this policy's configuration is written in, by the
+    /// member's one derivation ([`policy_language_for`]):
+    /// `PolicyDetails$PolicyLanguage` documents `SIMPLIFIED` as "To create a
+    /// default or MultiAvailabilityZone policy" and `STANDARD` as "To create a
+    /// custom policy", so the language follows BOTH facts the record holds about
+    /// which kind of policy it is — whether it is a default policy and whether it
+    /// carries the MultiAvailabilityZone class — rather than the first of them
+    /// alone.
+    ///
+    /// Neither fact can change after the policy is created — an update can change
+    /// neither the kind ([`immutable_member_changed`]) nor the class — so this is
+    /// also the only language a request addressing this policy may state.
     pub fn policy_language(&self) -> &'static str {
-        if self.default_policy {
-            SIMPLIFIED_POLICY_LANGUAGE
-        } else {
-            STANDARD_POLICY_LANGUAGE
-        }
+        policy_language_for(self.default_policy, self.multi_availability_zone())
     }
 
     /// This policy's `PolicyTypeValues`.
@@ -1831,8 +1900,10 @@ pub const RESOURCE_TYPE_MEMBER: &str = "ResourceType";
 /// both states the resource type twice.
 pub const DEFAULT_POLICY_MEMBER: &str = "DefaultPolicy";
 
-/// The wire name of the `PolicyDetails` member that states which KIND of policy
-/// a configuration describes.
+/// The wire name of the `PolicyDetails` member that states which LANGUAGE a
+/// configuration is written in — `SIMPLIFIED` for a default or
+/// MultiAvailabilityZone policy, `STANDARD` for a custom one
+/// ([`policy_language_for`]).
 pub const POLICY_LANGUAGE_MEMBER: &str = "PolicyLanguage";
 
 /// The wire name of the `PolicyDetails` member that states what a policy
@@ -1914,9 +1985,11 @@ fn immutable_member_changed(
 /// Which members those are, from `smithy_query(query="shape",
 /// shape="PolicyDetails")`:
 ///
-/// * `PolicyLanguage` — which KIND of policy the configuration describes,
-///   `SIMPLIFIED` "To create a default policy" against `STANDARD` "To create a
-///   custom policy".
+/// * `PolicyLanguage` — the language the configuration is written in,
+///   `SIMPLIFIED` "To create a default or MultiAvailabilityZone policy" against
+///   `STANDARD` "To create a custom policy", compared against the language this
+///   policy's own kind and class name
+///   ([`LifecyclePolicyRecord::policy_language`]).
 /// * `PolicyType` — what the policy manages, "the type of policy": the policy
 ///   type the sentence names, compared against the one this policy reports
 ///   ([`LifecyclePolicyRecord::policy_type`]).

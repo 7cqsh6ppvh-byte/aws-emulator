@@ -213,11 +213,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A default policy is one created either by naming `DefaultPolicy`, or by
-        // a `PolicyDetails` whose `PolicyLanguage` is `SIMPLIFIED` ("To create a
-        // default policy"); everything else is a custom policy.
+        // Which kind of policy this request creates, as the two facts that
+        // together decide it: the class it states is what makes the policy a
+        // MultiAvailabilityZone policy, and a MultiAvailabilityZone policy is
+        // not a default policy (`LifecyclePolicy$DefaultPolicy` reports "`false`
+        // - the policy is a custom policy or a MultiAvailabilityZone policy").
+        let multi_availability_zone =
+            crate::state::multi_availability_zone_policy(input.policy_class.as_deref());
+
+        // A default policy is one created either by naming `DefaultPolicy`, the
+        // member documented "Specify the type of default policy to create", or by
+        // a `PolicyDetails` whose `PolicyLanguage` asks for the SIMPLIFIED
+        // language without asking for the other kind of policy written in it:
+        // that language is documented "To create a default or
+        // MultiAvailabilityZone policy", so it names a default policy only in a
+        // request that states no MultiAvailabilityZone class. Everything else is
+        // a custom policy.
         let is_default = input.default_policy.is_some()
-            || policy_language_is_simplified(input.policy_details.as_ref());
+            || (!multi_availability_zone
+                && states_simplified_policy_language(input.policy_details.as_ref()));
 
         // The two cross-member rules the `[Default policies only]` parameters
         // follow, composed where the member list they read lives: the one
@@ -235,9 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             body_resource_type: input.default_policy.is_some(),
             // The class the request states is what makes the policy it creates a
             // MultiAvailabilityZone policy.
-            multi_availability_zone: crate::state::multi_availability_zone_policy(
-                input.policy_class.as_deref(),
-            ),
+            multi_availability_zone,
             details: input.policy_details.as_ref(),
         })
         .violation()
@@ -256,9 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // says which kind of policy it creates. Refused before anything is
         // stored, so no record holds a configuration no read of it reports.
         if let Some(refusal) = (crate::state::MultiAvailabilityZoneOnlyRequest {
-            multi_availability_zone: crate::state::multi_availability_zone_policy(
-                input.policy_class.as_deref(),
-            ),
+            multi_availability_zone,
             body: input.cross_region_copy_configuration.is_some(),
             details: input.policy_details.as_ref(),
         })
@@ -355,7 +365,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 resource_type: default_policy_kind.as_deref(),
             }
         } else {
-            crate::state::PolicyKind::Custom
+            crate::state::PolicyKind::Custom {
+                multi_availability_zone,
+            }
         };
 
         // The other cross-member rules the model cannot express, and the reason
@@ -615,8 +627,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// True when `details` declares the `SIMPLIFIED` policy language, which
-/// `PolicyDetails$PolicyLanguage` documents as "To create a default policy".
-fn policy_language_is_simplified(details: Option<&PolicyDetails>) -> bool {
+/// `PolicyDetails$PolicyLanguage` documents as "To create a default or
+/// MultiAvailabilityZone policy" — the language of TWO kinds of policy, so which
+/// of them a request stating it asks for is decided by the class it states
+/// beside it, not by this member alone.
+fn states_simplified_policy_language(details: Option<&PolicyDetails>) -> bool {
     details.is_some_and(|details| {
         details.policy_language.as_deref() == Some(crate::state::SIMPLIFIED_POLICY_LANGUAGE)
     })
