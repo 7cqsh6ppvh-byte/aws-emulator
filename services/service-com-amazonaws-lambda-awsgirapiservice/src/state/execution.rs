@@ -301,6 +301,16 @@ mod aws_sdk_guest;
 /// runtime supplies the way it supplies the AWS SDK.
 mod durable_sdk_guest;
 
+/// The SNAPSHOT RUNTIME HOOKS a Python handler registers its SnapStart work through, supplied
+/// on the same import path.
+mod snapshot_restore_guest;
+
+/// Taking the SNAPSHOT of an initialized execution environment: the before-snapshot hooks a
+/// SnapStart published version is snapshotted with, and what a hook that raises does to that
+/// version.
+pub mod snap_start_snapshot;
+pub use snap_start_snapshot::{take_snapshot, Snapshot, SnapshotRun};
+
 /// Delivering one invocation's log to CloudWatch Logs, which is where a client reads it.
 pub mod log_delivery;
 pub use log_delivery::{log_target, LogEvent, LogGrants, LogTarget};
@@ -1161,133 +1171,18 @@ pub async fn run_invocation(
     })?
     .map_err(|error| Unrunnable::Internal(format!("the mount readers are gone: {error}")))?;
 
-    // Each engine imports the sources of its own language: the entries a package holds for
-    // the other one are not modules this run could load. One budget is spent across every
-    // mount this invocation reads ([`package::ReadBudget`]), whichever engine reads them,
-    // which is what bounds this read. It happens BEFORE any capacity is claimed, so a
-    // package this emulator cannot run at all is answered as that at once rather than after
-    // a wait for memory it will never use.
-    let mut read_budget = package::ReadBudget::default();
-    let read = match engine {
-        Engine::Python => {
-            package::python_modules_within(invocation.zip_bytes.as_deref(), &mut read_budget)
-        }
-        Engine::Node => package::javascript_modules_within(
-            invocation.zip_bytes.as_deref(),
-            &mut read_budget,
-        ),
-    };
-    let mut modules = match read {
+    // The mounts this invocation reads, each read by the engine that can read them and all of
+    // them bounded by ONE budget ([`mounted_modules`]). It happens BEFORE any capacity is
+    // claimed, so a package this emulator cannot run at all is answered as that at once rather
+    // than after a wait for memory it will never use.
+    let modules = match mounted_modules(
+        engine,
+        invocation.zip_bytes.as_deref(),
+        &invocation.layer_zips,
+    ) {
         Ok(modules) => modules,
-        // A package the store holds NO bytes for holds no module either, which is the same
-        // thing to the runtime as an archive carrying no entry the configured handler names:
-        // the initialization phase gets no module to import, so the run reports the import
-        // failure that runtime words for it. It is not the modelled failure for an archive
-        // that could not be unzipped — "Lambda could not unzip the deployment package" is
-        // about bytes that are no readable .zip, which is the arm below.
-        Err(package::PackageFault::NotHeld) => Vec::new(),
-        Err(package::PackageFault::Unreadable(why)) => {
-            return Err(Unrunnable::PackageUnreadable(why))
-        }
+        Err(why) => return Err(Unrunnable::PackageUnreadable(why)),
     };
-    // The package's own DATA entries, under the prefix a resource is keyed by: the files a
-    // package ships beside its modules and reads back rather than imports, which the
-    // standard library's own resource reading answers from ([`python::RESOURCE_ID_PREFIX`]).
-    // Read out of what is LEFT of the same budget, after the modules, so the modules of a
-    // package whose data is large are read in full. A read that answers a FAULT contributes
-    // nothing and is not the invocation's: the modules above are what decide whether this
-    // package can run at all, so a package whose data the budget had no room for still runs
-    // its handler, exactly as one that ships no data does.
-    if engine == Engine::Python {
-        if let Ok(entries) =
-            package::python_resources_within(invocation.zip_bytes.as_deref(), &mut read_budget)
-        {
-            modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                path: format!("{}{}", python::RESOURCE_ID_PREFIX, entry.path),
-                source: entry.source,
-            }));
-        }
-        // And the entries whose bytes are NO text at all — an archive, an image, a packed
-        // table: files of the package exactly as the ones above are, held as the bytes they
-        // are ([`python::BINARY_ID_PREFIX`]) so the mount carries the file the archive really
-        // carried rather than leaving it out of the environment.
-        if let Ok(entries) =
-            package::python_binaries_within(invocation.zip_bytes.as_deref(), &mut read_budget)
-        {
-            modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                path: format!("{}{}", python::BINARY_ID_PREFIX, entry.path),
-                source: entry.source,
-            }));
-        }
-    }
-    // The layers' own entries, under the prefix the runtime keys the layer root by, read
-    // out of the SAME budget the deployment package was: what one invocation holds is
-    // bounded across its mounts rather than per archive. A layer this emulator holds no
-    // readable archive for mounts nothing, exactly as a deployment package it holds no
-    // bytes for imports nothing. Each engine mounts the entries IT can read, as the
-    // deployment package's were: a layer's content is the caller's files, whichever
-    // language the function is written in.
-    for archive in &invocation.layer_zips {
-        match engine {
-            Engine::Node => {
-                if let Ok(entries) =
-                    package::javascript_modules_within(Some(archive.as_slice()), &mut read_budget)
-                {
-                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                        path: format!("{}{}", node::LAYER_ID_PREFIX, entry.path),
-                        source: entry.source,
-                    }));
-                }
-            }
-            // A Python layer mounts both halves of its content for the same reason the
-            // deployment package does: the modules its import roots put on the path, and
-            // the files its packages ship beside them, which the standard library's own
-            // resource reading answers from.
-            Engine::Python => {
-                if let Ok(entries) =
-                    package::python_modules_within(Some(archive.as_slice()), &mut read_budget)
-                {
-                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                        path: format!("{}{}", python::LAYER_ID_PREFIX, entry.path),
-                        source: entry.source,
-                    }));
-                }
-                if let Ok(entries) =
-                    package::python_resources_within(Some(archive.as_slice()), &mut read_budget)
-                {
-                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                        path: format!(
-                            "{}{}{}",
-                            python::LAYER_ID_PREFIX,
-                            python::RESOURCE_ID_PREFIX,
-                            entry.path
-                        ),
-                        source: entry.source,
-                    }));
-                }
-                // And the layer's own entries whose bytes are no text at all, which a layer
-                // shipping a packed asset or an executable is made of.
-                if let Ok(entries) =
-                    package::python_binaries_within(Some(archive.as_slice()), &mut read_budget)
-                {
-                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
-                        path: format!(
-                            "{}{}{}",
-                            python::LAYER_ID_PREFIX,
-                            python::BINARY_ID_PREFIX,
-                            entry.path
-                        ),
-                        source: entry.source,
-                    }));
-                }
-            }
-        }
-    }
-    // The modules the runtime itself supplies on the search path, which is where the AWS
-    // SDK a managed node runtime ships is found.
-    if engine == Engine::Node {
-        modules.extend(node_sdk_guest::runtime_modules());
-    }
 
     // This run's share of the engine memory the process allows its runs together
     // ([`MAX_CONCURRENT_RUN_MEMORY_MB`]), waited for as long as [`PERMIT_WAIT`] — the longest
@@ -1519,6 +1414,132 @@ pub async fn run_invocation(
             .await;
     }
     Ok(invoked)
+}
+
+/// The MODULES one run of `engine` mounts: the entries of the deployment package `zip_bytes`
+/// holds and the content of the function's `layer_zips`, in the order a runtime resolves them.
+///
+/// Each engine imports the sources of its own language: the entries a package holds for the
+/// other one are not modules such a run could load. ONE budget is spent across every mount
+/// read here ([`package::ReadBudget`]), whichever engine reads them, which is what bounds the
+/// read.
+///
+/// `Err` carries the reason the deployment package is not a readable archive — "Lambda could
+/// not unzip the deployment package" is about bytes that are no readable .zip. A package this
+/// emulator holds NO bytes for is not that: it holds no module either, which is the same thing
+/// to the runtime as an archive carrying no entry the configured handler names, so the
+/// initialization gets no module to import and the run reports the import failure that runtime
+/// words for it.
+fn mounted_modules(
+    engine: Engine,
+    zip_bytes: Option<&[u8]>,
+    layer_zips: &[Arc<Vec<u8>>],
+) -> Result<Vec<package::PackageModule>, String> {
+    let mut read_budget = package::ReadBudget::default();
+    let read = match engine {
+        Engine::Python => package::python_modules_within(zip_bytes, &mut read_budget),
+        Engine::Node => package::javascript_modules_within(zip_bytes, &mut read_budget),
+    };
+    let mut modules = match read {
+        Ok(modules) => modules,
+        Err(package::PackageFault::NotHeld) => Vec::new(),
+        Err(package::PackageFault::Unreadable(why)) => return Err(why),
+    };
+    // The package's own DATA entries, under the prefix a resource is keyed by: the files a
+    // package ships beside its modules and reads back rather than imports, which the
+    // standard library's own resource reading answers from ([`python::RESOURCE_ID_PREFIX`]).
+    // Read out of what is LEFT of the same budget, after the modules, so the modules of a
+    // package whose data is large are read in full. A read that answers a FAULT contributes
+    // nothing and is not the invocation's: the modules above are what decide whether this
+    // package can run at all, so a package whose data the budget had no room for still runs
+    // its handler, exactly as one that ships no data does.
+    if engine == Engine::Python {
+        if let Ok(entries) = package::python_resources_within(zip_bytes, &mut read_budget) {
+            modules.extend(entries.into_iter().map(|entry| package::PackageModule {
+                path: format!("{}{}", python::RESOURCE_ID_PREFIX, entry.path),
+                source: entry.source,
+            }));
+        }
+        // And the entries whose bytes are NO text at all — an archive, an image, a packed
+        // table: files of the package exactly as the ones above are, held as the bytes they
+        // are ([`python::BINARY_ID_PREFIX`]) so the mount carries the file the archive really
+        // carried rather than leaving it out of the environment.
+        if let Ok(entries) = package::python_binaries_within(zip_bytes, &mut read_budget) {
+            modules.extend(entries.into_iter().map(|entry| package::PackageModule {
+                path: format!("{}{}", python::BINARY_ID_PREFIX, entry.path),
+                source: entry.source,
+            }));
+        }
+    }
+    // The layers' own entries, under the prefix the runtime keys the layer root by, read
+    // out of the SAME budget the deployment package was: what one invocation holds is
+    // bounded across its mounts rather than per archive. A layer this emulator holds no
+    // readable archive for mounts nothing, exactly as a deployment package it holds no
+    // bytes for imports nothing. Each engine mounts the entries IT can read, as the
+    // deployment package's were: a layer's content is the caller's files, whichever
+    // language the function is written in.
+    for archive in layer_zips {
+        match engine {
+            Engine::Node => {
+                if let Ok(entries) =
+                    package::javascript_modules_within(Some(archive.as_slice()), &mut read_budget)
+                {
+                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
+                        path: format!("{}{}", node::LAYER_ID_PREFIX, entry.path),
+                        source: entry.source,
+                    }));
+                }
+            }
+            // A Python layer mounts both halves of its content for the same reason the
+            // deployment package does: the modules its import roots put on the path, and
+            // the files its packages ship beside them, which the standard library's own
+            // resource reading answers from.
+            Engine::Python => {
+                if let Ok(entries) =
+                    package::python_modules_within(Some(archive.as_slice()), &mut read_budget)
+                {
+                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
+                        path: format!("{}{}", python::LAYER_ID_PREFIX, entry.path),
+                        source: entry.source,
+                    }));
+                }
+                if let Ok(entries) =
+                    package::python_resources_within(Some(archive.as_slice()), &mut read_budget)
+                {
+                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
+                        path: format!(
+                            "{}{}{}",
+                            python::LAYER_ID_PREFIX,
+                            python::RESOURCE_ID_PREFIX,
+                            entry.path
+                        ),
+                        source: entry.source,
+                    }));
+                }
+                // And the layer's own entries whose bytes are no text at all, which a layer
+                // shipping a packed asset or an executable is made of.
+                if let Ok(entries) =
+                    package::python_binaries_within(Some(archive.as_slice()), &mut read_budget)
+                {
+                    modules.extend(entries.into_iter().map(|entry| package::PackageModule {
+                        path: format!(
+                            "{}{}{}",
+                            python::LAYER_ID_PREFIX,
+                            python::BINARY_ID_PREFIX,
+                            entry.path
+                        ),
+                        source: entry.source,
+                    }));
+                }
+            }
+        }
+    }
+    // The modules the runtime itself supplies on the search path, which is where the AWS
+    // SDK a managed node runtime ships is found.
+    if engine == Engine::Node {
+        modules.extend(node_sdk_guest::runtime_modules());
+    }
+    Ok(modules)
 }
 
 /// Meter `invocation` as one request the service THROTTLED: the one `Throttles` datapoint a

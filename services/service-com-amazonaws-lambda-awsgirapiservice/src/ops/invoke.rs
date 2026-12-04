@@ -557,19 +557,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::FunctionRecord::queue_async_invocation`). Answering the window
         // with a refusal instead would lose an event to a state the clock was already about
         // to clear.
-        if invocation_type != INVOCATION_TYPE_EVENT && record.state != crate::state::STATE_ACTIVE
-        {
-            return Err(InvokeErrorModeled::ResourceConflictException(
-                ResourceConflictException {
-                    r#type: None,
-                    message: Some(format!(
-                        "The operation cannot be performed at this time. The function is \
-                         currently in the following state: {}",
-                        record.state
-                    )),
-                },
-            )
-            .into());
+        if invocation_type != INVOCATION_TYPE_EVENT {
+            // The state the QUALIFIER this call addressed is served in, which is the
+            // function's for every qualifier but one whose own lifecycle has to settle first:
+            // a SnapStart published version is usable only once the snapshot taken when it was
+            // published succeeded (`crate::state::VersionLifecycle`), so a version whose
+            // initialization failed is refused here with the state it is in.
+            let serving_state = record.serving_state(&version);
+            if serving_state != crate::state::STATE_ACTIVE {
+                return Err(InvokeErrorModeled::ResourceConflictException(
+                    ResourceConflictException {
+                        r#type: None,
+                        message: Some(format!(
+                            "The operation cannot be performed at this time. The function is \
+                             currently in the following state: {serving_state}"
+                        )),
+                    },
+                )
+                .into());
+            }
         }
 
         let payload = input.payload.clone().unwrap_or_default();

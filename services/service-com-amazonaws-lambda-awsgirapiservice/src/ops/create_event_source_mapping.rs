@@ -829,6 +829,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // A mapping onto an Amazon DocumentDB change stream authenticates to its CLUSTER with
+        // the secret its `BASIC_AUTH` source access configuration names, which Lambda reads as
+        // the invoked function's execution role: a role that may not read that secret, and a
+        // secret the service that owns secrets does not hold, are each a mapping whose poller
+        // could never connect, so both are refused here — in the order the read itself happens
+        // — before anything is persisted (see
+        // [`crate::state::document_db_secret_refusal`], including the cases that show nothing
+        // and refuse nothing). It is settled right after the function is resolved, because the
+        // role the read is made as is the one that VERSION carries.
+        if let Some(message) = crate::state::document_db_secret_refusal(
+            &*self.engine,
+            &region,
+            &function_role,
+            vendor,
+            input.source_access_configurations.as_deref(),
+        ) {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
         // A mapping onto a QUEUE is wired up by RECEIVING from the queue the ARN addresses,
         // so that queue has to be one the queue service answers for: this create asks that
         // service about it and refuses with the failure it answers, reported as the read it

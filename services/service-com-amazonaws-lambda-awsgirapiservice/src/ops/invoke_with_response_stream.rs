@@ -387,12 +387,15 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
 
         // "During this time, you can't invoke or modify the function" (`CreateFunction`),
         // so an invocation that arrives inside the provisioning window is refused rather
-        // than served.
-        if record.state != crate::state::STATE_ACTIVE {
+        // than served. The state is the QUALIFIER's, which is the function's for every
+        // qualifier but one whose own lifecycle has to settle first — a SnapStart published
+        // version, usable only once the snapshot taken when it was published succeeded
+        // (`crate::state::VersionLifecycle`).
+        let serving_state = record.serving_state(&version);
+        if serving_state != crate::state::STATE_ACTIVE {
             return Err(resource_conflict(format!(
                 "The operation cannot be performed at this time. The function is currently \
-                 in the following state: {}",
-                record.state
+                 in the following state: {serving_state}"
             )));
         }
 

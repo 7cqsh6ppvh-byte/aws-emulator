@@ -1709,6 +1709,40 @@ def _prepare(request, library):
     return None
 
 
+# The MODULE a handler registers its SnapStart runtime hooks with, which this runtime supplies
+# on the import path: the snapshot phase reads the registry off it, and a package that
+# registered no hook never imported it at all.
+_SNAPSHOT_RESTORE_MODULE = "snapshot_restore_py"
+
+
+def _snapshot():
+    """The SNAPSHOT phase: the before-snapshot runtime hooks the initialization registered.
+
+    A SnapStart published version is snapshotted from an INITIALIZED execution environment, so
+    this runs after [_prepare] and before any invocation is bound: the module-level code of the
+    deployment package has run, which is where a hook is registered, and each registered hook is
+    called with the arguments it was registered with.
+
+    Answers ``None`` once every hook has returned, and the error document of the FIRST hook that
+    raised — the environment is then not one a snapshot may be taken of, which is what fails the
+    version being published.
+    """
+
+    registry = sys.modules.get(_SNAPSHOT_RESTORE_MODULE)
+    if registry is None:
+        return None
+    for hook, args, kwargs in registry.get_before_snapshot():
+        try:
+            hook(*args, **kwargs)
+        except BaseException as error:
+            return _raised(
+                type(error).__name__,
+                str(error),
+                _frames(error.__traceback__),
+            )
+    return None
+
+
 def _invoke(deadline_epoch_ms):
     """The INVOKE phase: the handler's own run, which is what the ``Timeout`` bounds.
 
@@ -1952,15 +1986,35 @@ def _main_invoke(deadline_epoch_ms):
         )
 
 
-# The four functions this source leaves behind, all called by the HOST: the first takes the
+def _main_snapshot():
+    try:
+        outcome = _snapshot()
+    except BaseException as error:
+        return json.dumps(
+            _raised(
+                type(error).__name__,
+                str(error),
+                _frames(error.__traceback__),
+            )
+        )
+    if outcome is not None:
+        return json.dumps(outcome)
+    # Nothing to report: every before-snapshot hook returned, so the environment is one a
+    # snapshot may be taken of.
+    return ""
+
+
+# The five functions this source leaves behind, all called by the HOST: the first takes the
 # runtime's own library sources into the environment being stood up, the second runs the init
-# phase, the third binds one invocation's own request onto the prepared environment, and the
-# fourth runs the handler itself. Nothing above has run any of the caller's own code:
-# the imports and definitions above are this runtime's own setup.
+# phase, the third binds one invocation's own request onto the prepared environment, the
+# fourth runs the handler itself, and the fifth runs the before-snapshot hooks of an
+# initialized environment a snapshot is being taken of. Nothing above has run any of the
+# caller's own code: the imports and definitions above are this runtime's own setup.
 __lambda_library = _main_library
 __lambda_prepare = _main_prepare
 __lambda_bind = _main_bind
 __lambda_invoke = _main_invoke
+__lambda_snapshot = _main_snapshot
 "##
     )
     )
@@ -1969,9 +2023,10 @@ __lambda_invoke = _main_invoke
 #[cfg(test)]
 mod tests {
     /// The unit this runtime's own source is compiled as is the one the source itself skips
-    /// the frames of, and the two directories the function's own mounts are mounted at are
-    /// the ones the host holds their files under, so a change to either side cannot leave the
-    /// other behind.
+    /// the frames of, the two directories the function's own mounts are mounted at are
+    /// the ones the host holds their files under, and the module the snapshot phase reads the
+    /// registered hooks off is the one the host mounts that registry as, so a change to either
+    /// side cannot leave the other behind.
     #[test]
     fn the_runtime_source_names_what_the_host_names_with_it() {
         let declared = [
@@ -1981,6 +2036,10 @@ mod tests {
             ),
             format!("_TASK_ROOT = \"{}\"", super::super::python::TASK_ROOT),
             format!("_LAYER_ROOT = \"{}\"", super::super::python::LAYER_ROOT),
+            format!(
+                "_SNAPSHOT_RESTORE_MODULE = \"{}\"",
+                super::super::snapshot_restore_guest::MODULE_NAME
+            ),
         ];
         for statement in declared {
             assert!(

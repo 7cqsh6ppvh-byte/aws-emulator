@@ -347,6 +347,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The store guard lives in THIS block and no longer: the snapshot a SnapStart version
+        // takes runs the function's OWN code, so it is taken below with no guard of this
+        // service held — everything the publish decided is copied out here.
+        let (answered, snapshot) = {
         let mut store = state.lock();
 
         // The storage this account already uses, measured BEFORE this call adds a
@@ -517,7 +521,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
-        Ok(function_configuration(record.configuration(&label, &config)))
+
+        // SnapStart "create[s] a snapshot of the initialized execution environment when you
+        // publish a function version" (`SnapStart$ApplyOn`), so a version of such a function
+        // is not usable the instant it is published: the snapshot has to be TAKEN first, which
+        // runs the function's own initialization and every before-snapshot runtime hook that
+        // initialization registered (`crate::state::execution::snap_start_snapshot`). The
+        // version is therefore published `Pending` and settles into what that comes to
+        // (`crate::state::VersionLifecycle`), and the snapshot is taken below with no store
+        // guard held — it runs the caller's own code, so it is bounded as an initialization is
+        // and never holds this service's state while it does.
+        let snapshot = crate::state::applies_snap_start(config.snap_start_apply_on.as_deref())
+            .then(|| crate::state::execution::SnapshotRun {
+                function_name: record.config.name.clone(),
+                version: label.clone(),
+                function_arn: record.versioned_arn(&label),
+                region: region.clone(),
+                runtime: config.runtime.clone(),
+                handler: config.handler.clone(),
+                code_revision: config.revision_id.clone(),
+                variables: config.environment.clone().unwrap_or_default(),
+                memory_size: config.memory_size,
+                ephemeral_storage_mb: config.ephemeral_storage_mb,
+                architecture: config.architectures.first().cloned().unwrap_or_default(),
+                timeout: config.timeout,
+                // The package and the layer content the VERSION froze, which is what its
+                // snapshot is taken of.
+                zip_bytes: record
+                    .versions
+                    .get(&version_number)
+                    .and_then(|published| published.code.zip_bytes.clone()),
+                layer_zips: crate::state::layer_archives(&config.layers),
+                layer_arns: crate::state::layer_version_arns(&config.layers),
+            });
+        if snapshot.is_some() {
+            if let Some(published) = record.versions.get_mut(&version_number) {
+                published.lifecycle = Some(crate::state::VersionLifecycle::snapshotting());
+            }
+        }
+        let answered = function_configuration(record.configuration(&label, &config));
+        (answered, snapshot.map(|run| (version_number, run)))
+        };
+
+        if let Some((version_number, run)) = snapshot {
+            let taken = crate::state::execution::take_snapshot(run).await;
+            let settled = ::std::time::SystemTime::now();
+            let mut store = state.lock();
+            if let Some(published) = store
+                .functions
+                .get_mut(&reference.name)
+                .and_then(|record| record.versions.get_mut(&version_number))
+            {
+                match taken {
+                    crate::state::execution::Snapshot::Taken => {
+                        if let Some(lifecycle) = published.lifecycle.as_mut() {
+                            lifecycle.snapshot_taken(false, settled);
+                        }
+                    }
+                    crate::state::execution::Snapshot::Failed => {
+                        if let Some(lifecycle) = published.lifecycle.as_mut() {
+                            lifecycle.snapshot_taken(true, settled);
+                        }
+                    }
+                    // This emulator took no snapshot at all — a runtime it runs no engine
+                    // for, a package it could not read — which says NOTHING about the
+                    // function: the version is left reporting what every other published
+                    // version reports rather than a failure nothing established.
+                    crate::state::execution::Snapshot::NotTaken(why) => {
+                        ::tracing::info!(
+                            function = %reference.name,
+                            version = %version_number,
+                            reason = %why,
+                            "no SnapStart snapshot was taken for this published version"
+                        );
+                        published.lifecycle = None;
+                    }
+                }
+            }
+        }
+        Ok(answered)
     }
 }
 

@@ -225,6 +225,15 @@ impl FunctionRecord {
     /// at the call that started the transition, so nothing here can overflow a
     /// `SystemTime` however long a stored record has been around.
     pub fn materialize(&mut self, now: SystemTime) {
+        // A published version with a lifecycle of its OWN is brought up to the clock too: the
+        // move out of `Pending` a SnapStart version is owed once its snapshot has come to
+        // something was owed at the same instant even if nobody had called
+        // ([`crate::state::VersionLifecycle`]).
+        for version in self.versions.values_mut() {
+            if let Some(lifecycle) = version.lifecycle.as_mut() {
+                lifecycle.materialize(now);
+            }
+        }
         if self.state == STATE_PENDING && now >= self.active_due {
             self.state = STATE_ACTIVE.to_string();
             self.state_reason = None;
@@ -378,6 +387,10 @@ impl FunctionRecord {
                 unpublished_revision_id,
                 code: self.code.clone(),
                 created: iso8601(now),
+                // A version is as ready as the function it froze unless something has to
+                // SUCCEED before it can serve, which the caller records on it
+                // ([`FunctionVersionRecord::lifecycle`]).
+                lifecycle: None,
             },
         );
         self.latest_version = version;
@@ -505,6 +518,13 @@ impl FunctionRecord {
     /// clock has already made due.
     #[must_use]
     pub fn reported_state(&self, version: &str) -> String {
+        // A published VERSION whose own lifecycle has not settled, or settled on a failure, is
+        // not the function's state: SnapStart takes a snapshot of an initialized execution
+        // environment when such a version is published, and the version reports what that came
+        // to ([`crate::state::VersionLifecycle`]).
+        if let Some(lifecycle) = self.version_lifecycle(version) {
+            return lifecycle.state().to_string();
+        }
         if self.state == STATE_ACTIVE
             && self.resolved_version(version).as_deref() == Some(VERSION_LATEST)
             && configured_capacity_provider(&self.config).is_some()
@@ -512,6 +532,36 @@ impl FunctionRecord {
             return STATE_ACTIVE_NON_INVOCABLE.to_string();
         }
         self.state.clone()
+    }
+
+    /// The lifecycle the qualifier `version` names carries of its OWN, and `None` for one whose
+    /// state is the function's — which is every qualifier but a SnapStart published version
+    /// ([`crate::state::VersionLifecycle`]).
+    ///
+    /// `version` is read through [`Self::resolved_version`], so an alias answers for the version
+    /// it invokes. Read it only after [`Self::materialize`].
+    #[must_use]
+    pub fn version_lifecycle(&self, version: &str) -> Option<&crate::state::VersionLifecycle> {
+        let resolved = self.resolved_version(version)?;
+        self.versions
+            .get(&resolved.parse::<u64>().ok()?)?
+            .lifecycle
+            .as_ref()
+    }
+
+    /// The `State` the qualifier `version` is SERVED in: the version's own where it has one,
+    /// and the function's otherwise.
+    ///
+    /// It is what every call that runs the function for its caller is held to — the model
+    /// documents the window on `CreateFunction` ("During this time, you can't invoke or modify
+    /// the function") — so a qualifier whose own state is not [`STATE_ACTIVE`] is refused on
+    /// that state rather than on the function's.
+    #[must_use]
+    pub fn serving_state(&self, version: &str) -> String {
+        match self.version_lifecycle(version) {
+            Some(lifecycle) => lifecycle.state().to_string(),
+            None => self.state.clone(),
+        }
     }
 
     /// Start a durable execution named `name` against `version` at `now`, carrying
@@ -1004,8 +1054,20 @@ impl FunctionRecord {
             // directly invocable, so it settles into `ActiveNonInvocable` rather than
             // `Active` (see [`FunctionRecord::reported_state`]).
             state: Some(self.reported_state(version)),
-            state_reason: self.state_reason.clone(),
-            state_reason_code: self.state_reason_code.clone(),
+            // And the reason beside it: the version's own where its lifecycle states one — a
+            // SnapStart version whose snapshot failed reports the failure of the function's
+            // initialization ([`crate::state::VersionLifecycle::state_reason`]) — and the
+            // function's otherwise.
+            state_reason: self
+                .version_lifecycle(version)
+                .and_then(crate::state::VersionLifecycle::state_reason)
+                .map(|(reason, _)| reason.to_string())
+                .or_else(|| self.state_reason.clone()),
+            state_reason_code: self
+                .version_lifecycle(version)
+                .and_then(crate::state::VersionLifecycle::state_reason)
+                .map(|(_, code)| code.to_string())
+                .or_else(|| self.state_reason_code.clone()),
             last_update_status,
             last_update_status_reason: update_in_flight
                 .then(|| STATE_REASON_CREATING.to_string()),

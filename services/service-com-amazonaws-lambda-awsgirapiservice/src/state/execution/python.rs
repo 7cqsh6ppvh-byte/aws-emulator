@@ -435,6 +435,32 @@ pub fn run(request: &Run<'_>) -> Finished {
     run_against(request, &Clock::host())
 }
 
+/// Take the SNAPSHOT of an initialized execution environment of `request`'s function: stand
+/// the environment up — which runs the function's own initialization — then run every
+/// before-snapshot runtime hook that initialization registered, and tear the environment down
+/// again.
+///
+/// No invocation is bound and no handler is called: what runs is the module-level code of the
+/// deployment package and the hooks it registered, which is what a SnapStart snapshot is taken
+/// of. The answer is therefore the INITIALIZATION's: a package whose top-level code raised, and
+/// a hook that raised, are both reported as a failure of that phase
+/// ([`Completion::Raised`]'s `initialization`), and a snapshot nothing went wrong in answers
+/// the empty document of a phase with nothing to report.
+///
+/// Called on a thread of its own with no state guard of this service held, exactly as a run
+/// of a handler is ([`run`]).
+#[must_use]
+pub fn snapshot(request: &Run<'_>) -> Finished {
+    let clock = Clock::host();
+    let started = Instant::now();
+    let mut finished = match Prepared::start(request, &clock, LAMBDA_STORAGE_ROOT) {
+        Ok(prepared) => prepared.snapshot_once(request),
+        Err(finished) => *finished,
+    };
+    finished.elapsed = started.elapsed();
+    finished
+}
+
 /// [`run`], against the CLOCK this run's time-based bounds are read from.
 ///
 /// Which bound stops a run is the host's own reading, so which clock the host reads is a
@@ -693,6 +719,55 @@ impl Prepared {
             &capture,
             ran.elapsed.saturating_add(started.elapsed()),
             initialized,
+        )
+    }
+
+    /// Run the SNAPSHOT phase in this environment and tear it down: the before-snapshot
+    /// runtime hooks the initialization registered ([`super::bootstrap`]'s `_snapshot`).
+    ///
+    /// The hooks are spent against the bounds and written into the log the INITIALIZATION was
+    /// spent against — they are the initialization's own continuation, and no invocation has
+    /// been bound to this environment — so a hook that loops, allocates or waits is stopped on
+    /// the same bounds as the module-level code that registered it.
+    pub(super) fn snapshot_once(self, request: &Run<'_>) -> Finished {
+        let (capture, bounds) = match self.initializing.borrow_mut().take() {
+            Some(spending) => spending,
+            // An environment adopted before this call paid no initialization of its own, which
+            // is not how a snapshot is taken: the hooks are run against the bounds of the
+            // initialization that registered them.
+            None => {
+                let capture = Arc::new(Mutex::new(Capture::new(request.budget.log_bytes)));
+                let bounds = Arc::new(Bounds::new(&request.budget, Clock::host()));
+                (capture, bounds)
+            }
+        };
+        let started = Instant::now();
+        let completion = self.interpreter.enter(|vm| {
+            match self.entries.snapshot.call((), vm) {
+                Ok(answered) => match answered.try_into_value::<String>(vm) {
+                    Ok(answered) if answered.is_empty() => {
+                        // Nothing to report: every hook returned, so the snapshot is one that
+                        // was taken. The phase produced no value — a snapshot is not an
+                        // invocation — so what it answers is the empty payload.
+                        Completion::Returned(String::new())
+                    }
+                    Ok(answered) => {
+                        read_completion(&answered, bounds.response_bytes, Phase::Initialization)
+                    }
+                    Err(exception) => Completion::Internal(formatted_exception(vm, &exception)),
+                },
+                Err(exception) => Completion::Internal(formatted_exception(vm, &exception)),
+            }
+        });
+        let ran = started.elapsed();
+        let started = Instant::now();
+        self.torn_down();
+        settled(
+            completion,
+            &bounds,
+            &capture,
+            ran.saturating_add(started.elapsed()),
+            true,
         )
     }
 
@@ -1156,6 +1231,9 @@ struct Entries {
     invoke: PyObjectRef,
     /// Binding the next invocation's request onto the environment.
     bind: PyObjectRef,
+    /// The SNAPSHOT phase: the before-snapshot runtime hooks the initialization of this
+    /// environment registered ([`Prepared::snapshot_once`]).
+    snapshot: PyObjectRef,
     /// The INIT phase: the import of the handler's own module, which the function this
     /// environment is adopted by is read for.
     initialize: PyObjectRef,
@@ -1205,6 +1283,7 @@ fn stand_up(vm: &VirtualMachine, session: &Arc<Session>, held: &TraceCell) -> Py
     let entries = Entries {
         invoke: scope.globals.get_item("__lambda_invoke", vm)?,
         bind: scope.globals.get_item("__lambda_bind", vm)?,
+        snapshot: scope.globals.get_item("__lambda_snapshot", vm)?,
         initialize: scope.globals.get_item("__lambda_prepare", vm)?,
         environ,
     };
@@ -1963,12 +2042,14 @@ fn invocation_input(request: &Run<'_>) -> Result<String, String> {
 
 /// The modules this RUNTIME supplies on the handler's import path, beside the deployment
 /// package's own and the content the function's layers mount: the AWS SDK a managed
-/// `python3.x` runtime ships ([`super::aws_sdk_guest`]), and the durable-execution
-/// programming model it ships beside it ([`super::durable_sdk_guest`]).
+/// `python3.x` runtime ships ([`super::aws_sdk_guest`]), the durable-execution programming
+/// model it ships beside it ([`super::durable_sdk_guest`]), and the SnapStart runtime hooks a
+/// handler registers its snapshot work through ([`super::snapshot_restore_guest`]).
 fn runtime_modules() -> ::serde_json::Map<String, ::serde_json::Value> {
     super::aws_sdk_guest::runtime_modules()
         .into_iter()
         .chain(super::durable_sdk_guest::runtime_modules())
+        .chain(super::snapshot_restore_guest::runtime_modules())
         .map(|module| (module.path, ::serde_json::Value::String(module.source)))
         .collect()
 }
@@ -3749,13 +3830,24 @@ impl Drop for Bounds {
 static EPHEMERAL_POOL: AtomicU64 = AtomicU64::new(0);
 
 /// Claim up to `wanted` bytes of that pool, answering how much of it was granted.
+///
+/// The claim is RETRIED against what the pool really holds — the exchange calls the closure
+/// again on the value it observed — and what it answers is what was really added: a claim the
+/// pool had no room for grants nothing rather than being reported as a grant nothing accounted
+/// for. So the bytes the runs in flight leave out of their own readings together stay inside
+/// the ceiling however many of them claim at once, which is what this pool is for.
 fn claimed_from_the_ephemeral_pool(wanted: u64) -> u64 {
     let mut granted = 0;
-    let _ = EPHEMERAL_POOL.try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+    let committed = EPHEMERAL_POOL.try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
         granted = wanted.min(super::MAX_EPHEMERAL_HELD_BYTES.saturating_sub(held));
         (granted > 0).then(|| held.saturating_add(granted))
     });
-    granted
+    match committed {
+        Ok(_) => granted,
+        // The pool had no room for this claim at the value the exchange last observed, so
+        // nothing was added to it and nothing is granted.
+        Err(_) => 0,
+    }
 }
 
 /// A span in nanoseconds, for the counters the run's waits are accounted in: a span no

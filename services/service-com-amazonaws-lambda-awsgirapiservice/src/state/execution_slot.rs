@@ -64,6 +64,12 @@ pub const INITIALIZATION_TYPE_ON_DEMAND: &str = "on-demand";
 /// concurrency keeps initialised.
 pub const INITIALIZATION_TYPE_PROVISIONED_CONCURRENCY: &str = "provisioned-concurrency";
 
+/// What it reports while the environment of a SnapStart function is being INITIALIZED for the
+/// snapshot a published version is taken from — the third value AWS documents for the variable,
+/// beside the two above — which is the phase a before-snapshot runtime hook runs in
+/// (`super::execution::snap_start_snapshot`).
+pub const INITIALIZATION_TYPE_SNAP_START: &str = "snap-start";
+
 /// The `Reason` the modelled throttle names when the FUNCTION's own reservation is full,
 /// one of the model's `ThrottleReason` values
 /// (`smithy_query(query="shape", shape="ThrottleReason")`).

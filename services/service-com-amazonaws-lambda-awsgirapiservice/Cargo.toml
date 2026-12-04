@@ -35,6 +35,14 @@ tracing = { workspace = true }
 # which lives in the Amazon SQS emulator's queue store: it is reached through the shared
 # engine, which needs the owning service's state TYPE.
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# An event source mapping on an Amazon DocumentDB change stream authenticates to its cluster
+# with the Secrets Manager secret its `BASIC_AUTH` source access configuration names, so such a
+# mapping is accepted only against a secret that EXISTS
+# (`state::document_db_source_secret`): it is read out of the Secrets Manager emulator's own
+# store over the shared engine, which needs the owning service's state TYPE. The same store
+# holds the secret a handler's own Secrets Manager call reads in the SDK suites, mounted beside
+# lambda on ONE engine.
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # An event source mapping on an Amazon MQ broker is accepted only against a broker that
 # EXISTS, and brokers live in the Amazon MQ emulator's own store
 # (`state::event_source_request`): it is reached through the shared engine, which needs the
@@ -594,10 +602,6 @@ service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = t
 # The token-minting tests read the query fields of a minted authentication token the way a
 # client reads them, with the same query-string reader the SDK's own signer uses — which is a
 # `[dependencies]` entry of its own, so there is nothing to declare for it here.
-# The secret a handler's own Secrets Manager call reads, mounted beside lambda on ONE engine:
-# the value, the key it is held under and the role policies that decide the read are written
-# with those services' own operations.
-service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # The bucket a handler's own S3 call reads and writes, mounted beside lambda on ONE engine
 # in the SDK tests: an object a handler reads is asserted where a client reads it, and the
 # bucket policy and the role policies that decide such a read are written with S3's and

@@ -1548,3 +1548,56 @@ fn a_run_is_stopped_for_memory_only_on_its_own_reading() {
         );
     }
 }
+
+/// RULE: the bytes the runs in flight leave out of their own memory readings TOGETHER stay
+/// inside the ceiling the pool states, however many of them claim at once — a claim that could
+/// not be committed grants nothing rather than being handed out unaccounted
+/// ([`claimed_from_the_ephemeral_pool`]).
+///
+/// Driven CONCURRENTLY, because that is what the rule is about: every thread claims at the same
+/// time, and the sum of what they were granted is what the ceiling bounds. Each row is a share
+/// size, so the claims differ in how many of them the pool has room for.
+#[test]
+fn the_ephemeral_pool_grants_no_more_than_its_ceiling_however_many_runs_claim() {
+    // (case, how many bytes each claimant wants, how many claim at once)
+    let cases: &[(&str, u64, usize)] = &[
+        ("a tenth of the pool each", super::super::MAX_EPHEMERAL_HELD_BYTES / 10, 32),
+        ("half the pool each", super::super::MAX_EPHEMERAL_HELD_BYTES / 2, 16),
+        ("the whole pool each", super::super::MAX_EPHEMERAL_HELD_BYTES, 8),
+        ("more than the pool each", super::super::MAX_EPHEMERAL_HELD_BYTES * 2, 8),
+    ];
+    for (case, wanted, claimants) in cases {
+        let granted = ::std::sync::Arc::new(::std::sync::atomic::AtomicU64::new(0));
+        let start = ::std::sync::Arc::new(::std::sync::Barrier::new(*claimants));
+        let claims: Vec<::std::thread::JoinHandle<u64>> = (0..*claimants)
+            .map(|_| {
+                let granted = ::std::sync::Arc::clone(&granted);
+                let start = ::std::sync::Arc::clone(&start);
+                let wanted = *wanted;
+                ::std::thread::spawn(move || {
+                    start.wait();
+                    let share = claimed_from_the_ephemeral_pool(wanted);
+                    granted.fetch_add(share, Ordering::SeqCst);
+                    share
+                })
+            })
+            .collect();
+        let shares: Vec<u64> = claims
+            .into_iter()
+            .map(|claim| claim.join().expect("the claimant thread must finish"))
+            .collect();
+        let total = granted.load(Ordering::SeqCst);
+        assert!(
+            total <= super::super::MAX_EPHEMERAL_HELD_BYTES,
+            "case {case:?}: expected the grants to stay inside {}, got {total} from {shares:?}",
+            super::super::MAX_EPHEMERAL_HELD_BYTES
+        );
+        // Every share is given back, exactly as the run that was granted one gives it back
+        // ([`Bounds::drop`]), so what this row claimed is not left holding the pool.
+        for share in shares {
+            if share > 0 {
+                EPHEMERAL_POOL.fetch_sub(share, Ordering::SeqCst);
+            }
+        }
+    }
+}

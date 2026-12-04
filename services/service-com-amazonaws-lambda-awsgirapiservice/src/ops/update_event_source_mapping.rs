@@ -745,8 +745,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::unwritable_mapping_destination`]). The role in force is the
         // re-targeted function's where the request names one, and the mapping's own
         // otherwise — which is why a destination stated beside no `FunctionName` is still
-        // decided.
-        let destination_role = retarget_role.clone().or_else(|| {
+        // decided. The gate below is decided as that same role, for the same reason.
+        let role_in_force = retarget_role.clone().or_else(|| {
             let mapping = store.event_source_mappings.get(&input.uuid)?;
             let function = store.functions.get(&mapping.function_name)?;
             let version = mapping
@@ -756,7 +756,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_else(|| crate::state::VERSION_LATEST.to_string());
             function.config_of(&version).map(|config| config.role.clone())
         });
-        if let Some(message) = destination_role.as_deref().and_then(|role| {
+        if let Some(message) = role_in_force.as_deref().and_then(|role| {
             crate::state::unwritable_mapping_destination(
                 &*self.engine,
                 role,
@@ -764,6 +764,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         }) {
             return Err(invalid_parameter(message));
+        }
+
+        // And to the fourth, for the one source whose credentials are a SECRET rather than an
+        // IAM grant on the source itself: a mapping onto an Amazon DocumentDB change stream
+        // authenticates to its cluster with the secret its `BASIC_AUTH` source access
+        // configuration names, so the pair in force AFTER this update — the role of the
+        // function it invokes, and the configurations this request states or the stored ones it
+        // leaves alone — is held to the same reading the create is (see
+        // [`crate::state::document_db_secret_refusal`]).
+        if let Some(message) = store
+            .event_source_mappings
+            .get(&input.uuid)
+            .and_then(|record| {
+                crate::state::document_db_secret_refusal(
+                    &*self.engine,
+                    &region,
+                    role_in_force.as_deref()?,
+                    mapped_source.as_deref().and_then(crate::state::event_source_vendor),
+                    input
+                        .source_access_configurations
+                        .as_deref()
+                        .or(record.source_access_configurations.as_deref()),
+                )
+            })
+        {
+            return Err(invalid_parameter(message.to_string()));
         }
 
         let Some(record) = store.event_source_mappings.get_mut(&input.uuid) else {
