@@ -14,7 +14,8 @@
 //!
 //! The reading is this process's own clock, the clock every other instant of the emulator is read
 //! off, rendered on the civil calendar in UTC — the zone an emulated machine runs in. The caller
-//! chooses the FORM: "`+FORMAT`" is `strftime` text, and the option spellings `date(1)` documents
+//! chooses the FORM: "`+FORMAT`" is `strftime` text — the NANOSECONDS specifier `date` documents
+//! among its conversions ([`NANOSECOND_SPECIFIER`]) — and the option spellings `date(1)` documents
 //! for the standard forms (`-u`, `-R`, `-I[FMT]`, `-d @SECONDS`, and their long names) select one
 //! of those forms instead.
 //!
@@ -63,6 +64,19 @@ const ISO_FORMATS: &[(&str, &str)] = &[
 /// "seconds since the Epoch" (`date(1)`, which documents `@` as one of the forms a date string
 /// takes). Every other date string is prose this emulator does not parse.
 const EPOCH_PREFIX: &str = "@";
+
+/// The specifier `date(1)` documents for the NANOSECONDS of the instant it writes: "`%N` —
+/// nanoseconds (000000000..999999999)", which a program stamping what it publishes uses for the
+/// sub-second part of its stamp. A field width written before the letter (`%3N`) asks for that
+/// many of its digits, which is how a program writes milliseconds.
+///
+/// It is substituted into the format before the instant is rendered ([`with_nanoseconds`]): the
+/// calendar renderer this module writes through has no specifier of its own for it, and the
+/// digits are a fact about the same instant it renders.
+const NANOSECOND_SPECIFIER: char = 'N';
+
+/// How many digits the nanoseconds of an instant carry, which is the width `%N` writes.
+const NANOSECOND_DIGITS: usize = 9;
 
 /// The flag a specifier carries when it is one a calendar can be READ in but not written in — a
 /// form nothing is rendered of ([`Reading::written`]).
@@ -184,23 +198,70 @@ impl Reading {
     /// The format is caller-supplied text, so it is rendered through a writer and a renderer that
     /// REFUSES is answered as that form: neither a specifier the calendar cannot be read in nor one
     /// it can be read in but not written in produces anything but `None`.
+    ///
+    /// The NANOSECONDS of the instant are substituted into the format first
+    /// ([`NANOSECOND_SPECIFIER`]), because they are a fact about that same instant rather than a
+    /// form the calendar renderer below has a specifier for.
     fn written(&self, now: DateTime<Utc>) -> Option<String> {
         if self.format.contains(PARSE_ONLY_FLAG) {
             return None;
         }
-        if StrftimeItems::new(&self.format).any(|item| matches!(item, Item::Error)) {
+        let instant = self.instant(now)?;
+        let format = with_nanoseconds(&self.format, instant.timestamp_subsec_nanos());
+        if StrftimeItems::new(&format).any(|item| matches!(item, Item::Error)) {
             return None;
         }
-        let instant = self.instant(now)?;
         let mut line = String::new();
         write!(
             &mut line,
             "{}",
-            instant.format_with_items(StrftimeItems::new(&self.format))
+            instant.format_with_items(StrftimeItems::new(&format))
         )
         .ok()?;
         Some(line)
     }
+}
+
+/// `format` with every [`NANOSECOND_SPECIFIER`] replaced by the digits `nanoseconds` carries, in
+/// the width the specifier asked for.
+///
+/// `%N` writes all [`NANOSECOND_DIGITS`] of them, and a width written before the letter writes
+/// that many — the leading digits of the same number, as the utility's own field width selects
+/// them, so `%3N` is the milliseconds. A `%%` is one per cent sign and carries no specifier, so
+/// the pair is copied over rather than read as one.
+fn with_nanoseconds(format: &str, nanoseconds: u32) -> String {
+    let digits = format!("{nanoseconds:0width$}", width = NANOSECOND_DIGITS);
+    let mut written = String::new();
+    let mut characters = format.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '%' {
+            written.push(character);
+            continue;
+        }
+        let mut width = String::new();
+        while let Some(digit) = characters.peek().copied().filter(char::is_ascii_digit) {
+            width.push(digit);
+            characters.next();
+        }
+        match characters.peek().copied() {
+            Some(NANOSECOND_SPECIFIER) => {
+                characters.next();
+                let wanted: usize = width.parse().unwrap_or(NANOSECOND_DIGITS);
+                written.extend(digits.chars().take(wanted.min(NANOSECOND_DIGITS)));
+            }
+            _ => {
+                written.push('%');
+                written.push_str(&width);
+                // A `%%` is a per cent sign of its own: the pair is copied so the character
+                // after it is not read as a specifier's letter.
+                if characters.peek().copied() == Some('%') {
+                    characters.next();
+                    written.push('%');
+                }
+            }
+        }
+    }
+    written
 }
 
 /// The ISO 8601 form the precision `named` asks for, or `None` for a precision `date` has no form
@@ -225,9 +286,58 @@ mod tests {
     /// The instant every row below is read at: 2023-11-14T22:13:20Z on the civil calendar.
     const AT_SECS: u64 = 1_700_000_000;
 
+    /// The nanoseconds past that instant the sub-second rows are read at.
+    const AT_NANOS: u32 = 123_456_789;
+
     /// That instant, as the clock a session runs under.
     fn at() -> SystemTime {
         SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(AT_SECS)
+    }
+
+    /// The same instant with [`AT_NANOS`] past it, which is what a clock a program reads is
+    /// generally at.
+    fn at_sub_second() -> SystemTime {
+        SystemTime::UNIX_EPOCH + ::std::time::Duration::new(AT_SECS, AT_NANOS)
+    }
+
+    /// RULE: the NANOSECONDS specifier writes the sub-second part of the instant, in the width
+    /// the invocation asked for — the forms a program stamps what it publishes with.
+    #[test]
+    fn the_nanoseconds_of_the_instant_are_written() {
+        // (case, words, what the line must be)
+        let rows: [(&str, &[&str], &str); 6] = [
+            ("the nanoseconds", &["+%N"], "123456789"),
+            ("fractional epoch seconds", &["+%s.%N"], "1700000000.123456789"),
+            ("the milliseconds", &["+%3N"], "123"),
+            ("epoch milliseconds", &["+%s%3N"], "1700000000123"),
+            ("the microseconds", &["+%6N"], "123456"),
+            (
+                "an instant with the fraction after it",
+                &["-u", "+%Y-%m-%dT%H:%M:%S.%3NZ"],
+                "2023-11-14T22:13:20.123Z",
+            ),
+        ];
+        for (case, asked, expected) in rows {
+            let line = written(&words(asked), at_sub_second());
+            assert_eq!(
+                line.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {line:?}"
+            );
+        }
+        // A whole second carries none of them, which is the zeros the width asks for, and a per
+        // cent sign of its own is not a specifier's letter.
+        for (case, asked, expected) in [
+            ("a whole second", "+%s.%N", "1700000000.000000000"),
+            ("a literal per cent sign", "+%%N", "%N"),
+        ] {
+            let line = written(&words(&[asked]), at());
+            assert_eq!(
+                line.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {line:?}"
+            );
+        }
     }
 
     /// `asked` as the argument vector a command line hands this program.

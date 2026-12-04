@@ -39,7 +39,8 @@
 //! opens a device, starts a process or reaches a path of the host. The bytes one volume holds for
 //! its guest are bounded ([`MAX_VOLUME_GUEST_BYTES`]) — a write past that is answered the way a
 //! write past the end of a device is — and a session's streams and files carry TEXT, which is why
-//! the machine's own random source yields printable bytes ([`RANDOM_ALPHABET`]).
+//! the machine's own random source yields printable bytes
+//! ([`::service_common::posix_shell_volume::RANDOM_ALPHABET`]).
 
 use ::std::collections::BTreeMap;
 use ::std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -48,8 +49,6 @@ use ::std::time::SystemTime;
 use ::service_common::posix_shell_session::{
     EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome, ProgramStreams,
 };
-
-use ::rand::RngCore;
 
 use super::guest_block_devices::GuestBlockDevice;
 use super::ComAmazonawsEc2Amazonec2State;
@@ -149,20 +148,15 @@ pub const MAX_RETAINED_VOLUME_BYTES: usize = MAX_GUEST_DATA_BYTES / 2;
 const DEFAULT_BLOCK_BYTES: usize = 512;
 
 /// The device a read answers nothing but zeroes from, and the one that discards what is written to
-/// it — the two the kernel publishes on every machine.
-const ZERO_DEVICE: &str = "/dev/zero";
+/// it — the two the kernel publishes on every machine. The zero device is named by the tree of a
+/// machine as well, which answers it for every reader, so the path is stated once there.
+const ZERO_DEVICE: &str = ::service_common::posix_shell_volume::ZERO_DEVICE;
 const NULL_DEVICE: &str = "/dev/null";
 
-/// The devices a read answers RANDOM bytes from.
-const RANDOM_DEVICES: &[&str] = &["/dev/urandom", "/dev/random"];
-
-/// The bytes the machine's random source yields, as the characters they are written with.
-///
-/// A session's streams and files carry TEXT ([`::service_common::posix_shell_text_filters`]), so
-/// the random source of a machine of this emulator yields printable bytes: a payload a guest
-/// generates with it is one its own storage can hold, one a digest can be taken over, and one a
-/// read-back can be compared against byte for byte.
-const RANDOM_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/// The devices a read answers RANDOM bytes from, which are the ones the tree of a machine
+/// answers for every reader as well
+/// ([`::service_common::posix_shell_volume::RANDOM_DEVICES`]).
+const RANDOM_DEVICES: &[&str] = ::service_common::posix_shell_volume::RANDOM_DEVICES.as_slice();
 
 /// What `dd` reports when the destination cannot take the bytes: "No space left on device", which
 /// is what the end of a device answers.
@@ -1166,21 +1160,16 @@ pub fn block_bytes(value: &str) -> Option<usize> {
     count.checked_mul(multiplier)
 }
 
-/// `wanted` random bytes, drawn from the alphabet a machine of this emulator's random source yields
-/// ([`RANDOM_ALPHABET`]) and closed by a newline, so what a guest generates with it is text its own
-/// storage holds and a pipeline carries unchanged.
+/// `wanted` random bytes, drawn from the alphabet a machine of this emulator's random source
+/// yields ([`::service_common::posix_shell_volume::random_device_bytes`], the one statement of
+/// that alphabet, shared with the READ of the same device through the machine's own tree) and
+/// closed by a newline, so what a guest generates with it is text its own storage holds and a
+/// line-oriented pipeline carries byte for byte.
 fn random_bytes(wanted: usize) -> Vec<u8> {
     if wanted == 0 {
         return Vec::new();
     }
-    // The bytes themselves come from the maintained generator, so two reads of the machine's
-    // random source answer different bytes; what they are written WITH is the alphabet above.
-    let mut drawn = vec![0_u8; wanted];
-    ::rand::rng().fill_bytes(&mut drawn);
-    for byte in &mut drawn {
-        let index = usize::from(*byte) % RANDOM_ALPHABET.len();
-        *byte = RANDOM_ALPHABET[index];
-    }
+    let mut drawn = ::service_common::posix_shell_volume::random_device_bytes(wanted);
     // The stream a guest reads is text, and text ends with a newline.
     if let Some(last) = drawn.last_mut() {
         *last = b'\n';

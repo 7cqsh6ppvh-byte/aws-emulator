@@ -3287,9 +3287,10 @@ impl ShellSession {
             // WHICH forms carry text, and what the shell does to each, is the shared reading
             // ([`HereInput`]); what is this session's own is the EXPANSION, and whether the
             // text is expanded at all is the delimiter's own question, which that reading
-            // answers.
+            // answers. WHAT is expanded is that reading's too: a document's body keeps its own
+            // quoting ([`HereInput::expanded_source`]).
             let text = if here.requires_expansion {
-                match self.expand_word(here.written) {
+                match self.expand_word(&here.expanded_source()) {
                     Some(expanded) => expanded,
                     None => return false,
                 }
@@ -4649,51 +4650,6 @@ pub fn value_test_answer(arguments: &[String]) -> Option<bool> {
         },
         _ => None,
     }
-}
-
-/// `format` with `arguments` substituted, as `printf` writes it, or `None` for a format
-/// this command does not perform.
-///
-/// The ONE reading of a `printf` format in this workspace: every session that provides the
-/// utility writes it from here ([`ShellSession::run_printf`], and the container session of
-/// `…ecs…::state::container_shell`, whose walk is async and whose catalog is its own), so two
-/// of them cannot write one format differently.
-///
-/// The conversions are `%s` (the argument as it is), `%d` and `%i` (the argument read as an
-/// integer, and a value that is not one is worth zero, as the utility reads it) and `%%`
-/// (one per cent sign). The escapes are `\n`, `\t`, `\r` and `\\`. An argument the format
-/// has no conversion for is left out, and a conversion with no argument left takes the
-/// empty string, which is what the utility writes for one.
-#[must_use]
-pub fn printf_formatted(format: &str, arguments: &[String]) -> Option<String> {
-    let mut written = String::new();
-    let mut taken = arguments.iter();
-    let mut characters = format.chars();
-    while let Some(character) = characters.next() {
-        match character {
-            '\\' => match characters.next() {
-                Some('n') => written.push('\n'),
-                Some('t') => written.push('\t'),
-                Some('r') => written.push('\r'),
-                Some('\\') => written.push('\\'),
-                // Every other escape is one this command does not perform.
-                _ => return None,
-            },
-            '%' => match characters.next() {
-                Some('%') => written.push('%'),
-                Some('s') => written.push_str(taken.next().map_or("", String::as_str)),
-                Some('d' | 'i') => {
-                    let argument = taken.next().map_or("", String::as_str);
-                    let value = argument.trim().parse::<i64>().unwrap_or(0);
-                    written.push_str(&value.to_string());
-                }
-                // Every other conversion is one this command does not perform.
-                _ => return None,
-            },
-            plain => written.push(plain),
-        }
-    }
-    Some(written)
 }
 
 #[cfg(test)]

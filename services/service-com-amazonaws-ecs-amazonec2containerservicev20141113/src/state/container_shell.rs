@@ -421,7 +421,7 @@ const MAX_FUNCTION_CALL_DEPTH: usize = 16;
 /// The utility that WRITES a format with its arguments substituted: "the `printf` utility shall
 /// write formatted operands to the standard output". Its whole effect is the container's own
 /// output, exactly as `echo`'s is, and what one format WRITES is this workspace's one reading of
-/// a `printf` format ([`::service_common::posix_shell_session::printf_formatted`]) rather than a
+/// a `printf` format ([`::service_common::posix_shell_printf::printf_formatted`]) rather than a
 /// second one — a program that reports a value writes it with either utility.
 const PRINTF_COMMAND: &str = "printf";
 
@@ -2756,10 +2756,13 @@ impl ContainerShell {
     ) -> ShellFuture<'a, bool> {
         Box::pin(async move {
             // The text written INSIDE the command is read first: it names no file, so nothing
-            // of the filesystem is opened for it.
+            // of the filesystem is opened for it. WHAT is expanded in it is the shared reading
+            // of the form ([`HereInput::expanded_source`]): a here-string is a WORD, while a
+            // here-document's body keeps its own quoting characters, so a program that
+            // composes a quoted document in one hands over the document it wrote.
             if let Some(here) = HereInput::of(redirect) {
                 let text = if here.requires_expansion {
-                    match self.expand_word(here.written).await {
+                    match self.expand_word(&here.expanded_source()).await {
                         Some(expanded) => expanded,
                         None => return false,
                     }
@@ -3381,7 +3384,7 @@ impl ContainerShell {
     /// container's standard output.
     ///
     /// What one format writes is the workspace's one reading of a `printf` format
-    /// ([`::service_common::posix_shell_session::printf_formatted`]), so a program that
+    /// ([`::service_common::posix_shell_printf::printf_formatted`]), so a program that
     /// reports a value writes the same text whichever session performs it. An invocation with
     /// no format at all, and a format carrying a conversion or an escape that reading does not
     /// perform, writes NOTHING and answers the utility's own failure with its diagnostic on
@@ -3396,7 +3399,7 @@ impl ContainerShell {
             .await;
             return EXIT_FAILURE;
         };
-        let Some(text) = ::service_common::posix_shell_session::printf_formatted(format, rest)
+        let Some(text) = ::service_common::posix_shell_printf::printf_formatted(format, rest)
         else {
             self.write_stderr(
                 &format!("{PRINTF_COMMAND}: {format}: invalid format\n"),

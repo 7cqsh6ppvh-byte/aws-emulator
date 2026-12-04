@@ -67,6 +67,17 @@
 //!   by the delimiters `-d LIST` names, cycling through them ("reuse characters from LIST
 //!   instead of TABs") — which is how a program turns a column of values into one expression
 //!   (`seq 1 100 | paste -sd+`);
+//! * `od [-A BASE] [-t TYPE] [-N COUNT] [-j SKIP] [-v]` — "dump files in octal and other
+//!   formats": the BYTES of its input, written as the numbers the type string names (`x`
+//!   hexadecimal, `o` octal, `u` unsigned decimal, `d` signed decimal, each over units of 1, 2,
+//!   4 or 8 bytes, and `c` the characters themselves), [`DUMP_BYTES_PER_LINE`] bytes to a line,
+//!   each line led by the OFFSET of its first byte in the base `-A` names (`n` leaving the
+//!   offsets out altogether) and closed by the offset the input ended at. `-N` reads "only COUNT
+//!   bytes", `-j` skips "BYTES input bytes first", and without `-v` a line equal to the one
+//!   before it is written as one `*` — the utility's own "output … duplicate lines as `*`". This
+//!   is how a program renders bytes that are no text as text (`od -An -tx1 | tr -d ' '` is the
+//!   hexadecimal of what it read), so an identifier a program composes out of what its random
+//!   device yields is written with it;
 //! * `bc` — "an arbitrary precision calculator language": the VALUE of each expression line of
 //!   its input, one per line. The expression is read and evaluated by the one evaluator this
 //!   workspace has for such an expression ([`crate::posix_shell_arithmetic`], over the grammar
@@ -139,7 +150,27 @@ pub const TEXT_FILTER_COMMANDS: &[&str] = &[
     GREP_COMMAND,
     PASTE_COMMAND,
     CALCULATOR_COMMAND,
+    DUMP_COMMAND,
 ];
+
+/// The utility of [`TEXT_FILTER_COMMANDS`] that writes the BYTES of its input as numbers: "od —
+/// dump files in octal and other formats".
+///
+/// A session's streams and files carry TEXT, so the bytes it dumps are that text's own bytes —
+/// which is what the utility reads off anything it is handed.
+const DUMP_COMMAND: &str = "od";
+
+/// How many bytes of its input one line of a dump covers: "16 bytes per output line" is the
+/// width the utility writes, whatever the type each of them is written in.
+pub const DUMP_BYTES_PER_LINE: usize = 16;
+
+/// How many digits the OFFSET leading a dump's line is written in: the width the utility writes
+/// one in, in whichever base was asked for.
+const DUMP_OFFSET_DIGITS: usize = 7;
+
+/// What the utility writes in place of a line equal to the one before it, where the invocation
+/// did not ask for every line: "output … duplicate lines as `*`".
+const DUMP_DUPLICATE_LINE: &str = "*";
 
 /// The utility of [`TEXT_FILTER_COMMANDS`] that writes the lines of its input as ONE line:
 /// "paste — merge lines of files".
@@ -305,6 +336,54 @@ enum Work {
     Paste(PasteWork),
     /// `bc`, writing the value of each expression line of its input.
     Calculate,
+    /// `od`, writing the bytes of its input as numbers.
+    Dump(DumpWork),
+}
+
+/// What one `od` invocation writes, and over which bytes of its input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DumpWork {
+    /// `-A BASE`/`--address-radix=BASE`: "decide how file offsets are printed", and `None` for
+    /// the `n` that asks for no offsets at all.
+    offsets: Option<DumpBase>,
+    /// `-t TYPE`/`--format=TYPE`: the form each unit is written in.
+    unit: DumpUnit,
+    /// `-N COUNT`/`--read-bytes=COUNT`: "limit dump to COUNT input bytes", and `None` for an
+    /// invocation that dumps all of them.
+    count: Option<usize>,
+    /// `-j SKIP`/`--skip-bytes=SKIP`: "skip BYTES input bytes first".
+    skip: usize,
+    /// `-v`/`--output-duplicates`: "do not use `*` to mark line suppression".
+    every_line: bool,
+}
+
+/// The base a number of a dump is written in — the offsets', and the units' own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DumpBase {
+    /// `o`: octal.
+    Octal,
+    /// `d`: decimal.
+    Decimal,
+    /// `x`: hexadecimal.
+    Hexadecimal,
+}
+
+/// The form one UNIT of a dump is written in: the base, over a unit of that many bytes, or the
+/// characters of the input themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DumpUnit {
+    /// `-t x1`, `-t o2`, `-t u4`, `-t d8` …: the unsigned value of each unit in that base, or
+    /// its signed value for `d`.
+    Numbers {
+        /// The base the unit's value is written in.
+        base: DumpBase,
+        /// Whether the value is read as a signed one (`d`) rather than an unsigned one.
+        signed: bool,
+        /// How many bytes one unit covers: 1, 2, 4 or 8.
+        size: usize,
+    },
+    /// `-t c`: "printable characters or backslash escapes".
+    Characters,
 }
 
 /// What one `paste` invocation writes.
@@ -452,6 +531,7 @@ impl Filter {
                 calculator_performs(&options)?;
                 Work::Calculate
             }
+            DUMP_COMMAND => Work::Dump(dump_work(&options)?),
             _ => return None,
         };
         Some(Self { work, file })
@@ -493,6 +573,7 @@ impl Filter {
             Work::Grep(work) => grep_performed(work, input)?,
             Work::Paste(work) => Selection::wrote(pasted(work, input)),
             Work::Calculate => Selection::wrote(calculated(label, input)?),
+            Work::Dump(work) => Selection::wrote(dumped(*work, input.as_bytes())),
         })
     }
 }
@@ -512,6 +593,8 @@ fn value_taking_options(name: &str) -> &'static [&'static str] {
         GREP_COMMAND => &["-e", "--regexp"],
         // `paste`'s delimiter list.
         PASTE_COMMAND => &["-d", "--delimiters"],
+        // `od`'s address base, its type string, and the bytes it reads and skips.
+        DUMP_COMMAND => &["-A", "-t", "-N", "-j"],
         // `wc`'s counts and the checksum utilities take none.
         _ => &[],
     }
@@ -1249,6 +1332,280 @@ fn calculated(label: &str, input: &str) -> Result<String, String> {
     }
     Ok(written)
 }
+
+/// What an `od` invocation's options ask for, or `None` for an option or a type string this
+/// utility performs none of.
+///
+/// The spellings are the utility's own: the base of the offsets (`-A o|d|x|n`), the type string
+/// (`-t x1`, with the one-letter shorthands `-b`, `-c`, `-d`, `-o` and `-x` the utility
+/// documents for the common ones), the bytes read and skipped (`-N`, `-j`), and `-v`. A type
+/// string naming SEVERAL types writes several lines per block, which does not follow from one
+/// input the way every other form here does, so it is not performed.
+fn dump_work(options: &[String]) -> Option<DumpWork> {
+    // "Output format … default is `-t oS`": octal units of two bytes, with octal offsets.
+    let mut work = DumpWork {
+        offsets: Some(DumpBase::Octal),
+        unit: DumpUnit::Numbers {
+            base: DumpBase::Octal,
+            signed: false,
+            size: 2,
+        },
+        count: None,
+        skip: 0,
+        every_line: false,
+    };
+    let mut named_unit = false;
+    for option in options {
+        let (name, value) = match option.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_string())),
+            None => (option.as_str(), None),
+        };
+        match (name, value) {
+            ("-v" | "--output-duplicates", None) => work.every_line = true,
+            ("-b", None) => work.unit = dump_unit("o1")?,
+            ("-c", None) => work.unit = dump_unit("c")?,
+            ("-d", None) => work.unit = dump_unit("u2")?,
+            ("-o", None) => work.unit = dump_unit("o2")?,
+            ("-x", None) => work.unit = dump_unit("x2")?,
+            ("--format", Some(stated)) => {
+                work.unit = dump_unit(&stated)?;
+                named_unit = true;
+            }
+            ("--address-radix", Some(stated)) => work.offsets = dump_offsets(&stated)?,
+            ("--read-bytes", Some(stated)) => work.count = Some(stated.parse().ok()?),
+            ("--skip-bytes", Some(stated)) => work.skip = stated.parse().ok()?,
+            _ => {
+                // The short options whose value the invocation glued to them, which is the one
+                // shape `Filter::read` folds both spellings into.
+                if let Some(stated) = option.strip_prefix("-t") {
+                    if named_unit {
+                        return None;
+                    }
+                    work.unit = dump_unit(stated)?;
+                    named_unit = true;
+                    continue;
+                }
+                if let Some(stated) = option.strip_prefix("-A") {
+                    work.offsets = dump_offsets(stated)?;
+                    continue;
+                }
+                if let Some(stated) = option.strip_prefix("-N") {
+                    work.count = Some(stated.parse().ok()?);
+                    continue;
+                }
+                if let Some(stated) = option.strip_prefix("-j") {
+                    work.skip = stated.parse().ok()?;
+                    continue;
+                }
+                return None;
+            }
+        }
+    }
+    Some(work)
+}
+
+/// The base the offsets `stated` asks for, `None` for the `n` that asks for none — and no base
+/// at all for a value this utility has none for.
+fn dump_offsets(stated: &str) -> Option<Option<DumpBase>> {
+    match stated {
+        // "n — none; do not print offsets at all".
+        "n" | "none" => Some(None),
+        _ => Some(Some(dump_base(stated)?)),
+    }
+}
+
+/// The base `stated` names: "o for octal, d for decimal, x for hexadecimal".
+fn dump_base(stated: &str) -> Option<DumpBase> {
+    match stated {
+        "o" | "octal" => Some(DumpBase::Octal),
+        "d" | "decimal" => Some(DumpBase::Decimal),
+        "x" | "hex" | "hexadecimal" => Some(DumpBase::Hexadecimal),
+        _ => None,
+    }
+}
+
+/// The unit the type string `stated` names — one type, whose letter is the form and whose
+/// digits are the bytes one unit covers — and `None` for a type string this utility performs
+/// none of.
+fn dump_unit(stated: &str) -> Option<DumpUnit> {
+    let mut letters = stated.chars();
+    let letter = letters.next()?;
+    let digits: String = letters.collect();
+    if letter == 'c' {
+        // "c — printable characters or backslash escapes", which carries no size.
+        return digits.is_empty().then_some(DumpUnit::Characters);
+    }
+    let (base, signed) = match letter {
+        'x' => (DumpBase::Hexadecimal, false),
+        'o' => (DumpBase::Octal, false),
+        'u' => (DumpBase::Decimal, false),
+        'd' => (DumpBase::Decimal, true),
+        _ => return None,
+    };
+    // "SIZE … bytes per integer", written as the number itself or as one of the letters the
+    // utility documents for the sizes of C's own integers.
+    let size = match digits.as_str() {
+        "" | "4" | "I" | "L" => 4,
+        "1" | "C" => 1,
+        "2" | "S" => 2,
+        "8" => 8,
+        _ => return None,
+    };
+    Some(DumpUnit::Numbers { base, signed, size })
+}
+
+/// What `od` writes for the `bytes` it read, under `work`.
+///
+/// The bytes are the input's own ([`DUMP_COMMAND`]): the part of them `-j` and `-N` select,
+/// written [`DUMP_BYTES_PER_LINE`] to a line behind the offset of the line's first byte, and
+/// closed by the offset the dump ended at — "the last line is the offset of the end of the
+/// input".
+fn dumped(work: DumpWork, bytes: &[u8]) -> String {
+    let from = work.skip.min(bytes.len());
+    let selected = &bytes[from..];
+    let selected = match work.count {
+        Some(count) => &selected[..count.min(selected.len())],
+        None => selected,
+    };
+    let mut written = String::new();
+    let mut previous: Option<String> = None;
+    let mut suppressing = false;
+    for (block, line) in selected.chunks(DUMP_BYTES_PER_LINE).enumerate() {
+        let units = dumped_line(work.unit, line);
+        let at = from + block * DUMP_BYTES_PER_LINE;
+        if !work.every_line && previous.as_deref() == Some(units.as_str()) {
+            if !suppressing {
+                written.push_str(&format!("{DUMP_DUPLICATE_LINE}\n"));
+                suppressing = true;
+            }
+            continue;
+        }
+        suppressing = false;
+        previous = Some(units.clone());
+        match work.offsets {
+            Some(base) => written.push_str(&format!("{}{units}\n", dumped_offset(base, at))),
+            None => written.push_str(&format!("{units}\n")),
+        }
+    }
+    // The offset the input ended at, which the utility writes on a line of its own — and
+    // nothing at all for the invocation that asked for no offsets.
+    if let Some(base) = work.offsets {
+        written.push_str(&format!(
+            "{}\n",
+            dumped_offset(base, from + selected.len()).trim_end()
+        ));
+    }
+    written
+}
+
+/// The OFFSET leading a line of the dump, in `base`, in the width the utility writes one in
+/// ([`DUMP_OFFSET_DIGITS`]).
+fn dumped_offset(base: DumpBase, at: usize) -> String {
+    match base {
+        DumpBase::Octal => format!("{at:0digits$o}", digits = DUMP_OFFSET_DIGITS),
+        DumpBase::Decimal => format!("{at:0digits$}", digits = DUMP_OFFSET_DIGITS),
+        DumpBase::Hexadecimal => format!("{at:0digits$x}", digits = DUMP_OFFSET_DIGITS),
+    }
+}
+
+/// The units of ONE line of the dump: each one behind a space, in the width its form is written
+/// in, which is what lines the columns of the dump up — a value in a base carrying every digit
+/// of its unit and a decimal value right-aligned.
+///
+/// A unit the line has not enough bytes left for is completed with zero bytes, which is what
+/// the utility reads for the end of an input that does not fill one.
+fn dumped_line(unit: DumpUnit, line: &[u8]) -> String {
+    let mut written = String::new();
+    match unit {
+        DumpUnit::Characters => {
+            for byte in line {
+                written.push_str(&format!(" {:>3}", dumped_character(*byte)));
+            }
+        }
+        DumpUnit::Numbers { base, signed, size } => {
+            for group in line.chunks(size) {
+                let mut held = [0_u8; 8];
+                held[..group.len()].copy_from_slice(group);
+                let value = u64::from_le_bytes(held);
+                let width = dumped_unit_width(base, signed, size);
+                let number = dumped_number(base, signed, size, value);
+                // A number written in a BASE carries every digit of its unit (" 0a" for a
+                // byte of ten), and one written as a decimal value is right-aligned in its
+                // column — which is how each of them is padded to the width above.
+                if signed || base == DumpBase::Decimal {
+                    written.push_str(&format!(" {number:>width$}"));
+                } else {
+                    written.push_str(&format!(" {number:0>width$}"));
+                }
+            }
+        }
+    }
+    written
+}
+
+/// One unit's value, as the form its base and its signedness ask for.
+fn dumped_number(base: DumpBase, signed: bool, size: usize, value: u64) -> String {
+    if signed {
+        // The unit's bits read as a signed value of that many bytes, which is what `d` writes.
+        let bits = u32::try_from(size * 8).unwrap_or(64);
+        let signed_value = if bits >= 64 {
+            i64::from_ne_bytes(value.to_ne_bytes())
+        } else {
+            let shift = 64 - bits;
+            i64::from_ne_bytes((value << shift).to_ne_bytes()) >> shift
+        };
+        return signed_value.to_string();
+    }
+    match base {
+        DumpBase::Octal => format!("{value:o}"),
+        DumpBase::Decimal => value.to_string(),
+        DumpBase::Hexadecimal => format!("{value:x}"),
+    }
+}
+
+/// How wide one unit's column is: the digits the widest value of that size takes in that base,
+/// which is the width the utility pads every unit to.
+fn dumped_unit_width(base: DumpBase, signed: bool, size: usize) -> usize {
+    let bits = u32::try_from(size * 8).unwrap_or(64);
+    if signed {
+        // The widest signed value of that size, with room for its sign.
+        let widest = 1_i128 << (bits - 1);
+        return format!("-{widest}").len();
+    }
+    let widest = (1_u128 << bits) - 1;
+    match base {
+        DumpBase::Octal => format!("{widest:o}").len(),
+        DumpBase::Decimal => widest.to_string().len(),
+        DumpBase::Hexadecimal => format!("{widest:x}").len(),
+    }
+}
+
+/// One byte as the `c` type writes it: "printable characters or backslash escapes" — the escape
+/// the utility spells a control character with, the character itself where it is printable, and
+/// the byte's octal value otherwise.
+fn dumped_character(byte: u8) -> String {
+    for (value, escape) in DUMP_CHARACTER_ESCAPES {
+        if byte == value {
+            return escape.to_string();
+        }
+    }
+    if byte.is_ascii_graphic() || byte == b' ' {
+        return char::from(byte).to_string();
+    }
+    format!("{byte:03o}")
+}
+
+/// The escapes the `c` type writes a control character with, as the utility spells them.
+const DUMP_CHARACTER_ESCAPES: [(u8, &str); 8] = [
+    (0, "\\0"),
+    (7, "\\a"),
+    (8, "\\b"),
+    (9, "\\t"),
+    (10, "\\n"),
+    (11, "\\v"),
+    (12, "\\f"),
+    (13, "\\r"),
+];
 
 /// The value of ONE line of that language: `Some(Some(value))` for an expression, `Some(None)`
 /// for a line that only assigns — which writes nothing — and `None` for a line this module does
@@ -3094,6 +3451,124 @@ mod tests {
                 performed.written, expected,
                 "case {case:?}: expected {expected:?} written, got {:?}",
                 performed.written
+            );
+        }
+    }
+
+    /// RULE: `od` writes the BYTES of its input as the numbers its type names, behind the
+    /// offset of each line's first byte — over a table of the forms a program dumps bytes in.
+    #[test]
+    fn a_dump_writes_the_bytes_of_its_input() {
+        // (case, arguments, input, what it writes)
+        let rows: [(&str, &[&str], &str, &str); 9] = [
+            (
+                "hexadecimal bytes with no offsets, the form a program reads an identifier out of",
+                &["-An", "-tx1"],
+                "AB",
+                " 41 42\n",
+            ),
+            (
+                "the offsets the utility writes by default",
+                &["-tx1"],
+                "AB",
+                "0000000 41 42\n0000002\n",
+            ),
+            (
+                "a byte under sixteen, which carries every digit of its unit",
+                &["-An", "-tx1"],
+                "A\nB",
+                " 41 0a 42\n",
+            ),
+            (
+                "octal bytes",
+                &["-An", "-to1"],
+                "AB",
+                " 101 102\n",
+            ),
+            (
+                "unsigned decimal bytes",
+                &["-An", "-tu1"],
+                "AB",
+                "  65  66\n",
+            ),
+            (
+                "the characters themselves",
+                &["-An", "-tc"],
+                "A\nB",
+                "   A  \\n   B\n",
+            ),
+            (
+                "hexadecimal offsets",
+                &["-Ax", "-tx1"],
+                "AB",
+                "0000000 41 42\n0000002\n",
+            ),
+            (
+                "only the bytes the invocation asked for",
+                &["-An", "-tx1", "-N1"],
+                "ABC",
+                " 41\n",
+            ),
+            (
+                "the bytes after the ones it skipped",
+                &["-An", "-tx1", "-j1"],
+                "ABC",
+                " 42 43\n",
+            ),
+        ];
+        for (case, arguments, input, expected) in rows {
+            let filter = Filter::read(DUMP_COMMAND, &words(arguments))
+                .unwrap_or_else(|| panic!("case {case:?}: expected {arguments:?} performed"));
+            let written = filter
+                .perform(STANDARD_INPUT_LABEL, input)
+                .unwrap_or_else(|refusal| panic!("case {case:?}: refused with {refusal:?}"))
+                .written;
+            assert_eq!(
+                written, expected,
+                "case {case:?}: expected {expected:?} written, got {written:?}"
+            );
+        }
+    }
+
+    /// RULE's other half: a dump of a line equal to the one before it is written as one `*`
+    /// unless every line was asked for, and a form this utility performs none of is performed
+    /// by nothing.
+    #[test]
+    fn a_dump_suppresses_a_repeated_line_and_refuses_what_it_performs_none_of() {
+        let repeated = "A".repeat(3 * DUMP_BYTES_PER_LINE);
+        let filter = Filter::read(DUMP_COMMAND, &words(&["-An", "-tx1"]))
+            .expect("the dump is performed");
+        let written = filter
+            .perform(STANDARD_INPUT_LABEL, &repeated)
+            .expect("the dump writes")
+            .written;
+        assert_eq!(
+            written.lines().filter(|line| *line == DUMP_DUPLICATE_LINE).count(),
+            1,
+            "expected the repeated lines written as one {DUMP_DUPLICATE_LINE:?}, got {written:?}"
+        );
+        let every = Filter::read(DUMP_COMMAND, &words(&["-An", "-tx1", "-v"]))
+            .expect("the dump is performed")
+            .perform(STANDARD_INPUT_LABEL, &repeated)
+            .expect("the dump writes")
+            .written;
+        assert_eq!(
+            every.lines().count(),
+            3,
+            "expected every line written under -v, got {every:?}"
+        );
+        // (case, the arguments)
+        let refused: [(&str, &[&str]); 4] = [
+            ("a type this utility has none of", &["-tz1"]),
+            ("a unit size it has none of", &["-tx3"]),
+            ("an address base it has none of", &["-Aq"]),
+            ("an option it does not read", &["-w16"]),
+        ];
+        for (case, arguments) in refused {
+            let read = Filter::read(DUMP_COMMAND, &words(arguments));
+            assert!(
+                read.is_none(),
+                "case {case:?}: expected nothing performed of it, got {read:?}"
             );
         }
     }

@@ -783,6 +783,10 @@ pub mod posix_shell_session;
 /// The value of one ARITHMETIC expansion of that session (`$((…))`), evaluated over the
 /// session's own variables and nothing else.
 pub mod posix_shell_arithmetic;
+/// The ONE reading of a `printf` FORMAT that session writes a value through — the conversions,
+/// the flags, the field widths and the precisions of them — so a program that renders a value
+/// in the form its own format states writes the same text whichever session performs it.
+pub mod posix_shell_printf;
 /// The TEXT FILTERS that session performs — the utilities that write what they computed over
 /// ONE input (a digest, a count, a selection) — so what a pipeline of them comes to follows
 /// from the bytes that went in.

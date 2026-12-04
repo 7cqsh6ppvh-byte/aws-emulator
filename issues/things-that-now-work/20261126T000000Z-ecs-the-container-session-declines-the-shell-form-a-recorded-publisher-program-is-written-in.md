@@ -76,6 +76,52 @@ cloudwatch__ecs__ssm__xray.e2e-diagnose-xray-latency-cause-from-alarm-config-lif
 1/6 alarm assertion, which the parent report was filed for, now passes; what it then blocks on is
 the same publisher program.
 
+## Resolution
+
+Cause 1 — FIXED. The form the recorded publisher is written round is the one every instrumented
+workload uses: it COMPOSES the document it publishes and the identifier that document carries. Five
+readings of that composition were wrong or missing, each fixed in the one place this workspace
+states it so every session that performs caller-supplied shell text has it:
+
+* a here-DOCUMENT's body is expanded for parameter expansion, command substitution and arithmetic
+  expansion ONLY — it is not field-split and its QUOTING CHARACTERS ARE NOT REMOVED, because they
+  are text of the document. Both sessions expanded the body as a WORD, so a program composing a
+  JSON document in one handed over `{name:svc,id:...}` and the service refused that document
+  (`ErrorCode: ParseError`, HTTP 200, which the CLI exits 0 for).
+  `services/common/src/posix_shell_files.rs` (`HereInput::expanded_source`).
+* `printf` writes each argument in the form its conversion specification states — the conversion,
+  with the flags, the minimum field width and the precision — and reuses the format while arguments
+  remain. Only `%s`, `%d`/`%i` and `%%` were performed, with no width, so a fixed-width hexadecimal
+  identifier (`printf '%08x'`) was an "invalid format".
+  `services/common/src/posix_shell_printf.rs` (new, the one reading, read by both sessions).
+* `od` writes the bytes of its input as the numbers its type names, behind the offset of each line
+  in the base `-A` names — the utility a program renders bytes that are no text as text with. It
+  was in no catalog, so a program using it ran none of its own program.
+  `services/common/src/posix_shell_text_filters.rs`.
+* `date` writes every specifier its own documentation publishes, the NANOSECONDS among them (`%N`,
+  and the field width a program writes milliseconds with).
+  `services/common/src/posix_shell_clock.rs`.
+* a DEVICE of a session's tree answers the bytes it yields to whichever utility reads it, not only
+  to the one utility that knows about it — the rule the tree already states for a block device,
+  applied to the character devices every tree publishes, so `od -N8 /dev/urandom`, `head -c` and
+  `tr -dc < /dev/urandom` read the random source as `dd` does.
+  `services/common/src/posix_shell_volume.rs`, with
+  `service-com-amazonaws-ec2-amazonec2`'s copy program drawing from that one statement of the
+  alphabet rather than a second copy.
+
+Pinned by `core/router/tests/all/ecs_container_composes_its_trace_identifier.rs` (the whole
+publisher across ECS, IAM, STS, Systems Manager, CloudWatch, X-Ray and CloudWatch Logs, with the
+contrast row whose identifier is composed by a command the session performs none of: it publishes
+the same counter, leaves no trace and claims no exit status),
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/container_composes_identifier_forms.rs`
+(one row per form, driven through `RunTask`/`DescribeTasks`) and the unit tables of each shared
+module above.
+
+Replay: `cloudwatch__ecs__ssm__xray.fargate-task-role-without-xray-put-trace-segments-is-denied-the-frame-trace`
+now PASSES. `cloudwatch__ecs__ssm__xray.e2e-diagnose-xray-latency-cause-from-alarm-config-lifecycle`
+still ends at its own harness ceiling (`Check timed out after 60.0s`, the per-run value this report
+already flags) inside a setup poll, with no divergence placed on the emulator.
+
 ## Steps to Reproduce
 1. `ecs:RegisterTaskDefinition` with `entryPoint: ["bash", "-c"]` and a `command` whose program
    uses a here-document (`SEG=$(cat <<EOF … EOF)`) or `date +%s`, and a `logConfiguration` with the

@@ -27,6 +27,11 @@
 //! * DEVICES, which a program may only WRITE: a sink that keeps the lines written to it
 //!   ([`ShellVolume::device_lines`], which is how a console gets what a boot script wrote)
 //!   or one that discards them, the way `/dev/null` does;
+//! * the CHARACTER DEVICES every machine publishes, which a program READS and which answer
+//!   the bytes they YIELD rather than anything the tree keeps at their path — its random
+//!   source ([`RANDOM_DEVICES`], drawn from [`RANDOM_ALPHABET`]) and [`ZERO_DEVICE`] — to
+//!   whichever utility is doing the reading, bounded by [`MAX_DEVICE_READ_BYTES`] for a read
+//!   that names no count;
 //! * DIRECTORIES, so a write to a path whose directory the machine does not have fails the
 //!   way it fails on a machine rather than silently inventing the tree.
 //!
@@ -529,6 +534,60 @@ pub fn resolved_path(path: &str) -> Option<String> {
     Some(format!("/{}", segments.join("/")))
 }
 
+/// The paths a read answers RANDOM bytes from: the two the kernel publishes a machine's random
+/// source at, which is where a program that needs an unpredictable value reads one.
+pub const RANDOM_DEVICES: [&str; 2] = ["/dev/urandom", "/dev/random"];
+
+/// The path a read answers ZERO bytes from: "a read from `/dev/zero` returns as many bytes
+/// containing the value zero as were requested".
+pub const ZERO_DEVICE: &str = "/dev/zero";
+
+/// The bytes a machine's random source yields, as the characters they are written with.
+///
+/// A session's streams and files carry TEXT (see the module docs), so the random source of a
+/// machine of this emulator yields PRINTABLE bytes: a value a program draws from it is one its
+/// own storage holds and a pipeline carries unchanged, which is what a program composing an
+/// identifier out of those bytes depends on.
+pub const RANDOM_ALPHABET: &[u8] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// How many bytes ONE read of a character device that answers WITHOUT END materialises.
+///
+/// THIS NUMBER IS THE EMULATOR'S: such a device has no size, so a read of it that names no
+/// count — `cat /dev/urandom` — would otherwise ask this process for bytes without end. A
+/// reader that names a count (`od -N`, `head -c`) takes what it asked for out of this, and one
+/// that does not is answered a SHORT read, which is what a reader of a device gets at the end
+/// of it.
+pub const MAX_DEVICE_READ_BYTES: usize = 4096;
+
+/// `wanted` random bytes, drawn from the alphabet a tree's random source yields
+/// ([`RANDOM_ALPHABET`]).
+///
+/// The bytes themselves come from the maintained generator, so two reads of the random source
+/// answer different bytes; what they are written WITH is that alphabet.
+#[must_use]
+pub fn random_device_bytes(wanted: usize) -> Vec<u8> {
+    let mut drawn = vec![0_u8; wanted];
+    ::rand::RngCore::fill_bytes(&mut ::rand::rng(), &mut drawn);
+    for byte in &mut drawn {
+        let index = usize::from(*byte) % RANDOM_ALPHABET.len();
+        *byte = RANDOM_ALPHABET[index];
+    }
+    drawn
+}
+
+/// The bytes a read of the character device at the resolved `path` answers, and `None` for a
+/// path that is no such device — which is then whatever else the tree holds there.
+fn character_device_bytes(path: &str) -> Option<Vec<u8>> {
+    if RANDOM_DEVICES.contains(&path) {
+        return Some(random_device_bytes(MAX_DEVICE_READ_BYTES));
+    }
+    if path == ZERO_DEVICE {
+        return Some(vec![0_u8; MAX_DEVICE_READ_BYTES]);
+    }
+    None
+}
+
 /// The directory the resolved `path` lies in, and `None` for a path with no directory above
 /// it — the ROOT itself, which lies in no directory.
 #[must_use]
@@ -902,6 +961,14 @@ impl ShellVolume {
         }
         if let Some(Device::Discard) = self.devices.get(&resolved) {
             return Some(Vec::new());
+        }
+        // A READ of one of the CHARACTER DEVICES every tree publishes answers the bytes that
+        // device YIELDS, whichever utility is doing the reading
+        // ([`character_device_bytes`]): a device only the one utility that knows about it can
+        // read is a device presenting none of what it yields to all the others, which is the
+        // same rule [`BlockDeviceBytes`] states for a block device.
+        if let Some(bytes) = character_device_bytes(&resolved) {
+            return Some(bytes);
         }
         // A READ of one of the machine's STREAM addresses is a connection too — the form
         // `</dev/tcp/<host>/<port>` a probe is written in — so it answers the bytes a stream

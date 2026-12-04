@@ -419,16 +419,18 @@ impl ShellSession {
 
     /// `printf`: the format with its arguments substituted, on standard output.
     ///
-    /// The conversions performed are the ones a boot script writes with — `%s`, `%d`/`%i`
-    /// and `%%` — and the escapes are `\n`, `\t`, `\r` and `\\`. The format is applied
-    /// ONCE, however many arguments are left over, and a conversion outside that set is one
-    /// this command does not perform: nothing is written and it answers failure.
+    /// What one format writes is the workspace's one reading of a `printf` format
+    /// ([`crate::posix_shell_printf::printf_formatted`]) — its conversions with the flags, the
+    /// field width and the precision each states, reused while arguments remain — so a
+    /// program that renders a value writes the same text whichever session performs it. A
+    /// format carrying a conversion or an escape that reading performs nothing of writes
+    /// NOTHING and answers failure: the utility ran and refused the format.
     pub(super) fn run_printf(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
         let Some((format, rest)) = arguments.split_first() else {
             let _ = self.write_stderr("printf: usage: printf format [arguments]\n", redirections);
             return self.config.statuses.failure;
         };
-        let Some(text) = printf_formatted(format, rest) else {
+        let Some(text) = crate::posix_shell_printf::printf_formatted(format, rest) else {
             let _ = self.write_stderr(
                 &format!("printf: {format}: invalid format\n"),
                 redirections,

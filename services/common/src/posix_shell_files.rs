@@ -1293,6 +1293,9 @@ pub struct HereInput<'a> {
     /// gives the command that word followed by a newline, while a document already carries the
     /// line endings the program wrote.
     pub ends_the_line: bool,
+    /// Whether the text is a here-DOCUMENT's body rather than the one word of a here-string,
+    /// which is what decides whose the QUOTING in it is ([`Self::expanded_source`]).
+    pub is_document: bool,
 }
 
 impl<'a> HereInput<'a> {
@@ -1306,15 +1309,45 @@ impl<'a> HereInput<'a> {
                 requires_expansion: document.requires_expansion,
                 remove_tabs: document.remove_tabs,
                 ends_the_line: false,
+                is_document: true,
             }),
             ::brush_parser::ast::IoRedirect::HereString(_descriptor, word) => Some(Self {
                 written: word.value.as_str(),
                 requires_expansion: true,
                 remove_tabs: false,
                 ends_the_line: true,
+                is_document: false,
             }),
             _ => None,
         }
+    }
+
+    /// The text a session EXPANDS to get what the command reads, as that session's own word
+    /// expansion takes it — for the form that is expanded at all ([`Self::requires_expansion`]).
+    ///
+    /// A here-STRING is one WORD, so it is expanded as one: the quoting in it is the shell's
+    /// own and quote removal applies to it, which is why `<<<"$V"` hands over the VALUE of `V`
+    /// and no quotes.
+    ///
+    /// A here-DOCUMENT's body is not a word, and this is where the two part company: "the
+    /// here-document lines shall be expanded for parameter expansion, command substitution, and
+    /// arithmetic expansion" and for nothing else. The body is not split into fields, no
+    /// pathname expansion is performed on it, and its QUOTING CHARACTERS ARE NOT REMOVED — they
+    /// are text of the document, so a program that composes a JSON document in one keeps every
+    /// `"` it wrote. Those three expansions, with that treatment of quotes, are exactly what is
+    /// performed INSIDE a pair of double quotes, and "the <backslash> in the input behaves as
+    /// the <backslash> inside double-quotes" — so the body is handed over AS a double-quoted
+    /// word: every `"` of it is escaped so it cannot close that quoting, and a backslash that
+    /// is not one of the escapes a document keeps is doubled so it stands for itself.
+    ///
+    /// Written here rather than per session for the reason the rest of this module is shared: a
+    /// session that reads a here-document its own way hands a program a different document.
+    #[must_use]
+    pub fn expanded_source(&self) -> String {
+        if !self.is_document {
+            return self.written.to_string();
+        }
+        double_quoted_source(self.written)
     }
 
     /// The text the command really reads on its standard input, given `expanded` — the
@@ -1344,6 +1377,43 @@ impl<'a> HereInput<'a> {
         redirections.input = None;
         redirections.input_text = Some(self.handed_over(expanded));
     }
+}
+
+/// The characters a backslash of a here-document's body still ESCAPES, which are the ones it
+/// escapes inside double quotes as well ([`HereInput::expanded_source`]): the two that start an
+/// expansion and the backslash itself. A backslash before a newline is a line continuation in
+/// both, and a backslash before anything else is a character of the document.
+const HERE_DOCUMENT_ESCAPES: [char; 3] = ['$', '`', '\\'];
+
+/// `written` as a DOUBLE-QUOTED word, so that a session's own word expansion performs on it
+/// exactly what a here-document's body has performed on it and nothing else
+/// ([`HereInput::expanded_source`]).
+fn double_quoted_source(written: &str) -> String {
+    let mut source = String::with_capacity(written.len() + 2);
+    source.push('"');
+    let mut characters = written.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => match characters.peek().copied() {
+                // The escapes a document keeps mean the same inside double quotes, so they are
+                // written over as they stand.
+                Some(next) if HERE_DOCUMENT_ESCAPES.contains(&next) || next == '\n' => {
+                    source.push('\\');
+                    source.push(next);
+                    characters.next();
+                }
+                // Every other backslash of a document stands for itself, which inside double
+                // quotes is written as two.
+                _ => source.push_str("\\\\"),
+            },
+            // A quote of the document is text OF the document, so it is escaped rather than
+            // closing the quoting this word is read inside.
+            '"' => source.push_str("\\\""),
+            _ => source.push(character),
+        }
+    }
+    source.push('"');
+    source
 }
 
 /// The directory an `ls` with no operand lists, which is the directory the session's own
@@ -1419,7 +1489,7 @@ mod tests {
 
     use super::{
         file_test_answer, perform_file_command, AppliedRedirect, FileEntry, FileRefusal,
-        ShellFiles, MAX_COPIED_ENTRIES,
+        HereInput, ShellFiles, MAX_COPIED_ENTRIES,
     };
     use crate::posix_shell_volume::EntryKind;
 
@@ -2261,6 +2331,84 @@ mod tests {
             assert_eq!(
                 applied, expected,
                 "case {case:?}: expected {expected:?}, got {applied:?}"
+            );
+        }
+    }
+
+    /// RULE: a here-DOCUMENT's body is expanded for parameter expansion, command substitution
+    /// and arithmetic expansion and for nothing else — its quoting characters are text OF the
+    /// document — so it is handed to a session's word expansion as a double-quoted word, while
+    /// a here-STRING is the one word it was written as.
+    ///
+    /// The rows differ along what the rule generalises over: which quoting character the body
+    /// carries, whether a backslash in it escapes one of the characters an expansion starts
+    /// with, and which of the two forms carries the text.
+    #[test]
+    fn a_here_documents_body_is_expanded_as_a_double_quoted_word() {
+        // (case, the text as the program wrote it, whether it is a document, the word a
+        // session expands)
+        let rows: [(&str, &str, bool, &str); 8] = [
+            (
+                "a document composing a quoted document",
+                "{\"name\":\"$SERVICE\"}",
+                true,
+                "\"{\\\"name\\\":\\\"$SERVICE\\\"}\"",
+            ),
+            (
+                "a document carrying an apostrophe",
+                "it's one line",
+                true,
+                "\"it's one line\"",
+            ),
+            (
+                "a document carrying an odd number of quotes",
+                "say \"half",
+                true,
+                "\"say \\\"half\"",
+            ),
+            (
+                "a document escaping what an expansion starts with",
+                "\\$NOT_EXPANDED",
+                true,
+                "\"\\$NOT_EXPANDED\"",
+            ),
+            (
+                "a document carrying a backslash of its own",
+                "C:\\path",
+                true,
+                "\"C:\\\\path\"",
+            ),
+            (
+                "a document carrying two backslashes",
+                "a\\\\b",
+                true,
+                "\"a\\\\b\"",
+            ),
+            (
+                "a document whose line is continued",
+                "one \\\ntwo",
+                true,
+                "\"one \\\ntwo\"",
+            ),
+            (
+                "a here-string, which is one word and keeps the shell's own quoting",
+                "\"$VALUE\"",
+                false,
+                "\"$VALUE\"",
+            ),
+        ];
+        for (case, written, is_document, expected) in rows {
+            let here = HereInput {
+                written,
+                requires_expansion: true,
+                remove_tabs: false,
+                ends_the_line: !is_document,
+                is_document,
+            };
+            let source = here.expanded_source();
+            assert_eq!(
+                source, expected,
+                "case {case:?}: expected {expected:?} to be expanded, got {source:?}"
             );
         }
     }
