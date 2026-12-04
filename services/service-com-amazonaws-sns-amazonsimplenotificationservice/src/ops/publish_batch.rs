@@ -296,13 +296,19 @@ const ENTRY_FAULT_CODE: &str = "InvalidParameter";
 ///
 /// A key no data key can be generated under at all is the one class the `KMS*` family does not
 /// model, so it is answered where a value this request carried is at fault, for the reason the
-/// single publish gives.
+/// single publish gives. An identifier naming no key is `KMSNotFoundException`, the shape this
+/// operation relays KMS's own `NotFoundException` as.
 ///
 /// The sentence is the one KMS answered ([`state::topic_encryption`]) — this service relays
 /// its KMS call rather than wording the refusal itself.
 fn kms_refusal(refusal: state::topic_encryption::KeyRefusal) -> PublishBatchError {
     use state::topic_encryption::KeyRefusal;
     match refusal {
+        KeyRefusal::NotFound(message) => {
+            PublishBatchErrorModeled::KMSNotFoundException(KMSNotFoundException {
+                message: Some(message),
+            })
+        }
         KeyRefusal::Disabled(message) => {
             PublishBatchErrorModeled::KMSDisabledException(KMSDisabledException {
                 message: Some(message),

@@ -25,7 +25,12 @@
 //! along what the key's policy states — whether the topic names a key at all,
 //! whether a statement about the service principal exists, which action and
 //! principal it is about, which `Effect` it states, and which condition it is
-//! scoped by — and along whether the key is one this account holds.
+//! scoped by.
+//!
+//! A key's EXISTENCE is the other half, decided before any policy is weighed and
+//! by Amazon SNS rather than here: a topic whose key names no key of the endpoint
+//! is a publish that service refuses `KMSNotFound`, which fails the delivery under
+//! the condition EventBridge reports for an answer it does not classify.
 //!
 //! The harness (the router with EventBridge, Amazon SQS, Amazon SNS, KMS, IAM and
 //! CloudWatch on one engine, the queue fixtures and the rule fixture) is
@@ -33,7 +38,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, SERVICE_PRINCIPAL,
+    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, SERVICE_PRINCIPAL, UNKNOWN_CONDITION,
 };
 
 use crate::target_dispatch::{
@@ -289,8 +294,6 @@ enum Key {
     /// A key this account holds, carrying the policy the row states — `None`
     /// leaving the one `CreateKey` writes.
     Own(Option<Vec<Value>>),
-    /// A key ARN of this Region that no key exists for.
-    Unknown,
 }
 
 /// One row: the case, the key the topic is encrypted with, and whether
@@ -375,13 +378,6 @@ async fn an_encrypted_topic_target_is_published_to_only_where_its_key_allows() {
             )])),
             published: false,
         },
-        Row {
-            // A key this account holds no record of is evidence of nothing: there
-            // is no policy to weigh, so the delivery is not withheld on one.
-            case: "a key ARN this account does not hold",
-            key: Key::Unknown,
-            published: true,
-        },
     ];
 
     for (index, row) in rows.into_iter().enumerate() {
@@ -400,10 +396,6 @@ async fn an_encrypted_topic_target_is_published_to_only_where_its_key_allows() {
             Key::Own(statements) => {
                 Some(given_key(&emulator, case, statements.map(key_policy)).await)
             }
-            Key::Unknown => Some(format!(
-                "arn:aws:kms:{REGION}:{}:key/00000000-0000-0000-0000-000000000000",
-                account()
-            )),
         };
         let topic_arn = given_encrypted_topic(
             &emulator,
@@ -541,5 +533,82 @@ async fn a_key_policy_written_after_a_refusal_lets_the_next_delivery_through() {
         after.is_empty(),
         "case {case:?}: nothing may be dead-lettered once the delivery goes through, got \
          {after:?}"
+    );
+}
+
+/// The key's EXISTENCE is decided before its policy is weighed, and by Amazon SNS
+/// rather than here: the data key every published message is sealed under is asked
+/// of KMS as the message is published, so a topic whose `KmsMasterKeyId` names no
+/// key of this endpoint is a publish that is refused `KMSNotFound` — the delivery
+/// FAILED, nothing reaches a subscriber, and the event is dead-lettered carrying
+/// that answer in full: KMS's own sentence for the key it could not find, inside
+/// the metadata block of the refused data-key call and then inside Amazon SNS's.
+///
+/// The condition beside it is the one EventBridge reports for an answer its
+/// classification does not place — that answer itself is what there is to go on.
+#[tokio::test]
+async fn an_encrypted_topic_target_whose_key_names_no_key_fails_the_delivery() {
+    let case = "a key ARN this account holds no key for";
+    let emulator = emulator();
+    let (subscriber_url, subscriber_arn) =
+        given_queue_with_policy(&emulator, "absent-key-subscriber", Some(&granting_sns)).await;
+    let (dead_letter_url, dead_letter_arn) = given_queue(&emulator, "absent-key-dlq").await;
+    // A key ARN of this Region and account in the form KMS mints, naming a key no
+    // `CreateKey` ever made.
+    let key = format!(
+        "arn:aws:kms:{REGION}:{}:key/00000000-0000-0000-0000-000000000000",
+        account()
+    );
+    let topic_arn = given_encrypted_topic(
+        &emulator,
+        case,
+        "absent-key-topic",
+        Some(&key),
+        &subscriber_arn,
+    )
+    .await;
+    given_topic_rule(&emulator, &topic_arn, &dead_letter_arn).await;
+
+    publish(&emulator).await;
+
+    let notified = drain(&emulator, &subscriber_url).await;
+    assert!(
+        notified.is_empty(),
+        "case {case:?}: a publish Amazon SNS refused seals nothing, so no subscriber may \
+         receive it; got {notified:?}"
+    );
+    let dead_lettered = drain(&emulator, &dead_letter_url).await;
+    assert_eq!(
+        dead_lettered.len(),
+        1,
+        "case {case:?}: expected the failed delivery on the dead-letter queue, got \
+         {dead_lettered:?}"
+    );
+    let attributes = &dead_lettered[0]["MessageAttributes"];
+    assert_eq!(
+        attributes["ERROR_CODE"]["StringValue"],
+        json!(UNKNOWN_CONDITION),
+        "case {case:?}: expected the condition for an answer the classification does not \
+         place, got {:?}",
+        dead_lettered[0]
+    );
+    let reported = attributes["ERROR_MESSAGE"]["StringValue"]
+        .as_str()
+        .unwrap_or_default();
+    // The answer Amazon SNS gave, carried in full: KMS's own sentence for the key
+    // it could not find, inside the metadata block of the refused data-key call,
+    // under the code Amazon SNS relays that refusal as.
+    let relayed = format!(
+        "Key '{key}' does not exist (Service: AWSKMS; Status Code: 400; Error Code: \
+         NotFoundException; Request ID: "
+    );
+    assert!(
+        reported.contains(&relayed),
+        "case {case:?}: expected the dead letter to carry {relayed:?}, got {reported:?}"
+    );
+    assert!(
+        reported.contains("KMSNotFound"),
+        "case {case:?}: expected the dead letter to name the refusal Amazon SNS answered, got \
+         {reported:?}"
     );
 }

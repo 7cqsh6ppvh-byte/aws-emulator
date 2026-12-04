@@ -156,6 +156,18 @@ pub(crate) async fn sqs_call(
 /// decides a delivery into such a queue is that key's own policy, so a suite asserting the
 /// delivery writes the key and its policy here.
 pub(crate) async fn kms(emulator: &Emulator, operation: &str, body: &Value) -> Value {
+    let (status, parsed) = kms_call(emulator, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "{operation}: expected HTTP 200, got {status} with {parsed}"
+    );
+    parsed
+}
+
+/// One `awsJson1_1` call against KMS, with whatever status it answered: the call [`kms`] is
+/// the must-succeed form of, and the one a REFUSED call is read from — a suite that asserts
+/// SNS relays KMS's own refusal needs that refusal as KMS itself words it.
+pub(crate) async fn kms_call(emulator: &Emulator, operation: &str, body: &Value) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -179,11 +191,7 @@ pub(crate) async fn kms(emulator: &Emulator, operation: &str, body: &Value) -> V
     } else {
         serde_json::from_slice(&payload).unwrap_or(Value::Null)
     };
-    assert_eq!(
-        status, 200,
-        "{operation}: expected HTTP 200, got {status} with {parsed}"
-    );
-    parsed
+    (status, parsed)
 }
 
 /// The text of the first `<tag>…</tag>` element of an awsQuery response.

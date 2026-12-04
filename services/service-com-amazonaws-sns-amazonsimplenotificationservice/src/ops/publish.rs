@@ -234,11 +234,20 @@ fn invalid_parameter(message: String) -> PublishError {
 /// which is a parameter VALUE that "doesn't abide by the specification"
 /// (`smithy_query(query="doc",shape="InvalidParameterValueException")`).
 ///
+/// An identifier naming no key is "the specified entity or resource can't be found"
+/// (`KMSNotFoundException`), which is the shape this operation relays KMS's own
+/// `NotFoundException` as.
+///
 /// The sentence is the one KMS answered ([`state::topic_encryption`]) — this service relays
 /// its KMS call rather than wording the refusal itself.
 fn kms_refusal(refusal: state::topic_encryption::KeyRefusal) -> PublishError {
     use state::topic_encryption::KeyRefusal;
     match refusal {
+        KeyRefusal::NotFound(message) => {
+            PublishErrorModeled::KMSNotFoundException(KMSNotFoundException {
+                message: Some(message),
+            })
+        }
         KeyRefusal::Disabled(message) => {
             PublishErrorModeled::KMSDisabledException(KMSDisabledException {
                 message: Some(message),

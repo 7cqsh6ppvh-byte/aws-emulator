@@ -24,11 +24,18 @@
 //! refused call ([`relayed`]). Which modelled error each refusal is answered in is the
 //! publishing operation's own mapping, since each models the `KMS*` family itself.
 //!
-//! Only what the KEY ITSELF says about a cryptographic use is decided here, and only where a
-//! key record says it: the state the key is in, whether a data key can be generated under it at
-//! all, and whether the authorities in force let this publish have a data key generated under
-//! it. An identifier that resolves to no key record attributes no condition to a key and so
-//! refuses nothing.
+//! What is decided here is everything the data-key call ITSELF answers: whether the identifier
+//! names a key at this endpoint at all, the state that key is in, whether a data key can be
+//! generated under it, and whether the authorities in force let this publish have one generated
+//! under it. An identifier that names no key record this endpoint holds is a data key KMS does
+//! not generate — it answers that call `NotFoundException` — so the publish is refused rather
+//! than accepted: the topic's key id is resolved as the message is published, not when the
+//! topic was configured, which is why a topic may carry an identifier whose key never existed or
+//! has since gone and still be read back carrying it.
+//!
+//! An identifier whose ACCOUNT segment names no account is refused for want of permission before
+//! any key is looked up, which is KMS's own reading of it, so it is a different class from an
+//! identifier that named a key this endpoint does not hold.
 //!
 //! A data key is generated under a SYMMETRIC ENCRYPTION key and under no other kind — "For
 //! encrypting, decrypting, re-encrypting, and generating data keys, the KeyUsage must be
@@ -71,6 +78,9 @@ pub fn configured_master_key(attributes: &HashMap<String, String>) -> Option<&st
 /// operation answers it in. The payload is the message, as KMS answered it.
 #[derive(Debug, Clone)]
 pub enum KeyRefusal {
+    /// The topic's `KmsMasterKeyId` names no key this endpoint holds, so no data key is
+    /// generated under it — KMS's `NotFoundException`.
+    NotFound(String),
     /// The key is disabled — KMS's `DisabledException`.
     Disabled(String),
     /// The key is in a state no cryptographic operation can use — KMS's
@@ -99,6 +109,9 @@ const KMS_INVALID_STATE_CODE: &str = "KMSInvalidStateException";
 
 /// KMS's own error code for a use no document in force permits.
 const KMS_ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// KMS's own error code for an identifier that names no key it holds.
+const KMS_NOT_FOUND_CODE: &str = "NotFoundException";
 
 /// KMS's own error code for a key that cannot perform the operation asked of it, which is
 /// what a key no data key can be generated under answers.
@@ -157,11 +170,11 @@ fn relayed(message: &str, code: &str) -> String {
 /// `master_key_id` is the topic's `KmsMasterKeyId` in any form KMS accepts: a key id, a key
 /// ARN, an alias or an alias ARN.
 ///
-/// `Ok(())` for a key KMS can use and lets this caller have a data key generated under, and
-/// wherever nothing of the kind can be shown, so a publish is never refused on a guess: an
-/// empty identifier (no key), an engine carrying no KMS store, and an identifier that resolves
-/// to no key record this endpoint holds — which says nothing about a key, and whose resolution
-/// is a concern of its own. See the module docs for the rule.
+/// `Ok(())` for a key KMS can use and lets this caller have a data key generated under, and for
+/// the two cases where there is no data-key call to make at all: an empty identifier (a topic on
+/// no customer managed key) and an engine carrying no KMS store, which is evidence of nothing.
+/// Every other answer is a refusal, in the class KMS answered the data-key call in — including
+/// an identifier that names no key this endpoint holds. See the module docs for the rule.
 ///
 /// Call it with no store of this service locked: the KMS guard is taken here and released
 /// before it answers, and the caller's own documents are read out of the IAM and STS stores
@@ -204,22 +217,39 @@ pub fn authorize_topic_key<Eng: Send + Sync + 'static>(
                 store.associate_predefined_aws_alias(region, &alias);
             }
         }
-        // An identifier that resolves to no key record attributes no condition to a key, so it
-        // refuses nothing here: an identifier KMS cannot parse, one naming a key this endpoint
-        // does not hold, and one whose account segment names no account are all a question
-        // about the IDENTIFIER rather than about the key's state.
+        // An identifier that names no key record is the data-key call failing, not a question
+        // left open: KMS answers it `NotFoundException`. An identifier KMS cannot parse names
+        // no key either, and this service models no "invalid ARN" refusal, so it is reported
+        // the same way — the reading KMS's own `GenerateDataKey` takes of such a value.
         match store.resolve(region, master_key_id) {
-            kms_store::KeyRef::Found(key) => Some((
+            kms_store::KeyRef::Found(key) => Ok((
                 KeyCondition::of(key),
                 withheld_by(&caller, &store, region, key, &via_service),
             )),
-            kms_store::KeyRef::NotFound
-            | kms_store::KeyRef::MalformedArn
-            | kms_store::KeyRef::UnauthorizedAccount => None,
+            kms_store::KeyRef::NotFound | kms_store::KeyRef::MalformedArn => {
+                Err(Unresolved::NotFound)
+            }
+            // An identifier whose account segment names no account is one KMS refuses for want
+            // of permission BEFORE it looks any key up, so the data key is withheld rather than
+            // the key reported missing.
+            kms_store::KeyRef::UnauthorizedAccount => Err(Unresolved::UnauthorizedAccount),
         }
     };
-    let Some((key, withheld)) = found else {
-        return Ok(());
+    // Worded with the KMS guard released, like every other refusal here.
+    let (key, withheld) = match found {
+        Ok(found) => found,
+        Err(Unresolved::NotFound) => {
+            return Err(KeyRefusal::NotFound(relayed(
+                &kms_store::key_not_found_message(region, master_key_id),
+                KMS_NOT_FOUND_CODE,
+            )))
+        }
+        Err(Unresolved::UnauthorizedAccount) => {
+            return Err(KeyRefusal::AccessDenied(relayed(
+                &kms_store::unauthorized_account_message(GENERATE_DATA_KEY),
+                KMS_ACCESS_DENIED_CODE,
+            )))
+        }
     };
 
     // A key that is merely DISABLED is its own refusal class, told apart from every other
@@ -319,6 +349,22 @@ pub fn withheld_by(
         )
         .err()
     })
+}
+
+/// Why the topic's `KmsMasterKeyId` named no key record for this publish, read out of the KMS
+/// store so the refusal is worded with its lock released — as [`KeyCondition`] is for a key that
+/// WAS found.
+///
+/// The two readings KMS itself gives such an identifier, which it answers in different classes:
+/// a value that named no key of this endpoint, and one whose account segment names no account at
+/// all, which is refused before any key is looked up.
+#[derive(Debug, Clone, Copy)]
+enum Unresolved {
+    /// The identifier named no key record this endpoint holds, or is not one KMS can read at
+    /// all.
+    NotFound,
+    /// The identifier's account segment names no account.
+    UnauthorizedAccount,
 }
 
 /// What the key itself says about sealing a message under it, taken out of the KMS store so

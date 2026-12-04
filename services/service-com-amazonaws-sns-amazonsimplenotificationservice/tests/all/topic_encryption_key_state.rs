@@ -13,8 +13,11 @@
 //! and `KMSInvalidState` for every other state that admits none. The condition is read at
 //! publish time rather than at configure time, so disabling the key stops the topic taking
 //! traffic and enabling it again restores it, with nothing written to the topic in between.
-//! An identifier that resolves to no key record attributes no condition to a key, so it
-//! refuses nothing: the publish is refused only on what a key record says.
+//! An identifier that names no key record this endpoint holds is a data key KMS does not
+//! generate either — it answers that call `NotFoundException` — so such a publish is refused
+//! `KMSNotFound`; the one identifier refused in another class is one whose account segment names
+//! no account, which KMS refuses for want of permission before it looks any key up. The broad
+//! table of identifiers that name no key is `topic_key_resolution_at_publish.rs`.
 //!
 //! The key's KIND is the other half of that condition: a data key is generated only under a
 //! symmetric encryption key, so a topic on a key of any other kind takes no message however
@@ -27,7 +30,7 @@
 //! The rows differ along what the rule generalises over: the FORM the topic names its key in (a
 //! key id, a key ARN, an alias, an alias ARN), the key's condition (enabled, disabled, awaiting
 //! deletion, awaiting imported key material, Amazon Web Services managed, named by an
-//! identifier that resolves to no key record), and which operation does the publishing
+//! identifier that names no key record), and which operation does the publishing
 //! (`Publish` and `PublishBatch`, both of which write a message to the topic and both of which
 //! model the `KMS*` family).
 
@@ -64,7 +67,7 @@ pub(crate) async fn given_key(emulator: &Emulator) -> (String, String) {
 }
 
 /// The account segment of an ARN this emulator minted.
-fn account_of(arn: &str) -> String {
+pub(crate) fn account_of(arn: &str) -> String {
     arn.split(':')
         .nth(4)
         .unwrap_or_else(|| panic!("no account in {arn}"))
@@ -267,9 +270,11 @@ async fn the_class_a_publish_is_refused_in_follows_the_condition_of_the_topics_k
     let (disabled_key_id, disabled_key_arn) = given_key(&emulator).await;
     kms(&emulator, "DisableKey", &json!({"KeyId": disabled_key_id})).await;
 
-    // An identifier that resolves to no key record attributes no condition to a key: a
-    // well-formed key id of a key this account never had, an alias nobody created, a key ARN
-    // of another Region's endpoint, and an ARN whose account segment is not an account at all.
+    // An identifier that names no key record is a data key KMS does not generate, so it takes
+    // no publish either: a well-formed key id of a key this account never had, an alias nobody
+    // created and a key ARN of another Region's endpoint each refuse the publish as not found,
+    // while an ARN whose account segment is not an account at all is refused for want of
+    // permission — KMS judges that before it looks any key up.
     let absent = "00000000-0000-0000-0000-000000000000";
     let accountless = format!("arn:aws:kms:{REGION}:not-an-account:key/{usable_key_id}");
 
@@ -290,22 +295,22 @@ async fn the_class_a_publish_is_refused_in_follows_the_condition_of_the_topics_k
         (
             "a key id that names no key",
             Some(absent.to_string()),
-            None,
+            Some("KMSNotFound"),
         ),
         (
             "an alias that names no alias",
             Some("alias/never-created".to_string()),
-            None,
+            Some("KMSNotFound"),
         ),
         (
             "a key ARN of another Region",
             Some(format!("arn:aws:kms:eu-west-1:{account}:key/{usable_key_id}")),
-            None,
+            Some("KMSNotFound"),
         ),
         (
             "an ARN whose account segment names no account",
             Some(accountless),
-            None,
+            Some("KMSAccessDenied"),
         ),
         (
             "a disabled key",
