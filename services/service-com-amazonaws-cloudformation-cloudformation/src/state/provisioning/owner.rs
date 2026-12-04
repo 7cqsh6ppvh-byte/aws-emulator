@@ -622,6 +622,21 @@ impl Owner {
         }
     }
 
+    /// Whether the set [`Self::ready_attributes`] reports is the WHOLE set of values the
+    /// resource publishes, rather than the ones its create could not answer yet.
+    ///
+    /// It decides what a name the read does NOT carry means. An `AWS::CloudFormation::Stack`'s
+    /// return values are not a roster of the TYPE at all — they are
+    /// `Outputs.<NestedStackOutputName>`, one per output the CHILD's template declares — so
+    /// which names exist is the child's to decide, and a revision of that template can stop
+    /// declaring one: a name the child no longer publishes is a name nothing publishes, and the
+    /// record must not go on reporting the value it read before. Every other type's return
+    /// values are the fixed roster that type documents, which a read can only fill in and never
+    /// retire, so their answers are merged into what the create already recorded.
+    pub(super) fn publishes_every_attribute(self) -> bool {
+        matches!(self, Self::NestedStack)
+    }
+
     /// The attributes the owning service publishes for a resource it now reports up — see
     /// [`Provisioner::ready_attributes`](super::provisioner::Provisioner::ready_attributes).
     pub(super) async fn ready_attributes(

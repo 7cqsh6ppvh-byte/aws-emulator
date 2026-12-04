@@ -1761,25 +1761,38 @@ pub async fn advance_stabilisations_in(
             // For a custom resource those identifiers are the `Data` its provider answered
             // with, which is exactly what `Fn::GetAtt` resolves against for the type: the
             // answer is already in hand, so there is nothing to read.
-            let ready_attributes = if !matches!(readiness, Ok(Readiness::Ready))
-                || !barrier.awaited.awaits_readiness()
-            {
-                BTreeMap::new()
-            } else if let Some((_, Some(response))) = provider_answer {
-                response.data.clone()
-            } else {
-                match owner_for(&barrier.resource_type) {
-                    Some(provisioner) => Box::pin(provisioner.ready_attributes(
-                        ctx,
-                        region,
-                        &barrier.resource_type,
-                        &barrier.physical_resource_id,
-                    ))
-                    .await
-                    .unwrap_or_default(),
-                    None => BTreeMap::new(),
-                }
-            };
+            //
+            // `None` says NOTHING was learnt — the resource is not up yet, or the read was
+            // refused — which is not the same as a resource that publishes no value, so the
+            // records are left exactly as they stand.
+            let ready_attributes: Option<BTreeMap<String, String>> =
+                if !matches!(readiness, Ok(Readiness::Ready))
+                    || !barrier.awaited.awaits_readiness()
+                {
+                    None
+                } else if let Some((_, Some(response))) = provider_answer {
+                    Some(response.data.clone())
+                } else {
+                    match owner_for(&barrier.resource_type) {
+                        Some(provisioner) => Box::pin(provisioner.ready_attributes(
+                            ctx,
+                            region,
+                            &barrier.resource_type,
+                            &barrier.physical_resource_id,
+                        ))
+                        .await
+                        .ok(),
+                        None => None,
+                    }
+                };
+            // ...and whether that answer is the WHOLE set of values the resource publishes,
+            // which decides whether a name it does NOT carry is a name the resource no longer
+            // publishes ([`owner::Owner::publishes_every_attribute`]). A custom resource's
+            // `Data` is the provider's own answer rather than a read of an owning service, so
+            // it is merged as every partial answer is.
+            let publishes_every_attribute = provider_answer.is_none()
+                && owner_for(&barrier.resource_type)
+                    .is_some_and(owner::Owner::publishes_every_attribute);
             // A provider that answered an `Update` with a DIFFERENT `PhysicalResourceId` has
             // REPLACED the resource: the new physical resource is the one the stack keeps,
             // and the OLD one is cleaned up by a further `Delete` carrying the old id and the
@@ -1835,7 +1848,13 @@ pub async fn advance_stabilisations_in(
                 }
                 let taken = match readiness {
                     Ok(Readiness::Ready) => {
-                        stack.record_ready_attributes(&barrier.logical_id, &ready_attributes);
+                        if let Some(published) = &ready_attributes {
+                            if publishes_every_attribute {
+                                stack.adopt_ready_attributes(&barrier.logical_id, published);
+                            } else {
+                                stack.record_ready_attributes(&barrier.logical_id, published);
+                            }
+                        }
                         // The cleanup of a replaced resource holds the operation exactly as
                         // the update itself did — recorded BEFORE this wait is released, so
                         // the operation's completion is never made due in between.
@@ -2171,7 +2190,14 @@ async fn merge_published_attributes(
     else {
         return;
     };
-    let _changed = resource.publish_attributes(&published);
+    // Read under the same rule the pass above records by: a provider whose answer is the WHOLE
+    // set of values the resource publishes decides which names exist, so that answer REPLACES
+    // what the record carried; every other answer fills in what the create could not.
+    let _changed = if provisioner.publishes_every_attribute() {
+        resource.adopt_published_attributes(&published)
+    } else {
+        resource.publish_attributes(&published)
+    };
 }
 
 /// The `RequestId` the cleanup `Delete` of ONE replaced resource is answered under.

@@ -4221,6 +4221,29 @@ impl StoredStack {
         }
     }
 
+    /// [`Self::record_ready_attributes`] for a resource whose published set is the WHOLE set of
+    /// values it publishes: the record's attributes BECOME that set, and the stack's outputs are
+    /// evaluated again over them.
+    ///
+    /// A nested stack is that case — its return values are the child stack's own `Outputs`, one
+    /// name per output the child's template declares — so a deployment that leaves the child
+    /// publishing a different set of keys leaves the parent reading THAT set: a key the child no
+    /// longer publishes is no longer readable on the parent, instead of the parent going on
+    /// reporting the value it read before. The decision of which resources this holds for is the
+    /// owning provisioner's own, never taken here.
+    pub fn adopt_ready_attributes(
+        &mut self,
+        logical_id: &str,
+        attributes: &BTreeMap<String, String>,
+    ) {
+        let Some(held) = self.recorded_resource_mut(logical_id) else {
+            return;
+        };
+        if held.adopt_published_attributes(attributes) {
+            self.reevaluate_outputs();
+        }
+    }
+
     /// Record the identity the PROVIDER of a custom resource answered with as the one the
     /// resource is known by.
     ///

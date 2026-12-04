@@ -1795,6 +1795,33 @@ impl StoredResource {
         }
         changed
     }
+
+    /// Make the values the service that owns this resource publishes for it the WHOLE set of
+    /// attributes the record carries, and answer whether that changed it.
+    ///
+    /// For a resource whose readable names are decided by DATA rather than by its type, the set
+    /// that service reports is the set in force: a name it no longer publishes is a name
+    /// nothing publishes, so it is taken OUT of the record rather than kept from the read
+    /// before — which is what keeps a value that was once readable from being reported after
+    /// the thing that published it stopped. Which resources those are is the owning
+    /// provisioner's own answer, and a read that was REFUSED is never recorded here at all,
+    /// since one unanswered read is no evidence about the resource.
+    ///
+    /// Held to the same ceiling as every other resource's attributes
+    /// ([`template::MAX_ATTRIBUTES_PER_RESOURCE`]): a published set longer than that is taken
+    /// up to the ceiling, in name order.
+    pub fn adopt_published_attributes(&mut self, attributes: &BTreeMap<String, String>) -> bool {
+        let adopted: BTreeMap<String, String> = attributes
+            .iter()
+            .take(template::MAX_ATTRIBUTES_PER_RESOURCE)
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        if self.attributes == adopted {
+            return false;
+        }
+        self.attributes = adopted;
+        true
+    }
 }
 
 /// One resource a stack has DEPLOYED: what the template declared it as, plus the
