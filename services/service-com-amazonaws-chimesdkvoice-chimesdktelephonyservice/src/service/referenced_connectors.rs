@@ -24,9 +24,10 @@
 //! Nothing else about the request is judged here: the request is read through the PROTOCOL's
 //! own binding against the operation's model-derived input schema (deserialization does not
 //! enforce constraints, which is what lets a reference be resolved ahead of them), and every
-//! request this layer does not answer is served by the operation the service's own routing
-//! table names for it, so the framework still owns deserialize -> validate -> handle ->
-//! serialize and every status, code and message it answers with.
+//! request this layer does not answer is handed to the layer behind it — the operation this
+//! model's own routing key names, served through the wrappers this service wraps it in
+//! ([`crate::service::quoted_values`]) — so the framework still owns deserialize -> validate
+//! -> handle -> serialize and every status, code and message it answers with.
 //!
 //! The QUESTION asked of the store is the one the handler asks
 //! ([`crate::state::ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState::first_absent_voice_connector`]),
@@ -38,7 +39,6 @@
 use ::std::sync::Arc;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use ::service_common::query_error_envelope::RequestIdReportedOperation;
 use ::smithy_server_runtime::{
     BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext, Service,
 };
@@ -48,22 +48,21 @@ use crate::scaffolded::unresolved_reference::{
     UNRESOLVED_REFERENCE_STATUS,
 };
 
-/// Serves every modelled operation of this service, resolving a group's connector
-/// references first.
+/// Serves one modelled operation of this service, resolving a group's connector references
+/// first.
 ///
 /// Holds the shared engine because the question is about STORED state: whether the
-/// connectors a group would route to exist. It holds no operation of its own — the one it
-/// delegates to is the one the routing table names for the request, reached through the
-/// shared request-id report so every answer still names the request it answered.
-pub(super) struct ResolvedReferenceOperation<Eng> {
+/// connectors a group would route to exist. Generic over the operation it serves — the
+/// layers this service wraps every operation in ([`crate::service::quoted_values`]) — so
+/// this layer stays the first thing a request meets and judges nothing else about it.
+pub(super) struct ResolvedReferenceOperation<Eng, Served> {
     engine: Arc<Eng>,
-    served: RequestIdReportedOperation,
+    served: Served,
 }
 
-impl<Eng: Send + Sync + 'static> ResolvedReferenceOperation<Eng> {
-    /// Serve this service's operations from `engine`, reporting the request id through
-    /// `served`.
-    pub(super) fn new(engine: Arc<Eng>, served: RequestIdReportedOperation) -> Self {
+impl<Eng: Send + Sync + 'static, Served> ResolvedReferenceOperation<Eng, Served> {
+    /// Serve `served` from `engine`, resolving a group's connector references ahead of it.
+    pub(super) fn new(engine: Arc<Eng>, served: Served) -> Self {
         Self { engine, served }
     }
 
@@ -119,7 +118,9 @@ impl<Eng: Send + Sync + 'static> ResolvedReferenceOperation<Eng> {
     }
 }
 
-impl<Eng: Send + Sync + 'static> ErasedOperation for ResolvedReferenceOperation<Eng> {
+impl<Eng: Send + Sync + 'static, Served: ErasedOperation> ErasedOperation
+    for ResolvedReferenceOperation<Eng, Served>
+{
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -141,8 +142,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ResolvedReferenceOperation<
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // `None` is "defer to the modelled operation the routing key names", so resolving a
-        // reference ahead of the walk cannot weaken the schemes that sign the request.
+        // `None` is "defer to the modelled operation", which is the operation behind this
+        // layer, so resolving a reference ahead of the walk cannot weaken the schemes that
+        // sign the request.
         None
     }
 }

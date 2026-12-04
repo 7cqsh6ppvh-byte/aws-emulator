@@ -27,16 +27,16 @@
 //! an operation addresses is read off that operation's own generated input schema — which
 //! carries its `@http` method and URI pattern — by the shared reader every service with such
 //! a route uses ([`::service_common::addresses_modeled_http_route`]), and the operation run
-//! is the one this model's own routing table holds under that operation's own
-//! `Operation::NAME`, so the framework still owns deserialize -> validate -> handle ->
-//! serialize and every status, code and message it answers with: the absent member is
-//! reported by the same input-validation layer that reports an absent body member, through
-//! this service's own refusal wording
+//! is the one this service holds under that operation's own `Operation::NAME`
+//! ([`crate::service::quoted_values`]), so the framework still owns deserialize -> validate
+//! -> handle -> serialize and every status, code and message it answers with: the absent
+//! member is reported by the same input-validation layer that reports an absent body member,
+//! through this service's own refusal wording
 //! ([`crate::service::EmulatedService::override_refusal`]).
 
-use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::aws_smithy_schema::Schema;
-use ::smithy_server_runtime::{BoxFuture, ErasedOperation, Operation, OperationContext, Service};
+use ::smithy_server_runtime::Operation;
 
 /// The WIRED operations of this model whose route binds a `@required` member to the QUERY
 /// STRING, as `(the operation's name, its generated input schema)`.
@@ -87,45 +87,4 @@ pub(super) fn route_requiring_a_query_binding(req: &RtRequest) -> Option<&'stati
         .into_iter()
         .find(|(_, schema)| ::service_common::addresses_modeled_http_route(req, schema))
         .map(|(operation, _)| operation)
-}
-
-/// Serves a request that names one of the operations above but omits the member it requires
-/// in the query string.
-///
-/// Holds nothing: the operation it delegates to is the one this model's routing table names
-/// for the request, so the framework owns the whole walk and reports the absent member
-/// itself. The answer passes through the one request-id report every other response of this
-/// service passes through, so a refusal raised on this path names the request it answers
-/// like every other.
-#[derive(Debug, Default)]
-pub(super) struct RouteRequiringAQueryBinding;
-
-impl ErasedOperation for RouteRequiringAQueryBinding {
-    fn run<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // Scoped so the borrowed definition — which is not `Sync`, while this future is
-            // — is dropped before the delegation below awaits.
-            let routed = {
-                route_requiring_a_query_binding(req)
-                    .and_then(|operation| svc.definition().routing_table().get(operation))
-            };
-            match routed {
-                Some(op) => super::report_request_id(op.run(svc, req, ctx).await),
-                // Nothing this service models answers the request after all; report it
-                // exactly as the framework would have.
-                None => svc.definition().routing_error_response(req),
-            }
-        })
-    }
-
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // `None` is "defer to the modelled operation", which is the operation this wrapper
-        // delegates to, so naming the route cannot weaken the schemes that sign the request.
-        None
-    }
 }

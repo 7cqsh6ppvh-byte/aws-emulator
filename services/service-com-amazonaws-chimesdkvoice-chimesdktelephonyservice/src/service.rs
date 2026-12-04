@@ -56,14 +56,20 @@
 //! One thing more is answered ahead of the modelled walk, for the reason its own module
 //! gives: the Voice Connectors a group's routing references ([`referenced_connectors`]).
 //!
+//! And one half of one answer is restored where the request that produced it still is, for
+//! the reason its own module gives: the value a constraint refusal's clause quotes
+//! ([`quoted_values`]).
+//!
 //! And one request the model's routing key cannot name is named here instead, for the reason
 //! its own module gives: the one that omits a member an operation requires in the query
 //! string ([`absent_required_binding`]).
 
 use service_common::query_error_envelope::{
-    with_request_id_error_member_named, RequestIdEnvelopeDefinition, RequestIdReportedOperation,
+    with_request_id_error_member_named, RequestIdEnvelopeDefinition,
 };
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service, Violation};
+use smithy_server_runtime::{
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
+};
 use std::sync::Arc;
 
 /// The Voice Connectors a group's routing references, resolved ahead of the modelled walk.
@@ -72,6 +78,10 @@ mod referenced_connectors;
 /// The request that names an operation of this model but omits the member that operation
 /// requires in the query string.
 mod absent_required_binding;
+
+/// Every operation of this service, served so that a constraint refusal's clause quotes the
+/// value the caller submitted rather than the framework's elision of it.
+pub mod quoted_values;
 
 /// The member this service's JSON error bodies name the request they answer in.
 ///
@@ -121,14 +131,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its three framework-level error renderers wrapped so a
     /// response no operation produced names the request it answers too.
     entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
-    /// Serves every modelled operation, so each response passes the one place the request
-    /// id is reported and a group's connector references are resolved ahead of the modelled
-    /// walk. Held, not built per request: `override_operation` hands back a reference to it.
-    served: referenced_connectors::ResolvedReferenceOperation<Eng>,
-    /// Serves a request whose method and path name an operation of this model but which
-    /// omits the member that operation requires in the query string, which the generated
-    /// routing table resolves to no operation at all. Held for the same reason.
-    absent_required_binding: absent_required_binding::RouteRequiringAQueryBinding,
+    /// Every operation of this service, each built from the SAME shared engine and served
+    /// through the three layers every answer of this service passes — a group's connector
+    /// references resolved ahead of the modelled walk, a constraint refusal whose clause
+    /// quotes the value the caller submitted, and the request-id report
+    /// ([`quoted_values`]). Keyed by the routing key the protocol resolves, which is the key
+    /// the generated table uses. Built once here, never per request, because
+    /// [`Service::override_operation`] hands back a borrow of it.
+    served: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -141,12 +151,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 crate::ServiceDefinition::new(Arc::clone(&engine)),
                 report_request_id,
             ),
-            served: referenced_connectors::ResolvedReferenceOperation::new(
-                engine,
-                RequestIdReportedOperation::new(report_request_id),
-            ),
-            absent_required_binding:
-                absent_required_binding::RouteRequiringAQueryBinding::default(),
+            served: quoted_values::table(&engine),
         }
     }
 }
@@ -197,21 +202,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: every request is served by the operation this service's OWN
-        // routing table names for it, through the two things stated once for the whole
-        // service — the request-id report, the one place every operation's response passes,
-        // so no answer can leave without naming the request it answered (a success, a
-        // modelled error, or a constraint refusal raised while the operation was being
-        // served); and the reference resolution the modelled walk runs too late for
-        // ([`referenced_connectors`]). A request the table does not answer declines here
-        // exactly as it would there, leaving the router's routing-error path unchanged —
-        // except for the ONE class of request the table cannot name although this model does
-        // bind it, which is named through its own module ([`absent_required_binding`]) and
-        // then served by the very operation the table holds for it.
+        // routing key names for it, through the three things stated once for the whole
+        // service ([`quoted_values`]) — the request-id report, the one place every
+        // operation's response passes, so no answer can leave without naming the request it
+        // answered (a success, a modelled error, or a constraint refusal); the reference
+        // resolution the modelled walk runs too late for ([`referenced_connectors`]); and the
+        // clause value a constraint refusal quotes. A request the table does not answer
+        // declines here exactly as it would there, leaving the router's routing-error path
+        // unchanged — except for the ONE class of request the routing key cannot name
+        // although this model does bind it, which is named through its own module
+        // ([`absent_required_binding`]) and then served by the very operation held for it.
         if self.entry.routes(req) {
-            return Some(&self.served as &dyn ErasedOperation);
+            let key = self.definition().protocol().routing_key(req).ok()?;
+            return self.served.get(key);
         }
         absent_required_binding::route_requiring_a_query_binding(req)
-            .map(|_| &self.absent_required_binding as &dyn ErasedOperation)
+            .and_then(|operation| self.served.get(operation))
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -245,6 +251,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // An authentication refusal keeps the framework's wording: this service's modelled
         // `UnauthorizedClientException` is a 401 while that refusal is a 403, so renaming it
         // here would answer a 401 code with a 403 status.
+        //
+        // This seam is handed the violations ALONE, so the value a clause quotes cannot be
+        // restored here: by the time a refusal reaches it the framework has already elided a
+        // long one and the request it came from is out of reach. That half is restored where
+        // the request still is, around the operation ([`quoted_values`]), which words its
+        // refusal through THIS method — so a clause states the same envelope, count, path and
+        // requirement whichever of the two found it.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };

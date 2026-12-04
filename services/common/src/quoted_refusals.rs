@@ -36,6 +36,11 @@
 //! submitted value at every position the walk can render one for, a collection included, and
 //! [`QuotedRefusals::restoring_elided_values`] restores only the clause whose stored text is
 //! the framework's elision of a value and leaves every other clause the framework's own text.
+//! A service whose recorded clause names the member and the requirement ALONE where the
+//! validating walk WITHHELD the value — a `@sensitive` member's — restores the elided value
+//! and nothing else
+//! ([`QuotedRefusals::over_restoring_elided_values_keeping_withheld`]), because putting a
+//! withheld value back is a second, independent claim about that service.
 //!
 //! # Services still carrying their own copy
 //!
@@ -123,6 +128,25 @@ impl<O> QuotedRefusals<O> {
         }
     }
 
+    /// [`Self::over_restoring_elided_values`] for a service whose clause states NO value at a
+    /// member the validating walk WITHHELD one for.
+    ///
+    /// The restoring step puts a withheld value — a `@sensitive` member's, which the
+    /// framework's walk drops as it records the violation — back as that walk itself would
+    /// have stored it, for a service whose published clause quotes it. A service whose
+    /// recordings show that clause naming the member and the requirement ALONE needs the
+    /// redaction left in place, and the two are independent claims about the service being
+    /// reproduced, so which of them it serves is chosen here. Everything else is
+    /// [`Self::over_restoring_elided_values`]'s: the same collecting walk, the same
+    /// violations, the same bounds, the same wording through the service's own refusal
+    /// channel.
+    pub fn over_restoring_elided_values_keeping_withheld<S: Operation>(operation: O) -> Self {
+        Self {
+            operation,
+            collect: restoring_elided_values_keeping_withheld::<S>,
+        }
+    }
+
     /// How this service refuses `req`, with each clause quoting the value the request
     /// carried — or `None` when `req` breaks no modelled constraint, which leaves it to
     /// the wrapped operation.
@@ -156,6 +180,29 @@ fn restoring_elided_values<O: Operation>(
         .into_iter()
         .map(|(violation, echo)| {
             crate::validation_message::quoting_the_whole_submitted_value(violation, &echo)
+        })
+        .collect()
+}
+
+/// [`restoring_elided_values`], leaving a violation whose value the validating walk WITHHELD
+/// exactly as that walk recorded it
+/// ([`QuotedRefusals::over_restoring_elided_values_keeping_withheld`]).
+///
+/// The same collecting walk and the same restoring step, asked of one violation fewer: a
+/// clause whose value the walk dropped states the member and the requirement alone, so the
+/// echo collected beside it is not read at all.
+fn restoring_elided_values_keeping_withheld<O: Operation>(
+    protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    crate::validation::refusing_violations_with_echoes::<O>(protocol, req)
+        .into_iter()
+        .map(|(violation, echo)| {
+            if violation.sensitive {
+                violation
+            } else {
+                crate::validation_message::quoting_the_whole_submitted_value(violation, &echo)
+            }
         })
         .collect()
 }
