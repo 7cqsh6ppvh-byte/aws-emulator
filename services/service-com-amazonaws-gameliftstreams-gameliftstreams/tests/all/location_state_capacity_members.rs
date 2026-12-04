@@ -31,7 +31,10 @@ use super::stream_group_capacity::group_with_locations;
 use super::stream_workflow::{call, emulator, ready_application, REGION};
 
 /// Every capacity member a reported `LocationState` carries a number in.
-const REPORTED_MEMBERS: [&str; 4] = [
+///
+/// `pub(crate)` with the row shape and the readers below so a sibling suite checks the same
+/// members through this one harness instead of growing a second copy of it.
+pub(crate) const REPORTED_MEMBERS: [&str; 4] = [
     "AlwaysOnCapacity",
     "OnDemandCapacity",
     "TargetIdleCapacity",
@@ -40,10 +43,10 @@ const REPORTED_MEMBERS: [&str; 4] = [
 
 /// One row: the location configuration the group is created with, and the number each
 /// member of its reported state must carry.
-struct Row {
-    case: &'static str,
-    configuration: Value,
-    reported: BTreeMap<&'static str, i64>,
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
+    pub(crate) configuration: Value,
+    pub(crate) reported: BTreeMap<&'static str, i64>,
 }
 
 fn rows() -> Vec<Row> {
@@ -120,20 +123,26 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// The entry named `name` of a `LocationState`-shaped list — `LocationStates` on a stream
+/// group, `Locations` on the response of a call that adds some.
+pub(crate) fn named_state(states: &Value, name: &str, case: &str) -> Value {
+    states
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: not a list of location states: {states}"))
+        .iter()
+        .find(|state| state["LocationName"] == json!(name))
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: no state for {name} in {states}"))
+}
+
 /// The `LocationStates` entry for [`REGION`].
 fn location_state(group: &Value, case: &str) -> Value {
-    group["LocationStates"]
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: LocationStates is not a list in {group}"))
-        .iter()
-        .find(|state| state["LocationName"] == json!(REGION))
-        .cloned()
-        .unwrap_or_else(|| panic!("case {case:?}: no state for {REGION} in {group}"))
+    named_state(&group["LocationStates"], REGION, case)
 }
 
 /// Assert every capacity member of `state` carries the number the row expects, which is 0
 /// for a member the row names no value for.
-fn assert_members(state: &Value, row: &Row, read: &str) {
+pub(crate) fn assert_members(state: &Value, row: &Row, read: &str) {
     for member in REPORTED_MEMBERS {
         let wanted = row.reported.get(member).copied().unwrap_or(0);
         assert_eq!(
