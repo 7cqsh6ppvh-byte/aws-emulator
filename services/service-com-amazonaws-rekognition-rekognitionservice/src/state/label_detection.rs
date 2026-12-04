@@ -53,18 +53,18 @@
 //! concepts as its pixels establish, each at its own measurement, which is what a cap over "the
 //! specified number of highest confidence labels" and a confidence floor have to narrow:
 //!
-//! * [`label_taxonomy::TEXTURE`] — how much of the frame is the SURFACE of one thing rather than
-//!   the boundary between two: the share of the frame's own pixels at which a step was measured
-//!   and was gentler, in every colour channel, than a boundary between two things
-//!   ([`BOUNDARY_GRADIENT`]). What a step tells apart is a surface from a boundary, not a surface
-//!   from nothing, so a surface the frame carries SMOOTHLY — one flat colour, a region of a
-//!   drawing filled in, the unbroken inside of a band — is as much of this concept as a surface
-//!   whose grain is coarse, and a frame every step of which is steep enough to divide it carries
-//!   none of it. A step is a central difference, so none is measured at the frame's outermost
-//!   ring, and a pixel nothing was measured at establishes neither a boundary nor a surface: the
-//!   reading covers the frame it is a reading OF, so a wide frame establishes its surface more
-//!   completely than a tiny one, and a frame too small for a step to be measured anywhere in it
-//!   carries no such reading at all.
+//! * [`label_taxonomy::TEXTURE`] — how much of the frame shows the GRAIN of the surface of one
+//!   thing rather than the boundary between two: the share of the frame's own pixels at which a
+//!   step was measured, differed from its neighbours and was gentler, in every colour channel,
+//!   than a boundary between two things ([`BOUNDARY_GRADIENT`]). The grain is what a surface
+//!   SHOWS, so a step gentler than a boundary is this concept however fine it is, while a frame
+//!   every step of which is steep enough to divide it carries none of it — and neither does a
+//!   stretch its pixels do not differ across at all, which shows no more of a surface than a
+//!   blank frame does. A step is a central difference, so none is measured at the frame's
+//!   outermost ring, and a pixel nothing was measured at establishes neither a boundary nor a
+//!   surface: the reading covers the frame it is a reading OF, so a wide frame establishes its
+//!   grain more completely than a tiny one, and a frame too small for a step to be measured
+//!   anywhere in it carries no such reading at all.
 //! * [`label_taxonomy::PATTERN`] — how closely the parts of the frame hold the same content over
 //!   again: how little each part's own measured colour departs from the whole frame's, bounded
 //!   by how much of the frame carries a boundary ([`Steps::divided`]). A repeat is content
@@ -187,6 +187,11 @@ const COLOR_BUCKET_SHIFT: u32 = 8 - COLOR_BUCKET_LEVELS.trailing_zeros();
 /// between two things rather than the drift within one surface, on the 0..255 intensity scale
 /// every gradient here is measured on.
 const BOUNDARY_GRADIENT: f64 = 8.0;
+
+/// No step at all: the reading at a pixel whose neighbours do not differ from it in any colour
+/// channel, which is the absence of grain rather than the grain of a surface
+/// ([`Steps::surface`]).
+const NO_STEP: f64 = 0.0;
 
 /// How many parts across and down a frame is divided into to measure how closely its parts
 /// agree on their own tone.
@@ -491,13 +496,14 @@ fn detected_labels(faces: &[FaceDetail], plane: &Plane, colors: Option<usize>) -
 // ---------------------------------------------------------------------------
 
 /// The composition concepts a frame's own statistics ESTABLISH, in the order they are measured:
-/// how much of it is the surface of one thing, how much of it holds the same
+/// how much of it shows the grain of one surface, how much of it holds the same
 /// content over again, and
 /// how much of it is covered by one colour family.
 ///
 /// Each concept is reported at the share or agreement ITS OWN reading measures over the frame,
-/// and at nothing a reading of another concept measures: the surface is the share of the frame
-/// measured to step gentler than a boundary, the repeat is its parts' agreement over the
+/// and at nothing a reading of another concept measures: the grain is the share of the frame
+/// measured to step, and to step gentler than a boundary, the repeat is its parts' agreement
+/// over the
 /// content its own
 /// boundaries divide it into, and the single colour family is the share that family covers. A
 /// reading that establishes NONE of its concept — a frame no step could be measured in at all, a
@@ -507,10 +513,11 @@ fn detected_labels(faces: &[FaceDetail], plane: &Plane, colors: Option<usize>) -
 /// establish has to clear is the request's own `MinConfidence` ([`narrowed`]) and never one this
 /// service keeps to itself.
 fn composition_entities(plane: &Plane) -> Vec<Measured> {
-    // One pass for the steps across the frame: both the surface and the repeat are read off it.
+    // One pass for the steps across the frame: both the grain and the repeat are read off it.
     let steps = measured_steps(plane);
     let readings = [
-        // How much of the frame is the surface of one thing rather than a boundary between two.
+        // How much of the frame shows the grain of one surface rather than a boundary between
+        // two, or nothing at all.
         (label_taxonomy::TEXTURE, steps.map(|steps| steps.surface)),
         // How closely its parts hold the same content over again, which is a repeat only of
         // the content its boundaries divide it into.
@@ -548,15 +555,17 @@ fn composition_entities(plane: &Plane) -> Vec<Measured> {
 /// Both are shares of the WHOLE frame, because each is a reading of that frame's own composition.
 /// A step is a central difference, so none is measured at the frame's outermost ring, and a pixel
 /// no step was measured at establishes neither a boundary nor a surface, which is why the two
-/// shares do not add up to the whole of the scale. A step of NOTHING is a reading all the same:
-/// what the steepness of a step tells apart is a surface from a boundary, so a pixel its
-/// neighbours agree with lies within a surface rather than outside every reading.
+/// shares do not add up to the whole of the scale. A step of NOTHING establishes neither either:
+/// what the surface of one thing shows is its own GRAIN, so a pixel its neighbours do not differ
+/// from at all carries nothing of a surface to read — the frame shows no more there than a blank
+/// one does — while a step that IS there and is gentler than a boundary is grain within one
+/// surface however fine it is.
 #[derive(Debug, Clone, Copy)]
 struct Steps {
     /// The share of the frame a boundary runs through, as a percentage.
     divided: f32,
-    /// The share of the frame whose measured step is gentler than a boundary — the surface of
-    /// one thing, however smooth or coarse its grain — as a percentage.
+    /// The share of the frame carrying a measured step gentler than a boundary — the grain of
+    /// the surface of one thing, however fine or coarse — as a percentage.
     surface: f32,
 }
 
@@ -569,9 +578,13 @@ fn measured_steps(plane: &Plane) -> Option<Steps> {
     let mut gentle = 0_u64;
     for index in region.inner_indices(plane) {
         measured += 1;
-        if steepest_step(plane, index) > BOUNDARY_GRADIENT {
+        let step = steepest_step(plane, index);
+        if step > BOUNDARY_GRADIENT {
             steep += 1;
-        } else {
+        } else if step > NO_STEP {
+            // A step gentler than a boundary is grain within one surface; a pixel its
+            // neighbours do not differ from carries no grain to read at all, so it is evidence
+            // of neither a boundary nor a surface.
             gentle += 1;
         }
     }

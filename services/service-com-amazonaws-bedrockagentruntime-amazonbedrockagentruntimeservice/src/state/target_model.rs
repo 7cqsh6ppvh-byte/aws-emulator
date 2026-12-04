@@ -38,20 +38,21 @@ pub enum ModelRefusal {
 /// published ARN in the region the request was signed for
 /// (`arn:<partition>:bedrock:<region>::foundation-model/<id>` — a foundation model is
 /// published by the service, so its ARN carries no account). Anything else names no model a
-/// prompt can be optimized for and is [`ModelRefusal::Unusable`], in one of two classes:
+/// prompt can be optimized for and is [`ModelRefusal::Unusable`], in one of three classes,
+/// because what is wrong with the reference is what a caller fixes:
 ///
-/// * a reference that is not a model IDENTIFIER at all — an ARN of an account-scoped
-///   resource (a custom model, a provisioned throughput, a prompt), which this emulator
-///   holds none of, or an ARN whose account, service or resource type names no published
-///   model — is refused as the invalid model id it is, and one in another partition or
-///   region in AWS's own words for that class
-///   ([`INCORRECT_ARN_REGION_OR_PARTITION`]);
-/// * a reference this service DOES read as a model identifier, naming a model this plane
-///   cannot optimize a prompt for — one the catalogue holds none of, one it holds past its
-///   end of life, or a cross-region inference-profile id, which names a routing profile
-///   rather than a base model — is refused as the invalid model id it is, in the same fixed
-///   words ([`invalid_identifier_message`]): the clause states that the identifier supplied
-///   is invalid and echoes none of it back.
+/// * a reference whose ARN names another partition or region is refused in AWS's own words for
+///   that class ([`INCORRECT_ARN_REGION_OR_PARTITION`]), an ARN identifying one resource in one
+///   place while this call reaches the models of the region it was signed for;
+/// * a reference that reads as no model identifier at all — a bare value naming no vendor
+///   ([`names_a_model`]), a malformed ARN, an ARN of another service or of a resource type that
+///   is no model's — is an invalid model identifier, stated in the fixed words AWS refuses one
+///   with ([`invalid_identifier_message`]), which echo none of the identifier back;
+/// * a reference that DOES read as a model's and names no model this plane can optimize a
+///   prompt for — a model id the catalogue holds no entry for, one it holds past its model's end
+///   of life, or a cross-region inference-profile id, which names a routing profile rather than
+///   a base model — is refused as the model it could not find, naming the identifier the request
+///   asked for the optimization for ([`model_not_found_message`]).
 ///
 /// Every rejection is `Unusable` here, because `OptimizePrompt` declares no
 /// `ResourceNotFoundException` — its only client-fault error for a model reference it cannot
@@ -66,39 +67,55 @@ pub fn resolve<Eng: Send + Sync + 'static>(
     let Some(runtime) = runtime_state::service_state(engine) else {
         return Err(ModelRefusal::StoreUnavailable);
     };
-    let unreadable = || ModelRefusal::Unusable(invalid_identifier_message());
+    let invalid = || ModelRefusal::Unusable(invalid_identifier_message());
     let named = if target_model_id.starts_with("arn:") {
         match model_arn_resource(region, target_model_id) {
             Ok(model_id) if !model_id.is_empty() => model_id,
-            Ok(_) => return Err(unreadable()),
+            Ok(_) => return Err(invalid()),
             Err(ArnProblem::RegionOrPartition) => {
                 return Err(ModelRefusal::Unusable(
                     INCORRECT_ARN_REGION_OR_PARTITION.to_string(),
                 ))
             }
-            Err(ArnProblem::Unreadable) => return Err(unreadable()),
+            Err(ArnProblem::Unreadable) => return Err(invalid()),
         }
     } else {
         target_model_id
     };
     let guard = runtime.lock();
-    match guard.resolve_model_for_inference(named) {
-        // The catalogue spells the model the way the reference named it, so the reference
-        // names that base model.
-        Ok(entry) if entry.model_id == named => Ok(entry.model_id.clone()),
-        // Every other answer is a reference this service DID read as a model identifier
-        // naming a model it cannot optimize a prompt for: one that resolves to a model it
-        // does not SPELL (an inference-profile id, which names a routing profile rather than
-        // a base model), one the catalogue holds no entry of, or one it holds that serves no
-        // inference. Every one of them is an invalid model id for this call, and the clause
-        // that says so is FIXED text: it names neither the identifier the request carried
-        // nor why the catalogue turned it down, because a caller fixes it by naming a model
-        // that IS served.
-        Ok(_)
-        | Err(
-            runtime_state::ModelRejection::Invalid(_) | runtime_state::ModelRejection::NotFound(_),
-        ) => Err(unreadable()),
+    // The catalogue spells the model the way the reference named it, so the reference names
+    // that base model — and a prompt is optimized for a model that is still there to read it,
+    // which a model past its end of life is not.
+    if let Ok(entry) = guard.resolve_model_for_inference(named) {
+        if entry.model_id == named {
+            return Ok(entry.model_id.clone());
+        }
     }
+    // The reference names no model this plane can optimize a prompt for. WHICH refusal that
+    // earns follows from the reference itself: one that reads as a model's names a model that
+    // is not there, while one that reads as no model's is an identifier the caller has to
+    // correct before any model could be looked up for it.
+    if names_a_model(named) {
+        return Err(ModelRefusal::Unusable(model_not_found_message(
+            target_model_id,
+        )));
+    }
+    Err(invalid())
+}
+
+/// Whether `reference` reads as the identifier OF A MODEL at all.
+///
+/// AWS names a published model by its vendor and the model's own name, separated by a `.` —
+/// `amazon.nova-lite-v1:0`, and the same behind the geography a cross-region inference profile
+/// routes through — which is the form the modelled `targetModelId` pattern spells for a value
+/// that is no ARN (`smithy_query(query="operation",operation="OptimizePrompt")`). A value that
+/// names no vendor is the OTHER bare alternative that pattern admits, a plain word, and reads as
+/// no model reference: nothing could be looked up for it, so it is an invalid model identifier
+/// rather than a model that could not be found.
+fn names_a_model(reference: &str) -> bool {
+    reference
+        .split_once('.')
+        .is_some_and(|(vendor, named)| !vendor.is_empty() && !named.is_empty())
 }
 
 /// Why an ARN names no model this call can use.
@@ -159,22 +176,30 @@ fn emulator_partition() -> String {
         .unwrap_or_default()
 }
 
-/// The sentence a reference naming no model this service can optimize a prompt for is
-/// refused with, as AWS words it for this error class: what is wrong with the model id,
-/// stated after the sentence the model documents for this operation's `ValidationException`
-/// ([`VALIDATION_FAILED`]).
+/// The sentence a reference the catalogue names no model for is refused with, as AWS words it
+/// for this error class: that the model id supplied is invalid, stated after the sentence the
+/// model documents for this operation's `ValidationException` ([`VALIDATION_FAILED`]).
 ///
-/// The clause is the one this emulator states once for a model identifier it cannot use
+/// The clause is the one this emulator states once for a model identifier it cannot read
 /// (`runtime_state::INVALID_MODEL_IDENTIFIER_MESSAGE`), and it is FIXED text: the identifier
 /// the request carried is not echoed into it.
 fn invalid_identifier_message() -> String {
-    invalid_model_id(runtime_state::INVALID_MODEL_IDENTIFIER_MESSAGE)
+    format!(
+        "{VALIDATION_FAILED} Invalid model ID: {}",
+        runtime_state::INVALID_MODEL_IDENTIFIER_MESSAGE
+    )
 }
 
-/// `detail` stated as the model-id failure it is, behind the sentence the model documents
-/// for this operation's `ValidationException`.
-fn invalid_model_id(detail: &str) -> String {
-    format!("{VALIDATION_FAILED} Invalid model ID: {detail}")
+/// The sentence a reference naming a model this service can serve no optimization from is
+/// refused with, as AWS words it for this error class: the model that could not be found,
+/// stated after the sentence the model documents for this operation's `ValidationException`
+/// ([`VALIDATION_FAILED`]).
+///
+/// The VARIABLE part is the identifier the request named, echoed exactly as it spelled it:
+/// a prompt is optimized for one model per call, and the model the caller asked for is the one
+/// that was not there.
+fn model_not_found_message(target_model_id: &str) -> String {
+    format!("{VALIDATION_FAILED} Model not found: {target_model_id}")
 }
 
 /// The clause a prompt that carries no text to optimize is refused with, as AWS words it for

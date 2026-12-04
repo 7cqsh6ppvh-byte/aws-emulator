@@ -368,9 +368,9 @@ fn paused_cases() -> Vec<PausedCase> {
     ]
 }
 
-/// RULE: a create that asks for polling to be PAUSED is accepted rather than applied, so the
-/// mapping it answers is being stood up and the clock settles it into the paused state its
-/// setting asks for — "when false, Lambda pauses polling and invocation" — from which every
+/// RULE: a create that asks for polling to be PAUSED stands no poller up, so the mapping it
+/// answers is already in the paused state its setting asks for — "when false, Lambda pauses
+/// polling and invocation" — from which every
 /// update of it is accepted; and the value each update states is what every later reader
 /// reports, the empty scaling configuration removing the member altogether.
 #[tokio::test]
@@ -390,13 +390,13 @@ async fn a_mapping_created_paused_takes_its_scaling_updates_straight_away() {
             &create_request(case.function, Some(QUEUE_SOURCE), &extras),
         )
         .await;
-        // A create answers the transitional state whatever its polling setting asks for, read
+        // A create answers the state its polling setting asks for, read
         // off the one statement of that rule these suites share ([`created_state`]) rather
         // than off the answer being checked.
         let answered_state = created_state(&extras);
         assert_eq!(
-            answered_state, STATE_CREATING,
-            "case {label:?}: a create answers {STATE_CREATING}"
+            answered_state, STATE_DISABLED,
+            "case {label:?}: a create with polling off answers {STATE_DISABLED}"
         );
         assert_eq!(
             (created.status, created.string("State")),
@@ -406,9 +406,9 @@ async fn a_mapping_created_paused_takes_its_scaling_updates_straight_away() {
             created.text()
         );
         let uuid = uuid_of(label, &created);
-        // The move out of that window is owed by the CLOCK: nothing sleeps for it, the run
-        // waits for the paused state the mapping's setting asks for by looking again until
-        // the mapping reports it ([`await_mapping_state`]).
+        // The paused state the create answered is the one the store holds, and it is the one
+        // every later reader reports: the run looks again until the mapping reports it
+        // ([`await_mapping_state`]) rather than sleeping for any span.
         await_mapping_state(&router, label, &uuid, STATE_DISABLED).await;
 
         // Each update follows the settled mapping, so each one must be accepted on the spot,

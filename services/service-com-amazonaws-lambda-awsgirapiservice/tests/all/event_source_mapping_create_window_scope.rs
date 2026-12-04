@@ -3,14 +3,14 @@
 //! End-to-end tests for the window a `CreateEventSourceMapping` opens, and for what that
 //! window does and does not decide.
 //!
-//! THE RULE: the create is ACCEPTED rather than applied — it answers 202 — so the mapping it
-//! answers is the one being STOOD UP whatever polling was asked for: `State` is the
-//! transitional `Creating`, and the CLOCK
-//! then settles it into the state its setting asks for ("When true, the event
+//! THE RULE: what a create stands up is the POLLER that reads the event source, and `Enabled`
+//! is what asks for that reading ("When true, the event
 //! source mapping is active. When false, Lambda pauses polling and invocation. Default:
 //! True", `smithy_query(query="doc", shape="CreateEventSourceMappingRequest",
-//! member="Enabled")`). The CONSEQUENCE pinned here is what
-//! that window does and does not
+//! member="Enabled")`), so a create that asked to poll answers the transitional `Creating` of
+//! the poller being stood up and the CLOCK settles it into `Enabled`, while a create that asked
+//! to be paused answers the terminal `Disabled` it asked for. The CONSEQUENCE pinned here is
+//! what the window the first kind opens does and does not
 //! decide: it decides what the mapping REPORTS, and not whether the mapping takes a change —
 //! an update arriving inside it is applied and answered 202, and so is the one that follows
 //! once the mapping reports the state it asked for.
@@ -63,7 +63,7 @@ fn rows() -> Vec<Row> {
             function: "esm-window-any-queue-paused",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -79,17 +79,17 @@ fn rows() -> Vec<Row> {
             function: "esm-window-any-dynamodb-paused",
             event_source: DYNAMODB_SOURCE,
             extras: json!({ "Enabled": false, "StartingPosition": "TRIM_HORIZON" }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
     ]
 }
 
-/// RULE: a create answers the transitional state whatever polling it asked for, the clock
-/// settles the mapping into the state its setting asks for, and the mapping the create answers
-/// is already there to be changed.
+/// RULE: a create answers the state its polling setting asks for — transitional where it asked
+/// to poll, terminal where it asked to be paused — the clock settles the mapping into the state
+/// its setting asks for, and the mapping the create answers is already there to be changed.
 #[tokio::test]
-async fn a_create_answers_the_transitional_state_and_withholds_nothing() {
+async fn a_create_answers_the_state_its_polling_asks_for_and_withholds_nothing() {
     for row in rows() {
         let case = row.case;
         // One store per row, so each row's update arrives inside that mapping's own window

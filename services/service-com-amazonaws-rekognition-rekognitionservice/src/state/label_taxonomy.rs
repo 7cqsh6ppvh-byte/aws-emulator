@@ -72,8 +72,8 @@ pub const PERSON: &str = "Person";
 pub const COLORS_AND_COMPOSITION_CATEGORY: &str = "Colors and Visual Composition";
 
 /// The composition concepts this service can measure, each the top of its own branch of that
-/// category: a frame that steps gentler than a boundary is the surface of one thing, a frame
-/// whose parts carry
+/// category: a frame whose pixels differ by less than a boundary shows the grain of one
+/// surface, a frame whose parts carry
 /// the same content over again is a repeat, and a frame one colour family covers is drawn in
 /// that one colour.
 pub const TEXTURE: &str = "Texture";

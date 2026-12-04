@@ -3,13 +3,14 @@
 //! End-to-end tests for a `CreateEventSourceMapping` that asks for polling to be PAUSED: the
 //! state its create answers, and that the mapping is available to be changed at once.
 //!
-//! THE RULE: a create is ACCEPTED rather than applied (202), so what it answers is the mapping
-//! being STOOD UP — the transitional `Creating`, whatever polling the request asked for — and
-//! the CLOCK settles it into the state its `Enabled` setting names ("when
-//! true, the event source mapping is active. When false, Lambda pauses polling and invocation.
-//! Default: True", `smithy_query(query="doc", shape="CreateEventSourceMappingRequest",
-//! member="Enabled")`), so a mapping asked for with polling OFF leaves `Creating` for the
-//! terminal `Disabled` and every reader then reports that same state. Either way the mapping the
+//! THE RULE: what a create stands up is the POLLER that reads the event source, and `Enabled`
+//! is what asks for that reading ("when true, the event source mapping is active. When false,
+//! Lambda pauses polling and invocation. Default: True",
+//! `smithy_query(query="doc", shape="CreateEventSourceMappingRequest", member="Enabled")`). So a
+//! mapping asked for with polling OFF has no poller being stood up for it and is created in the
+//! terminal `Disabled` its setting asks for — the state its create answers and every reader then
+//! reports — while one asked for with polling ON is the mapping being stood up, answers the
+//! transitional `Creating` and is settled into `Enabled` by the CLOCK. Either way the mapping the
 //! create answers is already there to be changed, so a change arriving at once is taken.
 //!
 //! The rows differ along what the rule generalises over: WHICH event source the mapping polls
@@ -55,7 +56,7 @@ fn rows() -> Vec<Row> {
             function: "esm-paused-terminal-queue",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -67,7 +68,7 @@ fn rows() -> Vec<Row> {
                 "BatchSize": 6,
                 "ScalingConfig": { "MaximumConcurrency": 3 },
             }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -75,7 +76,7 @@ fn rows() -> Vec<Row> {
             function: "esm-paused-terminal-kinesis",
             event_source: KINESIS_SOURCE,
             extras: json!({ "Enabled": false, "StartingPosition": "LATEST" }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -83,7 +84,7 @@ fn rows() -> Vec<Row> {
             function: "esm-paused-terminal-dynamodb",
             event_source: DYNAMODB_SOURCE,
             extras: json!({ "Enabled": false, "StartingPosition": "TRIM_HORIZON" }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -91,7 +92,7 @@ fn rows() -> Vec<Row> {
             function: "esm-paused-terminal-msk",
             event_source: MSK_SOURCE,
             extras: json!({ "Enabled": false, "Topics": ["orders"] }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -105,11 +106,11 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: the state a create answers is the transitional `Creating` whatever polling it asked
-/// for, the mapping it answers is already there to be changed, and the clock settles it into
-/// the state its polling setting names.
+/// RULE: a create that asks for polling to be paused answers the terminal `Disabled` its
+/// setting asks for, the mapping it answers is already there to be changed, and a create that
+/// asks to poll answers the transitional state the clock settles into `Enabled`.
 #[tokio::test]
-async fn a_create_with_polling_off_answers_the_transitional_state_and_takes_a_change_at_once() {
+async fn a_create_with_polling_off_answers_the_terminal_state_and_takes_a_change_at_once() {
     for row in rows() {
         let case = row.case;
         // One store per row, so a change that must be refused arrives inside this mapping's
@@ -145,8 +146,8 @@ async fn a_create_with_polling_off_answers_the_transitional_state_and_takes_a_ch
             )
         });
 
-        // A change arriving at once is taken whichever state the create answered: the move
-        // out of `Creating` is owed by the clock and withholds nothing from the caller.
+        // A change arriving at once is taken whichever state the create answered: a state a
+        // create reports withholds nothing from the caller.
         let at_once = call(
             &router,
             "PUT",

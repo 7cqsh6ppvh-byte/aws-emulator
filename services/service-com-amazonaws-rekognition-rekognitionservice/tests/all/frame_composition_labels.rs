@@ -308,11 +308,11 @@ struct Composed {
 /// measured all the same and left out of the answer by that floor, and a concept the frame
 /// establishes none of is not measured for it at all.
 fn composed_frames() -> Vec<Composed> {
-    // A frame drawn FLAT is covered by one colour family entirely and is the unbroken surface of
-    // one thing everywhere a step could be measured in it, while no step in it is steep enough to
-    // divide it — so there is no content for anything to recur in and the repeat is established by
-    // no part of it.
-    let flat_composition = vec![MONOCHROME, TEXTURE];
+    // A frame drawn FLAT is covered by one colour family entirely, and nothing else is
+    // established of it: no step in it is steep enough to divide it, so there is no content for
+    // anything to recur in, and no pixel of it differs from its neighbours, so there is no grain
+    // of a surface to read in it either.
+    let flat_composition = vec![MONOCHROME];
     vec![
         Composed {
             case: "a frame drawn flat in one chromatic colour",
@@ -337,8 +337,8 @@ fn composed_frames() -> Vec<Composed> {
         Composed {
             case: "a frame graded from dark to light, whose colours are mixed",
             bytes: grey_bytes(&graded(120, 60), ImageFormat::Png),
-            // Every step of a grade is a drift rather than a boundary, so all of it is the
-            // surface of one thing and none of it is a boundary a repeat could be read
+            // Every step of a grade is a drift rather than a boundary, so all of it shows the
+            // grain of one surface and none of it is a boundary a repeat could be read
             // across; the grey middle of it covers more of the frame than its dark and light
             // ends.
             expected: vec![TEXTURE, MONOCHROME],
@@ -347,10 +347,10 @@ fn composed_frames() -> Vec<Composed> {
             case: "a frame drawn flat but for a speck too small to break its surface",
             bytes: colour_bytes(&split(400, 50, 1, [20, 20, 20], [40, 180, 60]), ImageFormat::Png),
             // The speck leaves a hundredth of a part of the frame divided, which is next to no
-            // content for a repeat, while the two flat fields on either side of it are the
-            // unbroken surface of all the rest; the colour family it interrupts still covers all
+            // content for a repeat, while the two fields on either side of it are flat, so no
+            // grain of a surface is read in them; the colour family it interrupts still covers all
             // but one of the frame's columns.
-            expected: vec![MONOCHROME, TEXTURE],
+            expected: vec![MONOCHROME],
         },
         Composed {
             case: "a finely repeated frame, whose parts hold the same tone over again",
@@ -364,26 +364,27 @@ fn composed_frames() -> Vec<Composed> {
             case: "a finely repeated frame of one colour family, repeated and narrowly toned",
             bytes: grey_bytes(&striped(120, 120, 2, 110, 150), ImageFormat::Png),
             // Its two tones are both of the one colour family, which therefore covers all of it,
-            // and its bands leave no pixel of it stepping gentler than a boundary.
+            // and its bands leave no pixel of it carrying the grain of a surface rather than a
+            // boundary.
             expected: vec![PATTERN, MONOCHROME],
         },
         Composed {
             case: "a coarsely banded frame, whose parts each hold a tone of their own",
             bytes: grey_bytes(&striped(120, 120, 30, 40, 215), ImageFormat::Png),
-            // The inside of each band is the unbroken surface of one thing, their few edges are
+            // The inside of each band is flat, where nothing steps at all, their few edges are
             // all the content a repeat could be read in, and the two tones split the frame evenly
-            // between two colour families: of its three readings only the surface clears the
+            // between two colour families: none of its three readings clears the
             // floor.
-            expected: vec![TEXTURE],
+            expected: vec![],
         },
         Composed {
             case: "a frame split between two colours",
             bytes: colour_bytes(&split(100, 50, 40, [30, 60, 220], [220, 30, 30]), ImageFormat::Png),
             // Only the one column where the colours meet carries a boundary; all the rest of the
-            // frame is the unbroken surface of one or the other colour, that boundary is next to
+            // frame is flat, so no grain of a surface is read in it, that boundary is next to
             // no content for a repeat, and the larger of the two colours covers three fifths of
             // the frame.
-            expected: vec![TEXTURE, MONOCHROME],
+            expected: vec![MONOCHROME],
         },
     ]
 }
