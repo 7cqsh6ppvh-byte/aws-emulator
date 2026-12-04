@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePortfolioShare
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreatePortfolioShare`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreatePortfolioShare::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -188,18 +179,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreatePortfolioShare` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreatePortfolioShareErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreatePortfolioShare"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let mut state = state.lock();
+
+        // "Shares the specified portfolio with the specified account or organization
+        // node": ONE recipient per call, named by one of the two members that can name
+        // one, so a request carrying both — or neither — addresses no recipient to share
+        // with at all.
+        let recipient = match (
+            input.account_id.as_deref().filter(|id| !id.is_empty()),
+            input.organization_node.as_ref(),
+        ) {
+            (Some(_), Some(_)) => {
+                return Err(CreatePortfolioShareErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(
+                            "AccountId and OrganizationNode cannot both be provided.".to_string(),
+                        ),
+                    },
+                )
+                .into())
+            }
+            (None, None) => {
+                return Err(CreatePortfolioShareErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(crate::state::either_required(
+                            "AccountId",
+                            "OrganizationNode",
+                        )),
+                    },
+                )
+                .into())
+            }
+            (None, Some(_)) => {
+                // "AWSOrganizationsAccess must be enabled in order to create a portfolio
+                // share to an organization node." Nothing enables that access in this
+                // emulator — `EnableAWSOrganizationsAccess` and
+                // `GetAWSOrganizationsAccessStatus` are still scaffolds — so a share to an
+                // organization node is refused with the error the model declares for an
+                // operation the service cannot perform in the state it is in.
+                // Account-to-account sharing, which needs no organization, is what this
+                // store holds; when that access becomes something a caller can enable,
+                // this arm is where the organization-node share is minted.
+                return Err(
+                    CreatePortfolioShareErrorModeled::OperationNotSupportedException(
+                        OperationNotSupportedException {
+                            message: Some(
+                                crate::state::ORGANIZATION_SHARE_REQUIRES_ORGANIZATIONS_ACCESS
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            (Some(account_id), None) => account_id.to_string(),
+        };
+
+        let portfolio_id = input.portfolio_id;
+        let Some(portfolio) = state.portfolios.get_mut(&portfolio_id) else {
+            return Err(CreatePortfolioShareErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::portfolio_not_found_message(&portfolio_id)),
+                },
+            )
+            .into());
+        };
+
+        // "If the portfolio share with the specified account or organization node already
+        // exists, this action will have no effect and will not return an error. To update
+        // an existing share, you must use the UpdatePortfolioShare API instead." So a
+        // share already offered to this recipient is left exactly as it stands — the
+        // sharing flags it was made with, and the recipient's acceptance of it, included.
+        if portfolio.share_with(&recipient).is_none() {
+            // The portfolio's share quota, refused before anything is stored, so a caller
+            // cannot grow one portfolio's record past it by repeating the call.
+            if portfolio.shares.len() >= crate::state::MAX_PORTFOLIO_SHARES_PER_PORTFOLIO {
+                return Err(CreatePortfolioShareErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "A portfolio cannot be shared with more than {} accounts.",
+                            crate::state::MAX_PORTFOLIO_SHARES_PER_PORTFOLIO
+                        )),
+                    },
+                )
+                .into());
+            }
+            portfolio.shares.insert(
+                recipient,
+                crate::state::PortfolioShare {
+                    // An account-to-account share is what its recipient reads as an
+                    // IMPORTED one.
+                    share_type: crate::state::PORTFOLIO_SHARE_TYPE_IMPORTED.to_string(),
+                    share_tag_options: input.share_tag_options,
+                    share_principals: input.share_principals,
+                    // The offer is outstanding until the recipient accepts it: a share
+                    // nobody accepted is no imported portfolio.
+                    accepted: false,
+                },
+            );
+        }
+
+        Ok(CreatePortfolioShareOutput {
+            // "The portfolio shares a unique identifier that only returns if the portfolio
+            // is shared to an organization node": an account-to-account share mints none,
+            // and it leaves no creation process for an administrator to monitor — the
+            // share is stored by the time this answers.
+            portfolio_share_token: None,
+        })
     }
 }

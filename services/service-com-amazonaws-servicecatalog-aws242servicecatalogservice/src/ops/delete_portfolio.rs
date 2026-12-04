@@ -145,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !state.portfolios.contains_key(&input.id) {
             return Err(DeletePortfolioErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(format!("Portfolio {} not found.", input.id)),
+                    message: Some(crate::state::portfolio_not_found_message(&input.id)),
                 },
             )
             .into());

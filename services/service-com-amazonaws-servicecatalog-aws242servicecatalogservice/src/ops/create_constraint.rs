@@ -181,7 +181,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !state.portfolios.contains_key(&input.portfolio_id) {
             return Err(CreateConstraintErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(format!("Portfolio {} not found.", input.portfolio_id)),
+                    message: Some(crate::state::portfolio_not_found_message(
+                        &input.portfolio_id,
+                    )),
                 },
             )
             .into());

@@ -217,6 +217,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // one, and no budget until `AssociateBudgetWithResource` associates one.
             tag_option_ids: std::collections::BTreeSet::new(),
             budget_names: std::collections::BTreeSet::new(),
+            // … and no share until `CreatePortfolioShare` offers the portfolio to an
+            // account.
+            shares: std::collections::BTreeMap::new(),
         };
 
         let detail = portfolio.detail();

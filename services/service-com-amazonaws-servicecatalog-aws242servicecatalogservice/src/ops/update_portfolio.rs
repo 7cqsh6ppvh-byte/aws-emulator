@@ -155,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(portfolio) = state.portfolios.get_mut(&input.id) else {
             return Err(UpdatePortfolioErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(format!("Portfolio {} not found.", input.id)),
+                    message: Some(crate::state::portfolio_not_found_message(&input.id)),
                 },
             )
             .into());

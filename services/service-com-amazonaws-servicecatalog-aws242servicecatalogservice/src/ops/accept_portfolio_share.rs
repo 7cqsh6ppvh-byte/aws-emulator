@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AcceptPortfolioShare
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AcceptPortfolioShare`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AcceptPortfolioShare::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +138,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AcceptPortfolioShare` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AcceptPortfolioShareErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AcceptPortfolioShare"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let mut state = state.lock();
+
+        // "The default is to accept imported portfolios", i.e. the account-to-account
+        // shares this account holds.
+        let share_type =
+            crate::state::requested_share_type(input.portfolio_share_type.as_deref()).to_string();
+        // The account the acceptance speaks for. This emulator presents exactly one
+        // account (`engine::emulator_account_id`), so that is the account every request it
+        // serves is made by, and the one a share can be addressed to and accepted by.
+        let recipient = ::engine::emulator_account_id();
+
+        let portfolio_id = input.portfolio_id;
+        // "AWS_SERVICECATALOG - Not supported. (Throws ResourceNotFoundException.)" — so a
+        // request naming the deprecated type resolves no share whatever is stored, and is
+        // refused the same way a portfolio no share of offers it is.
+        let accepted = share_type != crate::state::PORTFOLIO_SHARE_TYPE_AWS_SERVICECATALOG
+            && state
+                .portfolios
+                .get_mut(&portfolio_id)
+                .and_then(|portfolio| portfolio.shares.get_mut(recipient))
+                .filter(|share| share.share_type == share_type)
+                .map(|share| {
+                    // Accepting is what makes the shared portfolio an imported one.
+                    // Accepting an offer already accepted leaves it accepted, so a repeat
+                    // is no failure and changes nothing else about the share.
+                    share.accepted = true;
+                })
+                .is_some();
+
+        if !accepted {
+            // The OFFER is what an acceptance addresses: a portfolio nothing stored offers
+            // to this account under the share type the request names is not a portfolio
+            // this account can accept, and neither is an id nothing stored carries at all.
+            // One refusal covers both, so the caller cannot learn from it that a portfolio
+            // it was never shared exists.
+            return Err(AcceptPortfolioShareErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::portfolio_not_found_message(&portfolio_id)),
+                },
+            )
+            .into());
+        }
+
+        Ok(AcceptPortfolioShareOutput {})
     }
 }

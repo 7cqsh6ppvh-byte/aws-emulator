@@ -30,6 +30,12 @@ mod service_principal_call;
 
 pub use service_principal_call::{ServicePrincipalCall, SERVICE_CATALOG_SERVICE_PRINCIPAL};
 
+/// What a portfolio is SHARED WITH, and what the recipient has accepted: its own concern,
+/// in its own file.
+mod portfolio_shares;
+
+pub use portfolio_shares::*;
+
 use crate::ops::types::{
     BudgetDetail, ConstraintDetail, ConstraintSummary, PortfolioDetail, ProductViewDetail,
     ProductViewSummary, ProvisionedProductAttribute, ProvisionedProductDetail,
@@ -81,6 +87,14 @@ pub fn resource_not_found_message(resource_id: &str) -> String {
     )
 }
 
+/// The sentence an operation addressing a portfolio by `PortfolioId` refuses an id that
+/// resolves to no stored portfolio with — the same template [`resource_not_found_message`]
+/// renders for a portfolio, for a member whose kind the model already fixes, so every
+/// portfolio-addressing operation refuses an unknown id with one wording.
+pub fn portfolio_not_found_message(portfolio_id: &str) -> String {
+    format!("{RESOURCE_TYPE_PORTFOLIO} {portfolio_id} not found.")
+}
+
 /// A persisted portfolio — the record every portfolio operation reads and writes.
 ///
 /// Tags are a map rather than a list because the API addresses them by key:
@@ -118,6 +132,12 @@ pub struct Portfolio {
     /// budget) pair, so one resource holds each budget at most once, and a `BTreeSet`
     /// so every report of them walks one stable order.
     pub budget_names: BTreeSet<String>,
+    /// The shares of this portfolio, keyed by the RECIPIENT account id: a share is
+    /// addressed to one recipient, and `CreatePortfolioShare` for a recipient the
+    /// portfolio is already shared with "will have no effect", so a portfolio holds at
+    /// most one share per account. A `BTreeMap` so every walk over them has one stable
+    /// order. See [`PortfolioShare`].
+    pub shares: BTreeMap<String, PortfolioShare>,
 }
 
 /// One portfolio-principal association: what was associated, and when in the
