@@ -32,12 +32,15 @@ use super::*;
 
 /// The ARN service segment of an ACM certificate, and the signing name of the service that
 /// issues one.
-const ACM_SERVICE: &str = "acm";
+///
+/// Visible to the rest of [`crate::state`] because a certificate ARN this service MINTS has to
+/// carry the same segments as one it reads ([`acm_certificate_arn_is_well_formed`]).
+pub(super) const ACM_SERVICE: &str = "acm";
 
 /// The ARN resource type of an ACM certificate: `…:certificate/<id>`, the form every
 /// `CertificateArn` member of the ACM model documents
 /// (`arn:aws:acm:region:123456789012:certificate/12345678-1234-1234-1234-123456789012`).
-const CERTIFICATE_RESOURCE_TYPE: &str = "certificate";
+pub(super) const CERTIFICATE_RESOURCE_TYPE: &str = "certificate";
 
 /// The fewest and the most characters an ACM certificate ARN may carry: the `@length` ACM's
 /// own `Arn` shape puts on every certificate ARN member it types

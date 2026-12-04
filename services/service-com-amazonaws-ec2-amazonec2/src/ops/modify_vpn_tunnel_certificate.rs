@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyVpnTunnelCertificate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyVpnTunnelCertificate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: issues a fresh endpoint certificate to the tunnel of the named Site-to-Site VPN
+//! connection that the given outside IP address names, and reports the connection as it was
+//! stored — which is what `DescribeVpnConnections` then reports. A connection whose two ends
+//! authenticate with a pre-shared key presents no tunnel endpoint certificate, so there is
+//! nothing about it to modify and the request is refused.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyVpnTunnelCertificate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -136,18 +134,107 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyVpnTunnelCertificate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyVpnTunnelCertificateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyVpnTunnelCertificate"))
+        // The engine is reachable from `&self` (constructor-injected); `ctx` carries request
+        // metadata, which this operation reads nothing from: the certificate it issues is
+        // addressed in the Region the customer gateway's own certificate lives in.
+        let _ = ctx;
+        use crate::state;
+
+        // Both id members are modelled `@required` AND `@clientOptional`, so an EMPTY value
+        // reaches this handler rather than being refused at the boundary. A parameter with no
+        // value is a parameter the request did not give, which is EC2's `MissingParameter` — a
+        // different claim from "no such connection" or "no tunnel at that address".
+        for (parameter, value) in [
+            ("vpnConnectionId", input.vpn_connection_id.as_str()),
+            (
+                "vpnTunnelOutsideIpAddress",
+                input.vpn_tunnel_outside_ip_address.as_str(),
+            ),
+        ] {
+            if value.is_empty() {
+                return Err(state::missing_parameter(format!(
+                    "The request must contain the parameter {parameter}"
+                )));
+            }
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response" (`DryRun`): a question about the
+        // CALLER, answered once the request's own form has been read and before anything is
+        // resolved or written; every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owed a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this call reads it.
+        store.materialize_due_transitions();
+
+        // "The ID of the Amazon Web Services Site-to-Site VPN connection" (`VpnConnectionId`):
+        // an id this account holds no connection for names no tunnel to act on.
+        let Some(record) = store.vpn_connection(&input.vpn_connection_id) else {
+            return Err(state::invalid_vpn_connection_id_on_tunnel_surface(
+                &input.vpn_connection_id,
+            ));
+        };
+        // A connection whose tunnels are being, or have been, torn down holds no tunnel endpoint
+        // whose certificate this call could replace, which is what EC2's `IncorrectState` says.
+        if !matches!(
+            record.state(),
+            state::VPN_STATE_PENDING | state::VPN_STATE_AVAILABLE
+        ) {
+            return Err(state::incorrect_state(format!(
+                "The VPN connection '{vpn_connection_id}' is in state '{connection_state}', \
+                 which is not a state in which a tunnel's certificate can be modified",
+                vpn_connection_id = input.vpn_connection_id,
+                connection_state = record.state(),
+            )));
+        }
+
+        // "The external IP address of the VPN tunnel" (`VpnTunnelOutsideIpAddress`): the address
+        // identifies the ONE tunnel of that connection this request acts on, and a value naming
+        // none of its tunnels is refused rather than applied to one.
+        if record
+            .tunnel(&input.vpn_tunnel_outside_ip_address)
+            .is_none()
+        {
+            return Err(state::invalid_vpn_tunnel_outside_ip_address(
+                &input.vpn_connection_id,
+                &input.vpn_tunnel_outside_ip_address,
+            ));
+        }
+
+        // A tunnel endpoint presents a certificate exactly when the two ends of the connection
+        // authenticate each other with certificates, which is what the customer gateway's own
+        // certificate says (`CustomerGateway$CertificateArn`), read through the one place this
+        // crate decides that. A connection whose ends authenticate with the pre-shared key its
+        // tunnels hold has no endpoint certificate for this call to modify.
+        if store
+            .vpn_connection_customer_gateway_certificate(&record.view)
+            .is_none()
+        {
+            return Err(state::unsupported_vpn_tunnel_certificate(
+                &input.vpn_connection_id,
+            ));
+        }
+
+        // The write itself, through the one path that rotates a tunnel endpoint certificate: the
+        // tunnel is issued a fresh certificate of the service's own and keeps everything else it
+        // is running with.
+        let Some(record) = store.rotate_vpn_tunnel_certificate(
+            &input.vpn_connection_id,
+            &input.vpn_tunnel_outside_ip_address,
+        ) else {
+            return Err(state::internal_error(
+                "the VPN tunnel certificate just issued could not be read back",
+            ));
+        };
+        // The answer is the record as it was stored, so `ModifyVpnTunnelCertificate` and
+        // `DescribeVpnConnections` cannot drift apart.
+        Ok(ModifyVpnTunnelCertificateOutput {
+            vpn_connection: Some(record.view.clone()),
+        })
     }
 }

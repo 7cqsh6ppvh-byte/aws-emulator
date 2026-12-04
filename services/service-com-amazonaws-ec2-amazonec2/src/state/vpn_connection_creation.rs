@@ -1279,18 +1279,27 @@ impl ComAmazonawsEc2Amazonec2State {
         // The telemetry of each tunnel, keyed to the address it was just given: a created
         // connection's tunnels are DOWN until one end negotiates IPSec, carry no route yet,
         // and their last status change is the instant they came into being.
+        //
+        // "The Amazon Resource Name (ARN) of the VPN tunnel endpoint certificate"
+        // (`VgwTelemetry$CertificateArn`): a tunnel endpoint presents a certificate exactly
+        // when the two ends authenticate each other with certificates, which is what the
+        // customer gateway's own certificate says, and each endpoint presents one of its own —
+        // minted through the one issuer of those ([`Self::mint_vpn_tunnel_endpoint_certificate`]),
+        // which answers `None` for a gateway that authenticates with a pre-shared key.
         let last_status_change = system_time_to_date_time(SystemTime::now());
-        let vgw_telemetry: Vec<VgwTelemetry> = tunnels
-            .iter()
-            .map(|tunnel| VgwTelemetry {
+        let mut vgw_telemetry: Vec<VgwTelemetry> = Vec::with_capacity(tunnels.len());
+        for tunnel in &tunnels {
+            let certificate_arn =
+                self.mint_vpn_tunnel_endpoint_certificate(&spec.customer_gateway_id);
+            vgw_telemetry.push(VgwTelemetry {
                 accepted_route_count: Some(0),
                 last_status_change: Some(last_status_change),
                 outside_ip_address: tunnel.outside_ip_address.clone(),
                 status: Some(TELEMETRY_STATUS_DOWN.to_string()),
                 status_message: Some(TELEMETRY_STATUS_MESSAGE_DOWN.to_string()),
-                certificate_arn: None,
-            })
-            .collect();
+                certificate_arn,
+            });
+        }
         let mut options = spec.options;
         options.tunnel_options = Some(tunnels);
         let vpn_connection_id = self.next_id(VPN_CONNECTION_ID_PREFIX);
