@@ -269,6 +269,46 @@ impl Provisioner {
                 )
                 .await
             }
+            // A DB subnet group's description and its subnet list are everything it carries
+            // beside the name it is addressed by and its tags, and `ModifyDBSubnetGroup` takes
+            // both, so a changed declaration reaches the group the stack created
+            // ([`update_db_subnet_group`]) — and the ARN the resource publishes stays the one
+            // the owning service reports for it. The three types that declare the same
+            // document against that same call ride the one arm, each under its own front door,
+            // exactly as their creates do.
+            Self::RdsDbSubnetGroup => {
+                Box::pin(update_db_subnet_group(
+                    ctx,
+                    region,
+                    resource,
+                    declared,
+                    RDS_DB_SUBNET_GROUP,
+                    RDS_SDK_SERVICE,
+                ))
+                .await
+            }
+            Self::NeptuneDbSubnetGroup => {
+                Box::pin(update_db_subnet_group(
+                    ctx,
+                    region,
+                    resource,
+                    declared,
+                    neptune_relational::NEPTUNE_DB_SUBNET_GROUP,
+                    neptune_relational::NEPTUNE_SDK_SERVICE,
+                ))
+                .await
+            }
+            Self::DocdbDbSubnetGroup => {
+                Box::pin(update_db_subnet_group(
+                    ctx,
+                    region,
+                    resource,
+                    declared,
+                    docdb_resources::DOCDB_DB_SUBNET_GROUP,
+                    docdb_resources::DOCDB_SDK_SERVICE,
+                ))
+                .await
+            }
             // Every setting of a replication group that Amazon ElastiCache can change on a
             // group that exists is a member of `ModifyReplicationGroup`, so a changed
             // declaration is applied to the group the stack created rather than dropped

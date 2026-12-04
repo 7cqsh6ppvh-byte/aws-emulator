@@ -1232,6 +1232,17 @@ pub(crate) const CREATE_DB_SUBNET_GROUP_MEMBERS: &[(&str, QueryMember)] = &[
     ("Tags", QueryMember::List("Tag")),
 ];
 
+/// The members `ModifyDBSubnetGroup` takes, from the same model
+/// (`smithy_query(query="operation", operation="ModifyDBSubnetGroup")`): the create's
+/// catalogue less its tag list, which that call carries no member for — the tags
+/// CloudFormation holds on a group that exists travel through this front door's own tagging
+/// calls instead (`super::super::rds_tags`).
+pub(crate) const MODIFY_DB_SUBNET_GROUP_MEMBERS: &[(&str, QueryMember)] = &[
+    ("DBSubnetGroupDescription", QueryMember::Scalar),
+    ("DBSubnetGroupName", QueryMember::Scalar),
+    ("SubnetIds", QueryMember::List("SubnetIdentifier")),
+];
+
 /// `AWS::RDS::DBSubnetGroup`'s two properties the arm itself pushes, for the same reasons
 /// the DB instance's are ([`DB_INSTANCE_PROPERTIES_NOT_SENT`]): the name CloudFormation
 /// decides, and the tag list it merges.
@@ -2472,6 +2483,57 @@ pub(crate) async fn create_db_subnet_group(
         physical_resource_id: stored_identity(&answered, "DBSubnetGroupName"),
         attributes,
     })
+}
+
+/// Apply a CHANGED declaration of either control plane's subnet-group type to the group the
+/// stack already has, through `ModifyDBSubnetGroup` — the call that front door changes a DB
+/// subnet group's own configuration with.
+///
+/// That call takes the group's description and its subnet list, which is everything the type
+/// declares beside the name it is addressed by and its tags: a changed declaration therefore
+/// reaches the group the stack created rather than being reported as a change nothing
+/// applied. The group keeps its name, so it keeps the handle a DB instance names it by.
+///
+/// The ARN the resource publishes is re-pointed at the one the answer carries, exactly as the
+/// create points it ([`create_db_subnet_group`]): one resource has one ARN, and the one a
+/// stack publishes for it is the one the owning service reports for it — before and after a
+/// change — so a client that compares the stack's output against that service's own read, or
+/// names it in a policy or a tagging call, is holding an ARN that resolves.
+pub(crate) async fn update_db_subnet_group(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    resource_type: &'static str,
+    sdk_service: &'static str,
+) -> Result<Option<Created>, Refusal> {
+    let mut parameters = query_members(
+        declared,
+        MODIFY_DB_SUBNET_GROUP_MEMBERS,
+        &[],
+        DB_SUBNET_GROUP_PROPERTIES_NOT_SENT,
+        resource_type,
+    )?;
+    parameters.push((
+        "DBSubnetGroupName".to_string(),
+        resource.physical_resource_id.clone(),
+    ));
+    let answered = call_query_as(
+        ctx,
+        RDS_SIGNING_NAME,
+        sdk_service,
+        region,
+        RDS_API_VERSION,
+        "ModifyDBSubnetGroup",
+        &parameters,
+    )
+    .await?;
+    let mut attributes = BTreeMap::new();
+    if let Some(arn) = xml_element(&answered, "DBSubnetGroupArn").filter(|arn| !arn.is_empty())
+    {
+        attributes.extend(super::template::arn_attributes(resource_type, &arn));
+    }
+    Ok(Some(Created::attributes(attributes)))
 }
 
 /// Delete the DB subnet group a stack created, addressed by its name — this resource's
