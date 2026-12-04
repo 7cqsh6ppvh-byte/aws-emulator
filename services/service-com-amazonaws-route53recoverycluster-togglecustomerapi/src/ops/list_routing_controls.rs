@@ -311,18 +311,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => {
                 let resume_at = decode_cursor(token, filter).ok_or_else(|| {
                     ListRoutingControlsError::from(
-                        ListRoutingControlsErrorModeled::ValidationException(ValidationException {
-                            message: "NextToken is not a token this call issued for the \
-                                      requested ControlPanelArn"
-                                .to_string(),
-                            reason: Some("cannotParse".to_string()),
-                            fields: Some(vec![ValidationExceptionField {
-                                name: "NextToken".to_string(),
-                                message: "Member must be a NextToken returned by a previous \
-                                          ListRoutingControls call with the same ControlPanelArn"
+                        ListRoutingControlsErrorModeled::ValidationException(
+                            crate::service::handler_refusal::member_value_unparsable(
+                                "NextToken",
+                                "NextToken is not a token this call issued for the \
+                                 requested ControlPanelArn"
                                     .to_string(),
-                            }]),
-                        }),
+                                "Member must be a NextToken returned by a previous \
+                                 ListRoutingControls call with the same ControlPanelArn"
+                                    .to_string(),
+                            ),
+                        ),
                     )
                 })?;
                 resume_offset(&controls, &resume_at)
@@ -339,14 +338,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|requested| *requested >= 1)
                 .ok_or_else(|| {
                     ListRoutingControlsError::from(
-                        ListRoutingControlsErrorModeled::ValidationException(ValidationException {
-                            message: "MaxResults must be greater than or equal to 1".to_string(),
-                            reason: Some("fieldValidationFailed".to_string()),
-                            fields: Some(vec![ValidationExceptionField {
-                                name: "MaxResults".to_string(),
-                                message: "Member must be greater than or equal to 1".to_string(),
-                            }]),
-                        }),
+                        ListRoutingControlsErrorModeled::ValidationException(
+                            crate::service::handler_refusal::member_value_refused(
+                                "MaxResults",
+                                "MaxResults must be greater than or equal to 1".to_string(),
+                                "Member must be greater than or equal to 1".to_string(),
+                            ),
+                        ),
                     )
                 })?,
         };

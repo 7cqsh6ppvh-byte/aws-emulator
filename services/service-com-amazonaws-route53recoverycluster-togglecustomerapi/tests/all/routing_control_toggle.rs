@@ -22,8 +22,9 @@ use service_com_amazonaws_route53recoverycluster_togglecustomerapi::ops::types::
 use service_com_amazonaws_route53recoverycluster_togglecustomerapi::state::MAX_UPDATE_ROUTING_CONTROL_STATE_ENTRIES;
 
 use super::common::{
-    call, delete_routing_control, emulator, error_code, fleet, get_state, list_all_pages,
-    listed_arns, unknown_arn_like, RESOURCE_NOT_FOUND_STATUS, Fleet,
+    call, create_assertion_rule, delete_routing_control, emulator, error_code, fleet, get_state,
+    list_all_pages, listed_arns, unknown_arn_like, Fleet, RuleConfigSpec,
+    RESOURCE_NOT_FOUND_STATUS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -910,4 +911,297 @@ fn every_modelled_state_value_round_trips_through_the_stored_form() {
         2,
         "the model declares exactly On and Off, got {ROUTING_CONTROL_STATE_VALUES:?}"
     );
+}
+
+/// The member path a batch entry's `RoutingControlArn` is reported at.
+const ENTRY_ROUTING_CONTROL_ARN: &str = "UpdateRoutingControlStateEntries.RoutingControlArn";
+
+/// The values of the modelled `ValidationExceptionReason` enum that report a failure of ONE
+/// member's value, and so travel with that member named in `fields`: a value that did not
+/// satisfy the member's requirement, and one that could not be decoded at all
+/// (`smithy_query(query="shape", shape="ValidationExceptionReason", model_path="services/service-com-amazonaws-route53recoverycluster-togglecustomerapi/smithy-model/com-amazonaws-route53recoverycluster-togglecustomerapi.json")`
+/// declares `unknownOperation`, `cannotParse`, `fieldValidationFailed` and `other`).
+const REASON_FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
+const REASON_CANNOT_PARSE: &str = "cannotParse";
+
+/// The value of that enum a failure about NO single member of the request carries.
+const REASON_OTHER: &str = "other";
+
+/// What a refused request's `ValidationException` must report beside its message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reported {
+    /// ONE member's value is what failed: `reason` says so and `fields` names that member.
+    Member {
+        reason: &'static str,
+        member: &'static str,
+    },
+    /// The request as a whole is what failed: `reason` is `other` and no member is named.
+    WholeRequest,
+    /// No member is named. The rule allows that whatever the refusal's cause, so only the
+    /// pairing is asserted: a refusal that names none must not claim a member-level reason.
+    /// This is the shape a refusal stating neither member takes — the boundary validator's
+    /// constraint report, and this API's fixed refusal of a value that is no ARN, which
+    /// echoes nothing of the request at all.
+    NoMember,
+}
+
+/// The `Reason` a failure body reports.
+fn refusal_reason(body: &Value) -> Option<String> {
+    body.get("reason")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// The members a failure body names in `Fields`, with the requirement reported for each —
+/// `None` when it names none at all.
+fn refusal_fields(body: &Value) -> Option<Vec<(String, String)>> {
+    let text = |field: &Value, member: &str| {
+        field
+            .get(member)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    body.get("fields").and_then(Value::as_array).map(|fields| {
+        fields
+            .iter()
+            .map(|field| (text(field, "name"), text(field, "message")))
+            .collect()
+    })
+}
+
+/// Assert the `ValidationException` in `body` reports what `expected` says, and nothing of
+/// the other pairing.
+fn assert_reported(case: &str, body: &Value, expected: Reported) {
+    let reason = refusal_reason(body);
+    let fields = refusal_fields(body);
+    match expected {
+        Reported::Member { reason: expected_reason, member } => {
+            assert_eq!(
+                reason.as_deref(),
+                Some(expected_reason),
+                "case {case:?}: a refusal of one member's value carries reason \
+                 {expected_reason:?}, got {reason:?} with {body}"
+            );
+            let named = fields.unwrap_or_else(|| {
+                panic!("case {case:?}: expected the member {member:?} in fields, got {body}")
+            });
+            let members: Vec<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(
+                members,
+                vec![member],
+                "case {case:?}: expected only {member:?} in fields, got {members:?}"
+            );
+            assert!(
+                named.iter().all(|(_, requirement)| !requirement.is_empty()),
+                "case {case:?}: every named member states the requirement its value failed, \
+                 got {named:?}"
+            );
+        }
+        Reported::WholeRequest => {
+            assert_eq!(
+                reason.as_deref(),
+                Some(REASON_OTHER),
+                "case {case:?}: a refusal about no single member carries reason \
+                 {REASON_OTHER:?}, got {reason:?} with {body}"
+            );
+            assert!(
+                fields.is_none(),
+                "case {case:?}: a refusal carrying reason {REASON_OTHER:?} names no member, \
+                 got {fields:?}"
+            );
+        }
+        Reported::NoMember => {
+            assert!(
+                fields.is_none(),
+                "case {case:?}: expected no named member, got {fields:?}"
+            );
+            let member_level = [REASON_FIELD_VALIDATION_FAILED, REASON_CANNOT_PARSE];
+            assert!(
+                reason
+                    .as_deref()
+                    .is_none_or(|stated| !member_level.contains(&stated)),
+                "case {case:?}: a refusal naming no member must not carry a member-level \
+                 reason ({member_level:?}), got {reason:?} with {body}"
+            );
+        }
+    }
+}
+
+/// RULE: in a modelled `ValidationException` the `Reason` and the `Fields` members are two
+/// reports of the SAME failure, so a refusal either names the one member whose value failed
+/// and carries the member-level reason that says so, or names no member and carries `other`
+/// — a refusal that hands a client a member name while telling it the failure is about no
+/// single member cannot happen.
+///
+/// The rows span every refusal class this API's handlers state, each operation that states
+/// one, and both sides of the pairing: a batch refused for a repeated ARN (at two batch
+/// sizes and both orderings), a batch spanning two clusters (both orderings), a page size
+/// below its modelled bound, a page token this API did not issue, a deployed safety rule's
+/// refusal of the single and of the batch update, and the fixed refusal of a value that is
+/// no ARN at all.
+#[tokio::test]
+async fn a_validation_exception_names_a_member_exactly_when_its_reason_is_about_one() {
+    let router = emulator();
+    let fleet = fleet(&router).await;
+    let first_panel = &fleet.panels[0];
+    let guarded: Vec<String> = first_panel
+        .controls
+        .iter()
+        .map(|control| control.arn.clone())
+        .collect();
+    let other_cluster = fleet.panels[2].controls[0].arn.clone();
+
+    // One deployed rule the whole panel must satisfy: at least one of its controls `On`,
+    // while every control of the fleet is still `Off` — so any update that leaves them all
+    // `Off` is refused by the rule rather than by anything about the request's shape.
+    let rule = create_assertion_rule(
+        &router,
+        &first_panel.arn,
+        "pairing-rule",
+        &guarded,
+        RuleConfigSpec {
+            rule_type: "ATLEAST",
+            threshold: 1,
+            inverted: false,
+        },
+    )
+    .await;
+    assert!(
+        !rule.is_empty(),
+        "case \"the fixture's rule\": a created safety rule has an ARN"
+    );
+
+    let entry =
+        |arn: &str, state: &str| json!({ "RoutingControlArn": arn, "RoutingControlState": state });
+
+    // (case, operation, request, what the refusal must report)
+    let rows: Vec<(&str, &str, Value, Reported)> = vec![
+        (
+            "a batch naming one routing control twice",
+            "UpdateRoutingControlStates",
+            json!({
+                "UpdateRoutingControlStateEntries": [
+                    entry(&guarded[0], "On"),
+                    entry(&guarded[0], "Off"),
+                ],
+            }),
+            Reported::Member {
+                reason: REASON_FIELD_VALIDATION_FAILED,
+                member: ENTRY_ROUTING_CONTROL_ARN,
+            },
+        ),
+        (
+            "a batch repeating its first entry's ARN in its third",
+            "UpdateRoutingControlStates",
+            json!({
+                "UpdateRoutingControlStateEntries": [
+                    entry(&guarded[0], "On"),
+                    entry(&guarded[1], "On"),
+                    entry(&guarded[0], "On"),
+                ],
+            }),
+            Reported::Member {
+                reason: REASON_FIELD_VALIDATION_FAILED,
+                member: ENTRY_ROUTING_CONTROL_ARN,
+            },
+        ),
+        (
+            "a batch spanning two clusters",
+            "UpdateRoutingControlStates",
+            json!({
+                "UpdateRoutingControlStateEntries": [
+                    entry(&guarded[0], "On"),
+                    entry(&other_cluster, "On"),
+                ],
+            }),
+            Reported::Member {
+                reason: REASON_FIELD_VALIDATION_FAILED,
+                member: ENTRY_ROUTING_CONTROL_ARN,
+            },
+        ),
+        (
+            "a batch spanning two clusters, the other cluster first",
+            "UpdateRoutingControlStates",
+            json!({
+                "UpdateRoutingControlStateEntries": [
+                    entry(&other_cluster, "On"),
+                    entry(&guarded[0], "On"),
+                ],
+            }),
+            Reported::Member {
+                reason: REASON_FIELD_VALIDATION_FAILED,
+                member: ENTRY_ROUTING_CONTROL_ARN,
+            },
+        ),
+        (
+            // `MaxResults` carries a modelled `@range`, so the boundary validator refuses a
+            // value below it before any handler runs; its report states neither member, which
+            // is the pairing's other consistent answer.
+            "a page size below the modelled minimum",
+            "ListRoutingControls",
+            json!({ "MaxResults": 0 }),
+            Reported::NoMember,
+        ),
+        (
+            "a page token this API did not issue",
+            "ListRoutingControls",
+            json!({ "NextToken": "not-a-token" }),
+            Reported::Member {
+                reason: REASON_CANNOT_PARSE,
+                member: "NextToken",
+            },
+        ),
+        (
+            "a single update a deployed safety rule refuses",
+            "UpdateRoutingControlState",
+            json!({ "RoutingControlArn": guarded[0], "RoutingControlState": "Off" }),
+            Reported::WholeRequest,
+        ),
+        (
+            "a batch a deployed safety rule refuses",
+            "UpdateRoutingControlStates",
+            json!({
+                "UpdateRoutingControlStateEntries": [
+                    entry(&guarded[0], "Off"),
+                    entry(&guarded[1], "Off"),
+                ],
+            }),
+            Reported::WholeRequest,
+        ),
+        (
+            "a routing control ARN that is no ARN",
+            "GetRoutingControlState",
+            json!({ "RoutingControlArn": "not-an-arn" }),
+            Reported::NoMember,
+        ),
+        (
+            "a batch entry whose ARN is no ARN",
+            "UpdateRoutingControlStates",
+            json!({
+                "UpdateRoutingControlStateEntries": [entry("not-an-arn", "On")],
+            }),
+            Reported::NoMember,
+        ),
+    ];
+
+    for (case, operation, request, expected) in &rows {
+        let (status, body) = call(&router, operation, request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+        );
+        assert_reported(case, &body, *expected);
+    }
+
+    // Every row above was refused, so the fleet is still in the state it was created in.
+    for arn in fleet.arns() {
+        let read_back = get_state(&router, &arn).await;
+        assert_eq!(
+            read_back.get("RoutingControlState").and_then(Value::as_str),
+            Some("Off"),
+            "case \"a refused request\": expected {arn} to be untouched, got {read_back}"
+        );
+    }
 }

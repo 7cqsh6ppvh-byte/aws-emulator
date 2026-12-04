@@ -292,13 +292,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .any(|(arn, _)| *arn == entry.routing_control_arn)
             {
-                return Err(validation_exception(
+                return Err(entry_arn_refused(
                     format!(
                         "Routing control {} appears more than once in the request",
                         entry.routing_control_arn
                     ),
-                    "other",
-                    "UpdateRoutingControlStateEntries.RoutingControlArn",
+                    "Member must not name the same routing control more than once".to_string(),
                 ));
             }
 
@@ -317,12 +316,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // span two of them.
             match &batch_cluster {
                 Some(first) if first != cluster => {
-                    return Err(validation_exception(
+                    return Err(entry_arn_refused(
                         format!(
                             "All routing controls in the request must be in cluster {first}"
                         ),
-                        "other",
-                        "UpdateRoutingControlStateEntries.RoutingControlArn",
+                        format!("Member must be the ARN of a routing control in cluster {first}"),
                     ));
                 }
                 Some(_) => {}
@@ -397,25 +395,26 @@ fn entry_resources(entries: &[UpdateRoutingControlStateEntry]) -> Vec<&str> {
     resources
 }
 
+/// The member of this operation's input the two refusals only THIS operation can answer are
+/// about: the `RoutingControlArn` of a batch entry, written as the path a client reads it at.
+const ENTRY_ROUTING_CONTROL_ARN: &str = "UpdateRoutingControlStateEntries.RoutingControlArn";
+
 /// A modelled `ValidationException` (HTTP 400) for a refusal only THIS operation can
-/// answer — a batch that names one routing control twice, or one spanning two clusters —
-/// naming the member that was wrong in the shape the boundary validator reports one: a
-/// message, the `reason` code, and the offending member in `fields`.
+/// answer — a batch that names one routing control twice, or one spanning two clusters.
 ///
-/// A refusal a sibling handler can answer too is not stated here but in
-/// [`crate::service::handler_refusal`], so the two cannot drift apart.
-fn validation_exception(
-    message: String,
-    reason: &str,
-    field: &str,
-) -> UpdateRoutingControlStatesError {
-    UpdateRoutingControlStatesErrorModeled::ValidationException(ValidationException {
-        message: message.clone(),
-        reason: Some(reason.to_string()),
-        fields: Some(vec![ValidationExceptionField {
-            name: field.to_string(),
+/// Both are about the ARNs one member of the request carried, so both are stated in the
+/// shape this API states a member-level refusal in
+/// ([`crate::service::handler_refusal::member_value_refused`]): `message` for the caller,
+/// the member-level `reason`, and that member named in `fields` with the `requirement` its
+/// value did not satisfy. The pairing of those last two is decided there and not here, so
+/// this operation cannot state one of them without the other.
+fn entry_arn_refused(message: String, requirement: String) -> UpdateRoutingControlStatesError {
+    UpdateRoutingControlStatesErrorModeled::ValidationException(
+        crate::service::handler_refusal::member_value_refused(
+            ENTRY_ROUTING_CONTROL_ARN,
             message,
-        }]),
-    })
+            requirement,
+        ),
+    )
     .into()
 }
