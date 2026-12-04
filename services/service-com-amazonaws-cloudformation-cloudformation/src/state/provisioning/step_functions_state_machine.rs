@@ -179,9 +179,9 @@ pub(super) fn readiness() -> Readiness {
 /// `roleArn`, and the logging, tracing and encryption configurations.
 ///
 /// A change to a property that cannot be made on the machine that exists is applied by
-/// REPLACING it ([`REPLACEMENT_PROPERTIES`], [`replacement`]): the machine's NAME and its
-/// TYPE are its identity, which `UpdateStateMachine` carries neither of, so a declaration
-/// that changes either is deployed as a new machine whose ARN the stack then publishes.
+/// REPLACING it ([`replacing_properties`], [`replacement`]): the machine's NAME and its TYPE
+/// are its identity, which `UpdateStateMachine` carries neither of, so a declaration that
+/// changes either is deployed as a new machine whose ARN the stack then publishes.
 ///
 /// `Ok(None)` is left for a change neither call can make, so the deployment reports it as
 /// not applied rather than as a success that dropped it:
@@ -199,9 +199,11 @@ pub(super) async fn update(
     propagated: &[(String, String)],
 ) -> Result<Option<Created>, Refusal> {
     refuse_unmapped_declaration(&resource.resource_type, declared)?;
-    let replaced = REPLACEMENT_PROPERTIES.iter().any(|property| {
-        text_property(declared, property) != text_property(&resource.properties, property)
-    });
+    let replaced = replacing_properties(resource, declared)
+        .iter()
+        .any(|property| {
+            text_property(declared, property) != text_property(&resource.properties, property)
+        });
     if replaced {
         return replacement(ctx, region, resource, declared, propagated)
             .await
@@ -256,7 +258,24 @@ pub(super) async fn update(
 /// and `StateMachineType` is fixed at creation ("determines whether a Standard or Express
 /// state machine is created") — `CreateStateMachine` takes each and `UpdateStateMachine`
 /// takes neither.
-const REPLACEMENT_PROPERTIES: &[&str] = &["StateMachineName", "StateMachineType"];
+///
+/// Read off the ONE catalogue of what a change recreates
+/// ([`crate::state::template::replacing_properties`]), which is the same reading the
+/// deployment itself makes of this type before it gets here: the pass that gives a
+/// replacement a physical name of its own asks that catalogue
+/// ([`crate::state::replacing_update::rename_replacements`]), so a replacement this emulator
+/// performs is reported as the update's own transitions whichever of the two properties asked
+/// for it. A second list here would be a list that could disagree with it — and the
+/// replacement of a machine it named and that one did not would be reported as a bare change.
+fn replacing_properties(resource: &StoredResource, declared: &Value) -> Vec<String> {
+    crate::state::template::replacing_properties(&resource.resource_type, declared)
+        .into_iter()
+        .chain(crate::state::template::replacing_properties(
+            &resource.resource_type,
+            &resource.properties,
+        ))
+        .collect()
+}
 
 /// Deploy the declaration as a NEW state machine, which is what a changed
 /// [`REPLACEMENT_PROPERTIES`] property asks for: the create is the same one a first

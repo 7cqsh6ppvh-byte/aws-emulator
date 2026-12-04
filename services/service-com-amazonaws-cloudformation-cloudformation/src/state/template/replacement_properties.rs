@@ -107,6 +107,18 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
                 "UpstreamRepositoryPrefix",
             ]
         }
+        // A state machine's WORKFLOW TYPE is fixed when Step Functions makes it: "determines
+        // whether a Standard or Express state machine is created", `CreateStateMachine` takes
+        // it and `UpdateStateMachine` carries no member for it — that call takes the
+        // definition, the role and the logging, tracing and encryption configurations
+        // (`smithy_query(query="operation",operation="CreateStateMachine,UpdateStateMachine")`)
+        // — so a declaration stating another type asks for a DIFFERENT machine, which
+        // CloudFormation replaces. (Its NAME is in that position through
+        // [`name_is_create_only`], and the properties beside these two are that update call's
+        // own members, applied in place by
+        // [`crate::state::provisioning::step_functions_state_machine`], which reads this
+        // catalogue rather than carrying a second one.)
+        STEP_FUNCTIONS_STATE_MACHINE => &["StateMachineType"],
         // A published state machine VERSION keeps everything it was published with: it is the
         // snapshot `PublishStateMachineVersion` took of the machine, and Step Functions
         // publishes no call that edits one — so a declaration restating any property asks for a

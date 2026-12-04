@@ -209,6 +209,10 @@ pub(super) fn rename_replacements(
             .iter_mut()
             .find(|resource| resource.logical_id == logical_id)
         {
+            // The identifier the replacement will be known by, read BEFORE the name
+            // attributes below move: it is built from the name the record carries now
+            // ([`identity_under`]).
+            let identity = identity_under(resource, &name);
             // The `Name` attributes the record carries, which is where the create reads the
             // name the resource is made under from
             // (`crate::state::provisioner::declared_name`).
@@ -217,16 +221,41 @@ pub(super) fn rename_replacements(
                     *held = value;
                 }
             }
-            // ...and the physical id too, for a type whose physical id IS that name: through
-            // the one step that takes an identifier over, so the `Id` attributes the record
-            // reports and the id its `Ref` resolves to cannot drift apart. For a type whose
-            // identity its OWNING SERVICE assigns, the id the record carries is the stand-in a
-            // reference is resolved against until that service answers the create, and the
-            // name is only what the create is made under — so the identity is left alone.
+            // ...and the physical id too, which is built from that name: through the one step
+            // that takes an identifier over, so the `Id` attributes the record reports and the
+            // id its `Ref` resolves to cannot drift apart. For a type whose identity its
+            // OWNING SERVICE assigns, the id the record carries is the stand-in a reference is
+            // resolved against until that service answers the create, and the name is only
+            // what the create is made under — so the identity is left alone.
             if !template::identity_is_service_assigned(&resource.resource_type) {
-                template::adopt_identity(resource, name);
+                template::adopt_identity(resource, identity);
             }
         }
+    }
+}
+
+/// The identifier a record is known by once its resource is created under `name`: the
+/// identifier it carries now with the name that identifier is BUILT FROM moved on.
+///
+/// The identifier of a resource whose identity is not its owning service's to assign is a
+/// total function of the name CloudFormation created it under — the name ITSELF for the
+/// majority of types (an Amazon S3 bucket, an AWS Systems Manager parameter), and an ARN or
+/// an address built around it for the rest (a state machine is addressed by
+/// `arn:…:states:…:stateMachine:<name>`, a queue by a url ending in its name). So a
+/// replacement created under another name is known by the same identifier with that name
+/// replaced, which is the identifier its owning service will answer the create with — and
+/// the one every reference to the resource, and every later call on it, has to resolve to.
+///
+/// An identifier carrying no trace of the name is the name itself, which is what `Ref`
+/// returns for a type this emulator computes no other identifier for.
+fn identity_under(resource: &StoredResource, name: &str) -> String {
+    let in_force = name_in_force(resource);
+    if in_force.is_empty() {
+        return name.to_string();
+    }
+    match resource.physical_resource_id.strip_suffix(in_force.as_str()) {
+        Some(prefix) => format!("{prefix}{name}"),
+        None => name.to_string(),
     }
 }
 
