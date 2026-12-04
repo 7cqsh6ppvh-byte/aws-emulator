@@ -457,6 +457,27 @@
           "traits": { "smithy.api#enumValue": "ExtensionId" }
         }
       }
+    },
+    "com.amazonaws.ssm#DescribeInstancePatchStatesRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceIds": {
+          "target": "com.amazonaws.ssm#InstanceIdList",
+          "traits": { "smithy.api#required": {} }
+        },
+        "NextToken": { "target": "com.amazonaws.ssm#NextToken" },
+        "MaxResults": { "target": "com.amazonaws.ssm#PatchComplianceMaxResults" }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.ssm#InstanceIdList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.ssm#InstanceId" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 50 } }
+    },
+    "com.amazonaws.ssm#PatchComplianceMaxResults": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1, "max": 50 } }
     }
   }
 }

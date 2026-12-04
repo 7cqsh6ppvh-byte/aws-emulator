@@ -284,6 +284,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(why));
         }
 
+        // One describe narrows by at most [`crate::state::MAX_NODE_TAG_FILTER_KEYS`] tag
+        // keys, whichever of the two tag forms names them and whichever filter list carries
+        // them: the ceiling is on the tag KEYS a request names, not on the filter list,
+        // whose modelled length admits far more entries
+        // ([`crate::state::tag_filter_key_count_rejection`]).
+        if let Some(why) = crate::state::tag_filter_key_count_rejection(
+            filters.iter().map(|filter| (filter.key, filter.values)),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
+
         // "Tag filters can't be combined with other filter types." Every key above is one
         // this operation accepts, so a tag filter beside a filter on a property of a node
         // is a combination the request may not express, whichever of the two lists carries

@@ -168,8 +168,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::maintenance_window_execution_tasks::{
-            execution_task_page_size, is_execution_status_filter_key,
-            EXECUTION_STATUS_FILTER_KEYS,
+            execution_task_page_size, invocation_status_filter_rejection,
+            is_execution_status_filter_key, EXECUTION_STATUS_FILTER_KEYS,
         };
         use crate::state::INVALID_NEXT_TOKEN;
 
@@ -199,6 +199,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      maintenance window execution task invocations by: {}",
                     EXECUTION_STATUS_FILTER_KEYS.join(", ")
                 )));
+            }
+            // A value outside the statuses an invocation can hold narrows to nothing an
+            // invocation could ever be, so the read is refused naming the values it
+            // rejected rather than served an empty page
+            // (`crate::state::maintenance_window_execution_tasks`).
+            if let Some(why) =
+                invocation_status_filter_rejection(filter.values.as_deref().unwrap_or_default())
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(why));
             }
         }
 

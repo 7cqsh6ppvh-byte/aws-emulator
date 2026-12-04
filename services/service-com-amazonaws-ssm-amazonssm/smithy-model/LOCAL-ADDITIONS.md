@@ -236,6 +236,24 @@ a refusal of it states.
   `tests/all/compliance_filter_local_addition.rs` compares the two by the values
   they admit.
 
+## `PatchComplianceMaxResults` — the page-size band the service enforces
+
+- **What AWS does**: `DescribeInstancePatchStates` serves a `MaxResults` of 9 and refuses
+  one of 51 with the constraint clause `Member must have value less than or equal to
+  50`, so the band it holds that member to is 1..50. RECORDED BEHAVIOUR: corpus
+  `simparity-wire-aws-v1`, fixture `ssm-instance-patch-states-max-results-range`, where a
+  page size of 9 is answered normally and one of 51 is refused stating that ceiling.
+- **What the snapshot declares**: `com.amazonaws.ssm#PatchComplianceMaxResults` with
+  `smithy.api#range` `10..100`, which refuses a page size the service serves and admits one
+  it refuses.
+- **Where it is declared**: `src/ops/types/describe_instance_patch_states_types.rs` (that
+  read's input, whose `MaxResults` targets the type), together with the node id list its
+  `InstanceIds` targets, restated exactly as the snapshot spells it. The page a request is
+  then served is the handler's own
+  (`src/state/instance_patch_states.rs`: `named_instance_patch_state_page_size`, which
+  reads the same band). The patch-group read and the patch listing keep the snapshot's own
+  declaration of the type, because neither of them is what the recording covers.
+
 ## What else is in the overlay
 
 Only the shapes those inputs' and that structure's members target, and only as
@@ -250,8 +268,9 @@ element name, all restated exactly as the snapshot spells them.
 `tests/all/node_attribute_local_addition.rs`,
 `tests/all/automation_execution_filter_local_addition.rs`,
 `tests/all/compliance_filter_local_addition.rs`,
-`tests/all/association_filter_local_addition.rs` and
-`tests/all/document_requires_local_addition.rs` pin both halves of
+`tests/all/association_filter_local_addition.rs`,
+`tests/all/document_requires_local_addition.rs` and
+`tests/all/instance_patch_states_page_size_local_addition.rs` pin both halves of
 each: the
 overlay against the snapshot, declaration for declaration, so a restatement that
 drops a member, a bound or a value fails and only the divergences above are

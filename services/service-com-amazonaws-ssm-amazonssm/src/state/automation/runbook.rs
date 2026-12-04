@@ -485,6 +485,12 @@ pub const LOOP_ITERATORS_INPUT: &str = "Iterators";
 /// same grammar a branch choice's condition is ([`holds`]).
 pub const LOOP_CONDITION_INPUT: &str = "LoopCondition";
 
+/// The step input naming the TYPE the values a loop iterates over are read as:
+/// "IteratorDataType — The data type of the Iterators values" (same inputs). It is part of
+/// the ITERATOR form of the step, so it is read together with [`LOOP_ITERATORS_INPUT`]
+/// wherever the form a loop declares is decided ([`loop_inputs_conflict_message`]).
+pub const LOOP_ITERATOR_DATA_TYPE_INPUT: &str = "IteratorDataType";
+
 /// The step input bounding how many iterations a loop runs: "MaxIterations — The maximum
 /// number of times the loop can run" (same inputs).
 pub const LOOP_MAX_ITERATIONS_INPUT: &str = "MaxIterations";
@@ -553,10 +559,18 @@ pub fn loop_of(
         .get(LOOP_CONDITION_INPUT)
         .and_then(Value::as_object)
         .cloned();
-    if iterator_values.is_some() && condition.is_some() {
-        return Err(format!(
-            "A loop step declares either {LOOP_ITERATORS_INPUT} or {LOOP_CONDITION_INPUT}, not \
-             both"
+    if declares_both_loop_forms(inputs, declared) {
+        return Err(loop_inputs_conflict_message(step_name));
+    }
+    // The same completeness rule a SUPPLIED body is held to
+    // ([`loop_rejection`]): a step reaching here declaring neither form completely names no
+    // end to its iteration, so the start path and the create path refuse one content alike
+    // rather than running the default bound over a loop nothing terminates. A body this
+    // crate publishes is read through the same walk, so it is held to it too.
+    if !declares_a_loop_form(inputs) && !declares_a_loop_form(declared) {
+        return Err(loop_missing_inputs_message(
+            step_name,
+            &provided_loop_inputs(declared),
         ));
     }
     let max_iterations = match inputs.get(LOOP_MAX_ITERATIONS_INPUT) {
@@ -618,6 +632,83 @@ pub fn max_iterations_message(step_name: &str, provided: &str) -> String {
     )
 }
 
+/// Whether a loop step's inputs declare ONE of the two forms a loop may take, completely.
+///
+/// The iterator form is the values to iterate over; the condition form is the condition to
+/// iterate while TOGETHER WITH the bound on how many times it may be re-read, because a
+/// condition alone names no end to the iteration. A step declaring neither form completely
+/// declares no iteration at all ([`loop_missing_inputs_message`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-automation-loop-document-validation` step `task#3`): a runbook whose `aws:loop` step
+/// declares `MaxIterations` and its body and nothing else is refused
+/// `InvalidDocumentContent` stating the two forms as
+/// `Required={LoopCondition, MaxIterations} or Iterators` — which is Systems Manager's own
+/// statement that the condition form is the PAIR and the iterator form the values, and the
+/// grounding for pairing the two members here.
+fn declares_a_loop_form(inputs: &Map<String, Value>) -> bool {
+    inputs.contains_key(LOOP_ITERATORS_INPUT)
+        || (inputs.contains_key(LOOP_CONDITION_INPUT)
+            && inputs.contains_key(LOOP_MAX_ITERATIONS_INPUT))
+}
+
+/// The inputs a loop step DID declare, as the refusal of an incomplete one lists them:
+/// every member name the step's `inputs` carries, in ascending order.
+fn provided_loop_inputs(inputs: &Map<String, Value>) -> Vec<String> {
+    let mut provided: Vec<String> = inputs.keys().cloned().collect();
+    provided.sort();
+    provided
+}
+
+/// How Systems Manager states that an `aws:loop` step declares neither of the forms a loop
+/// may take completely.
+///
+/// The step's name and the inputs the step DID declare are the variable parts — both the
+/// content's own, the inputs in ascending name order — and everything else is fixed text,
+/// including the braces around the condition form's two members and the spacing of the
+/// provided list.
+#[must_use]
+pub fn loop_missing_inputs_message(step_name: &str, provided: &[String]) -> String {
+    format!(
+        "In step {step_name}, missing required input names. \
+         Required={{{LOOP_CONDITION_INPUT}, {LOOP_MAX_ITERATIONS_INPUT}}} or \
+         {LOOP_ITERATORS_INPUT}, Provided =[ [{}] ].",
+        provided.join(", ")
+    )
+}
+
+/// Whether a loop step's inputs declare BOTH ways of deciding whether another iteration
+/// runs: a condition to iterate while, and values to iterate over.
+///
+/// The two members a loop iterates OVER — the values and the type they are read as — are one
+/// form, and the condition it iterates WHILE is the other, so either member of the iterator
+/// form standing beside the condition is the conflict. The inputs are read from both the
+/// RESOLVED map and the one the content declared, because the condition and the body are
+/// deferred to each iteration ([`LOOP_DEFERRED_INPUTS`]) and so stand only in the latter.
+fn declares_both_loop_forms(
+    inputs: &Map<String, Value>,
+    declared: &Map<String, Value>,
+) -> bool {
+    let holds = |member: &str| inputs.contains_key(member) || declared.contains_key(member);
+    holds(LOOP_CONDITION_INPUT)
+        && (holds(LOOP_ITERATORS_INPUT) || holds(LOOP_ITERATOR_DATA_TYPE_INPUT))
+}
+
+/// How Systems Manager states that an `aws:loop` step declares both of the forms a loop may
+/// take at once.
+///
+/// The step's name is the one variable part — the content's own — and everything else is
+/// fixed text, including the braces around the two members of the iterator form and the full
+/// stop that ends the sentence.
+#[must_use]
+pub fn loop_inputs_conflict_message(step_name: &str) -> String {
+    format!(
+        "In step {step_name}, inputs {LOOP_CONDITION_INPUT} and \
+         {{{LOOP_ITERATORS_INPUT}, {LOOP_ITERATOR_DATA_TYPE_INPUT}}} must not be provided \
+         together."
+    )
+}
+
 /// Why `content` declares an `aws:loop` step this service does not run, or `None` when
 /// every loop it declares is one it does.
 ///
@@ -643,11 +734,26 @@ fn loop_step_rejection(step: &Value) -> Option<String> {
     let declaration = step.as_object()?;
     let inputs = declaration.get("inputs").and_then(Value::as_object);
     if declaration.get("action").and_then(Value::as_str) == Some(super::ACTION_LOOP) {
+        let step_name = text_of(declaration, "name").unwrap_or_default();
         if let Some(declared) = inputs.and_then(|inputs| inputs.get(LOOP_MAX_ITERATIONS_INPUT)) {
             if let Err(provided) = declared_iterations(declared) {
-                let step_name = text_of(declaration, "name").unwrap_or_default();
                 return Some(max_iterations_message(&step_name, &provided));
             }
+        }
+        // A loop iterates EITHER while a condition holds OR over a list of values, never
+        // both: a step declaring the two forms at once declares no iteration this action
+        // runs, so the body is refused when it is supplied rather than when it is started.
+        let declared_inputs = inputs.cloned().unwrap_or_default();
+        if declares_both_loop_forms(&declared_inputs, &declared_inputs) {
+            return Some(loop_inputs_conflict_message(&step_name));
+        }
+        // And a step declaring NEITHER form completely declares no iteration either: the
+        // refusal names the inputs the step did declare.
+        if !declares_a_loop_form(&declared_inputs) {
+            return Some(loop_missing_inputs_message(
+                &step_name,
+                &provided_loop_inputs(&declared_inputs),
+            ));
         }
     }
     let body = inputs

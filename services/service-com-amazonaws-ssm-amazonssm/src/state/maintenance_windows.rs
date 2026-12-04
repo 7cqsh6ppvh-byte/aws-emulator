@@ -256,6 +256,37 @@ pub fn is_schedule_filter_key(key: &str) -> bool {
     SCHEDULE_FILTER_KEYS.contains(&key)
 }
 
+/// The `Target$Key` forms a report of upcoming executions resolves a window's registrations
+/// by, as its own refusal lists them: the managed-node id list and the two tag forms.
+///
+/// "The managed node ID or key-value pair to retrieve information about"
+/// (`DescribeMaintenanceWindowScheduleRequest$Targets`): this report resolves a target
+/// against the targets REGISTERED with a window, which are identified by node id or by tag,
+/// so the wider `Target$Key` vocabulary other operations take — a resource group, an EC2
+/// resource type, an automation's parameter values — names nothing a registration is
+/// reached by here.
+pub const SCHEDULE_TARGET_KEYS: &str = "InstanceIds, tag-key, or tag:<tag-key>";
+
+/// Why `key` is not a target key a schedule report resolves a registration by, or `None`
+/// when it is one ([`SCHEDULE_TARGET_KEYS`]).
+///
+/// The variable part of the sentence is the key the request submitted; everything else is
+/// fixed text, the listed set included.
+#[must_use]
+pub fn schedule_target_key_rejection(key: &str) -> Option<String> {
+    let resolves = key == super::commands::TARGET_KEY_INSTANCE_IDS
+        || key == super::TAG_KEY_FILTER_KEY
+        || key
+            .strip_prefix(super::TAG_FILTER_KEY_PREFIX)
+            .is_some_and(|tag_key| !tag_key.is_empty());
+    (!resolves).then(|| {
+        format!(
+            "{key} is not an known target key. Keys can one of the following: \
+             {SCHEDULE_TARGET_KEYS}"
+        )
+    })
+}
+
 /// The smallest page a report of upcoming executions serves, from the modelled
 /// `MaintenanceWindowSearchMaxResults` (`range 1..`).
 pub const MIN_SCHEDULE_PAGE_SIZE: i32 = 1;

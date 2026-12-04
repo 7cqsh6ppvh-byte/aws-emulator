@@ -436,7 +436,9 @@ async fn a_filter_values_band_is_stated_at_the_values_member() {
     }
 
     // The ceiling itself is not refused: the clause above is about the band and not about the
-    // member. What the handler then answers is that read's own business.
+    // member. What the handler then answers is that read's own business — a value at the
+    // ceiling is no invocation status, so the handler refuses it in its own words
+    // (`all/maintenance_window_read_criteria.rs`), which states no band clause.
     let router = router();
     let at_the_ceiling = "x".repeat(MAX_FILTER_VALUE);
     let (status, response) = call_in_region(
@@ -450,9 +452,8 @@ async fn a_filter_values_band_is_stated_at_the_values_member() {
         }),
     )
     .await;
-    assert_ne!(
-        error_code(&response),
-        "ValidationException",
+    assert!(
+        !error_message(&response).contains(&filter_value_band()),
         "case \"a value at the band's ceiling\": the band admits it, got {status} {response}"
     );
 }

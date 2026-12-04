@@ -169,7 +169,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::maintenance_windows::{
             is_schedule_filter_key, maintenance_window_not_found_message, schedule_filter_span,
-            schedule_page_size, MaintenanceWindowRecord, ScheduleCursor, SCHEDULE_FILTER_KEYS,
+            schedule_page_size, schedule_target_key_rejection, MaintenanceWindowRecord,
+            ScheduleCursor, SCHEDULE_FILTER_KEYS,
         };
         use crate::state::{invalid_filter_key_message, non_empty, INVALID_NEXT_TOKEN};
 
@@ -201,6 +202,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let page_size = schedule_page_size(input.max_results)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // A target is resolved against the targets REGISTERED with a window, which are
+        // reached by node id or by tag: a key outside that set reaches no registration at
+        // all, so the request is refused naming it rather than served a report narrowed by
+        // nothing ([`crate::state::maintenance_windows::schedule_target_key_rejection`]).
+        // This operation models no target error, so it is a 400 `ValidationException`.
+        for target in input.targets.as_deref().unwrap_or_default() {
+            let Some(key) = non_empty(target.key.as_deref()) else {
+                continue;
+            };
+            if let Some(why) = schedule_target_key_rejection(key) {
+                return Err(crate::scaffolded::Scaffolded::validation(why));
+            }
+        }
 
         // The token this operation hands out names the execution the next page starts at, so a
         // value that does not read as one of those is a token this read did not hand out: it

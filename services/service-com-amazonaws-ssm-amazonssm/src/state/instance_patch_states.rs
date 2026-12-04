@@ -192,19 +192,34 @@ pub fn instance_patch_state_page_size(max_results: Option<i32>) -> Result<usize,
     Ok(requested.min(MAX_INSTANCE_PATCH_STATES_PER_PAGE))
 }
 
-/// The page size the read that NAMES the nodes it reports on serves — the same modelled
+/// The lower bound the page size of the read that NAMES the nodes it reports on is held to.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-instance-patch-states-max-results-range`): `DescribeInstancePatchStates` serves a
+/// `MaxResults` of 9 and refuses one of 51 stating the ceiling 50, so the band the service
+/// enforces for it is 1..50 and not the `PatchComplianceMaxResults` 10..100 the published
+/// snapshot declares. The band is declared as the shape it is in the overlay model beside
+/// the snapshot (`smithy-model/LOCAL-ADDITIONS.md`), so the boundary walk and this backstop
+/// hold a request to the same band.
+pub const MIN_NAMED_INSTANCE_PATCH_STATE_PAGE_SIZE: i32 = 1;
+
+/// The upper bound of the same band, and the page a request naming no `MaxResults` is
+/// served up to (see [`MIN_NAMED_INSTANCE_PATCH_STATE_PAGE_SIZE`]).
+pub const MAX_NAMED_INSTANCE_PATCH_STATE_PAGE_SIZE: i32 = 50;
+
+/// The page size the read that NAMES the nodes it reports on serves — its own enforced
 /// `MaxResults` band, without the result-list cap [`instance_patch_state_page_size`] applies.
 ///
 /// `DescribeInstancePatchStates` answers an `InstancePatchStateList`, which carries no length
 /// of its own, while the patch-group read answers an `InstancePatchStatesList` of 1..5: the
 /// result shape is what bounds a page beyond `MaxResults`, so a read whose result shape bounds
-/// nothing is bounded by `MaxResults` alone. A request naming none is served up to the modelled
+/// nothing is bounded by `MaxResults` alone. A request naming none is served up to the band's
 /// maximum, as a caller asking for no bound is everywhere in this service.
 pub fn named_instance_patch_state_page_size(max_results: Option<i32>) -> Result<usize, String> {
     super::page_size(
         max_results,
-        MIN_INSTANCE_PATCH_STATE_PAGE_SIZE,
-        MAX_INSTANCE_PATCH_STATE_PAGE_SIZE,
+        MIN_NAMED_INSTANCE_PATCH_STATE_PAGE_SIZE,
+        MAX_NAMED_INSTANCE_PATCH_STATE_PAGE_SIZE,
     )
 }
 

@@ -431,6 +431,25 @@ pub fn is_step_execution_filter_key(key: &str) -> bool {
     crate::ops::types::STEP_EXECUTION_FILTER_KEY_VALUES.contains(&key)
 }
 
+/// Why a step-execution report's filter list cannot hold together because it names ONE
+/// filter key more than once, or `None` when every key it names is distinct.
+///
+/// A filter list is a CONJUNCTION of filters on distinct properties of a step execution, and
+/// each filter's own values are the set that property may hold: two filters on the same key
+/// would be two answers to the same question, so the request is refused instead of being
+/// served under one reading of it. The refusal names the key the caller repeated, taken from
+/// the request, so the caller knows which filter to drop.
+///
+/// The DEDUP is this crate's one reading of that rule
+/// ([`super::repeated_filter_key`]); only the sentence is this report's own, which is why it
+/// is worded here rather than shared with the managed-node describes' wording of it.
+pub fn duplicate_step_execution_filter_key<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    super::repeated_filter_key(keys)
+        .map(|key| format!("Cannot specify duplicate filter keys for {key}"))
+}
+
 /// Why `value` is not a value the step-execution filter key `key` may carry, or `None`
 /// when it is one.
 ///

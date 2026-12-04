@@ -69,9 +69,11 @@ const RESTATED_HERE: &[&str] = &[
 /// (`all/command_filter_local_additions.rs`, `all/node_attribute_local_addition.rs`,
 /// `all/automation_execution_filter_local_addition.rs`,
 /// `all/compliance_filter_local_addition.rs` and
-/// `all/association_filter_local_addition.rs`): the two Run Command history reads' inputs, the
+/// `all/association_filter_local_addition.rs` and
+/// `all/instance_patch_states_page_size_local_addition.rs`): the two Run Command history
+/// reads' inputs, the
 /// aggregator a node summary groups by, the execution report's input, the compliance filter,
-/// the association listing's filter
+/// the association listing's filter, the patch-state read's input
 /// and the shapes their members target. Named here so a shape added to the overlay that NO
 /// suite pins fails this check instead of drifting from the snapshot unnoticed.
 const RESTATED_ELSEWHERE: &[&str] = &[
@@ -106,6 +108,9 @@ const RESTATED_ELSEWHERE: &[&str] = &[
     "com.amazonaws.ssm#AssociationFilter",
     "com.amazonaws.ssm#AssociationFilterKey",
     "com.amazonaws.ssm#AssociationFilterValue",
+    "com.amazonaws.ssm#DescribeInstancePatchStatesRequest",
+    "com.amazonaws.ssm#InstanceIdList",
+    "com.amazonaws.ssm#PatchComplianceMaxResults",
 ];
 
 /// The shape a local type is declared from: the requirement structure, whose own schema a

@@ -154,8 +154,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::automation::{
-            is_step_execution_filter_key, step_execution_filter_value_rejection,
-            step_execution_page_size, StepExecutionRecord,
+            duplicate_step_execution_filter_key, is_step_execution_filter_key,
+            step_execution_filter_value_rejection, step_execution_page_size, StepExecutionRecord,
         };
         use crate::state::{
             invalid_filter_key_message, is_activation_id, request_region, UNISSUED_NEXT_TOKEN,
@@ -189,6 +189,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 ));
             }
+        }
+        // Every key above is one this report narrows by, so a key named TWICE is a
+        // conjunction the request may not express rather than a key the operation does not
+        // know: the refusal names the repeated key, through the one statement of that
+        // refusal ([`crate::state::automation::duplicate_step_execution_filter_key`]).
+        if let Some(why) =
+            duplicate_step_execution_filter_key(filters.iter().map(|filter| filter.key.as_str()))
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_filter_key(why));
+        }
+        for filter in filters {
             // A value outside what the key may carry is not a value of the property that
             // key filters, so the filter cannot be served: "The filter value isn't valid.
             // Verify the value and try again" (`InvalidFilterValue`).

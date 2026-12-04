@@ -415,6 +415,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// ([`crate::state::invalid_activation_ids_message`]), which is how the sibling
 /// `DescribeInstanceProperties` words the same refusal.
 fn check_filter_values(key: &str, values: &[String]) -> Result<(), DescribeInstanceInformationError> {
+    // A node runs ONE agent build, and this filter selects the nodes running one of them,
+    // so a filter carrying several values states no single build to select by: the
+    // operation's own modelled filter-value error reports it, in the one sentence this
+    // service states that refusal with
+    // ([`crate::state::AGENT_VERSION_FILTER_ONE_VALUE`]).
+    if key == crate::state::AGENT_VERSION_FILTER_KEY && values.len() > 1 {
+        return Err(
+            DescribeInstanceInformationErrorModeled::InvalidInstanceInformationFilterValue(
+                InvalidInstanceInformationFilterValue {
+                    message: Some(crate::state::AGENT_VERSION_FILTER_ONE_VALUE.to_string()),
+                },
+            )
+            .into(),
+        );
+    }
     if key == crate::state::ACTIVATION_IDS_FILTER_KEY {
         let rejected = crate::state::malformed_activation_ids(values);
         if !rejected.is_empty() {

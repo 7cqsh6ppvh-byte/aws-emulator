@@ -487,21 +487,24 @@ async fn a_report_is_projected_from_what_the_patching_operation_persisted() {
 #[tokio::test]
 async fn a_page_carries_what_was_asked_for_and_its_token_resumes_where_it_stopped() {
     let (router, engine) = service();
-    // More reports than the smallest page the modelled `MaxResults` admits, so a page size
-    // at that floor leaves a remainder to resume into.
+    // More reports than the page the enforced `MaxResults` floor admits, so a page size at
+    // that floor leaves a remainder to resume into.
     let seeded = seed_sequence(&engine, 23);
     let named: Vec<&str> = seeded.iter().map(String::as_str).collect();
 
-    // One row per page size: the modelled floor and ceiling of `MaxResults` (range 10..100),
-    // a size between them, one that divides the report count exactly, and no `MaxResults` at
-    // all. Whatever the size, walking the tokens reports every named node exactly once in
+    // One row per page size: the floor and ceiling of the band this read ENFORCES for
+    // `MaxResults` (1..50, the band declared in `smithy-model/local-additions.json`; see
+    // `smithy-model/LOCAL-ADDITIONS.md`), the published snapshot's own floor, a size between
+    // the bounds, one that divides the report count exactly, and no `MaxResults` at all.
+    // Whatever the size, walking the tokens reports every named node exactly once in
     // ascending node-id order.
     let cases: &[(&str, Option<i32>, usize)] = &[
-        ("the modelled floor", Some(10), 10),
+        ("the enforced floor", Some(1), 1),
+        ("the published snapshot's floor", Some(10), 10),
         ("a size between the bounds", Some(12), 12),
         ("a size that divides the reports exactly", Some(23), 23),
-        ("the modelled ceiling", Some(100), 100),
-        ("no MaxResults at all", None, 100),
+        ("the enforced ceiling", Some(50), 50),
+        ("no MaxResults at all", None, 50),
     ];
 
     for (case, max_results, expected_page) in cases {
@@ -532,7 +535,7 @@ async fn a_page_carries_what_was_asked_for_and_its_token_resumes_where_it_stoppe
                 break;
             }
             assert!(
-                pages <= seeded.len(),
+                pages <= seeded.len().saturating_add(1),
                 "case {case:?}: paging must terminate, got {pages} pages for {} reports",
                 seeded.len()
             );
@@ -545,18 +548,22 @@ async fn a_page_carries_what_was_asked_for_and_its_token_resumes_where_it_stoppe
 }
 
 #[tokio::test]
-async fn a_page_size_outside_the_modelled_range_is_refused() {
+async fn a_page_size_outside_the_enforced_range_is_refused() {
     let (router, engine) = service();
     seed_mixed_reports(&engine);
 
-    // The published bounds of `PatchComplianceMaxResults` (range 10..100) and one past each:
-    // a page size the model admits is served, one outside it is refused as the validation of
-    // the request it is.
+    // The bounds this read ENFORCES for `PatchComplianceMaxResults` (1..50, declared in
+    // `smithy-model/local-additions.json`) and one past each, plus the two bounds the
+    // published snapshot declares (10..100): a page size the band admits is served, one
+    // outside it is refused as the validation of the request it is.
     let cases: &[(&str, i32, u16)] = &[
-        ("one below the floor", 9, 400),
-        ("the floor", 10, 200),
-        ("the ceiling", 100, 200),
-        ("one past the ceiling", 101, 400),
+        ("one below the floor", 0, 400),
+        ("the floor", 1, 200),
+        ("below the published snapshot's floor", 9, 200),
+        ("the published snapshot's floor", 10, 200),
+        ("the ceiling", 50, 200),
+        ("one past the ceiling", 51, 400),
+        ("the published snapshot's ceiling", 100, 400),
     ];
 
     for (case, max_results, expected_status) in cases {

@@ -153,6 +153,7 @@ async fn a_loop_runs_its_body_once_per_iteration() {
             case: "a condition that never holds",
             inputs: json!({
                 "LoopCondition": {"Variable": "{{ Keep }}", "StringEquals": "never"},
+                "MaxIterations": 5,
             }),
             body: json!([tick("inner")]),
             expected: vec![],

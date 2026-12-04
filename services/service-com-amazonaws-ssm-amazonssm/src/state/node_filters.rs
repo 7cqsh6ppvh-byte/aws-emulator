@@ -73,13 +73,68 @@ pub fn is_legacy_node_filter_key(key: &str) -> bool {
 pub fn duplicate_filter_key_rejection<'a>(
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
+    repeated_filter_key(keys).map(|key| format!("Cannot specify duplicate filter {key}"))
+}
+
+/// The FIRST key `keys` names more than once, or `None` when every key it names is distinct.
+///
+/// This crate's one reading of "a filter list is a conjunction of filters on distinct
+/// attributes": the reading is shared and only the SENTENCE is the operation's, so the
+/// managed-node describes word it one way ([`duplicate_filter_key_rejection`]) and the
+/// Automation step report another
+/// (`super::automation::duplicate_step_execution_filter_key`) over one dedup.
+pub fn repeated_filter_key<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
-    for key in keys {
-        if !seen.insert(key) {
-            return Some(format!("Cannot specify duplicate filter {key}"));
+    keys.into_iter().find(|key| !seen.insert(key))
+}
+
+/// The filter key a managed-node describe narrows by the SSM Agent build a node runs
+/// ("Valid filter key values: … AgentVersion …", the `InstanceInformationStringFilter$Key`
+/// doc, and one of the modelled `InstanceInformationFilterKey` values).
+pub const AGENT_VERSION_FILTER_KEY: &str = "AgentVersion";
+
+/// How Systems Manager states that the agent-version filter of a node INFORMATION describe
+/// was given more than one value.
+///
+/// `InstanceInformation$AgentVersion` is "the version of the SSM Agent running on your
+/// Linux managed node" — one build per node — and that filter selects nodes running ONE of
+/// them, so a filter carrying several values states no single build to select by. Fixed
+/// text: the member it is about is the filter's key, which the sentence names, and nothing
+/// of the request's values is quoted back.
+pub const AGENT_VERSION_FILTER_ONE_VALUE: &str =
+    "AgentVersion filter may contain only one value.";
+
+/// The most tag keys one managed-node describe may narrow by.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-instance-properties-filters-with-operator-count`): a describe naming six
+/// tag keys is refused 400 `ValidationException` stating the count the request came to and
+/// this ceiling, while the filter list's own modelled length admits far more entries — so
+/// the ceiling is on the TAG KEYS a request names rather than on the list.
+pub const MAX_NODE_TAG_FILTER_KEYS: usize = 5;
+
+/// Why a managed-node describe narrows by more tag keys than it may
+/// ([`MAX_NODE_TAG_FILTER_KEYS`]), or `None` when it names no more than that.
+///
+/// A filter keyed `tag:{keyname}` names the ONE tag key written after the colon, and a
+/// [`TAG_KEY_FILTER_KEY`] filter names one per value it carries — each value of that filter
+/// IS a tag key ("Valid tag examples: `Key=tag-key,Values=Purpose`") — so the tag keys a
+/// filter list names is the sum over both forms. The refusal states the count the request
+/// came to, taken from the request, and the ceiling.
+pub fn tag_filter_key_count_rejection<'a>(
+    filters: impl IntoIterator<Item = (&'a str, &'a [String])>,
+) -> Option<String> {
+    let mut named = 0usize;
+    for (key, values) in filters {
+        if key == TAG_KEY_FILTER_KEY {
+            named = named.saturating_add(values.len());
+        } else if is_tag_filter_key(key) {
+            named = named.saturating_add(1);
         }
     }
-    None
+    (named > MAX_NODE_TAG_FILTER_KEYS).then(|| {
+        format!("The number of tag keys was {named}. Max: {MAX_NODE_TAG_FILTER_KEYS}.")
+    })
 }
 
 /// Whether `id` is an activation id — the modelled `ActivationId` pattern

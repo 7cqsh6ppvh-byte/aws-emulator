@@ -56,6 +56,30 @@ pub fn is_execution_status_filter_key(key: &str) -> bool {
     EXECUTION_STATUS_FILTER_KEYS.contains(&key)
 }
 
+/// Why the values a STATUS filter of ONE task execution's INVOCATIONS carries are not
+/// invocation statuses, or `None` when every one of them is.
+///
+/// The key narrows by the status an invocation holds, whose values are the modelled
+/// `MaintenanceWindowExecutionStatus` set
+/// (`crate::ops::types::MAINTENANCE_WINDOW_EXECUTION_STATUS_VALUES`) — "the supported filter
+/// key is `STATUS` with the corresponding values `PENDING`, `IN_PROGRESS`, `SUCCESS`,
+/// `FAILED`, `TIMED_OUT`, `CANCELLING`, and `CANCELLED`" — so a value outside that
+/// enumerated type is no status an invocation could ever hold and the read is refused
+/// instead of being served a narrowing that matches nothing. The sentence names the values
+/// it rejected, which are the request's own, in the order the request listed them.
+#[must_use]
+pub fn invocation_status_filter_rejection(values: &[String]) -> Option<String> {
+    let rejected: Vec<&str> = values
+        .iter()
+        .map(String::as_str)
+        .filter(|value| {
+            !crate::ops::types::MAINTENANCE_WINDOW_EXECUTION_STATUS_VALUES.contains(value)
+        })
+        .collect();
+    (!rejected.is_empty())
+        .then(|| format!("Invocation Status [{}] are not valid", rejected.join(", ")))
+}
+
 /// The page size a describe of a run's task executions, or of one task execution's
 /// invocations, serves (see `super::page_size`).
 ///
