@@ -440,6 +440,142 @@ async fn a_program_the_simulator_cannot_run_fails_its_task_with_the_reason() {
     );
 }
 
+/// The array expressions the device's own capability document publishes as forbidden for
+/// an OpenQASM program, read back over HTTP.
+async fn forbidden_array_operations(braket: &Braket, device_arn: &str) -> Vec<String> {
+    let reply = braket.get_device(device_arn).await;
+    assert_eq!(
+        reply.status, 200,
+        "case device {device_arn}: GetDevice must answer 200, got {} {}",
+        reply.status, reply.body
+    );
+    let document: Value = serde_json::from_str(member(&reply.body, "deviceCapabilities"))
+        .unwrap_or_else(|e| panic!("case device {device_arn}: deviceCapabilities is JSON ({e})"));
+    document
+        .pointer("/action/braket.ir.openqasm.program/forbiddenArrayOperations")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!("case device {device_arn}: no forbiddenArrayOperations: {document}")
+        })
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case device {device_arn}: a forbidden operation is a string: {entry}")
+                })
+                .to_string()
+        })
+        .collect()
+}
+
+/// RULE: an array expression the device's capability document publishes as forbidden is
+/// one no program for that device is run with — what the catalog advertises and what the
+/// service accepts are the same rule, so a program that addresses a declared register with
+/// anything but a single index ends its task in the modelled failure status with the
+/// reason, while one that addresses a single element runs.
+///
+/// The table is one row per FORM the published list names: joining two registers, counting
+/// from the end, a span with and without a stride (the `range`, `rangeWithStep` and
+/// `slicing` entries are all written as that span) and an explicit set of indices. Each row
+/// states the published entry it exercises, and the suite asserts that entry really is in
+/// the document the device publishes.
+#[tokio::test]
+async fn a_program_using_a_forbidden_array_operation_is_not_run() {
+    let (braket, s3) = Braket::with_s3();
+    create_bucket(&s3).await;
+
+    let published = forbidden_array_operations(&braket, SV1).await;
+
+    // (the published entry the row exercises, the case, the program that uses it)
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "concatenation",
+            "two registers joined",
+            "OPENQASM 3.0; qubit[2] q; qubit[2] r; h q ++ r;",
+        ),
+        (
+            "negativeIndex",
+            "an index counted from the end",
+            "OPENQASM 3.0; qubit[2] q; h q[-1];",
+        ),
+        (
+            "range",
+            "a span of the register",
+            "OPENQASM 3.0; qubit[3] q; h q[0:1];",
+        ),
+        (
+            "rangeWithStep",
+            "a span with a stride",
+            "OPENQASM 3.0; qubit[4] q; h q[0:2:3];",
+        ),
+        (
+            "slicing",
+            "a sub-array of the register",
+            "OPENQASM 3.0; qubit[4] q; h q[1:3];",
+        ),
+        (
+            "selection",
+            "an explicit set of indices",
+            "OPENQASM 3.0; qubit[2] q; h q[{0, 1}];",
+        ),
+    ];
+
+    for (index, (operation, case, source)) in cases.iter().enumerate() {
+        assert!(
+            published.iter().any(|entry| entry == operation),
+            "case {case}: the device publishes {operation:?} as forbidden, got {published:?}"
+        );
+        let created = braket
+            .create_task(create_body(
+                &format!("forbidden-array-token-{index}"),
+                SV1,
+                4,
+                BUCKET,
+                &openqasm_action(source),
+            ))
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case}: the create is accepted, got {} {}",
+            created.status, created.body
+        );
+        let task = poll_until_terminal(&braket, &created.str_member("quantumTaskArn")).await;
+        assert_eq!(
+            member(&task, "status"),
+            "FAILED",
+            "case {case}: a program using the forbidden {operation} must not run, got {task}"
+        );
+        assert!(
+            !member(&task, "failureReason").trim().is_empty(),
+            "case {case}: a task that was not run states why, got {task}"
+        );
+    }
+
+    // The other half of the rule: addressing exactly ONE element by its index is the
+    // array expression the published list does NOT carry, and it runs.
+    let allowed = braket
+        .create_task(create_body(
+            "forbidden-array-control",
+            SV1,
+            4,
+            BUCKET,
+            &openqasm_action("OPENQASM 3.0; qubit[2] q; h q[0]; x q[1];"),
+        ))
+        .await;
+    assert_eq!(
+        allowed.status, 200,
+        "case a single indexed element: expected 200, got {} {}",
+        allowed.status, allowed.body
+    );
+    let task = poll_until_terminal(&braket, &allowed.str_member("quantumTaskArn")).await;
+    assert_eq!(
+        member(&task, "status"),
+        "COMPLETED",
+        "case a single indexed element: expected the run to complete, got {task}"
+    );
+}
+
 /// A request the service cannot serve is refused with `ValidationException` (400) and the
 /// message of the member that failed, and NO task is minted for it.
 #[tokio::test]

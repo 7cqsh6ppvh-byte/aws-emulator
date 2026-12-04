@@ -1467,3 +1467,146 @@ async fn a_listed_device_is_refused_work_by_the_status_it_is_listed_in() {
         accepted.status, accepted.body
     );
 }
+
+/// The array expressions an OpenQASM device-action entry forbids, in the order the
+/// published schema names them.
+///
+/// Source: the `forbiddenArrayOperations` member of the published OpenQASM
+/// device-action properties, which names every way of addressing other than one element
+/// of a declared array by its index — joining two arrays, counting from the end, a span
+/// with and without a stride, a sub-array, and an explicit set of indices.
+const PUBLISHED_FORBIDDEN_ARRAY_OPERATIONS: &[&str] = &[
+    "concatenation",
+    "negativeIndex",
+    "range",
+    "rangeWithStep",
+    "slicing",
+    "selection",
+];
+
+/// The noise-channel pragma family, in the order the published device-action schema lists
+/// it.
+///
+/// Source: the `braket_noise_*` family of the published OpenQASM device-action
+/// properties. The order is the schema's own and is NOT alphabetical, which is the point
+/// of the rule under test.
+const PUBLISHED_NOISE_PRAGMAS: &[&str] = &[
+    "braket_noise_amplitude_damping",
+    "braket_noise_bit_flip",
+    "braket_noise_depolarizing",
+    "braket_noise_kraus",
+    "braket_noise_pauli_channel",
+    "braket_noise_generalized_amplitude_damping",
+    "braket_noise_phase_flip",
+    "braket_noise_phase_damping",
+    "braket_noise_two_qubit_dephasing",
+    "braket_noise_two_qubit_depolarizing",
+];
+
+/// The pragmas of `list` that belong to the noise family, and where in `list` the first
+/// of them is.
+fn noise_run(list: &[String]) -> (Vec<String>, Option<usize>) {
+    let first = list
+        .iter()
+        .position(|pragma| pragma.starts_with(NOISE_PRAGMA_PREFIX));
+    let family: Vec<String> = list
+        .iter()
+        .filter(|pragma| pragma.starts_with(NOISE_PRAGMA_PREFIX))
+        .cloned()
+        .collect();
+    (family, first)
+}
+
+/// RULE: a catalog list the published device schema defines is published WHOLE and in the
+/// published order — a device-action entry carries every member of the family the schema
+/// names, in the schema's own sequence, never re-sorted and never abridged.
+///
+/// The table is every device of the inventory that accepts an OpenQASM action, so its rows
+/// differ in device type, status, provider, noise support and which of the two pragma lists
+/// the noise family lands in — including devices the recorded run never read. A list that
+/// is alphabetised, or one short of an entry, fails here.
+#[tokio::test]
+async fn an_openqasm_entry_publishes_the_schema_s_catalogs_whole_and_in_order() {
+    let braket = Braket::new();
+    let inventory = braket.inventory().await;
+
+    // The published order is the schema's, not one a sort produces: pinned so a catalog
+    // that was alphabetised cannot satisfy this suite by accident.
+    let mut alphabetical = PUBLISHED_NOISE_PRAGMAS.to_vec();
+    alphabetical.sort_unstable();
+    assert_ne!(
+        alphabetical.as_slice(),
+        PUBLISHED_NOISE_PRAGMAS,
+        "case the published noise family: the schema's order is not the alphabetical one, \
+         so the two lists must differ"
+    );
+
+    let mut openqasm_entries = 0usize;
+    let mut noise_supported_devices = 0usize;
+    let mut noise_forbidden_devices = 0usize;
+
+    for summary in &inventory {
+        let arn = member(summary, "deviceArn");
+        let document = capabilities(&braket, arn).await;
+        let actions = document
+            .get("action")
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("case device {arn}: no action map: {document}"));
+        let Some(entry) = actions.get(ACTION_OPENQASM) else {
+            continue;
+        };
+        openqasm_entries += 1;
+        let case = format!("device {arn}");
+
+        assert_eq!(
+            string_array(entry, "forbiddenArrayOperations", &case),
+            PUBLISHED_FORBIDDEN_ARRAY_OPERATIONS,
+            "case {case}: expected the published forbidden array operations \
+             {PUBLISHED_FORBIDDEN_ARRAY_OPERATIONS:?}, got {:?}",
+            string_array(entry, "forbiddenArrayOperations", &case)
+        );
+
+        // The noise family is published in whichever list the device's own ability puts
+        // it in, and in both cases it is the published family, in the published order and
+        // in one unbroken run.
+        let supported = string_array(entry, "supportedPragmas", &case);
+        let forbidden = string_array(entry, "forbiddenPragmas", &case);
+        let (in_supported, supported_at) = noise_run(&supported);
+        let (in_forbidden, forbidden_at) = noise_run(&forbidden);
+        let (list_name, family, list, first) = if in_supported.is_empty() {
+            noise_forbidden_devices += 1;
+            ("forbiddenPragmas", in_forbidden, &forbidden, forbidden_at)
+        } else {
+            noise_supported_devices += 1;
+            ("supportedPragmas", in_supported, &supported, supported_at)
+        };
+        assert_eq!(
+            family,
+            PUBLISHED_NOISE_PRAGMAS,
+            "case {case}: {list_name} carries the published noise family \
+             {PUBLISHED_NOISE_PRAGMAS:?}, got {family:?}"
+        );
+        let first = first.unwrap_or_else(|| {
+            panic!("case {case}: {list_name} carries no noise pragma at all: {list:?}")
+        });
+        let run = &list[first..(first + family.len()).min(list.len())];
+        assert_eq!(
+            run,
+            PUBLISHED_NOISE_PRAGMAS,
+            "case {case}: the noise family is one unbroken run of {list_name} in the \
+             published order, got {run:?} at index {first} of {list:?}"
+        );
+    }
+
+    assert!(
+        openqasm_entries >= 2,
+        "the inventory must publish at least two OpenQASM action entries to span the \
+         rule, got {openqasm_entries}"
+    );
+    assert!(
+        noise_supported_devices >= 1 && noise_forbidden_devices >= 1,
+        "the rule holds in BOTH pragma lists: expected at least one device publishing the \
+         noise family as supported and one as forbidden, got {noise_supported_devices} \
+         and {noise_forbidden_devices}"
+    );
+}

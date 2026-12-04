@@ -940,13 +940,24 @@ const MAXIMUM_QUBIT_ARRAYS: u32 = 1;
 const MAXIMUM_CLASSICAL_ARRAYS: u32 = 1;
 /// `forbiddenArrayOperations`: the array expressions no OpenQASM program may use.
 ///
-/// A property of the OpenQASM device-action schema, as [`MAXIMUM_QUBIT_ARRAYS`] is.
+/// A property of the OpenQASM device-action schema, as [`MAXIMUM_QUBIT_ARRAYS`] is, so it
+/// is published as the schema's own list: the WHOLE family of array expressions that
+/// schema names, in the order it names them. Every way of addressing more or less than
+/// one element of a declared array is in it — joining two arrays (`concatenation`),
+/// counting from the end (`negativeIndex`), a span with and without a stride (`range`,
+/// `rangeWithStep`), a sub-array of one (`slicing`) and an explicit set of indices
+/// (`selection`, the `q[{0, 2}]` form) — because a program may address exactly one
+/// element of an array by its index and nothing else. An expression the catalog leaves out
+/// is one a client builds a program with and the service then refuses, so the list has to
+/// be complete: [`quantum_program`] lowers none of these forms, which is the same rule
+/// enforced on a submitted program.
 const FORBIDDEN_ARRAY_OPERATIONS: &[&str] = &[
     "concatenation",
     "negativeIndex",
     "range",
     "rangeWithStep",
     "slicing",
+    "selection",
 ];
 
 /// The observables a measured result type may be taken against — the Pauli bases,
@@ -958,15 +969,22 @@ const OBSERVABLES: &[&str] = &["x", "y", "z", "h", "i", "hermitian"];
 /// Applying a noise channel needs a device that MODELS noise (a density-matrix
 /// simulator), so these are supported exactly where [`DeviceSeed::noise`] is set and
 /// forbidden everywhere else.
+///
+/// The rows are in the order the published device-action schema lists the noise family,
+/// which is the order the schema package grew it in and NOT alphabetical: a published
+/// catalog list is data of the catalog, so it is carried here as published and copied into
+/// the document unsorted (see [`pragmas`]). Sorting it would make the document unequal to
+/// the published one for a client that compares the capability document or keys off a
+/// position within a pragma family.
 const NOISE_PRAGMAS: &[&str] = &[
     "braket_noise_amplitude_damping",
     "braket_noise_bit_flip",
     "braket_noise_depolarizing",
-    "braket_noise_generalized_amplitude_damping",
     "braket_noise_kraus",
     "braket_noise_pauli_channel",
-    "braket_noise_phase_damping",
+    "braket_noise_generalized_amplitude_damping",
     "braket_noise_phase_flip",
+    "braket_noise_phase_damping",
     "braket_noise_two_qubit_dephasing",
     "braket_noise_two_qubit_depolarizing",
 ];
@@ -1234,10 +1252,11 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         cost: (0.075, "minute"),
         summary: "Amazon Braket state vector simulator",
         documentation_section: SIMULATOR_SECTION,
-        // The asset this entry is published with. A published asset URL may carry a
-        // content fingerprint of the asset between its name and its extension; that
-        // fingerprint belongs to the asset served rather than to the catalog entry, so
-        // the entry carries the asset's own path.
+        // The asset this entry is published with, carried verbatim as data of the row.
+        // A published asset URL may also carry a content fingerprint of the asset file
+        // between its name and its extension; that digest is taken over bytes this
+        // emulator neither serves nor holds, so nothing here can compute one and the row
+        // carries the asset's own path.
         image_url: "https://d1.awsstatic.com/about-aws/whats-new/lpm-assets/services/SiteMerch_Qx_Editorial-reInvent.png",
         published_at: "2022-06-22T10:18:00",
     },
