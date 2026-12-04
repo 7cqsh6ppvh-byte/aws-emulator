@@ -28,7 +28,7 @@ use super::{
     Terminology, Transform, AUTO_LANGUAGE_CODE, MAX_DOCUMENT_BYTES,
 };
 use crate::ops::types::{
-    InputDataConfig, InvalidRequestException, JobDetails, OutputDataConfig,
+    InputDataConfig, InvalidFilterException, InvalidRequestException, JobDetails, OutputDataConfig,
     ResourceNotFoundException, TextTranslationJobProperties, TranslationSettings,
 };
 
@@ -158,6 +158,21 @@ pub fn unassumable_data_access_role(data_access_role_arn: &str) -> InvalidReques
 pub fn job_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some("Request failed due to job not found.".to_string()),
+    }
+}
+
+/// The `InvalidFilterException` a listing whose job filter this service cannot
+/// honour is refused with.
+///
+/// The sentence is the one Amazon Translate states for this error class, beside
+/// the one [`job_not_found`] states for its own: wholly fixed text, naming
+/// neither the filter members the request stated nor anything out of the store,
+/// so what reaches the caller is the service's wording rather than the prose the
+/// model documents the exception shape with (that prose describes the error to a
+/// reader; it is not what the service puts on the wire).
+pub fn invalid_job_filter() -> InvalidFilterException {
+    InvalidFilterException {
+        message: Some("Request failed due to invalid job filter.".to_string()),
     }
 }
 

@@ -64,6 +64,7 @@ use super::types::*;
 
 use std::time::SystemTime;
 
+use crate::state::batch_translation::invalid_job_filter;
 use crate::state::{
     decode_page_token, encode_page_token, invalid_request, page_size, service_state,
     JOB_PAGE_TOKEN,
@@ -76,17 +77,12 @@ const DEFAULT_PAGE_SIZE: i32 = 100;
 
 /// The `InvalidFilterException` a request stating more than one filter is
 /// refused with: "You can only set one filter at a time"
-/// (`smithy_query shape=ListTextTranslationJobsRequest member=Filter`), stated
-/// as the sentence the model documents for the error class
-/// (`smithy_query shape=InvalidFilterException`).
+/// (`smithy_query shape=ListTextTranslationJobsRequest member=Filter`), worded
+/// by the service's own sentence for this error class
+/// ([`crate::state::batch_translation::invalid_job_filter`]) rather than by the
+/// prose the model documents the exception shape with.
 fn invalid_filter() -> ListTextTranslationJobsError {
-    ListTextTranslationJobsErrorModeled::InvalidFilterException(InvalidFilterException {
-        message: Some(
-            "The filter specified for the operation is not valid. Specify a different filter."
-                .to_string(),
-        ),
-    })
-    .into()
+    ListTextTranslationJobsErrorModeled::InvalidFilterException(invalid_job_filter()).into()
 }
 
 /// A stored instant as the seconds since the epoch a filter's timestamp is

@@ -1418,7 +1418,7 @@ async fn submitted_jobs_are_listed_filtered_and_paged() {
     );
     assert_eq!(
         message(&parsed),
-        "The filter specified for the operation is not valid. Specify a different filter.",
+        "Request failed due to invalid job filter.",
         "got {parsed}"
     );
 

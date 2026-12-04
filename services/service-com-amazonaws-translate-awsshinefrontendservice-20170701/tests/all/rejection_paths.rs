@@ -846,3 +846,107 @@ async fn the_tag_limit_is_enforced_over_the_resulting_tag_set() {
         );
     }
 }
+
+/// The sentence a listing refused for its job filter carries. Fixed text for the
+/// whole error class: nothing out of the request or the store is interpolated
+/// into it.
+const INVALID_JOB_FILTER: &str = "Request failed due to invalid job filter.";
+
+/// `TextTranslationJobFilter`'s four members in their modelled order
+/// (`smithy_query shape=TextTranslationJobFilter`), each paired with a value
+/// inside its own constraints, so a case is refused for the FILTER it states
+/// rather than for a member the front door would reject first.
+///
+/// `set` picks one of two such value sets, which is what makes the message's
+/// independence from the request observable.
+fn job_filter_members(set: usize) -> [(&'static str, Value); 4] {
+    if set == 0 {
+        [
+            ("JobName", json!("alpha-job")),
+            ("JobStatus", json!("COMPLETED")),
+            ("SubmittedBeforeTime", json!(1_700_000_000_i64)),
+            ("SubmittedAfterTime", json!(1_000_000_000_i64)),
+        ]
+    } else {
+        [
+            ("JobName", json!("second.set-99")),
+            ("JobStatus", json!("STOP_REQUESTED")),
+            ("SubmittedBeforeTime", json!(1_600_000_000.5_f64)),
+            ("SubmittedAfterTime", json!(0_i64)),
+        ]
+    }
+}
+
+/// A job filter this service cannot honour — "You can only set one filter at a
+/// time" (`smithy_query shape=ListTextTranslationJobsRequest member=Filter`) —
+/// is refused as HTTP 400 `InvalidFilterException` stating the service's own
+/// fixed sentence for that error class, never the prose the model documents the
+/// exception shape with.
+///
+/// The table spans every subset of the filter's members, so it varies which
+/// members are stated, how many, and — across the two value sets — the values
+/// and the timestamp forms they carry: a subset of two or more is refused with
+/// exactly that message whatever it states, and a subset of one, like no filter
+/// at all, is honoured.
+#[tokio::test]
+async fn an_unhonourable_job_filter_is_refused_with_the_fixed_sentence_for_its_class() {
+    let router = router();
+
+    for set in 0..2 {
+        let members = job_filter_members(set);
+        for mask in 0u32..(1 << members.len()) {
+            let stated: Vec<(&str, Value)> = members
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1u32 << index) != 0)
+                .map(|(_, (name, value))| (*name, value.clone()))
+                .collect();
+            let names: Vec<&str> = stated.iter().map(|(name, _)| *name).collect();
+            let filter: Value = stated
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), value.clone()))
+                .collect::<serde_json::Map<String, Value>>()
+                .into();
+            let case = format!("value set {set}, filter members {names:?}");
+
+            let (status, answered) = call(
+                &router,
+                "ListTextTranslationJobs",
+                &json!({"Filter": filter}),
+            )
+            .await;
+
+            if stated.len() > 1 {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: expected a filter of several members to be refused with 400, \
+                     got {status} {answered}"
+                );
+                assert_eq!(
+                    error_code(&answered),
+                    "InvalidFilterException",
+                    "case {case}: expected InvalidFilterException, got {answered}"
+                );
+                assert_eq!(
+                    message(&answered),
+                    INVALID_JOB_FILTER,
+                    "case {case}: expected {INVALID_JOB_FILTER:?}, got {answered}"
+                );
+            } else {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: expected one filter at a time to be honoured, got {status} \
+                     {answered}"
+                );
+            }
+        }
+    }
+
+    // A listing that states no filter at all is honoured too: the refusal is
+    // about the filter the request states, not about asking for a listing.
+    let (status, answered) = call(&router, "ListTextTranslationJobs", &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "a listing with no filter is honoured, got {status} {answered}"
+    );
+}
