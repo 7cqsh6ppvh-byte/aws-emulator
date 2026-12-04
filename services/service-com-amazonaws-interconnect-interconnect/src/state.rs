@@ -575,6 +575,21 @@ impl ComAmazonawsInterconnectInterconnectState {
             .filter(|stored| exists_as_resource(stored))
     }
 
+    /// How many connections this account HOLDS, which is what the account's connection
+    /// quota ([`MAX_CONNECTIONS`]) counts.
+    ///
+    /// Asked of the same predicate every other reader of the terminal state asks
+    /// ([`exists_as_resource`]), so the quota and the writers that require the resource
+    /// to still exist cannot disagree about which records are resources of the account:
+    /// a record the clock has settled into the terminal state is not one, even though it
+    /// stays readable by its identifier until its retention elapses.
+    pub fn held_connection_count(&self) -> usize {
+        self.connections
+            .values()
+            .filter(|stored| exists_as_resource(stored))
+            .count()
+    }
+
     /// Make room for one more record: while the store is at [`MAX_STORED_RECORDS`],
     /// drop the terminal record whose retention expires first (the oldest one to
     /// have been deleted), together with its reverse-index entries. A live

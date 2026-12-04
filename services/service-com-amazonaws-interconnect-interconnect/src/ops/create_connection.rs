@@ -475,15 +475,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The account's connection quota, which counts the connections the account
-        // HOLDS: a quota is about live resources, so a record already in the
-        // terminal `deleted` state does not consume it, even though the store keeps
-        // it readable until its retention elapses. Checked BEFORE anything is
-        // stored, so an accepted call is the only thing that can grow the store.
-        let live_connections = store
-            .connections
-            .values()
-            .filter(|stored| stored.connection.state != "deleted")
-            .count();
+        // HOLDS: a quota is about live resources, so a record the store no longer
+        // counts as a resource of the account does not consume it, even though the
+        // store keeps it readable until its retention elapses. The question is asked
+        // of the state module, which owns that one predicate for every reader of it,
+        // so this count cannot drift from the writers that ask it too. Checked BEFORE
+        // anything is stored, so an accepted call is the only thing that can grow the
+        // store.
+        let live_connections = store.held_connection_count();
         if live_connections >= crate::state::MAX_CONNECTIONS {
             return Err(CreateConnectionErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {
