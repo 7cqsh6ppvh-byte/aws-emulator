@@ -104,10 +104,15 @@ pub(crate) fn names_a_session_of(message: &str, role: &str) -> bool {
     })
 }
 
-/// This service, EventBridge, Amazon SQS, IAM and the token service over ONE shared engine,
-/// as `core/router/src/lib.rs` mounts them: the action an integration performs is dispatched
-/// back into this same router, so the bus it publishes onto is the bus this suite put a rule
-/// on.
+/// This service, EventBridge, Amazon SQS, KMS, IAM and the token service over ONE shared
+/// engine, as `core/router/src/lib.rs` mounts them: the action an integration performs is
+/// dispatched back into this same router, so the bus it publishes onto is the bus this suite
+/// put a rule on.
+///
+/// KMS is mounted because the queue a first-class send addresses may be encrypted with a
+/// customer managed key, and whether the data key that send needs may be generated at all is
+/// THAT service's decision — which is what the suite driving an encrypted queue reads
+/// ([`crate::http_api_sqs_subtype_key_refusal_wire_form`]).
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
     /// The Region every call below is signed for, and the Region in the hosts of the other
@@ -143,6 +148,9 @@ impl Emulator {
             service_com_amazonaws_eventbridge_awsevents::EmulatedService::new(Arc::clone(&engine)),
         );
         router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
             Arc::clone(&engine),
         ));
         router.register_service(
@@ -223,6 +231,13 @@ impl Emulator {
     /// One Amazon SQS call that must be served (`awsJson1_0`, `AmazonSQS.<Operation>`).
     pub(crate) async fn sqs(&self, case: &str, operation: &str, body: &Value) -> Value {
         self.rpc(case, "sqs", "AmazonSQS", "1.0", operation, body)
+            .await
+    }
+
+    /// One KMS call that must be served (`awsJson1_1`, `TrentService.<Operation>`) — the
+    /// service that owns the key an encrypted queue's messages are sealed under.
+    pub(crate) async fn kms(&self, case: &str, operation: &str, body: &Value) -> Value {
+        self.rpc(case, "kms", "TrentService", "1.1", operation, body)
             .await
     }
 
@@ -557,7 +572,12 @@ impl Emulator {
 
     /// A queue named `name` created with `attributes`: the ONE create every queue in this
     /// suite is made with, so the kinds it needs differ in that map alone. Answers its url.
-    async fn queue_with(&self, case: &str, name: &str, attributes: Value) -> String {
+    pub(crate) async fn queue_with(
+        &self,
+        case: &str,
+        name: &str,
+        attributes: Value,
+    ) -> String {
         let created = self
             .sqs(
                 case,
@@ -594,7 +614,7 @@ impl Emulator {
     /// Every message waiting on the queue at `url`, WHOLE — the record a consumer reads, so
     /// the id the queue holds for a message can be compared with the id its sender was
     /// answered — taken off it.
-    async fn received(&self, case: &str, url: &str) -> Vec<Value> {
+    pub(crate) async fn received(&self, case: &str, url: &str) -> Vec<Value> {
         let received = self
             .sqs(
                 case,
