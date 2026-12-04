@@ -23,7 +23,8 @@
 //! 3. The same template, over the three things a clause's PLACE in that message is
 //!    decided by, each asserted over its own table below: an ABSENT member is stated
 //!    with no value token at all (it submitted none), two requirements of ONE member
-//!    state the EXPRESSION the value must match before any bound on it, and a
+//!    state the length FLOOR the value fell under before the EXPRESSION it must match
+//!    and every other bound after it, and a
 //!    constraint the model declares on the ELEMENTS of a collection member is stated
 //!    at that MEMBER with the element shape's whole declared set nested inside
 //!    `Member must satisfy constraint: [ … ]`.
@@ -1221,16 +1222,31 @@ async fn an_absent_required_member_is_stated_with_no_value_token() {
     }
 }
 
-/// RULE: where ONE member broke two requirements, the clause for the EXPRESSION the value
-/// must match is stated BEFORE the clause for any bound on it — the expression is the shape
-/// of the value and a bound is a measure of it.
+/// `WorkflowId`'s modelled `@pattern` as a clause quotes it
+/// (`smithy_query(query="shape",shape="com.amazonaws.transfer#WorkflowId")` declares
+/// `^w-([a-z0-9]{17})$`, `len 19..19`).
+const WORKFLOW_ID_PATTERN: &str = "Member must satisfy regular expression pattern: w-([a-z0-9]{17})";
+
+/// `ExecutionId`'s, likewise
+/// (`smithy_query(query="shape",shape="com.amazonaws.transfer#ExecutionId")` declares the
+/// UUID expression below, `len 36..36`).
+const EXECUTION_ID_PATTERN: &str = r"Member must satisfy regular expression pattern: [0-9a-fA-F]{8}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{12}";
+
+/// A `WorkflowId` satisfying that pattern and its `len 19..19`, so a row about ANOTHER
+/// member of the same request is refused for that member alone.
+const WELL_FORMED_WORKFLOW_ID: &str = "w-0123456789abcdef0";
+
+/// RULE: where ONE member broke two requirements, the clause for the length FLOOR the value
+/// fell under is stated FIRST, then the clause for the EXPRESSION the value must match, then
+/// the clause for any other requirement on it — so a value that is too SHORT is reported
+/// floor-first and a value that is too LONG is reported expression-first.
 ///
 /// The rows differ along the operation, the member and its target shape, which bound the
-/// value also broke (the length maximum and the length minimum), and how it broke it (too
-/// long, too short), since the order is a property of the two REQUIREMENTS rather than of
-/// any of those.
+/// value also broke (the length minimum and the length maximum), and how it broke it (too
+/// short, too long), since the order is a property of the REQUIREMENTS rather than of any of
+/// those.
 #[tokio::test]
-async fn two_requirements_of_one_member_state_the_pattern_first() {
+async fn two_requirements_of_one_member_state_the_length_floor_first() {
     let emulator = Emulator::new();
 
     /// An id over `ServerId`'s length and outside its pattern: 20 hexadecimal digits where
@@ -1266,11 +1282,11 @@ async fn two_requirements_of_one_member_state_the_pattern_first() {
             "DeleteServer",
             json!({"ServerId": SHORT_SERVER_ID}),
             vec![
-                clause("serverId", SERVER_ID_PATTERN),
                 clause(
                     "serverId",
                     "Member must have length greater than or equal to 19",
                 ),
+                clause("serverId", SERVER_ID_PATTERN),
             ],
         ),
         (
@@ -1278,11 +1294,11 @@ async fn two_requirements_of_one_member_state_the_pattern_first() {
             "CreateUser",
             json!({"ServerId": UNMINTED_SERVER_ID, "UserName": "a", "Role": ROLE}),
             vec![
-                clause("userName", USER_NAME_PATTERN),
                 clause(
                     "userName",
                     "Member must have length greater than or equal to 3",
                 ),
+                clause("userName", USER_NAME_PATTERN),
             ],
         ),
         (
@@ -1296,6 +1312,50 @@ async fn two_requirements_of_one_member_state_the_pattern_first() {
             vec![
                 clause("userName", USER_NAME_PATTERN),
                 clause("userName", "Member must have length less than or equal to 100"),
+            ],
+        ),
+        (
+            "ListExecutions: a WorkflowId under its length minimum and off its pattern",
+            "ListExecutions",
+            json!({"WorkflowId": "w-BAD"}),
+            vec![
+                clause(
+                    "workflowId",
+                    "Member must have length greater than or equal to 19",
+                ),
+                clause("workflowId", WORKFLOW_ID_PATTERN),
+            ],
+        ),
+        (
+            "DescribeExecution: an ExecutionId under its length minimum and off its pattern",
+            "DescribeExecution",
+            json!({
+                "WorkflowId": WELL_FORMED_WORKFLOW_ID,
+                "ExecutionId": "not-a-uuid",
+            }),
+            vec![
+                clause(
+                    "executionId",
+                    "Member must have length greater than or equal to 36",
+                ),
+                clause("executionId", EXECUTION_ID_PATTERN),
+            ],
+        ),
+        (
+            "SendWorkflowStepState: the same two requirements on the same member of a write",
+            "SendWorkflowStepState",
+            json!({
+                "WorkflowId": WELL_FORMED_WORKFLOW_ID,
+                "ExecutionId": "not-a-uuid",
+                "Token": "callbacktoken",
+                "Status": "SUCCESS",
+            }),
+            vec![
+                clause(
+                    "executionId",
+                    "Member must have length greater than or equal to 36",
+                ),
+                clause("executionId", EXECUTION_ID_PATTERN),
             ],
         ),
     ];

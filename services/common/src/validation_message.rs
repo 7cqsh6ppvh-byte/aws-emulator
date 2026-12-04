@@ -121,7 +121,10 @@
 //! order is over the CLAUSES rather than inside one: [`in_pattern_first_order`] states a
 //! member's `@pattern` requirement before that member's other requirements, for a front
 //! door whose recordings show that order, with the members themselves left where the walk
-//! found them.
+//! found them. [`in_length_floor_first_order`] is that order with the one exception another
+//! front door's recordings show: the `@length` FLOOR a value fell under is stated before the
+//! pattern, while every other requirement — a ceiling, a range, a value set — stays after
+//! it.
 //!
 //! The same seam carries one more rendering of the VALUE half: a floating-point value is
 //! quoted back the way a service formats one ([`float_value_text`], applied to a violation
@@ -907,6 +910,50 @@ pub fn in_pattern_first_order(violations: &[Violation]) -> Vec<&Violation> {
                 (member, !matches!(violation.kind, ViolationKind::Pattern(_))),
                 violation,
             )
+        })
+        .collect();
+    keyed.sort_by_key(|(key, _)| *key);
+    keyed.into_iter().map(|(_, violation)| violation).collect()
+}
+
+/// The violations of ONE refusal in the order a front door states them that reports a
+/// member's `@length` FLOOR before the `@pattern` it also broke, and every other
+/// requirement after the pattern: within one member the clauses run floor, expression,
+/// then any ceiling, range or value set, with the members themselves left where the walk
+/// found them.
+///
+/// [`in_pattern_first_order`] without its one exception: a front door whose refusals state
+/// a value that is too SHORT with the minimum first, and a value outside both the
+/// expression and some OTHER requirement — a length ceiling, say — with the expression
+/// first. The floor is the one requirement a value can fail by carrying too little for the
+/// expression to be read as a measure of it, so it is reported ahead of the expression and
+/// every other requirement behind it.
+///
+/// Each violation's key is computed ONCE, in a single pass that remembers where each member
+/// was first reported, rather than inside the comparator, and the sort is STABLE, so two
+/// violations this key cannot separate keep the order the walk collected them in. Only the
+/// ORDER changes: each clause, its member path and its requirement stay the framework's.
+#[must_use]
+pub fn in_length_floor_first_order(violations: &[Violation]) -> Vec<&Violation> {
+    /// Where one requirement of a member sits among that member's clauses: the length
+    /// floor, then the expression, then everything else.
+    fn rank(kind: &ViolationKind) -> u8 {
+        match kind {
+            ViolationKind::MinLength(_) => 0,
+            ViolationKind::Pattern(_) => 1,
+            _ => 2,
+        }
+    }
+
+    let mut first_reported_at: HashMap<&str, usize> = HashMap::with_capacity(violations.len());
+    let mut keyed: Vec<((usize, u8), &Violation)> = violations
+        .iter()
+        .enumerate()
+        .map(|(position, violation)| {
+            let member = *first_reported_at
+                .entry(violation.path.as_str())
+                .or_insert(position);
+            ((member, rank(&violation.kind)), violation)
         })
         .collect();
     keyed.sort_by_key(|(key, _)| *key);

@@ -260,14 +260,15 @@ fn in_listed_order(violation: &Violation) -> Violation {
 /// Everything else is that module's and the framework's: the envelope and its count word,
 /// the member paths, each requirement sentence, and the two orderings AWS's own refusals
 /// state —
-/// [`validation_message::in_pattern_first_order`] (within ONE member the EXPRESSION the value
-/// must match is reported before any bound on it, because the expression is the shape of the
-/// value) and the statement of a constraint declared on the ELEMENTS of a collection member
+/// [`validation_message::in_length_floor_first_order`] (within ONE member the length FLOOR a
+/// value fell under is reported first, then the EXPRESSION the value must match, then every
+/// other requirement on it — a length ceiling, a range, a value set) and the statement of a
+/// constraint declared on the ELEMENTS of a collection member
 /// at that MEMBER, carrying the element shape's whole declared set nested inside
 /// `Member must satisfy constraint: [ … ]` rather than the one constraint that happened to
 /// fail ([`input_schemas`] is where that set is read from).
 fn constraint_refusal(violations: &[Violation]) -> Option<Refused> {
-    let stated: Vec<Violation> = validation_message::in_pattern_first_order(violations)
+    let stated: Vec<Violation> = validation_message::in_length_floor_first_order(violations)
         .into_iter()
         .map(in_listed_order)
         .collect();
