@@ -45,7 +45,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
     AUTHORIZER_DETAIL_KEY, AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS,
-    DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+    DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE, DOMAIN_NOT_VALID_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::domain_not_found_message;
 
@@ -53,7 +53,7 @@ use crate::arn_resolution_during_domain_deletion::web_app_setup;
 use crate::domain_subscription_lifecycle::{
     error_code, string_at, without_update_instant, Emulator, UPDATE_INSTANT_MEMBER,
 };
-use crate::patient_insights_job_lifecycle::{minimal_body, start_path};
+use crate::patient_insights_job_lifecycle::{job_path, minimal_body, start_path};
 
 /// The body member a refusal of a SUBSCRIPTION call reports its detail text in: the key
 /// that plane keys it by (`src/ops/types/exception_wire.rs`).
@@ -340,16 +340,30 @@ async fn every_refusal_reports_its_detail_text_in_the_modelled_member() {
     }
     // The patient-insights runtime host's AUTHORIZATION layer, whose refusal is a FIXED
     // sentence naming nothing read off the request, under the key that layer writes it at
-    // (`src/service/authorizer_refusal.rs`): a well-formed id that resolves to no domain of
-    // this account takes that layer's account-scoped sentence.
+    // (`src/service/authorizer_refusal.rs`): one id this service never allocated, addressed
+    // at both operations of that endpoint, which word an unresolvable id as their own path
+    // words it — the read answers account-scoped, the start answers that the id names no
+    // domain of this service to start a job in.
+    let never_allocated = unresolvable_domain_id("dom-", '7', 21);
     rows.push(Refusal {
-        case: "StartPatientInsightsJob under a domain that does not resolve".to_string(),
-        method: "POST",
-        path: start_path(&unresolvable_domain_id("dom-", '7', 21)),
-        body: Some(minimal_body()),
+        case: "GetPatientInsightsJob under a domain that does not resolve".to_string(),
+        method: "GET",
+        path: job_path(&never_allocated, "job-000000000000"),
+        body: None,
         status: AUTHORIZER_REFUSAL_STATUS,
         code: AUTHORIZER_REFUSAL_CODE,
         opening: DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE.to_string(),
+        whole: true,
+        member: AUTHORIZER_DETAIL_KEY,
+    });
+    rows.push(Refusal {
+        case: "StartPatientInsightsJob under a domain that does not resolve".to_string(),
+        method: "POST",
+        path: start_path(&never_allocated),
+        body: Some(minimal_body()),
+        status: AUTHORIZER_REFUSAL_STATUS,
+        code: AUTHORIZER_REFUSAL_CODE,
+        opening: DOMAIN_NOT_VALID_MESSAGE.to_string(),
         whole: true,
         member: AUTHORIZER_DETAIL_KEY,
     });

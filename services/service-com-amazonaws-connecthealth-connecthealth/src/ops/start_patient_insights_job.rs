@@ -125,10 +125,12 @@
 //! runtime.`), whose front door answers two classes of refusal before this handler runs at
 //! all (`crate::service::authorizer_refusal`):
 //!
-//! * a `domainId` that is not a domain id, or that resolves to no domain this account holds
-//!   live in the Region, is refused by that endpoint's AUTHORIZATION layer — HTTP 403 with
-//!   one of its two fixed sentences, neither of which carries anything read off the request,
-//!   so probing ids here tells a caller nothing about which exist;
+//! * a `domainId` that is not a domain id, that names no domain this service ever allocated,
+//!   or that names one this account cannot reach now, is refused by that endpoint's
+//!   AUTHORIZATION layer — HTTP 403 with one of its two fixed sentences (which one, for an
+//!   id inside the shape, is `crate::service::authorizer_refusal::UnresolvedDomain`), neither
+//!   of which carries anything read off the request, so probing ids here tells a caller
+//!   nothing about which exist;
 //! * a value of the request BODY outside the rules its own shape declares is the modelled
 //!   `ValidationException` with the fixed
 //!   `crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE`.

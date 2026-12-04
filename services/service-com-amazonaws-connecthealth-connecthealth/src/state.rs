@@ -1160,8 +1160,11 @@ impl ComAmazonawsConnecthealthConnecthealthState {
     /// Whether `domain_id` was ever allocated to a domain this service created.
     ///
     /// Read by [`Self::mint_domain_id`], so an id it hands out names no domain this
-    /// service ever created, not even one already purged. It decides no ANSWER of this
-    /// service: every lookup resolves the domain itself and reports the modelled
+    /// service ever created, not even one already purged. It is also what tells an id of
+    /// this account's own lifecycle from one no domain of this service ever had, where a
+    /// refusal words those two apart
+    /// ([`crate::service::authorizer_refusal::UnresolvedDomain`]). It decides no answer
+    /// ABOUT a resource: every lookup resolves the domain itself and reports the modelled
     /// not-found whatever the id's history.
     pub fn has_allocated_domain(&self, domain_id: &str) -> bool {
         self.allocated_domain_ids.contains(domain_id)

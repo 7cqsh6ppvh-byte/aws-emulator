@@ -10,15 +10,14 @@
 //! 1. That host resolves the domain a request addresses BEFORE the request's own values are
 //!    judged, and refuses a caller it cannot resolve one for with its own AUTHORIZATION
 //!    refusal: HTTP `AUTHORIZER_REFUSAL_STATUS` and a FIXED sentence per question it asks,
-//!    carrying nothing read off the request — `DOMAIN_NOT_VALID_MESSAGE` for a value that is
-//!    not a domain id at all (outside what `DomainId` declares), and
-//!    `DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE` for one that IS a domain id and resolves to no
-//!    domain this account
-//!    holds live in the Region. Every way each can happen is a row, for BOTH operations of
-//!    the endpoint: a value of a foreign prefix, below and above the modelled length, with
-//!    characters outside the modelled class; and an id this service never allocated (both
-//!    modelled prefixes, both ends of the modelled length), one it allocated and no longer
-//!    holds, one on its way out, and a live domain of ANOTHER Region.
+//!    carrying nothing read off the request — `DOMAIN_NOT_VALID_MESSAGE` when the id names no
+//!    domain of this service at all and `DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE` when it names
+//!    one this account cannot reach now, which questions a path asks being that path's
+//!    (`authorizer_refusal::UnresolvedDomain`). Every way each can happen is a row, for BOTH
+//!    operations of the endpoint: a value of a foreign prefix, below and above the modelled
+//!    length, with characters outside the modelled class; and an id this service never
+//!    allocated (both modelled prefixes, both ends of the modelled length), one it allocated
+//!    and no longer holds, one on its way out, and a live domain of ANOTHER Region.
 //! 2. Once the domain is authorized, a value the request carries in its URI outside the
 //!    rules its own shape declares is the modelled 400 `ValidationException` stating the
 //!    standard constraint clause — the member path and the requirement it failed — and NOT
@@ -50,6 +49,12 @@
 //!    reaches the control-plane surface: the same id that earns the runtime endpoint's
 //!    account-scoped refusal is still answered by `GetDomain` with the modelled
 //!    `ResourceNotFoundException` that names it.
+//! 8. Which of the two sentences an id INSIDE `DomainId`'s shape earns is decided by this
+//!    service's own allocation history and by the path called, never by the shape of the
+//!    value: the rows span the id's history (never allocated, allocated here and no longer
+//!    held, allocated in another Region) and, within the never-allocated class, its form —
+//!    including an id of the very same prefix and length as one this service really
+//!    allocated.
 //!
 //! The harness (`Emulator`, `error_code`, `string_at`), the two routes, the reader, the
 //! minimal request body and the web-app setup that keeps a domain in `DELETING` are the
@@ -288,77 +293,99 @@ async fn the_runtime_hosts_authorizer_refuses_every_domain_it_cannot_resolve() {
     // passes on one machine and fails on a loaded or a faster one.
     poll_until_unheld(&emulator, &purged).await;
 
-    // One row per way the authorization layer can fail to resolve a domain, each expecting
-    // the sentence it states for the question that failed. The first group is not a domain id
-    // at all — outside `DomainId`'s own `@pattern` or `@length`, at each published bound and
-    // one past each — and takes the grammar sentence; the second IS a domain id and resolves
-    // to nothing for this account in this Region, which is the account-scoped sentence,
-    // identical whichever way the id fails to resolve.
-    let rows: Vec<(String, String, &str)> = vec![
+    // One row per way the authorization layer can fail to resolve a domain, carrying the
+    // sentence each of the endpoint's two paths states for it — the READ path first, then
+    // the one that would start a job under the domain.
+    //
+    // The first group is not a domain id at all — outside `DomainId`'s own `@pattern` or
+    // `@length`, at each published bound and one past each — which both paths answer as no
+    // domain of this service. The second IS a domain id that no domain of this service was
+    // ever allocated under: the read path answers account-scoped, while the start path has
+    // no domain of this service to start a job in and answers as it does for the first
+    // group. The third IS a domain id this service DID allocate and this Region no longer
+    // holds live, which is the account-scoped answer on both paths, identical whichever way
+    // the domain stopped resolving.
+    let rows: Vec<(String, String, &str, &str)> = vec![
         (
             "a foreign prefix at a length inside the bound".to_string(),
             format!("res-{}", "0".repeat(17)),
+            DOMAIN_NOT_VALID_MESSAGE,
             DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "one character below the shortest modelled length".to_string(),
             format!("dom-{}", "a".repeat(15)),
             DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "one character above the longest modelled length".to_string(),
             format!("hai-{}", "b".repeat(22)),
+            DOMAIN_NOT_VALID_MESSAGE,
             DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "uppercase characters outside the pattern's class".to_string(),
             format!("dom-{}", "A".repeat(18)),
             DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a bare token, failing the length and the pattern at once".to_string(),
             "nope".to_string(),
+            DOMAIN_NOT_VALID_MESSAGE,
             DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a never-allocated id at the shortest modelled length".to_string(),
             unallocated_domain_id("dom-", 'a', 20),
             DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a never-allocated id at the longest modelled length".to_string(),
             unallocated_domain_id("dom-", 'z', 25),
             DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a never-allocated id of the other modelled prefix".to_string(),
             unallocated_domain_id("hai-", '0', 21),
             DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a never-allocated id of digits".to_string(),
             unallocated_domain_id("dom-", '3', 24),
             DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "an id this service allocated and no longer holds".to_string(),
             purged.clone(),
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
             DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
         (
             "a domain on its way out".to_string(),
             deleting.clone(),
             DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
         (
             "a live domain of another Region".to_string(),
             other_region.clone(),
             DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
     ];
 
-    for (row, domain_id, sentence) in &rows {
+    for (row, domain_id, read_sentence, start_sentence) in &rows {
         for (operation, method, path, body) in runtime_calls(domain_id) {
+            let sentence = match operation {
+                "StartPatientInsightsJob" => *start_sentence,
+                _ => *read_sentence,
+            };
             let case = format!("{operation}: {row} ({domain_id})");
             let (status, refused) = emulator.send(method, &path, body.as_ref()).await;
             assert_eq!(
@@ -368,7 +395,7 @@ async fn the_runtime_hosts_authorizer_refuses_every_domain_it_cannot_resolve() {
             );
             let stated = authorizer_detail(&case, &refused);
             assert_eq!(
-                stated, *sentence,
+                stated, sentence,
                 "case {case:?}: expected the layer's fixed sentence {sentence:?}, got \
                  {stated:?}"
             );
@@ -1151,11 +1178,12 @@ fn the_endpoints_fixed_sentences_are_the_ones_aws_states() {
 }
 
 /// RULE: the authorization layer asks TWO questions and states a sentence of its own for
-/// each — a value that is not a domain id at all takes the grammar sentence, while a value
-/// that IS a domain id and resolves to no domain this account holds live in the Region takes
-/// the account-scoped sentence, whichever way it fails to resolve (never allocated, or its
-/// deletion completed) — and the control-plane read of the very same id keeps the modelled
-/// `ResourceNotFoundException` that names it.
+/// each — a value that is not a domain id at all takes the not-a-domain sentence on both
+/// paths, a value that IS a domain id and names a domain this account cannot reach now takes
+/// the account-scoped sentence on both, and one that IS a domain id no domain of this service
+/// was ever allocated under takes the account-scoped sentence on the read path and the
+/// not-a-domain sentence on the path that would start a job under it — and the control-plane
+/// read of the very same id keeps the modelled `ResourceNotFoundException` that names it.
 ///
 /// Driven over BOTH operations of the endpoint, and with a job this service really started,
 /// so the read addressed at the gone domain names a job that did exist: the refusal is about
@@ -1215,44 +1243,51 @@ async fn each_authorizer_question_states_its_own_sentence() {
         "case \"GetDomain for the deleted domain\": expected {expected:?}, got {stated:?}"
     );
 
-    // One row per class, each with the sentence that class earns: two ways of being no
-    // domain id at all, and two ways of being one that resolves to nothing here.
-    let rows: Vec<(&str, String, &str)> = vec![
+    // One row per class, each with the sentence that class earns on the read path and on the
+    // start path: two ways of being no domain id at all, and two ways of being one that
+    // resolves to nothing here.
+    let rows: Vec<(&str, String, &str, &str)> = vec![
         (
             "a foreign prefix inside the modelled length",
             format!("res-{}", "0".repeat(17)),
+            DOMAIN_NOT_VALID_MESSAGE,
             DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "one character below the shortest modelled length",
             format!("dom-{}", "a".repeat(15)),
             DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a well-formed id this service never allocated",
             unallocated_domain_id("hai-", '7', 22),
             DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a well-formed id whose domain has been deleted",
             deleted.clone(),
             DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
     ];
 
-    for (row, domain_id, sentence) in &rows {
-        for (operation, method, path, body) in [
+    for (row, domain_id, read_sentence, start_sentence) in &rows {
+        for (operation, method, path, body, sentence) in [
             (
                 "GetPatientInsightsJob",
                 "GET",
                 job_path(domain_id, &job_id),
                 None,
+                *read_sentence,
             ),
             (
                 "StartPatientInsightsJob",
                 "POST",
                 start_path(domain_id),
                 Some(minimal_body()),
+                *start_sentence,
             ),
         ] {
             let case = format!("{operation}: {row} ({domain_id})");
@@ -1264,7 +1299,7 @@ async fn each_authorizer_question_states_its_own_sentence() {
             );
             let stated = authorizer_detail(&case, &refused);
             assert_eq!(
-                stated, *sentence,
+                stated, sentence,
                 "case {case:?}: expected the sentence this class earns, {sentence:?}, got \
                  {stated:?}"
             );
@@ -1279,4 +1314,213 @@ async fn each_authorizer_question_states_its_own_sentence() {
             }
         }
     }
+}
+
+/// Whether this service's own allocation ledger holds `domain_id` — the record of every id a
+/// domain of this service was allocated under
+/// (`state::ComAmazonawsConnecthealthConnecthealthState::has_allocated_domain`), which is the
+/// one input the wording of an unresolvable id turns on.
+fn allocated_in_ledger(emulator: &Emulator, domain_id: &str) -> bool {
+    let store = state::service_state(&**emulator.engine()).expect("this service's own store");
+    let store = store.lock();
+    store.has_allocated_domain(domain_id)
+}
+
+/// RULE: which of the layer's two sentences an id INSIDE `DomainId`'s shape earns is decided
+/// by this service's own allocation history and by the path called, never by the shape of the
+/// value: the start path — the call that would write a job UNDER the domain — states the
+/// account-scoped sentence only for an id this service really allocated a domain under, and
+/// otherwise states that the id names no domain of this service, while the read path states
+/// the account-scoped sentence for every id that resolves to nothing.
+///
+/// The rows span the id's HISTORY (never allocated, allocated here and no longer held,
+/// allocated in another Region) and, within the never-allocated class, the id's FORM (both
+/// modelled prefixes, both ends of the modelled `@length`, digits and letters, and one of the
+/// very same prefix and length as an id this service really allocated). Each row's claimed
+/// class is checked against the ledger itself first, so no row quietly asserts the rule for
+/// the wrong class.
+#[tokio::test]
+async fn an_unresolvable_domain_is_worded_by_this_services_allocation_history() {
+    let home = "us-east-1";
+    let elsewhere = "ap-southeast-2";
+    let emulator = Emulator::new(home);
+
+    // The positive control: a live domain of this Region with a job under it, so every
+    // refusal below is answered by a service that does hold domains and does serve these
+    // operations, and the job is there to prove a refused call left it alone.
+    let live = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-insights-live" }))
+            .await,
+        "domainId",
+    );
+    let (status, started) = emulator
+        .send("POST", &start_path(&live), Some(&minimal_body()))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the control start\": expected 200, got {status} with {started}"
+    );
+    let control_job = string_at(&started, "jobId");
+
+    // An id this service really allocated and can no longer reach: created here, deleted,
+    // and waited for by LOOKING until this Region holds no record under it.
+    let purged = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-insights-purged" }))
+            .await,
+        "domainId",
+    );
+    let (status, deleted) = emulator
+        .send("DELETE", &format!("/domain/{purged}"), None)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"DeleteDomain\": expected 200, got {status} with {deleted}"
+    );
+    poll_until_unheld(&emulator, &purged).await;
+
+    // And one it allocated in ANOTHER Region, which resolves through that Region's endpoint
+    // and nowhere else.
+    let abroad = string_at(
+        &emulator
+            .create_domain_in(elsewhere, &json!({ "name": "clinic-insights-abroad" }))
+            .await,
+        "domainId",
+    );
+
+    // An id of the very same prefix and length as one this service allocated, so a row
+    // proves the sentence is chosen by the ledger rather than by the shape of the value.
+    let twin_of_purged = unallocated_domain_id(&purged[..4], 'x', purged.chars().count());
+    assert_ne!(
+        twin_of_purged, purged,
+        "the twin row must be a DIFFERENT id from the one this service allocated"
+    );
+
+    // One row per id: whether the ledger holds it, then the sentence it earns on the read
+    // path and on the start path.
+    let rows: Vec<(String, String, bool, &str, &str)> = vec![
+        (
+            "never allocated, at the shortest modelled length".to_string(),
+            unallocated_domain_id("dom-", 'b', 20),
+            false,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "never allocated, at the longest modelled length".to_string(),
+            unallocated_domain_id("dom-", 'y', 25),
+            false,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "never allocated, of the other modelled prefix".to_string(),
+            unallocated_domain_id("hai-", '5', 23),
+            false,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "never allocated, of digits throughout".to_string(),
+            unallocated_domain_id("dom-", '3', 24),
+            false,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "never allocated, of the same prefix and length as an allocated id".to_string(),
+            twin_of_purged.clone(),
+            false,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "allocated here and no longer held".to_string(),
+            purged.clone(),
+            true,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+        ),
+        (
+            "allocated in another Region, live there".to_string(),
+            abroad.clone(),
+            true,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+        ),
+    ];
+
+    for (row, domain_id, in_ledger, read_sentence, start_sentence) in &rows {
+        let held = allocated_in_ledger(&emulator, domain_id);
+        assert_eq!(
+            held, *in_ledger,
+            "case {row:?} ({domain_id}): expected this service's allocation ledger to hold \
+             it={in_ledger}, got {held}"
+        );
+
+        for (operation, method, path, body, sentence) in [
+            (
+                "GetPatientInsightsJob",
+                "GET",
+                job_path(domain_id, WELL_FORMED_JOB_ID),
+                None,
+                *read_sentence,
+            ),
+            (
+                "StartPatientInsightsJob",
+                "POST",
+                start_path(domain_id),
+                Some(minimal_body()),
+                *start_sentence,
+            ),
+        ] {
+            let case = format!("{operation}: {row} ({domain_id})");
+            let (status, refused) = emulator.send(method, &path, body.as_ref()).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                NOT_AUTHORIZED,
+                "case {case:?}: expected {NOT_AUTHORIZED:?}, got {status} with {refused}"
+            );
+            let stated = authorizer_detail(&case, &refused);
+            assert_eq!(
+                stated, sentence,
+                "case {case:?}: expected the sentence this class earns on this path, \
+                 {sentence:?}, got {stated:?}"
+            );
+            // Whichever sentence it is, nothing read off the request appears in it: a
+            // refusal that named the id would tell a caller which ids this service holds.
+            let rendered = refused.to_string();
+            for (member, value) in [
+                ("domainId", domain_id.as_str()),
+                ("jobId", WELL_FORMED_JOB_ID),
+            ] {
+                assert!(
+                    !rendered.contains(value),
+                    "case {case:?}: the refusal must not echo the request's {member}, got \
+                     {rendered}"
+                );
+            }
+        }
+    }
+
+    // The control is untouched by any of those refusals: the live domain still accepts a
+    // start, and the job the first one wrote is still readable under it.
+    let (status, again) = emulator
+        .send("POST", &start_path(&live), Some(&minimal_body()))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a start under the live domain after the refusals\": expected 200, got {status} \
+         with {again}"
+    );
+    let (status, fetched) = emulator
+        .send("GET", &job_path(&live, &control_job), None)
+        .await;
+    assert_eq!(
+        (status, string_at(&fetched, "jobId").as_str()),
+        (200, control_job.as_str()),
+        "case \"the control job after the refusals\": expected it to still be readable, got \
+         {status} with {fetched}"
+    );
 }

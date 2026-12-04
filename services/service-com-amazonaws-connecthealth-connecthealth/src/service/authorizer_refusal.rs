@@ -18,13 +18,20 @@
 //!   wire code [`AUTHORIZER_REFUSAL_CODE`], carrying its sentence under
 //!   [`AUTHORIZER_DETAIL_KEY`];
 //! * the sentence is FIXED, and there is ONE per question the layer asks — the two are not
-//!   interchangeable: [`DOMAIN_NOT_VALID_MESSAGE`] for a `domainId` that is not a domain id at
-//!   all (outside what `DomainId` declares), and
-//!   [`DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE`] for one that IS a domain id and resolves to no
-//!   domain this account holds live in the Region — never allocated, already deleted, or live
-//!   in another Region. Neither names anything read off the request, so probing ids through
-//!   this endpoint tells a caller nothing about which ones exist: the account-scoped sentence
-//!   is the same whether the id was never allocated or its domain is gone;
+//!   interchangeable: [`DOMAIN_NOT_VALID_MESSAGE`] when the layer can tell the id names no
+//!   domain of this service AT ALL, and [`DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE`] when it
+//!   names one this account cannot reach now. WHICH questions a path asks is itself
+//!   recorded ([`UnresolvedDomain`]): the READ path asks whether the value is a domain id
+//!   (outside what `DomainId` declares — the first sentence) and then whether it resolves
+//!   (it does not — the second, whatever that id's history), while the path that would
+//!   START work under the domain asks one question more, because a job is written under a
+//!   domain rather than read from one: an id no domain of this service was ever allocated
+//!   under is no domain to start a job in and takes the FIRST sentence, and only an id this
+//!   service did allocate and cannot reach now — its deletion completed, it is on its way
+//!   out, or it lives in another Region — takes the second;
+//! * neither sentence names anything read off the request, so probing ids through this
+//!   endpoint discloses nothing about the domains an account holds: the account-scoped
+//!   sentence is the same however the id stopped resolving;
 //! * a refusal of the request's OWN values, which happens only once the domain is
 //!   authorized, discloses no value the request carried: a value bound to the request URI is
 //!   refused with the standard constraint clause naming the member and the requirement it
@@ -99,25 +106,31 @@ pub const AUTHORIZER_REFUSAL_CODE: &str = "AccessDeniedException";
 /// distinction for the planes that answer WITH a modelled shape).
 pub const AUTHORIZER_DETAIL_KEY: &str = "Message";
 
-/// The sentence the layer states for a value that is not a domain id AT ALL — one outside
-/// what `DomainId` declares, which the layer judges without reading any state.
+/// The sentence the layer states for a value that names no domain of this service AT ALL —
+/// one outside what `DomainId` declares, which the layer judges without reading any state,
+/// and (on the path that would start work under the domain) one inside that shape which no
+/// domain of this service was ever allocated under.
 ///
 /// Wholly fixed text: it names neither the value the request supplied nor the member it was
-/// supplied for. It is the GRAMMAR answer only, and is never stated for a well-formed id:
-/// telling a caller its id is not valid when the id is valid and merely resolves to nothing
-/// would diagnose the wrong failure.
+/// supplied for, so it is no more an oracle than the sentence below. It is never stated for
+/// an id this service DID allocate: telling a caller its id is not a domain when the domain
+/// was its own and is merely gone would diagnose the wrong failure, which is what
+/// [`UnresolvedDomain`] keeps apart.
 pub const DOMAIN_NOT_VALID_MESSAGE: &str = "Domain is not valid.";
 
-/// The sentence the layer states for a value that IS a domain id and resolves to no domain
-/// this account holds live in the Region — never allocated, already deleted, or live in
-/// another Region.
+/// The sentence the layer states for a value that names a domain this account cannot reach
+/// now: on the read path every domain id that resolves to nothing, and on the path that
+/// would start work under the domain an id this service DID allocate a domain under whose
+/// record this Region no longer holds live — the deletion completed, it is on its way out,
+/// or the domain lives in another Region.
 ///
 /// Wholly fixed text, and ONE sentence for every one of those cases on purpose: the layer in
 /// front of the service decides the request against the resource it addresses BEFORE the
-/// resource's existence is confirmed or denied, so an id that was never allocated, one whose
-/// domain has been deleted and one live in another Region are indistinguishable to the caller
-/// and the refusal is no oracle for which ids exist. It names neither the id nor the account,
-/// because the refusal is account-scoped authorization rather than an existence answer.
+/// resource's existence is confirmed or denied, so a domain that has been deleted, one on
+/// its way out and one live in another Region are indistinguishable to the caller and the
+/// refusal is no oracle for the state of the domains an account holds. It names neither the
+/// id nor the account, because the refusal is account-scoped authorization rather than an
+/// existence answer.
 pub const DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE: &str = "Domain cannot be found for this account.";
 
 /// The media type this service renders a body in.
@@ -163,6 +176,46 @@ pub fn within_domain_id_shape(domain_id: &str) -> bool {
         && DOMAIN_ID
             .as_ref()
             .is_none_or(|pattern| pattern.is_match(domain_id))
+}
+
+/// What an unresolvable `domainId` earns on one path of this endpoint: which sentence a
+/// value inside `DomainId`'s own shape that resolves to no live domain of this account is
+/// refused with.
+///
+/// RECORDED, and not the same on both paths this endpoint serves, which is why it is a
+/// property of the served operation rather than one rule inside the layer: reading a job
+/// under a domain answers the account-scoped sentence for every id that resolves to
+/// nothing, while STARTING one — the call that would write state under the domain — answers
+/// the account-scoped sentence only for an id this service really allocated a domain under,
+/// and the not-a-domain sentence for an id no domain of this service ever had. The
+/// discrimination is by the service's own ALLOCATION history
+/// (`crate::state::ComAmazonawsConnecthealthConnecthealthState::has_allocated_domain`) and
+/// not by anything about the request, so two ids of the same form earn different sentences
+/// exactly when their histories differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnresolvedDomain {
+    /// Every domain id that resolves to no live domain of this account takes
+    /// [`DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE`], whatever this service's history with it.
+    AccountScoped,
+    /// An id this service allocated a domain under takes
+    /// [`DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE`]; one it never allocated takes
+    /// [`DOMAIN_NOT_VALID_MESSAGE`], because there is no domain of this service to start
+    /// work in.
+    AllocationScoped,
+}
+
+impl UnresolvedDomain {
+    /// The sentence this path states for an id inside `DomainId`'s shape that resolves to no
+    /// live domain of this account, given whether this service ever allocated a domain
+    /// under that id.
+    #[must_use]
+    pub fn sentence(self, allocated: bool) -> &'static str {
+        match self {
+            Self::AccountScoped => DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            Self::AllocationScoped if allocated => DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            Self::AllocationScoped => DOMAIN_NOT_VALID_MESSAGE,
+        }
+    }
 }
 
 /// The authorization layer's answer, carrying `message`: the status it refuses with, the
@@ -256,6 +309,9 @@ pub struct DomainAuthorized<Eng, Inner> {
     /// pattern the `domainId` label's POSITION is read off — so the layer reads the label
     /// from the model rather than from a path it spells itself.
     input_schema: &'static Schema,
+    /// Which sentence this operation's path words an unresolvable domain id with
+    /// ([`UnresolvedDomain`]).
+    unresolved: UnresolvedDomain,
     inner: Inner,
 }
 
@@ -279,13 +335,20 @@ impl<Eng: Send + Sync + 'static, Inner: ErasedOperation> DomainAuthorized<Eng, I
         }
         // The second: does it resolve to a domain this account holds live in the Region the
         // request was signed for? A domain on its way out or already gone resolves to
-        // nothing here, which is the same answer as one that never existed — and a
-        // different answer from the grammar failure above, because the id the request sent
-        // IS a domain id.
+        // nothing here.
         let state = crate::state::service_state(&*self.engine)?;
         let region = crate::state::region_of(ctx);
-        let resolved = state.lock().live_domain(&region, &domain_id).is_some();
-        (!resolved).then(|| refusal_response(DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE))
+        let store = state.lock();
+        if store.live_domain(&region, &domain_id).is_some() {
+            return None;
+        }
+        // And the third, asked by the path that would write state under the domain and not
+        // by the one that only reads from it: did this service ever allocate a domain under
+        // that id at all? An id it did names a domain of this account that cannot be
+        // reached now; an id it never did names no domain of this service, which is the
+        // same answer as the value that is not a domain id above.
+        let allocated = store.has_allocated_domain(&domain_id);
+        Some(refusal_response(self.unresolved.sentence(allocated)))
     }
 }
 
@@ -316,14 +379,19 @@ where
 }
 
 /// Serve `operation` behind the patient-insights runtime endpoint: its domain is authorized
-/// first ([`DomainAuthorized`]), and a refusal of the request's own values is worded as that
-/// endpoint words it ([`request_line_refusal`], [`body_refusal`]).
+/// first ([`DomainAuthorized`]), wording an id it resolves nothing for as `unresolved` says
+/// this operation's path words it ([`UnresolvedDomain`]), and a refusal of the request's own
+/// values is worded as that endpoint words it ([`request_line_refusal`], [`body_refusal`]).
 ///
 /// Filed under the operation's own [`Operation::NAME`] — the model-derived routing key the
 /// generated table is keyed by, read off the operation rather than spelled again — so a
 /// wrapped operation cannot be filed under a key the protocol never resolves.
-pub fn serve<Eng, O>(table: &mut OperationRoutingTable, engine: Arc<Eng>, operation: O)
-where
+pub fn serve<Eng, O>(
+    table: &mut OperationRoutingTable,
+    engine: Arc<Eng>,
+    operation: O,
+    unresolved: UnresolvedDomain,
+) where
     Eng: Send + Sync + 'static,
     O: Operation + ErasedOperation + 'static,
 {
@@ -333,6 +401,7 @@ where
         Box::new(DomainAuthorized {
             engine,
             input_schema: O::INPUT_SCHEMA,
+            unresolved,
             inner: door,
         }) as Box<dyn ErasedOperation>,
     );
@@ -473,6 +542,47 @@ mod tests {
             assert_eq!(
                 within, *expected,
                 "case {case:?} ({value}): expected within={expected}, got {within}"
+            );
+        }
+    }
+
+    /// RULE: which sentence an id inside `DomainId`'s shape that resolves to nothing earns is
+    /// the PATH's question — the read path answers account-scoped for every such id, while
+    /// the path that would write state under the domain answers account-scoped only for an id
+    /// this service really allocated a domain under, and otherwise answers as it does for a
+    /// value that is no domain id at all.
+    #[test]
+    fn an_unresolvable_domain_id_takes_the_sentence_its_path_states() {
+        for (case, path, allocated, expected) in [
+            (
+                "the read path, an id never allocated",
+                UnresolvedDomain::AccountScoped,
+                false,
+                DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            ),
+            (
+                "the read path, an id allocated and no longer resolving",
+                UnresolvedDomain::AccountScoped,
+                true,
+                DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            ),
+            (
+                "the start path, an id never allocated",
+                UnresolvedDomain::AllocationScoped,
+                false,
+                DOMAIN_NOT_VALID_MESSAGE,
+            ),
+            (
+                "the start path, an id allocated and no longer resolving",
+                UnresolvedDomain::AllocationScoped,
+                true,
+                DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            ),
+        ] {
+            let stated = path.sentence(allocated);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
     }

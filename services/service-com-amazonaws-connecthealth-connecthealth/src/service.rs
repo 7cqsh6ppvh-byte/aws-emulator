@@ -130,16 +130,22 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // model binds to the same `hostPrefix` have no recorded answer from that host, so
         // they stay with the generated table and their handlers' modelled refusals (see
         // [`authorizer_refusal`]).
+        // Each is served with the wording ITS path states for a domain id the layer resolves
+        // nothing for: reading a job answers the account-scoped sentence for every such id,
+        // while starting one answers it only for an id this service really allocated a
+        // domain under (see [`authorizer_refusal::UnresolvedDomain`]).
         let mut patient_insights_runtime = OperationRoutingTable::new();
         authorizer_refusal::serve(
             &mut patient_insights_runtime,
             Arc::clone(&engine),
             GetPatientInsightsJob::new(Arc::clone(&engine)),
+            authorizer_refusal::UnresolvedDomain::AccountScoped,
         );
         authorizer_refusal::serve(
             &mut patient_insights_runtime,
             Arc::clone(&engine),
             StartPatientInsightsJob::new(Arc::clone(&engine)),
+            authorizer_refusal::UnresolvedDomain::AllocationScoped,
         );
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
