@@ -246,9 +246,9 @@ const ROWS: &[Row] = &[
         period: None,
         context_scope_type: None,
     },
-    // Aurora DSQL: the connection plane of ONE cluster — the row of this table counted on
-    // a RESOURCE plane and published over the five-minute window its usage is read at —
-    // beside a cluster size measured in gigabytes.
+    // Aurora DSQL: the connection plane of ONE cluster and the size of one cluster — the
+    // rows of this table counted on a RESOURCE plane and published over the five-minute
+    // window their usage is read at — the size measured in gigabytes rather than counted.
     Row {
         service_code: "dsql",
         service_name: "Amazon Aurora DSQL",
