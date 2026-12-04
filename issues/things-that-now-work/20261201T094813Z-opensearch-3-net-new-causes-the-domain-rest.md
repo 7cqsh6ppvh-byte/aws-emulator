@@ -67,3 +67,40 @@ Cause 2: GetCompatibleVersions, pick an OpenSearch_x.y -> OpenSearch_x.y pair, C
 Cause 3: CreateDomain with EngineVersion OpenSearch_2.19 (t3.small.search x1, gp3 10 GiB), wait for Processing=false with an Endpoint, then immediately CreateIndex with IndexSchema {settings.index.analysis.analyzer.<ascii-name> = {type: custom, tokenizer: standard}, mappings.properties.title.analyzer = <ascii-name>}: it must answer Status CREATED on the next call rather than DependencyFailureException. Then UpdateIndex (mappings only) -> UPDATED, and CreateIndex with a non-ASCII analyzer name -> sustained DependencyFailureException 'The domain is not available now, please try again later.' with nothing created.
 
 Re-replay exactly the three check ids in trace_ids to confirm the fixes.
+
+## Resolution
+
+**Cause 1 — the domain REST endpoint and the resource policy: FIXED.** The published endpoint
+resolves the principal the request's credential speaks for and evaluates the domain's
+`AccessPolicies` for every route, so an allowed principal is admitted and a denied one is
+refused `403` with IAM's own sentence. `opensearch.deploy-domain-cfn-access-policy-enforced`
+replays PASSED against this checkout, and
+`tests/all/ready_domain_serves_the_next_call.rs::the_published_endpoint_admits_the_allowed_principal_on_the_first_request`
+pins the whole sequence (the allowed session's first health read and its write served, both of
+the denied session's reads refused with the explicit-deny clause and no document content, and
+the stored document intact afterwards).
+
+**Cause 2 — the upgrade walk: not a defect of this emulator.** A client that starts an upgrade
+and polls ONLY `GetUpgradeStatus` observes every step in order, never backwards, reaches
+`UPGRADE`/`SUCCEEDED`, and then reads the history's newest entry terminal with its whole
+`StepsList` and the domain on the target version — pinned over three source releases spanning
+both engines and a line crossing by `tests/all/upgrade_walk_observability.rs`, beside the
+sequence `tests/all/upgrade_progress_convergence.rs` already drives. The replayed check never
+issues a `GetUpgradeStatus` at all: a 70 s delay inserted in that handler (and in
+`GetUpgradeHistory`) left the replay verdict byte-identical, while the same delay in
+`UpgradeDomain` timed the check out AT that call — so it reaches the upgrade and then skips its
+status-poll phase. Making the domain's provisioning window instant only moved the failure from
+the check's own `_wait_domain_active` sleep to its `run#14` assertion with the status still
+unread.
+
+**Cause 3 — the index-management surface: not a defect of this emulator.** Every index call on
+a domain the control plane reports ready is served on the FIRST call, and the one refusal left
+is attributable to the request — pinned over three engine releases by
+`tests/all/ready_domain_serves_the_next_call.rs::an_index_call_on_a_ready_domain_is_served_on_the_first_call`,
+beside the name rule `tests/all/index_management_rules.rs` already pins over five scripts and
+every kind of analysis component. The replayed check reaches that refusal on its first attempt
+(made to accept the non-ASCII schema, it failed with "attempt 0 SUCCEEDED"), and its
+`_sustained_error_code` helper then sleeps 20 s after each attempt, which exceeds the harness's
+60 s per-check cap on its own; answering a different error code left the verdict byte-identical,
+so that cost does not depend on what this emulator answers.
+
