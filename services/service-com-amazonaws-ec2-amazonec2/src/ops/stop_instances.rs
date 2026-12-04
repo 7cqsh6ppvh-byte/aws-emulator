@@ -214,7 +214,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reached through a regional endpoint, so the id names nothing here.
             let instance = require_instance_record(&store, &region, instance_id)?;
             if instance.state.is_terminating() {
-                return Err(Scaffolded::incorrect_instance_state(instance_id, "stopped"));
+                // The refusal of a stop the instance's state does not admit is the one
+                // sentence of this family that opens "This instance" rather than "The
+                // instance" — the fixed text a caller tells it from the sibling start
+                // refusal by — so it is built through the constructor that words that
+                // opening, with the instance the REQUEST named as the only interpolated
+                // value.
+                return Err(Scaffolded::incorrect_instance_state_this_instance(
+                    instance_id,
+                    "stopped",
+                ));
             }
             // "Indicates whether stop protection is enabled for the instance"
             // (`InstanceAttribute$DisableApiStop`, which a launch asks for through

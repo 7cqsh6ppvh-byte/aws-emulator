@@ -463,12 +463,36 @@ impl<E> Scaffolded<E> {
     /// admit and stops there. It does NOT report the state the instance is actually in —
     /// a caller that wants it reads it back through a describe — so the state is not a
     /// parameter of this constructor, and the sentence ends in a full stop.
-    pub fn incorrect_instance_state(instance_id: &str, action: &str) -> Self {
+    ///
+    /// `subject` is the noun phrase the sentence OPENS with. Which one an operation
+    /// answers is a fact of that operation, recorded by its caller, and not derivable from
+    /// the action: the recorded refusals open with `The instance` for most of the family
+    /// but with `This instance` for a stop that the state does not admit, so the opening
+    /// is the caller's to choose through the two named constructors below and the sentence
+    /// is built once here.
+    fn instance_state_does_not_admit(subject: &str, instance_id: &str, action: &str) -> Self {
         Self::service_error(
             "IncorrectInstanceState",
             400,
-            format!("The instance '{instance_id}' is not in a state from which it can be {action}."),
+            format!("{subject} '{instance_id}' is not in a state from which it can be {action}."),
         )
+    }
+
+    /// The [`Self::instance_state_does_not_admit`] refusal in the wording that opens
+    /// `The instance` — the one the operations of this family are recorded answering
+    /// apart from the stop refusal, which words it
+    /// [`Self::incorrect_instance_state_this_instance`].
+    pub fn incorrect_instance_state(instance_id: &str, action: &str) -> Self {
+        Self::instance_state_does_not_admit("The instance", instance_id, action)
+    }
+
+    /// The [`Self::instance_state_does_not_admit`] refusal in the wording that opens
+    /// `This instance`, which is how the recorded refusal of a stop the instance's state
+    /// does not admit words it. A caller tells that refusal from the sibling start one by
+    /// this fixed text, so the opening is not shared with
+    /// [`Self::incorrect_instance_state`].
+    pub fn incorrect_instance_state_this_instance(instance_id: &str, action: &str) -> Self {
+        Self::instance_state_does_not_admit("This instance", instance_id, action)
     }
 
     /// The refusal of an operation that acts on an instance ONLY from one lifecycle state,

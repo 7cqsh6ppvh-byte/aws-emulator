@@ -9,17 +9,17 @@
 //!
 //! The rule under test is one sentence: an operation refused because the instance's
 //! current state does not admit it answers HTTP 400 with the code
-//! `IncorrectInstanceState` and ONE sentence — the instance id the request named, the
-//! action its state does not admit, and a closing full stop. The state the instance is
-//! actually in is NOT part of the sentence, so the text an operation answers is the same
-//! whichever state it refused. The detailed-monitoring pair is not of this family: it
-//! answers the fixed `InvalidState` sentence instead, covered by
-//! `tests/all/monitoring_state_refusal.rs`.
+//! `IncorrectInstanceState` and ONE sentence — a fixed opening that is a fact of the
+//! OPERATION, the instance id the request named, the action its state does not admit, and
+//! a closing full stop. The state the instance is actually in is NOT part of the sentence,
+//! so the text an operation answers is the same whichever state it refused. The
+//! detailed-monitoring pair is not of this family: it answers the fixed `InvalidState`
+//! sentence instead, covered by `tests/all/monitoring_state_refusal.rs`.
 //!
 //! Each assertion is driven from a TABLE whose rows differ along what the rule
-//! generalises over — the operation, the action it names, whether its request carries a
-//! batch of ids or one, and the state the instance is held in — so the recorded
-//! terminated-instance `StartInstances` call is a single row of it.
+//! generalises over — the operation, the opening and the action its sentence carries,
+//! whether its request carries a batch of ids or one, and the state the instance is held
+//! in — so the recorded terminated-instance `StopInstances` call is a single row of it.
 
 use service_com_amazonaws_ec2_amazonec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, InstanceStateName,
@@ -99,6 +99,9 @@ impl Ec2 {
 /// so `terminated` is not one of its rows.
 struct Family {
     action: &'static str,
+    /// The noun phrase the sentence OPENS with, as that operation words it: the stop
+    /// refusal opens `This instance`, the rest of the family `The instance`.
+    opens: &'static str,
     /// The action the sentence ends with, as that operation names it.
     names_action: &'static str,
     /// `true` when the request carries an `InstanceId.N` list, `false` for the single
@@ -112,6 +115,7 @@ struct Family {
 const FAMILIES: &[Family] = &[
     Family {
         action: "StartInstances",
+        opens: "The instance",
         names_action: "started",
         batched: true,
         refused: &[
@@ -122,6 +126,7 @@ const FAMILIES: &[Family] = &[
     },
     Family {
         action: "StopInstances",
+        opens: "This instance",
         names_action: "stopped",
         batched: true,
         refused: &[
@@ -131,6 +136,7 @@ const FAMILIES: &[Family] = &[
     },
     Family {
         action: "RebootInstances",
+        opens: "The instance",
         names_action: "rebooted",
         batched: true,
         refused: &[
@@ -141,6 +147,7 @@ const FAMILIES: &[Family] = &[
     },
     Family {
         action: "SendDiagnosticInterrupt",
+        opens: "The instance",
         names_action: "sent a diagnostic interrupt",
         batched: false,
         refused: &[
@@ -175,8 +182,8 @@ impl Family {
     /// The whole sentence this operation's refusal must carry for `instance_id`.
     fn message(&self, instance_id: &str) -> String {
         format!(
-            "The instance '{instance_id}' is not in a state from which it can be {}.",
-            self.names_action
+            "{} '{instance_id}' is not in a state from which it can be {}.",
+            self.opens, self.names_action
         )
     }
 }
@@ -296,6 +303,57 @@ async fn a_batch_is_refused_for_the_id_whose_state_does_not_admit_it() {
             !message.contains(&up),
             "case {case:?}: the refusal must name the refused instance and not {up}, got \
              {message:?}"
+        );
+    }
+}
+
+/// The opening is a fact of the OPERATION, not of the instance or the state: one instance
+/// held in a state that admits neither a stop nor a start is refused with two sentences a
+/// caller can tell apart by their fixed text, whichever of those states it is held in.
+///
+/// The two operations whose sentences differ only in that opening are the rows here, and
+/// the states are the ones both of them refuse, so every row drives the same instance
+/// through both handlers.
+#[tokio::test]
+async fn the_stop_and_start_refusals_carry_their_own_openings() {
+    /// `(action, the sentence that operation must answer for `instance_id`)`.
+    fn expected(action: &str, instance_id: &str) -> String {
+        FAMILIES
+            .iter()
+            .find(|family| family.action == action)
+            .map(|family| family.message(instance_id))
+            .unwrap_or_else(|| panic!("the table must carry {action}"))
+    }
+
+    // The states `StopInstances` and `StartInstances` both refuse.
+    for state in [InstanceStateName::ShuttingDown, InstanceStateName::Terminated] {
+        let case = format!("stop and start on an instance in {}", state.as_str());
+        let ec2 = Ec2::new();
+        let instance_id = ec2.launch(&case).await;
+        ec2.park(&case, &instance_id, state);
+
+        let mut messages = Vec::new();
+        for action in ["StopInstances", "StartInstances"] {
+            let (status, body) = ec2
+                .call(action, vec![p("InstanceId.1", instance_id.clone())])
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: {action} must be refused, got {status} with body {body}"
+            );
+            let message = ec2_query::error_message(&body);
+            let want = expected(action, &instance_id);
+            assert_eq!(
+                message, want,
+                "case {case:?}: {action} must answer {want:?}, got {message:?}"
+            );
+            messages.push(message);
+        }
+        assert_ne!(
+            messages[0], messages[1],
+            "case {case:?}: the stop and the start refusal must not read alike, both got \
+             {:?}",
+            messages[0]
         );
     }
 }
