@@ -352,8 +352,8 @@ async fn watch_a_rollout(row: &Row) {
         }
     }
 
-    // And the fleet converges, with nothing held: the rollout is handed back to the clock one
-    // interval short of its end, carried from there by the SERVICE — the wait below looks for
+    // And the fleet converges, with nothing held: the rollout is handed back to the clock just
+    // short of the end of its window, carried over it by the SERVICE — the wait below looks for
     // that completion rather than timing it — and from there every reader of either surface is
     // served the new version.
     release_the_rollout(&engine, &hierarchy, case);
@@ -578,16 +578,27 @@ fn hold_the_rollout_at(
     );
 }
 
-/// Hand the held rollout back to the clock ONE growth interval short of its end: its start
-/// instant goes back to where its own schedule puts its last interval one span from now, so
+/// How far ahead of the clock the END of a released rollout's window is put
+/// ([`release_the_rollout`]), so the SERVICE is what carries the rollout over it.
+///
+/// A span of the deployment's own schedule rather than a wait of this suite's: nothing sleeps
+/// for it, and the wait that follows looks for the completion instead of timing it.
+const ABOUT_TO_END: Duration = Duration::from_millis(250);
+
+/// Hand the held rollout back to the clock just short of the end of its window: its start
+/// instant goes back to where its own schedule puts that end [`ABOUT_TO_END`] from now, so
 /// what finishes the rollout is the SERVICE reaching that instant rather than anything written
 /// here. The wait that follows looks for that completion.
+///
+/// A rollout is paced over the window its strategy declares, and these rows declare the
+/// longest the model allows, so the end of the window is brought close instead of a whole
+/// growth interval of it being waited out.
 fn release_the_rollout(engine: &Arc<engine::InMemoryEngine>, hierarchy: &Hierarchy, case: &str) {
     let now = SystemTime::now();
     let released = write_to_the_rollouts_in_flight(engine, hierarchy, |deployment| {
         let still_to_run = deployment
             .rollout_duration()
-            .saturating_sub(deployment.growth_interval());
+            .saturating_sub(ABOUT_TO_END);
         deployment.started_at = now - still_to_run;
     });
     assert!(

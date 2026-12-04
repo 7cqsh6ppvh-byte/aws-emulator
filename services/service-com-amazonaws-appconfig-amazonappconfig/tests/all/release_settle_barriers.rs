@@ -24,13 +24,17 @@
 //! crate's state constants back to the model's member names would still satisfy a test
 //! written in terms of those constants.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_appconfig_amazonappconfig::state;
+
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_profile, json_call, router,
+    bring_the_schedule_forward, create_application, create_environment, create_profile, json_call,
+    router_on,
 };
 use crate::deployment_state_wire_form::is_a_published_deployment_state;
 use crate::deployment_wire_fidelity::{create_strategy, host_version, Row};
@@ -257,10 +261,13 @@ async fn listed_state(
 /// with `StartDeployment` and `ListDeployments` spelling the state the same way.
 #[tokio::test]
 async fn both_release_settle_barriers_release_on_the_published_state_values() {
-    let router = router();
+    // The engine behind the router, because a row's rollout is paced over the window its
+    // strategy declares and this suite drives that clock rather than waiting it out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
 
     for (index, row) in ROWS.iter().enumerate() {
-        let (case, _, _, _, _) = *row;
+        let (case, duration, _, _, _) = *row;
         let application = create_application(&router, &format!("barrier-app-{index}")).await;
         let environment = create_environment(&router, &application, &format!("barrier-{index}")).await;
         let profile = create_profile(&router, &application, &format!("barrier-config-{index}")).await;
@@ -309,7 +316,18 @@ async fn both_release_settle_barriers_release_on_the_published_state_values() {
              {in_flight_state:?}"
         );
 
-        // Barrier one: the deployment settles.
+        // Barrier one: the deployment settles. The rollout is paced over the window the
+        // row's strategy declares, so the clock that window is measured on is driven rather
+        // than waited out — what the barrier asserts is the states it reads, not their
+        // timing.
+        bring_the_schedule_forward(
+            &shared,
+            case,
+            &application,
+            &environment,
+            number,
+            state::rollout_window(duration),
+        );
         let settled = deployment_settle_barrier(
             &router,
             case,

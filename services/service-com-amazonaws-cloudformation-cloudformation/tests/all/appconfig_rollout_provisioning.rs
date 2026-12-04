@@ -38,12 +38,23 @@
 //! calls AppConfig observes. The stack is always waited for by POLLING its status, never for a
 //! span of time.
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_appconfig_amazonappconfig::state::{
+    self, ComAmazonawsAppconfigAmazonappconfigState,
+};
 
 use crate::appconfig_estate_provisioning::{
     appconfig, appconfig_payload, id_of, output, physical_ids, COMPOSITE_IDENTITY_SEPARATOR,
 };
-use crate::stack_lifecycle::{call, create_stack, member, router, xml_text, xml_texts};
+use crate::harness::router_with_engine;
+use crate::stack_lifecycle::{
+    call, create_stack, describe_stack, member, router, xml_text, xml_texts,
+};
 
 /// The terminal `DeploymentState` a rollout that carried its configuration all the way out
 /// reaches, which is what `Fn::GetAtt State` publishes for a completed deployment
@@ -54,11 +65,91 @@ const DEPLOYMENT_COMPLETE: &str = "COMPLETE";
 /// reports it — "the percentage of targets for which the deployment is available".
 const FULL_PERCENTAGE: f64 = 100.0;
 
+/// How long a rollout stack is given to settle.
+///
+/// A generous ceiling on the WAIT rather than a statement about any span: the rollout window
+/// a row's strategy declares is driven forward rather than waited out
+/// ([`bring_the_rollouts_forward`]), so a stack that has not settled by here is one nothing
+/// is advancing.
+const SETTLE_BY: Duration = Duration::from_secs(180);
+
+/// How often the stack under observation is re-read while it settles.
+const SETTLE_POLL: Duration = Duration::from_millis(100);
+
+/// Re-date every AppConfig deployment this engine holds in flight as though it had started
+/// `by` earlier, so the stages its strategy's declared rollout window owes it are that much
+/// closer.
+///
+/// A rollout is paced over the window its strategy declares, which keeps the value the caller
+/// asked for (`…appconfig…::state::rollout_window`), so a suite waiting on a STACK whose
+/// resource stabilises on that rollout drives the clock the window is measured on instead of
+/// waiting the declared minutes out. Nothing here moves a state, writes an event or touches
+/// any other record: the transitions stay AppConfig's own.
+fn bring_the_rollouts_forward(engine: &Arc<engine::InMemoryEngine>, by: Duration) {
+    let held = engine.state::<ComAmazonawsAppconfigAmazonappconfigState>();
+    let mut store = held.lock();
+    let applications: Vec<String> = store
+        .all_applications()
+        .map(|application| application.id.clone())
+        .collect();
+    for application_id in applications {
+        let Some(application) = store.application_mut(&application_id) else {
+            continue;
+        };
+        for environment in application.environments.values_mut() {
+            for deployment in environment.deployments.values_mut() {
+                if deployment.is_in_flight() {
+                    deployment.started_at -= by;
+                }
+            }
+        }
+    }
+}
+
+/// Poll `stack` until it reports a status no operation is still in flight in, answering the
+/// body that reported it — bringing the declared rollout window of every deployment the
+/// stack has started forward as it goes, so the stabilisation the stack is waiting on is
+/// reached by driving that clock rather than by waiting the window out.
+async fn settled_rollout_stack(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    stack: &str,
+    window: Duration,
+) -> String {
+    let deadline = Instant::now() + SETTLE_BY;
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        bring_the_rollouts_forward(engine, window);
+        let (code, body) = describe_stack(router, stack).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: DescribeStacks answered {code} with {body}"
+        );
+        let reported = xml_text(&body, "StackStatus").unwrap_or_default();
+        if !reported.is_empty() && !reported.ends_with("_IN_PROGRESS") {
+            return body;
+        }
+        if seen.last().map(String::as_str) != Some(reported.as_str()) {
+            seen.push(reported);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the stack {stack} never settled within {}s; it reported {seen:?}",
+            SETTLE_BY.as_secs()
+        );
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
+}
+
 /// One row of the table: a whole rollout template and what the stack must publish for it.
 struct Rollout {
     case: &'static str,
     stack: &'static str,
     template: String,
+    /// The rollout window the row's strategy declares, which is the span AppConfig paces its
+    /// deployment's rollout over and so the span the waiter brings forward per look.
+    window_in_minutes: i32,
     /// The version numbers the template's hosted versions must be minted at, in declaration
     /// order — AppConfig allocates them per profile, starting at one.
     versions: &'static [&'static str],
@@ -83,6 +174,7 @@ fn rollouts() -> Vec<Rollout> {
                 content_type: "application/json",
                 duration_in_minutes: 0,
             }),
+            window_in_minutes: 0,
             versions: &["1"],
             deployed_content: "{\"enabled\": true}",
             content_type: "application/json",
@@ -98,6 +190,7 @@ fn rollouts() -> Vec<Rollout> {
                 content_type: "text/plain",
                 duration_in_minutes: 1,
             }),
+            window_in_minutes: 1,
             versions: &["1", "2"],
             deployed_content: "a-flag=on",
             content_type: "text/plain",
@@ -286,11 +379,12 @@ fn triple(case: &str, logical_id: &str, identity: &str) -> (String, String, Stri
 #[tokio::test]
 async fn an_appconfig_rollout_exists_under_the_numbers_appconfig_minted() {
     for rollout in rollouts() {
-        let router = router();
+        let (router, engine) = router_with_engine();
         let Rollout {
             case,
             stack,
             template,
+            window_in_minutes,
             versions,
             deployed_content,
             content_type,
@@ -302,8 +396,16 @@ async fn an_appconfig_rollout_exists_under_the_numbers_appconfig_minted() {
             "case {case:?}: CreateStack answered {status} with {body}"
         );
         // The stack is POLLED until it settles: the rollout of a paced strategy is due at an
-        // instant, so what is waited for is the status, never a span of time.
-        let settled = crate::stack_lifecycle::settled_stack(&router, case, stack).await;
+        // instant, so what is waited for is the status, never a span of time — and the window
+        // that instant lies at the end of is driven forward rather than waited out.
+        let settled = settled_rollout_stack(
+            &router,
+            &engine,
+            case,
+            stack,
+            state::rollout_window(*window_in_minutes),
+        )
+        .await;
         assert_eq!(
             xml_text(&settled, "StackStatus").as_deref(),
             Some("CREATE_COMPLETE"),

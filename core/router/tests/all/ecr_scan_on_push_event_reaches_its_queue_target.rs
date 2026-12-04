@@ -57,10 +57,16 @@ pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// The whole emulator over one engine, exactly as `core/router/src/lib.rs` assembles it for
 /// the binary.
 pub(crate) fn router() -> MultiServiceRouter {
+    router_with_engine().0
+}
+
+/// The same emulator, with the engine behind it, for a suite that also reaches a service's
+/// store directly — to drive the clock a declared window is measured on, say.
+pub(crate) fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine = aws_emulator_router::new_engine();
     let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
     router.set_request_authentication(false);
-    router
+    (router, engine)
 }
 
 /// A SigV4 `Authorization` whose credential scope names `service`, which is what routes the

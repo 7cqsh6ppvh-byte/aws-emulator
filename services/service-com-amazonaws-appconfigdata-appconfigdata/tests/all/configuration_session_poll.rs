@@ -435,6 +435,21 @@ impl Emulator {
     /// that needs a finished deployment moves the start instant rather than sleeping
     /// for the strategy's bake time.
     pub(crate) fn settle_deployments(&self, hierarchy: &Hierarchy) {
+        // Past the longest window a strategy can declare (`MinutesBetween0And24Hours`,
+        // `range 0..1440`) for both the rollout and the bake.
+        self.bring_the_schedule_forward(hierarchy, Duration::from_secs(2 * 24 * 60 * 60));
+    }
+
+    /// Re-date every deployment in the hierarchy's environment as though it had started `by`
+    /// earlier, so the stages its strategy's own windows owe it are that much closer.
+    ///
+    /// A rollout is paced over the window its strategy declares and a bake lasts the minutes
+    /// it declares, both of which keep the values the caller asked for
+    /// (`…appconfig…::state::rollout_window`, `…::state::bake_duration`), so a test that
+    /// needs a later stage of that schedule drives the clock those stages are owed by instead
+    /// of waiting the declared minutes out. The transitions stay the service's: this writes
+    /// no state, no percentage and no event.
+    pub(crate) fn bring_the_schedule_forward(&self, hierarchy: &Hierarchy, by: Duration) {
         let state = self.control_plane();
         let mut store = state.lock();
         let Some(environment) = store
@@ -446,7 +461,7 @@ impl Emulator {
             return;
         };
         for deployment in environment.deployments.values_mut() {
-            deployment.started_at -= Duration::from_secs(24 * 60 * 60);
+            deployment.started_at -= by;
         }
         environment.materialize(SystemTime::now());
     }

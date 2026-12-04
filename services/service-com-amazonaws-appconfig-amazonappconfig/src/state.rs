@@ -1074,27 +1074,44 @@ pub const REVERT_WINDOW: Duration = Duration::from_secs(REVERT_WINDOW_HOURS * 60
 /// ([`Deployment::stop`]).
 const ROLLBACK_DURATION: Duration = Duration::from_millis(500);
 
-/// How long ONE growth interval of a deployment's rollout takes here.
+/// How long the one unpaced stage of a deployment takes here: the rollout of a strategy
+/// that declares NO rollout window but does declare a final bake time.
 ///
-/// The EMULATOR's span, not a documented one. AppConfig paces a real rollout over the
-/// strategy's `DeploymentDurationInMinutes`, which is minutes to hours of wall clock; the
-/// progression through it is owed by the CLOCK rather than by anybody calling, so each
-/// growth interval falls due this one short span after the previous one instead. A caller
-/// reading the deployment straight after starting it still sees it rolling out, and the
-/// rollout reaches every target without that caller waiting out the declared minutes. The
-/// declared minutes are a property of the strategy and are reported back unchanged: they
-/// pace the rollout, they are not a value this record derives anything it reports from.
+/// The EMULATOR's span, not a documented one. Such a strategy declares no total time for
+/// its rollout to last, so there is no window to divide across its growth grid, and the
+/// transition that makes the configuration available to its targets is an owed transition
+/// like any other: it falls due this one short span after the call that started the
+/// deployment, so a caller reading the deployment straight after starting it still sees it
+/// rolling out.
 ///
-/// The rollout is made of one growth interval per step the strategy's growth factor takes
-/// to reach every target, and each interval is a transition of its own, so the rollout is
-/// paced by one of these spans PER interval ([`Deployment::rollout_duration`]) — including
-/// the single interval of a strategy that declares no rollout window but does declare a
-/// final bake time, whose rollout is a transition AppConfig performs after the call like
-/// any other.
-///
-/// The FINAL BAKE is not paced by this: it is a wait the caller asked for, and it keeps the
-/// value they asked for — see [`bake_duration`].
+/// A rollout window the strategy DOES declare is not paced by this — it keeps its declared
+/// value, divided across the growth grid ([`Deployment::growth_interval`]) — and neither is
+/// the FINAL BAKE, a wait the caller asked for which keeps the value they asked for (see
+/// [`bake_duration`]).
 pub const STAGE_DURATION: Duration = Duration::from_secs(3);
+
+/// How long the rollout of a strategy that declares `minutes` of deployment duration
+/// lasts.
+///
+/// A DOCUMENTED window, so it keeps its documented value: `DeploymentDurationInMinutes` is
+/// "total amount of time for a deployment to last"
+/// (`smithy_query(query="shape",shape="DeploymentStrategy")`), the window the caller asked
+/// AppConfig to pace the rollout over, and the one the deployment's own record reports
+/// back. AppConfig divides it across the growth grid, which is what the published
+/// predefined strategies state in their own names: `AppConfig.Linear50PercentEvery30Seconds`
+/// grows by 50% of the targets across a one-minute window, i.e. every 30 seconds, and
+/// `AppConfig.Linear20PercentEvery6Minutes` grows by 20% across a 30-minute window, i.e.
+/// every 6 minutes ([`PREDEFINED_DEPLOYMENT_STRATEGIES`]). Compressing it would answer a
+/// caller watching a canary with a rollout that was already over: the shares between the
+/// first growth step and the last are what a gradual rollout exists to be observed and
+/// acted on at, and they are observable for exactly as long as the window the deployment
+/// reports.
+///
+/// Zero minutes declares no window at all, so such a rollout has none: see
+/// [`STAGE_DURATION`].
+pub fn rollout_window(minutes: i32) -> Duration {
+    Duration::from_secs(60 * u64::try_from(minutes).unwrap_or_default())
+}
 
 /// How long AppConfig monitors a deployment after its rollout, for a strategy that
 /// declares `minutes` of final bake time.
@@ -2983,16 +3000,17 @@ impl Deployment {
     }
 
     /// How long the rollout itself lasts: one growth interval ([`Self::growth_interval`])
-    /// for each interval the strategy performs.
+    /// for each interval the strategy performs, which for a strategy that declares a
+    /// rollout window is that whole window ([`rollout_window`]) — the "total amount of time
+    /// for a deployment to last" the record reports.
     ///
     /// A growth interval is a transition the clock owes — it makes the configuration
     /// available to a further share of the targets, which is a share consumers are then
-    /// served at ([`Self::serves_the_configuration_to`]) — so each one is paced like every
-    /// other owed transition instead of the whole rollout being squeezed into one span: a
-    /// rollout growing 25% per interval passes through 25%, 50% and 75% of its targets,
-    /// and a consumer polling while it does observes each of those shares. A rollout that
-    /// reaches every target in ONE interval therefore lasts one span, and a 1%-per-interval
-    /// rollout lasts a hundred.
+    /// served at ([`Self::serves_the_configuration_to`]) — so the window is divided across
+    /// them instead of the whole rollout being squeezed into one span: a rollout growing
+    /// 25% per interval passes through 25%, 50% and 75% of its targets, each for a quarter
+    /// of the declared window, and a consumer polling while it does observes each of those
+    /// shares for that long.
     ///
     /// Nothing at all for a strategy that paces NO stage ([`Self::paces_a_stage`]), whose
     /// deployment the recorded service performs inside the `StartDeployment` call.
@@ -3014,23 +3032,35 @@ impl Deployment {
         self.deployment_duration_in_minutes > 0 || self.final_bake_time_in_minutes > 0
     }
 
-    /// How long ONE growth interval of this rollout takes: one stage span
-    /// ([`STAGE_DURATION`]) for a deployment whose strategy paces a stage, and no time at
-    /// all for one that paces none.
+    /// How long ONE growth interval of this rollout takes: the rollout window the strategy
+    /// declares ([`rollout_window`]) divided across the growth steps that window is paced
+    /// over ([`Self::growth_grid`]), so the whole rollout lasts exactly the window the
+    /// deployment's own record reports and each share it passes through is observable for
+    /// one interval of it.
     ///
-    /// Not derived from the declared rollout window: a strategy that declares no
-    /// window but a final bake time still reaches its targets AFTER the call that started
-    /// the deployment — the recorded service answers that deployment at 0% of its targets
-    /// and logs the share it reaches as an event of its own — so its one interval is a span
-    /// like any other.
+    /// A strategy that declares NO window has no window to divide: its rollout is a single
+    /// owed transition AppConfig performs after the call that started the deployment, so it
+    /// takes one stage span ([`STAGE_DURATION`]) when the strategy paces a stage at all —
+    /// one that declares a final bake time but no rollout window — and no time at all for
+    /// one that paces none, whose deployment the recorded service performs inside the
+    /// `StartDeployment` call.
     ///
     /// `pub` because it is the span a test walks a deployment's schedule over.
     pub fn growth_interval(&self) -> Duration {
-        if self.paces_a_stage() {
-            STAGE_DURATION
-        } else {
-            Duration::ZERO
+        let window = rollout_window(self.deployment_duration_in_minutes);
+        if window.is_zero() {
+            return if self.paces_a_stage() {
+                STAGE_DURATION
+            } else {
+                Duration::ZERO
+            };
         }
+        // At least one, so the division is defined: a grid always holds the step that
+        // reaches every target.
+        let steps = u32::try_from(self.growth_grid().len())
+            .unwrap_or(u32::MAX)
+            .max(1);
+        window / steps
     }
 
     /// How long AppConfig monitors the deployment after the rollout before completing

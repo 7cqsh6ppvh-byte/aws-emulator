@@ -23,13 +23,17 @@
 //! has already reached keeps the new version for as long as that rollout stands, because
 //! the share a rollout has reached only grows.
 //!
-//! Asserted with NOTHING written into either store: the deployment advances because the
-//! clock advances it, each reading of `PercentageComplete` is taken from `GetDeployment`
+//! Asserted with NO percentage written into either store: the deployment advances because
+//! the clock advances it, each reading of `PercentageComplete` is taken from `GetDeployment`
 //! over HTTP, and the sessions sampled at each reading are opened and polled through
-//! AppConfigData's own operations. The rows span what the rule generalises over — both
-//! `GrowthType` values and growth factors that take a different number of steps to reach
-//! every target — and each row's grid is written out from the model's formula above rather
-//! than read back from the emulator, so a row also pins the schedule the split follows.
+//! AppConfigData's own operations. What the suite drives is the CLOCK the declared rollout
+//! window is measured on — one growth interval per look, the window divided across the
+//! steps the growth type takes ([`growth_interval`]) — rather than waiting that window out;
+//! the share each step reaches, and which sessions it reaches, stay the service's own
+//! working. The rows span what the rule generalises over — both `GrowthType` values and
+//! growth factors that take a different number of steps to reach every target — and each
+//! row's grid is written out from the model's formula above rather than read back from the
+//! emulator, so a row also pins the schedule the split follows.
 //!
 //! The companion suites assert the two halves separately:
 //! `rollout_percentage_splits_sessions` pins the gate itself over a table of percentages
@@ -72,6 +76,22 @@ const COMPLETE: &str = "COMPLETE";
 
 /// The `DeploymentState` values a deployment stops at, after which it advances no further.
 const TERMINAL_STATES: &[&str] = &["COMPLETE", "ROLLED_BACK", "REVERTED"];
+
+/// The rollout window every row's strategy declares
+/// (`CreateDeploymentStrategy$DeploymentDurationInMinutes`, `MinutesBetween0And24Hours`,
+/// `range 0..1440`): the total time the rollout lasts, which AppConfig divides across the
+/// growth grid.
+const WINDOW_IN_MINUTES: i32 = 4;
+
+/// ONE growth interval of a row's rollout: the declared window divided across the steps its
+/// growth type takes to reach every target, which is the span AppConfig paces the rollout
+/// over (`…appconfig…::state::Deployment::growth_interval`) — and so the span this suite
+/// brings the deployment's schedule forward by per look, instead of waiting the declared
+/// window out.
+fn growth_interval(row: &Row) -> Duration {
+    service_com_amazonaws_appconfig_amazonappconfig::state::rollout_window(WINDOW_IN_MINUTES)
+        / u32::try_from(row.grid.len()).unwrap_or(1).max(1)
+}
 
 /// One rollout to watch: the strategy pacing it and the cumulative percentage of targets
 /// each of its growth steps reaches.
@@ -175,6 +195,9 @@ async fn watch_a_rollout(row: &Row) {
     let mut seen_part_way = false;
     let deadline = Instant::now() + SETTLE_BY;
     loop {
+        // One growth interval of the declared window is brought forward per look, so the
+        // rollout walks its own grid a step at a time.
+        emulator.bring_the_schedule_forward(&hierarchy, growth_interval(row));
         let document = get_deployment(case, &emulator, &hierarchy, number).await;
         let reached = percentage_complete(case, &document);
         let state = deployment_state(case, &document);
@@ -231,7 +254,7 @@ async fn watch_a_rollout(row: &Row) {
 
     // And the fleet converges: once the rollout has reached every target, every session
     // opened afterwards is served the new version.
-    let state = wait_for_completion(case, &emulator, &hierarchy, number).await;
+    let state = wait_for_completion(case, row, &emulator, &hierarchy, number).await;
     assert_eq!(
         state, COMPLETE,
         "case {case:?}: a rollout nobody stopped must reach {COMPLETE}, got {state}"
@@ -285,15 +308,18 @@ fn assert_on_the_grid(case: &str, grid: &[f64], readings: &[f64]) {
 
 /// Re-read the deployment until it stops advancing, answering the `DeploymentState` it
 /// stopped at. The transitions are the clock's, so this waits for the CONDITION rather than
-/// for a span.
+/// for a span — bringing one growth interval of the declared window forward per look, as the
+/// watch above does.
 async fn wait_for_completion(
     case: &str,
+    row: &Row,
     emulator: &Emulator,
     hierarchy: &Hierarchy,
     number: i64,
 ) -> String {
     let deadline = Instant::now() + SETTLE_BY;
     loop {
+        emulator.bring_the_schedule_forward(hierarchy, growth_interval(row));
         let document = get_deployment(case, emulator, hierarchy, number).await;
         let state = deployment_state(case, &document);
         if TERMINAL_STATES.contains(&state.as_str()) {
@@ -456,7 +482,7 @@ async fn paced_strategy(emulator: &Emulator, row: &Row) -> String {
             "/deploymentstrategies",
             &format!(
                 r#"{{"Name":"paced-{growth_type}-{growth_factor}",
-                      "DeploymentDurationInMinutes":4,
+                      "DeploymentDurationInMinutes":{WINDOW_IN_MINUTES},
                       "GrowthFactor":{growth_factor},"GrowthType":"{growth_type}",
                       "FinalBakeTimeInMinutes":0,"ReplicateTo":"NONE"}}"#
             ),

@@ -40,17 +40,22 @@
 //! Each row runs on a FRESH emulator, so no row's wiring can deliver another row's events.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_appconfig_amazonappconfig::state::{
+    self as appconfig_state, ComAmazonawsAppconfigAmazonappconfigState,
+};
+
 use crate::cloudwatch_alarm_action_reaches_its_subscribed_queue::{
     given_topic_with_subscriber, Grant,
 };
 use crate::ecr_scan_on_push_event_reaches_its_queue_target::{
-    authorization, events, member, queue, router, sqs, target, DEFAULT_BUS, REGION,
+    authorization, events, member, queue, router_with_engine, sqs, target, DEFAULT_BUS, REGION,
 };
 use crate::query_wire::form_encode;
 
@@ -68,6 +73,11 @@ const LIFECYCLE_ACTION_POINTS: &[&str] = &[
     "ON_DEPLOYMENT_ROLLED_BACK",
     "ON_DEPLOYMENT_START",
 ];
+
+/// The rollout window the strategy every leg here is paced by declares
+/// (`CreateDeploymentStrategy$DeploymentDurationInMinutes`, `MinutesBetween0And24Hours`,
+/// `range 0..1440`): a window at all, so the stages after the start are reached by the CLOCK.
+const WINDOW_IN_MINUTES: i32 = 1;
 
 /// The `Type` of each notification a deployment nobody stopped owes, in the order its stages
 /// happen: the action point in PascalCase, NOT the SCREAMING_SNAKE key the `Actions` map is
@@ -603,7 +613,7 @@ async fn given_tree(router: &MultiServiceRouter, case: &str, name: &str) -> (Str
             "/deploymentstrategies",
             &json!({
                 "Name": name,
-                "DeploymentDurationInMinutes": 1,
+                "DeploymentDurationInMinutes": WINDOW_IN_MINUTES,
                 "FinalBakeTimeInMinutes": 0,
                 "GrowthFactor": 100,
                 "GrowthType": "LINEAR",
@@ -687,15 +697,22 @@ async fn read_deployment(
 
 /// Read one deployment again until it reports `COMPLETE`, or the deadline passes. The wait is
 /// on the CONDITION.
+///
+/// A deployment is paced over the rollout window its strategy declares
+/// (`…appconfig…::state::rollout_window`), so the clock that window is measured on is driven
+/// here — one whole window per look — instead of waiting the declared minutes out. The
+/// transitions, and the notifications they owe, stay the service's own.
 async fn completed(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
-    application: &str,
-    environment: &str,
+    estate: (&str, &str),
     number: i64,
 ) {
+    let (application, environment) = estate;
     let deadline = Instant::now() + OBSERVED_BY;
     loop {
+        bring_the_schedule_forward(engine, application, environment, number);
         let document = read_deployment(router, case, application, environment, number).await;
         let state = document["State"].as_str().unwrap_or_default().to_string();
         if state == COMPLETE {
@@ -706,6 +723,30 @@ async fn completed(
             "case {case:?}: deployment {number} never completed, it is still {state:?}"
         );
         tokio::time::sleep(LOOK).await;
+    }
+}
+
+/// Re-date one deployment as though it had started a whole declared rollout window earlier, so
+/// the stages its own schedule owes it have fallen due. Does nothing for a deployment the store
+/// does not hold.
+fn bring_the_schedule_forward(
+    engine: &Arc<engine::InMemoryEngine>,
+    application_id: &str,
+    environment_id: &str,
+    number: i64,
+) {
+    let held = engine.state::<ComAmazonawsAppconfigAmazonappconfigState>();
+    let mut store = held.lock();
+    if let Some(deployment) = store
+        .application_mut(application_id)
+        .and_then(|application| application.environments.get_mut(environment_id))
+        .and_then(|environment| {
+            environment
+                .deployments
+                .get_mut(&i32::try_from(number).unwrap_or_default())
+        })
+    {
+        deployment.started_at -= appconfig_state::rollout_window(WINDOW_IN_MINUTES);
     }
 }
 
@@ -965,7 +1006,7 @@ async fn assert_in_service(
 /// deleted, and its restoration once the association is re-created.
 async fn run(row: &Row) {
     let case = row.case;
-    let router = router();
+    let (router, engine) = router_with_engine();
     let name = "authored-notifications";
     let (url, destination_arn) = given_destination(&router, row, name).await;
     let (id, published_name, arn) = discover(&router, row).await;
@@ -997,7 +1038,7 @@ async fn run(row: &Row) {
         &router, case, &application, &environment, &profile, &strategy, 1,
     )
     .await;
-    completed(&router, case, &application, &environment, first).await;
+    completed(&router, &engine, case, (&application, &environment), first).await;
     let events = delivered(&router, row, &application, &environment, first, &url).await;
     assert_notifications(
         row,
@@ -1015,7 +1056,7 @@ async fn run(row: &Row) {
         &router, case, &application, &environment, &profile, &strategy, 2,
     )
     .await;
-    completed(&router, case, &application, &environment, second).await;
+    completed(&router, &engine, case, (&application, &environment), second).await;
     assert_in_service(&router, case, &application, &environment, &profile, 2).await;
     for round in 1..=SILENT_ROUNDS {
         read_deployment(&router, case, &application, &environment, second).await;
@@ -1042,7 +1083,7 @@ async fn run(row: &Row) {
         &router, case, &application, &environment, &profile, &strategy, 3,
     )
     .await;
-    completed(&router, case, &application, &environment, third).await;
+    completed(&router, &engine, case, (&application, &environment), third).await;
     let events = delivered(&router, row, &application, &environment, third, &url).await;
     assert!(
         third > second && second > first,

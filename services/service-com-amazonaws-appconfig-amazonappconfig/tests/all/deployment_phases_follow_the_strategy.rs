@@ -35,12 +35,16 @@
 //! holds: no assertion is about how long a phase took, and no row is pinned to a log a
 //! later interval of its own rollout could still add to.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_appconfig_amazonappconfig::state;
+
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_profile, deployment_in_state, json_call, router,
-    send, Answer,
+    bring_the_schedule_forward, create_application, create_environment, create_profile,
+    deployment_in_state, json_call, router, router_on, send, Answer,
 };
 use crate::deployment_wire_fidelity::{create_strategy, event_log, host_version, member, Row};
 
@@ -294,7 +298,10 @@ async fn a_start_answers_the_phase_appconfig_has_reached() {
 /// its own event, and only then is the deployment `BAKING`.
 #[tokio::test]
 async fn the_share_reached_and_the_bake_are_appconfigs_own_transitions() {
-    let router = router();
+    // The engine behind the router, because a row's rollout is paced over the window its
+    // strategy declares and this suite drives that clock rather than waiting it out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
     let (application, profile) = given_a_configuration(&router, "phase-bake").await;
 
     // Rows span the share each growth interval adds — which is the share the oldest
@@ -326,7 +333,7 @@ async fn the_share_reached_and_the_bake_are_appconfigs_own_transitions() {
     ];
 
     for (index, (row, first_share)) in rows.iter().enumerate() {
-        let (case, ..) = *row;
+        let (case, duration, ..) = *row;
         let strategy = create_strategy(&router, index, row).await;
         let environment =
             create_environment(&router, &application, &format!("bake-env-{index}")).await;
@@ -339,6 +346,18 @@ async fn the_share_reached_and_the_bake_are_appconfigs_own_transitions() {
             String::from_utf8_lossy(&started.body)
         );
         let number = number_of(case, &started.json());
+
+        // The rollout is paced over the window the row declares, so the clock that window is
+        // measured on is driven: what follows is about which events the phases log, not
+        // about how long a phase took.
+        bring_the_schedule_forward(
+            &shared,
+            case,
+            &application,
+            &environment,
+            number,
+            state::rollout_window(duration),
+        );
 
         // The bake begins on its own: the suite re-reads until it has.
         let baking =

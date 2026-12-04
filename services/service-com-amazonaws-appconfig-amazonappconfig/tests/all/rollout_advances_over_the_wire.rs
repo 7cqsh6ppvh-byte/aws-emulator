@@ -36,6 +36,7 @@
 //! own formula above rather than read back from the emulator. Every assertion names its
 //! case and prints what it read.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -44,7 +45,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_appconfig_amazonappconfig::state;
 
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_profile, json_call, router, send, Answer,
+    bring_the_schedule_forward, create_application, create_environment, create_profile, json_call,
+    router_on, send, Answer,
 };
 use crate::deployment_wire_fidelity::{
     create_strategy, event_log, event_types, host_version, member, Row,
@@ -62,10 +64,11 @@ const SETTLE_BY: Duration = Duration::from_secs(120);
 /// How often a rollout under observation is re-read.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// How long a WITHDRAWN rollout is watched for to show it stays where the stop left it:
-/// past the growth interval that would have advanced it had the stop not withdrawn it.
-const WITHDRAWN_STAYS_PUT_FOR: Duration =
-    state::STAGE_DURATION.saturating_add(Duration::from_millis(500));
+/// How many times a WITHDRAWN rollout is re-read to show it stays where the stop left it:
+/// more than once, with every instant its own schedule owed already driven past, so a record
+/// a growth interval would have advanced had the stop not withdrawn it is read after that
+/// interval fell due.
+const WITHDRAWN_STAYS_PUT_OVER: usize = 3;
 
 /// The `DeploymentState` values a deployment stops at, after which no reader sees it move
 /// — as `Deployment$State` goes on the wire.
@@ -191,6 +194,15 @@ const GRIDS: &[Grid] = &[
     },
 ];
 
+/// ONE growth interval of a row's rollout: the rollout window the row's strategy declares,
+/// divided across the steps its growth type takes to reach every target — the span
+/// AppConfig paces the rollout over (`state::Deployment::growth_interval`), and so the span
+/// a suite that drives the clock instead of waiting it out moves the deployment's start back
+/// by to make the next step due.
+fn growth_interval(duration_in_minutes: i32, steps: usize) -> Duration {
+    state::rollout_window(duration_in_minutes) / u32::try_from(steps).unwrap_or(1).max(1)
+}
+
 /// RULE over HTTP: a rollout reports every percentage its growth type's grid prescribes,
 /// in order and never going backwards, logs one `PERCENTAGE_UPDATED` per step, and settles
 /// on `COMPLETE` at 100% without anybody stopping it — and a rollout of more than one
@@ -198,7 +210,10 @@ const GRIDS: &[Grid] = &[
 /// interval never is.
 #[tokio::test]
 async fn a_rollout_advances_over_the_wire_through_its_growth_types_grid() {
-    let router = router();
+    // The engine behind the router, because every row's rollout is paced over the window its
+    // own strategy declares and this suite drives that clock rather than waiting it out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
     let application = create_application(&router, "rollout-grid").await;
     let profile = create_profile(&router, &application, "config").await;
     host_version(&router, &application, &profile).await;
@@ -281,6 +296,17 @@ async fn a_rollout_advances_over_the_wire_through_its_growth_types_grid() {
                 settled[index] = Some(body);
             } else {
                 pending.push(case);
+                // One growth interval of this row's rollout is brought forward per look, so
+                // the row walks its own grid a step at a time without the declared window
+                // being waited out.
+                bring_the_schedule_forward(
+                    &shared,
+                    case,
+                    &application,
+                    environment,
+                    i64::from(numbers[index]),
+                    growth_interval(GRIDS[index].duration_in_minutes, GRIDS[index].grid.len()),
+                );
             }
         }
         if pending.is_empty() {
@@ -414,6 +440,12 @@ struct Withdrawal {
     duration_in_minutes: i32,
     growth_type: &'static str,
     growth_factor: f64,
+    /// How many growth steps this row's growth type takes to reach every target at that
+    /// factor — `LINEAR` adds the factor per step and `EXPONENTIAL` reaches `G*(2^N)` at
+    /// step `N`, both capped at 100
+    /// (`smithy_query(query="doc",shape="CreateDeploymentStrategyRequest",member="GrowthType")`)
+    /// — which is what the declared window is divided across.
+    steps: usize,
     allow_revert: Option<bool>,
 }
 
@@ -423,6 +455,7 @@ const WITHDRAWALS: &[Withdrawal] = &[
         duration_in_minutes: 5,
         growth_type: "LINEAR",
         growth_factor: 20.0,
+        steps: 5,
         allow_revert: None,
     },
     Withdrawal {
@@ -430,6 +463,7 @@ const WITHDRAWALS: &[Withdrawal] = &[
         duration_in_minutes: 4,
         growth_type: "EXPONENTIAL",
         growth_factor: 10.0,
+        steps: 5,
         allow_revert: Some(false),
     },
     Withdrawal {
@@ -437,6 +471,7 @@ const WITHDRAWALS: &[Withdrawal] = &[
         duration_in_minutes: 1440,
         growth_type: "EXPONENTIAL",
         growth_factor: 1.0,
+        steps: 8,
         allow_revert: Some(true),
     },
 ];
@@ -444,15 +479,29 @@ const WITHDRAWALS: &[Withdrawal] = &[
 /// Poll `GetDeployment` until the rollout is part-way through, and answer the percentage it
 /// reported then. Fails the row when it settles, or runs out of time, without ever being
 /// observable part-way through — the instant a stop has to be issued at.
+///
+/// One growth interval of the rollout is brought forward per look ([`growth_interval`]), so
+/// the rollout walks its grid a step at a time rather than the declared window being waited
+/// out.
 async fn observed_part_way_through(
     router: &MultiServiceRouter,
+    shared: &Arc<engine::InMemoryEngine>,
     case: &str,
     application: &str,
     environment: &str,
     number: i32,
+    interval: Duration,
 ) -> f64 {
     let deadline = Instant::now() + SETTLE_BY;
     loop {
+        bring_the_schedule_forward(
+            shared,
+            case,
+            application,
+            environment,
+            i64::from(number),
+            interval,
+        );
         let answer = get_deployment(router, application, environment, number).await;
         assert_eq!(
             answer.status,
@@ -488,7 +537,10 @@ async fn observed_part_way_through(
 /// stop is refused with the modelled `BadRequestException` naming the deployment it refused.
 #[tokio::test]
 async fn a_stop_part_way_through_a_rollout_withdraws_it_terminally() {
-    let router = router();
+    // The engine behind the router, because every row's rollout is paced over the window its
+    // own strategy declares and this suite drives that clock rather than waiting it out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
     let application = create_application(&router, "stop-mid-rollout").await;
     let profile = create_profile(&router, &application, "config").await;
     host_version(&router, &application, &profile).await;
@@ -517,8 +569,16 @@ async fn a_stop_part_way_through_a_rollout_withdraws_it_terminally() {
         );
         let number = deployment_number(case, &started.json());
 
-        let reached =
-            observed_part_way_through(&router, case, &application, &environment, number).await;
+        let reached = observed_part_way_through(
+            &router,
+            &shared,
+            case,
+            &application,
+            &environment,
+            number,
+            growth_interval(row.duration_in_minutes, row.steps),
+        )
+        .await;
 
         let stopped = stop(&router, &application, &environment, number, row.allow_revert).await;
         assert_eq!(
@@ -615,29 +675,34 @@ async fn a_stop_part_way_through_a_rollout_withdraws_it_terminally() {
              environment, the verb it was asked for and the state it refused"
         );
 
-        // The clock does not resume a rollout a caller withdrew: the record is re-read
-        // across a further growth interval and stays exactly where the stop left it at
-        // EVERY look. That is an invariant rather than a condition to wait for, so it is
-        // asserted on each re-read instead of once after a fixed wait.
-        let hold_until = Instant::now() + WITHDRAWN_STAYS_PUT_FOR;
-        loop {
+        // The clock does not resume a rollout a caller withdrew: every instant the rollout's
+        // own schedule owed is driven past — the whole declared window — and the record is
+        // re-read across it and stays exactly where the stop left it at EVERY look. That is
+        // an invariant rather than a condition to wait for, so it is asserted on each
+        // re-read.
+        for look in 1..=WITHDRAWN_STAYS_PUT_OVER {
+            bring_the_schedule_forward(
+                &shared,
+                case,
+                &application,
+                &environment,
+                i64::from(number),
+                state::rollout_window(row.duration_in_minutes),
+            );
             let later = get_deployment(&router, &application, &environment, number).await;
             let later_body = later.json();
             assert_eq!(
                 deployment_state(case, &later_body),
                 "ROLLED_BACK",
-                "case {case:?}: a withdrawn rollout stays withdrawn as the clock runs on, got \
-                 {later_body}"
+                "case {case:?} (look {look} of {WITHDRAWN_STAYS_PUT_OVER}): a withdrawn rollout \
+                 stays withdrawn as the clock runs on, got {later_body}"
             );
             assert_eq!(
                 percentage(case, &later_body),
                 0.0,
-                "case {case:?}: a withdrawn rollout reaches no further target, got {later_body}"
+                "case {case:?} (look {look} of {WITHDRAWN_STAYS_PUT_OVER}): a withdrawn rollout \
+                 reaches no further target, got {later_body}"
             );
-            if Instant::now() >= hold_until {
-                break;
-            }
-            tokio::time::sleep(POLL_INTERVAL).await;
         }
     }
 }
@@ -766,7 +831,11 @@ async fn sweep(
 #[tokio::test]
 async fn a_rollout_part_way_through_serves_both_versions_at_once() {
     let case = "a fifth of the fleet per interval";
-    let router = router();
+    // The engine behind the router, because the gradual rollout below is paced over the
+    // window its strategy declares and this suite drives that clock rather than waiting it
+    // out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
     let application = create_application(&router, "canary-window").await;
     let environment = create_environment(&router, &application, "production").await;
     let profile = create_profile(&router, &application, "config").await;
@@ -811,7 +880,16 @@ async fn a_rollout_part_way_through_serves_both_versions_at_once() {
     );
 
     // Version 2 then rolls out gradually, and the fleet is swept at each share it reaches.
-    let gradual = create_strategy(&router, 1, &(case, 5, 20.0, "LINEAR", 0)).await;
+    // Five linear steps of a fifth each, so the declared window is divided into five growth
+    // intervals, one of which is brought forward per look.
+    const GRADUAL_WINDOW_IN_MINUTES: i32 = 5;
+    const GRADUAL_STEPS: usize = 5;
+    let gradual = create_strategy(
+        &router,
+        1,
+        &(case, GRADUAL_WINDOW_IN_MINUTES, 20.0, "LINEAR", 0),
+    )
+    .await;
     let number = deployment_number(
         case,
         &deploy(
@@ -830,6 +908,14 @@ async fn a_rollout_part_way_through_serves_both_versions_at_once() {
     let mut swept_at: Option<f64> = None;
     let deadline = Instant::now() + SETTLE_BY;
     loop {
+        bring_the_schedule_forward(
+            &shared,
+            case,
+            &application,
+            &environment,
+            i64::from(number),
+            growth_interval(GRADUAL_WINDOW_IN_MINUTES, GRADUAL_STEPS),
+        );
         let answer = get_deployment(&router, &application, &environment, number).await;
         let body = answer.json();
         let reached = percentage(case, &body);

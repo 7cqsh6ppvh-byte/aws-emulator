@@ -35,17 +35,15 @@
 //! and no assertion is about how long anything took.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_appconfig_amazonappconfig::state::{
-    self, ComAmazonawsAppconfigAmazonappconfigState,
-};
+use service_com_amazonaws_appconfig_amazonappconfig::state;
 
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_profile, deployment_in_state, router, router_on,
+    bring_the_schedule_forward, create_application, create_environment, create_profile,
+    deployment_in_state, router_on,
 };
 use crate::deployment_wire_fidelity::{
     create_strategy, event_log, event_types, host_version, member, Row,
@@ -203,36 +201,6 @@ fn assert_inside_the_window(case: &str, label: &str, document: &Value) {
     );
 }
 
-/// Bring the end of a deployment's declared window `by` closer, by moving the instant it
-/// started back.
-///
-/// The declared minutes are the window a caller asked AppConfig to monitor the deployment
-/// for, so a row about the END of that window drives the clock the transition is owed by
-/// instead of waiting the minutes out. Nothing here moves a state, writes an event or
-/// touches any other record: the transition itself stays the service's.
-fn bring_the_window_forward(
-    shared: &Arc<engine::InMemoryEngine>,
-    case: &str,
-    application_id: &str,
-    environment_id: &str,
-    number: i32,
-    by: Duration,
-) {
-    let held = shared.state::<ComAmazonawsAppconfigAmazonappconfigState>();
-    let mut store = held.lock();
-    let deployment = store
-        .application_mut(application_id)
-        .and_then(|application| application.environments.get_mut(environment_id))
-        .and_then(|environment| environment.deployments.get_mut(&number))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: the environment must hold the deployment {number} that was \
-                 started into it"
-            )
-        });
-    deployment.started_at -= by;
-}
-
 /// RULE: inside the declared window the deployment reports `BAKING` however often it is
 /// read, the window lasts the minutes that were declared, and only its elapsing completes
 /// the deployment.
@@ -245,7 +213,7 @@ async fn reads_inside_the_declared_bake_window_report_baking_without_consuming_i
     let (application, profile) = given_a_configuration(&router, "bake-window").await;
 
     for (index, row) in BAKE_ROWS.iter().enumerate() {
-        let (case, _duration, _growth_factor, _growth_type, bake) = *row;
+        let (case, duration, _growth_factor, _growth_type, bake) = *row;
         let strategy = create_strategy(&router, index, row).await;
         // One environment per row: an environment holds one deployment at a time.
         let environment =
@@ -259,6 +227,17 @@ async fn reads_inside_the_declared_bake_window_report_baking_without_consuming_i
             &profile,
         )
         .await;
+
+        // The rollout the window follows is paced over the window the row's strategy
+        // declares, which is driven the same way the bake below is.
+        bring_the_schedule_forward(
+            &shared,
+            case,
+            &application,
+            &environment,
+            i64::from(number),
+            state::rollout_window(duration),
+        );
 
         // The bake begins on its own, once the rollout has reached every target.
         let first =
@@ -288,12 +267,12 @@ async fn reads_inside_the_declared_bake_window_report_baking_without_consuming_i
         // The half still to run is the room this read has, and it is minutes, not
         // milliseconds.
         let declared = state::bake_duration(bake);
-        bring_the_window_forward(
+        bring_the_schedule_forward(
             &shared,
             case,
             &application,
             &environment,
-            number,
+            i64::from(number),
             declared / 2,
         );
         let half_way = read(&router, case, &application, &environment, number).await;
@@ -301,7 +280,14 @@ async fn reads_inside_the_declared_bake_window_report_baking_without_consuming_i
 
         // And once the whole declared window has elapsed, the deployment completes without
         // anybody stopping it.
-        bring_the_window_forward(&shared, case, &application, &environment, number, declared);
+        bring_the_schedule_forward(
+            &shared,
+            case,
+            &application,
+            &environment,
+            i64::from(number),
+            declared,
+        );
         let completed =
             deployment_in_state(&router, case, &application, &environment, i64::from(number), &[
                 "COMPLETE",
@@ -335,11 +321,15 @@ async fn reads_inside_the_declared_bake_window_report_baking_without_consuming_i
 /// `BadRequestException`.
 #[tokio::test]
 async fn a_stop_inside_the_declared_bake_window_rolls_the_deployment_back() {
-    let router = router();
+    // The engine behind the router: the rollout each row's bake follows is paced over the
+    // window its strategy declares, and this suite drives that clock rather than waiting it
+    // out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
     let (application, profile) = given_a_configuration(&router, "bake-stop").await;
 
     for (index, row) in BAKE_ROWS.iter().enumerate() {
-        let (case, ..) = *row;
+        let (case, duration, ..) = *row;
         // What the second stop asks for differs row by row: `AllowRevert` is the one part of
         // the refusal that moves with the request, and a stop that carries it is asking for
         // a revert instead.
@@ -361,6 +351,14 @@ async fn a_stop_inside_the_declared_bake_window_rolls_the_deployment_back() {
             &profile,
         )
         .await;
+        bring_the_schedule_forward(
+            &shared,
+            case,
+            &application,
+            &environment,
+            i64::from(number),
+            state::rollout_window(duration),
+        );
         let baking =
             deployment_in_state(&router, case, &application, &environment, i64::from(number), &[
                 "BAKING",
@@ -458,10 +456,13 @@ async fn a_stop_inside_the_declared_bake_window_rolls_the_deployment_back() {
 /// enters `BAKING` and logs no bake event on its way to `COMPLETE`.
 #[tokio::test]
 async fn a_strategy_with_no_declared_bake_has_no_window_to_hold_anything_in() {
-    let router = router();
+    // The engine behind the router: the row's rollout is paced over the one minute its
+    // strategy declares, and that clock is driven rather than waited out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
     let (application, profile) = given_a_configuration(&router, "no-bake").await;
 
-    let (case, _duration, _growth_factor, _growth_type, bake) = NO_BAKE_ROW;
+    let (case, duration, _growth_factor, _growth_type, bake) = NO_BAKE_ROW;
     let strategy = create_strategy(&router, 0, &NO_BAKE_ROW).await;
     let environment = create_environment(&router, &application, "no-bake-env").await;
     let number = started_deployment(
@@ -473,6 +474,15 @@ async fn a_strategy_with_no_declared_bake_has_no_window_to_hold_anything_in() {
         &profile,
     )
     .await;
+
+    bring_the_schedule_forward(
+        &shared,
+        case,
+        &application,
+        &environment,
+        i64::from(number),
+        state::rollout_window(duration),
+    );
 
     let completed =
         deployment_in_state(&router, case, &application, &environment, i64::from(number), &[

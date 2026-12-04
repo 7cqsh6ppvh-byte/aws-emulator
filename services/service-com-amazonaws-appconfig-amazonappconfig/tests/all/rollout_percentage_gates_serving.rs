@@ -185,10 +185,10 @@ fn a_rollout_serves_exactly_the_targets_its_percentage_has_reached() {
 
         for (interval, reached) in schedule.grid.iter().enumerate() {
             let mut deployment = Deployment::start(new_deployment(1, "2"), &paced_by, started_at);
-            // Each growth interval of the rollout is paced by one span
-            // (`state::STAGE_DURATION`), so the walk steps through the schedule in those
-            // spans rather than in the strategy's declared minutes.
-            let elapsed = state::STAGE_DURATION
+            // The rollout is paced over the window the strategy declares, divided across the
+            // growth intervals it takes (`state::Deployment::growth_interval`), so the walk
+            // steps through the schedule in those intervals.
+            let elapsed = deployment.growth_interval()
                 * u32::try_from(interval + 1).expect("an interval index fits");
             deployment.materialize(started_at + elapsed + Duration::from_millis(1));
 
@@ -238,8 +238,7 @@ fn a_target_the_rollout_has_not_reached_stays_on_the_previous_deployment() {
         &all_at_once,
         started_at,
     ));
-    let one_interval = state::STAGE_DURATION;
-    let version_one_in_force = started_at + one_interval + Duration::from_millis(1);
+    let version_one_in_force = started_at + state::STAGE_DURATION + Duration::from_millis(1);
     environment.materialize(version_one_in_force);
     for probe in probes() {
         let target = RolloutBucket::at_percentile(f64::from(probe));
@@ -254,13 +253,11 @@ fn a_target_the_rollout_has_not_reached_stays_on_the_previous_deployment() {
 
     // Version 2 is then rolled out at 25% of targets per interval, and read one interval
     // in: the targets below 25% are on version 2 and every other target is still on
-    // version 1.
+    // version 1. The interval is the declared window divided across the four it takes.
     let gradual = strategy(state::GROWTH_LINEAR, 25.0, 30, 30);
-    environment.record_deployment(Deployment::start(
-        new_deployment(2, "2"),
-        &gradual,
-        version_one_in_force,
-    ));
+    let rolling_out = Deployment::start(new_deployment(2, "2"), &gradual, version_one_in_force);
+    let one_interval = rolling_out.growth_interval();
+    environment.record_deployment(rolling_out);
     let read_at = version_one_in_force + one_interval + Duration::from_millis(1);
     environment.materialize(read_at);
     for probe in probes() {
@@ -339,7 +336,7 @@ fn an_undone_rollout_serves_no_target() {
         let paced_by = strategy(state::GROWTH_LINEAR, growth_factor, duration, bake);
         let mut deployment = Deployment::start(new_deployment(1, "2"), &paced_by, started_at);
         let reached_at = started_at
-            + state::STAGE_DURATION * elapsed_intervals
+            + deployment.growth_interval() * elapsed_intervals
             + Duration::from_millis(1);
         deployment.materialize(reached_at);
         let reached = deployment.percentage_complete;

@@ -41,18 +41,19 @@
 //! a withdrawn version, a version addressed by its label), each `ClientConfigurationVersion`
 //! a client can send, and each level of the triple that can fail to resolve.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_appconfig_amazonappconfig::state::{
-    FEATURE_FLAGS_PROFILE_TYPE, FREEFORM_PROFILE_TYPE,
+    self, FEATURE_FLAGS_PROFILE_TYPE, FREEFORM_PROFILE_TYPE,
 };
 
 use crate::appconfig_workflow::{
-    account, create_application, create_environment, create_profile_from, json_call, router, send,
-    Answer, RETRIEVAL_ROLE,
+    account, bring_the_schedule_forward, create_application, create_environment,
+    create_profile_from, json_call, router, router_on, send, Answer, RETRIEVAL_ROLE,
 };
 
 /// How long a rollout under way is given to reach its targets before the suite fails.
@@ -921,7 +922,10 @@ async fn every_unservable_triple_is_the_one_modelled_bad_request() {
 /// serves every client while it is still in flight — and a caller's stop withdraws it.
 #[tokio::test]
 async fn a_rolling_out_configuration_is_in_force_and_a_stop_withdraws_it() {
-    let router = router();
+    // The engine behind the router, because the rollout is paced over the window the
+    // strategy below declares and this suite drives that clock rather than waiting it out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
     let application = create_application(&router, "pacing").await;
     let environment = create_environment(&router, &application, "production").await;
     let profile = create_hosted_profile(&router, &application, "paced", FREEFORM_PROFILE_TYPE).await;
@@ -937,17 +941,18 @@ async fn a_rolling_out_configuration_is_in_force_and_a_stop_withdraws_it() {
     .await;
 
     // A strategy that declares a rollout window and a bake time, so the deployment is
-    // still in flight throughout: its one growth step falls due one span after the start
-    // (`state::STAGE_DURATION`), which is what makes both halves of the rule observable —
-    // nothing reached at the start instant, every target reached once that step has
-    // elapsed, and the deployment baking rather than complete either way.
+    // still in flight throughout: its one growth step falls due at the end of the declared
+    // rollout window, which is what makes both halves of the rule observable — nothing
+    // reached at the start instant, every target reached once that window has elapsed, and
+    // the deployment baking rather than complete either way.
+    const WINDOW_IN_MINUTES: i32 = 1440;
     let strategy = json_call(
         &router,
         "POST",
         "/deploymentstrategies",
         &json!({
             "Name": "slow-rollout",
-            "DeploymentDurationInMinutes": 1440,
+            "DeploymentDurationInMinutes": WINDOW_IN_MINUTES,
             "GrowthFactor": 100.0,
             "GrowthType": "LINEAR",
             "FinalBakeTimeInMinutes": 1440,
@@ -980,8 +985,18 @@ async fn a_rolling_out_configuration_is_in_force_and_a_stop_withdraws_it() {
 
     // Once the rollout window has passed every target is reached, while the deployment
     // is still in flight (it is baking): the configuration is in force for every client.
-    // The CONDITION is what is waited for — the read serving the deployed bytes — rather
-    // than a fixed span, so the suite does not depend on how fast the host runs.
+    // The declared window is the span the caller asked the rollout to be paced over, so the
+    // clock it is measured on is driven rather than waited out, and the CONDITION is what is
+    // waited for — the read serving the deployed bytes — rather than a fixed span, so the
+    // suite does not depend on how fast the host runs.
+    bring_the_schedule_forward(
+        &shared,
+        "a rollout that reached every target",
+        &application,
+        &environment,
+        number,
+        state::rollout_window(WINDOW_IN_MINUTES),
+    );
     let deadline = Instant::now() + REACHED_BY;
     let served = loop {
         let answer = get_configuration(&router, &application, &environment, &profile, None).await;

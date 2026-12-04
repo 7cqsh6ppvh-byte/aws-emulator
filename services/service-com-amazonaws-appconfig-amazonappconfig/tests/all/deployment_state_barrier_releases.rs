@@ -25,6 +25,7 @@
 //! caller's stop rolls it back, a caller's revert undoes a completed one), and therefore
 //! which member of each enum the release settles in.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use smithy_server_runtime::MultiServiceRouter;
@@ -32,9 +33,11 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_appconfig_amazonappconfig::ops::types::{
     DEPLOYMENT_STATE_VALUES, ENVIRONMENT_STATE_VALUES,
 };
+use service_com_amazonaws_appconfig_amazonappconfig::state;
 
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_profile, router, TERMINAL_DEPLOYMENT_STATES,
+    bring_the_schedule_forward, create_application, create_environment, create_profile, router_on,
+    TERMINAL_DEPLOYMENT_STATES,
 };
 use crate::deployment_state_wire_form::{is_a_published_deployment_state, listed_state};
 use crate::deployment_wire_fidelity::{create_strategy, host_version, member, Row};
@@ -208,7 +211,10 @@ const RELEASES: &[Release] = &[
 /// itself, while the environment holding it reports the CamelCase token of ITS enum.
 #[tokio::test]
 async fn a_poll_for_a_terminal_deployment_state_releases_when_the_release_settles() {
-    let router = router();
+    // The engine behind the router, because a row whose release is paced over a declared
+    // rollout window drives the clock that window is measured on rather than waiting it out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
     let application = create_application(&router, "state-barrier").await;
     let profile = create_profile(&router, &application, "barrier").await;
     host_version(&router, &application, &profile).await;
@@ -285,6 +291,21 @@ async fn a_poll_for_a_terminal_deployment_state_releases_when_the_release_settle
                 case,
                 "StopDeployment",
                 member(&stopped.json(), "State").as_str().unwrap_or_default(),
+            );
+        }
+
+        // A release nobody stops settles once the window it is paced over has elapsed: that
+        // window is the one the caller declared, so the clock it is measured on is driven
+        // here rather than waited out. A release this row STOPS is left where it is, because
+        // the stop has to arrive while it is still in flight.
+        if release.ending == Ending::Settles {
+            bring_the_schedule_forward(
+                &shared,
+                case,
+                &application,
+                &environment,
+                number,
+                state::rollout_window(duration),
             );
         }
 

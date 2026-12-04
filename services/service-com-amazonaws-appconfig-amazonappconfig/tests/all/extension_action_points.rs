@@ -55,17 +55,23 @@ const REGION: &str = "us-east-1";
 /// AppConfig, SQS and Lambda on ONE engine: an extension action's target lives in another
 /// service, and the invocation is asserted there.
 pub(crate) fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    emulator_on(&Arc::new(engine::InMemoryEngine::new()))
+}
+
+/// The same three services on an engine the CALLER holds, for a suite that also reaches the
+/// store directly — to drive the clock a declared window is measured on, say
+/// (`crate::appconfig_workflow::bring_the_schedule_forward`).
+pub(crate) fn emulator_on(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
-        service_com_amazonaws_appconfig_amazonappconfig::EmulatedService::new(Arc::clone(&engine)),
+        service_com_amazonaws_appconfig_amazonappconfig::EmulatedService::new(Arc::clone(engine)),
     );
     router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
-        Arc::clone(&engine),
+        Arc::clone(engine),
     ));
     router.register_service(
-        service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(Arc::clone(&engine)),
+        service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(Arc::clone(engine)),
     );
     router
 }

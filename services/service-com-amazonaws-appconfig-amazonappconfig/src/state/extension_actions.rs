@@ -1725,7 +1725,9 @@ mod tests {
                 1,
                 10,
                 None,
-                super::super::STAGE_DURATION + Duration::from_secs(1),
+                // Past the rollout window the row's strategy declares, which is the span
+                // the rollout is paced over, so this row's deployment is in its bake.
+                super::super::rollout_window(1) + Duration::from_secs(1),
                 true,
                 super::super::DEPLOYMENT_ROLLING_BACK,
             ),
@@ -1919,10 +1921,12 @@ mod tests {
     #[test]
     fn a_dispatched_point_states_the_position_the_clock_has_already_made_due() {
         let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let interval = super::super::STAGE_DURATION;
         // A rollout growing by a quarter of its targets per interval, so it passes through
-        // four shares before reaching every target. `bake` is the strategy's final bake
-        // time: a row declaring one is still in flight once the rollout is over.
+        // four shares before reaching every target — and its four growth intervals divide
+        // the one-minute rollout window the rows' strategy declares below. `bake` is the
+        // strategy's final bake time: a row declaring one is still in flight once the
+        // rollout is over.
+        let interval = super::super::rollout_window(1) / 4;
         let rows: [TickPositionRow; 6] = [
             (
                 "before the first interval elapsed",

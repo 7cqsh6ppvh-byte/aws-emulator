@@ -255,6 +255,69 @@ pub(crate) async fn deployment_in_state(
     }
 }
 
+/// Bring the stages a started deployment's own schedule still owes `by` closer, by re-dating
+/// the deployment as though it had been started `by` earlier.
+///
+/// A strategy's declared rollout window and final bake time are spans the caller asked
+/// AppConfig to pace the deployment over, and they keep those declared values
+/// ([`state::rollout_window`], [`state::bake_duration`]), so a suite that needs a later
+/// stage of the schedule drives the clock those stages are owed by instead of waiting the
+/// declared minutes out. The WHOLE record moves together — the instant it started, the
+/// instants it still owes and the instants its events were logged at — so the history stays
+/// the history of one deployment started that much earlier rather than a record whose stages
+/// predate its own start.
+///
+/// Nothing here moves a state, writes an event or touches any other record: the transitions
+/// themselves stay the service's, performed by the next read of the deployment or by the
+/// service's own clock, exactly as they would have been.
+///
+/// `pub(crate)` because every suite that watches a paced deployment needs the same lever.
+pub(crate) fn bring_the_schedule_forward(
+    shared: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    application_id: &str,
+    environment_id: &str,
+    number: i64,
+    by: Duration,
+) {
+    let held = shared.state::<ComAmazonawsAppconfigAmazonappconfigState>();
+    let mut store = held.lock();
+    let deployment = store
+        .application_mut(application_id)
+        .and_then(|application| application.environments.get_mut(environment_id))
+        .and_then(|environment| {
+            environment
+                .deployments
+                .get_mut(&i32::try_from(number).unwrap_or_default())
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the environment must hold the deployment {number} that was \
+                 started into it"
+            )
+        });
+    deployment.started_at -= by;
+    for instant in [
+        &mut deployment.completed_at,
+        &mut deployment.rollback_completion_due,
+        &mut deployment.next_tick_due,
+    ] {
+        if let Some(held) = instant.as_mut() {
+            *held -= by;
+        }
+    }
+    for event in &mut deployment.event_log {
+        if let Some(logged) = event.occurred_at {
+            let at = SystemTime::UNIX_EPOCH
+                + Duration::new(
+                    u64::try_from(logged.secs()).unwrap_or_default(),
+                    logged.subsec_nanos(),
+                );
+            event.occurred_at = Some(state::to_date_time(at - by));
+        }
+    }
+}
+
 /// Create an application and return its minted id.
 pub(crate) async fn create_application(router: &MultiServiceRouter, name: &str) -> String {
     let answer = json_call(

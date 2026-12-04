@@ -35,12 +35,11 @@ use std::time::Duration;
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_appconfig_amazonappconfig::state::{
-    self, ComAmazonawsAppconfigAmazonappconfigState,
-};
+use service_com_amazonaws_appconfig_amazonappconfig::state;
 
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_profile, deployment_in_state, router_on,
+    bring_the_schedule_forward, create_application, create_environment, create_profile,
+    deployment_in_state, router_on,
 };
 use crate::deployment_phases_follow_the_strategy::{available_to, BY_APPCONFIG};
 use crate::deployment_wire_fidelity::{
@@ -297,35 +296,6 @@ async fn given_a_configuration(router: &MultiServiceRouter, name: &str) -> (Stri
     (application, profile)
 }
 
-/// Bring the end of a deployment's declared bake window `by` closer, by moving the instant it
-/// started back.
-///
-/// The declared minutes are the window a caller asked AppConfig to monitor the deployment
-/// for, so a row about what is on the log AFTER that window drives the clock the completion
-/// is owed by instead of waiting the minutes out. Nothing here moves a state, writes an event
-/// or touches any other record: the transitions themselves stay the service's.
-fn bring_the_completion_forward(
-    shared: &Arc<engine::InMemoryEngine>,
-    case: &str,
-    application_id: &str,
-    environment_id: &str,
-    number: i32,
-    by: Duration,
-) {
-    let held = shared.state::<ComAmazonawsAppconfigAmazonappconfigState>();
-    let mut store = held.lock();
-    let deployment = store
-        .application_mut(application_id)
-        .and_then(|application| application.environments.get_mut(environment_id))
-        .and_then(|environment| environment.deployments.get_mut(&number))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: the environment must hold the deployment {number} that was \
-                 started into it"
-            )
-        });
-    deployment.started_at -= by;
-}
 
 /// RULE: a rollout a declared bake follows logs one `PERCENTAGE_UPDATED` per share it
 /// reached, all of them at or before the bake's own event, and they are all still on the log
@@ -339,7 +309,7 @@ async fn the_shares_a_rollout_reached_precede_the_bake_and_survive_the_completio
     let (application, profile) = given_a_configuration(&router, "rollout-log").await;
 
     for (index, rollout) in BAKED_ROLLOUTS.iter().enumerate() {
-        let (case, _duration, _growth_factor, _growth_type, bake) = rollout.row;
+        let (case, duration, _growth_factor, _growth_type, bake) = rollout.row;
         let strategy = create_strategy(&router, index, &rollout.row).await;
         // One environment per row: an environment holds one deployment at a time.
         let environment =
@@ -353,6 +323,18 @@ async fn the_shares_a_rollout_reached_precede_the_bake_and_survive_the_completio
             &profile,
         )
         .await;
+
+        // The rollout is paced over the window the row's strategy declares, so the clock
+        // that window is measured on is driven rather than waited out — nothing below is
+        // about how long the rollout took, only about what it logged.
+        bring_the_schedule_forward(
+            &shared,
+            case,
+            &application,
+            &environment,
+            i64::from(number),
+            state::rollout_window(duration),
+        );
 
         // The bake begins once the rollout has finished, so a deployment reported BAKING has
         // logged every share it was going to reach.
@@ -384,12 +366,12 @@ async fn the_shares_a_rollout_reached_precede_the_bake_and_survive_the_completio
 
         // Once the declared window has elapsed the deployment completes on its own, and the
         // history it answers still holds every share it passed through.
-        bring_the_completion_forward(
+        bring_the_schedule_forward(
             &shared,
             case,
             &application,
             &environment,
-            number,
+            i64::from(number),
             state::bake_duration(bake),
         );
         let completed = deployment_in_state(
@@ -402,6 +384,11 @@ async fn the_shares_a_rollout_reached_precede_the_bake_and_survive_the_completio
         )
         .await;
         let after = assert_shares(case, "GetDeployment", &completed, rollout.shares);
+        // A completion rewrites no history: every share keeps the instant it was reached at,
+        // moved only by the re-dating this suite itself did to bring the end of the declared
+        // bake window forward (`bring_the_schedule_forward`, which moves the whole record
+        // together), and by exactly that span.
+        let moved_by = state::bake_duration(bake).as_secs_f64();
         assert_eq!(
             after
                 .iter()
@@ -409,10 +396,10 @@ async fn the_shares_a_rollout_reached_precede_the_bake_and_survive_the_completio
                 .collect::<Vec<f64>>(),
             shares
                 .iter()
-                .map(|entry| entry.occurred_at)
+                .map(|entry| entry.occurred_at - moved_by)
                 .collect::<Vec<f64>>(),
             "case {case:?}: a completion rewrites no history, so the shares keep the instants \
-             they were reached at, got {after:?} against {shares:?}"
+             they were reached at, got {after:?} against {shares:?} moved back {moved_by}s"
         );
         let final_log = entries(case, "GetDeployment", &completed);
         let completion = only(case, &final_log, DEPLOYMENT_COMPLETED);
@@ -436,11 +423,14 @@ async fn the_shares_a_rollout_reached_precede_the_bake_and_survive_the_completio
 /// them and the completion.
 #[tokio::test]
 async fn a_rollout_with_no_bake_logs_its_shares_before_completing() {
-    let router = router_on(&Arc::new(engine::InMemoryEngine::new()));
+    // The engine behind the router, because the rollout is paced over the window the row's
+    // strategy declares and this suite drives that clock rather than waiting it out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
     let (application, profile) = given_a_configuration(&router, "rollout-log-unbaked").await;
 
     for (index, rollout) in UNBAKED_ROLLOUTS.iter().enumerate() {
-        let (case, ..) = rollout.row;
+        let (case, duration, ..) = rollout.row;
         let strategy = create_strategy(&router, index, &rollout.row).await;
         let environment =
             create_environment(&router, &application, &format!("unbaked-log-{index}")).await;
@@ -453,6 +443,15 @@ async fn a_rollout_with_no_bake_logs_its_shares_before_completing() {
             &profile,
         )
         .await;
+
+        bring_the_schedule_forward(
+            &shared,
+            case,
+            &application,
+            &environment,
+            i64::from(number),
+            state::rollout_window(duration),
+        );
 
         // Every share is logged while the rollout runs, before the completion it leads to.
         let rolling = deployment_with_every_share(

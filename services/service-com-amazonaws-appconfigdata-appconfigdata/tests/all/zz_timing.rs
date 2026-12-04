@@ -14,7 +14,9 @@
 //!
 //! The companion suite `rollout_percentage_splits_sessions` asserts the gate itself over
 //! a table of percentages; this one asserts that the clock is what moves a deployment
-//! through them, which is why it waits rather than writing a percentage into the store.
+//! through them, which is why it writes no percentage into either store: the rollout window
+//! the strategy declares is the span the rollout is paced over, so the CLOCK that window is
+//! measured on is driven and the service is left to work out the share it owes.
 //!
 //! The second test here is the other transition the clock owes the data plane: the refusal
 //! a withdrawn triple owes a session, which a client converges on by looking again rather
@@ -57,6 +59,7 @@ async fn the_version_a_session_is_served_follows_the_clock_through_the_rollout()
     // A strategy that declares a rollout window and grows in TWO intervals, so the
     // rollout has reached nobody when the deployment starts and every target once its
     // window has passed.
+    const WINDOW_IN_MINUTES: i32 = 1;
     let version = host_version(&emulator, &hierarchy, NEW).await;
     let created = emulator
         .post_json(
@@ -104,30 +107,39 @@ async fn the_version_a_session_is_served_follows_the_clock_through_the_rollout()
         String::from_utf8_lossy(&served)
     );
 
-    // Once the whole rollout window has passed, every target has been reached. The wait
-    // is the rollout's own span — two growth intervals of
-    // `service_com_amazonaws_appconfig_amazonappconfig::state::STAGE_DURATION` — plus a
-    // margin, and nothing is written into either store.
-    let rollout = service_com_amazonaws_appconfig_amazonappconfig::state::STAGE_DURATION * 2;
-    tokio::time::sleep(rollout + Duration::from_millis(500)).await;
-    let served = poll_one_session(&emulator, &hierarchy).await;
-    assert_eq!(
-        served.as_slice(),
-        NEW,
-        "case a rollout whose window has passed: expected the new version, got {:?}",
-        String::from_utf8_lossy(&served)
+    // Once the whole rollout window has passed, every target has been reached. That window
+    // is the one the strategy declared and the rollout is paced over it
+    // (`…appconfig…::state::rollout_window`), so the clock it is measured on is driven
+    // rather than waited out, and the suite then looks again until the session is served the
+    // new version — the CONDITION, on a host of any speed.
+    emulator.bring_the_schedule_forward(
+        &hierarchy,
+        service_com_amazonaws_appconfig_amazonappconfig::state::rollout_window(WINDOW_IN_MINUTES),
     );
+    let give_up_at = Instant::now() + CONVERGENCE_DEADLINE;
+    loop {
+        let served = poll_one_session(&emulator, &hierarchy).await;
+        if served.as_slice() == NEW {
+            break;
+        }
+        assert!(
+            Instant::now() < give_up_at,
+            "case a rollout whose window has passed: expected the new version, got {:?}",
+            String::from_utf8_lossy(&served)
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
 }
 
-/// How long a client's poll loop is given to converge on the refusal a withdrawn triple
-/// owes: far more than the span the service records the deadline one of
-/// (`state::WITHDRAWAL_SPAN`), so the test waits for the CONDITION on a host of any speed
-/// and fails only on a chain that never converges at all.
+/// How long a poll loop here is given to converge on what the clock already owes it: far
+/// more than any span the service records a deadline one of (`state::WITHDRAWAL_SPAN`, a
+/// deployment's own schedule), so the tests wait for the CONDITION on a host of any speed
+/// and fail only on a chain that never converges at all.
 const CONVERGENCE_DEADLINE: Duration = Duration::from_secs(120);
 
-/// How long the poll loop below pauses between looks. A client polls at the cadence the
-/// response tells it to; this one only has to look often enough to notice the refusal
-/// shortly after it falls due.
+/// How long the poll loops below pause between looks. A client polls at the cadence the
+/// response tells it to; this one only has to look often enough to notice what fell due
+/// shortly after it did.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(250);
 
 /// RULE: the refusal a withdrawn triple owes a session falls due on the CLOCK, and it is

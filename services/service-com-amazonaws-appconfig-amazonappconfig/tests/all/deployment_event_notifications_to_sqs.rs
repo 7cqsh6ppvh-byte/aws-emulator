@@ -26,16 +26,19 @@
 //! published catalogue by `crate::state::extension_actions`' own unit table.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_appconfig_amazonappconfig::state;
+
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_profile, json_call,
+    bring_the_schedule_forward, create_application, create_environment, create_profile, json_call,
 };
 use crate::extension_action_points::{
-    associate, create_version, drain, emulator, get_deployment, given_queue, given_strategy,
+    associate, create_version, drain, emulator_on, get_deployment, given_queue, given_strategy,
     sqs, start_deployment,
 };
 use crate::list_extensions::{items, list};
@@ -138,15 +141,21 @@ async fn delete_association(router: &MultiServiceRouter, case: &str, association
 
 /// Start a deployment of `version` and poll it to `COMPLETE`, answering the deployment
 /// number it was issued.
+///
+/// `estate` is the `(application, environment, configuration profile)` the deployment runs
+/// on. A rollout is paced over the window its strategy declares, so the clock that window is
+/// measured on is driven — `paced_over` is that window — rather than waited out; what a beat
+/// asserts is which notifications were delivered, not how long a stage took.
 async fn deploy_and_wait_complete(
     router: &MultiServiceRouter,
+    shared: &Arc<engine::InMemoryEngine>,
     case: &str,
-    application: &str,
-    environment: &str,
-    profile: &str,
+    estate: (&str, &str, &str),
     strategy: &str,
     version: &str,
+    paced_over: Duration,
 ) -> i32 {
+    let (application, environment, profile) = estate;
     let started = start_deployment(
         router,
         application,
@@ -175,6 +184,15 @@ async fn deploy_and_wait_complete(
                 started.json()
             )
         }) as i32;
+
+    bring_the_schedule_forward(
+        shared,
+        case,
+        application,
+        environment,
+        i64::from(number),
+        paced_over,
+    );
 
     let deadline = Instant::now() + SETTLE_BY;
     loop {
@@ -311,7 +329,10 @@ async fn queued_count(router: &MultiServiceRouter, url: &str) -> String {
 
 #[tokio::test]
 async fn the_sqs_notification_extension_delivers_a_deployments_lifecycle_to_its_queue() {
-    let router = emulator();
+    // The engine behind the router, because a beat whose strategy declares a rollout window
+    // drives the clock that window is measured on rather than waiting it out.
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = emulator_on(&shared);
     let (queue_url, queue_arn) = given_queue(&router, "appconfig-deployment-events").await;
     let (extension, extension_name) = discover_sqs_extension(&router).await;
 
@@ -337,7 +358,8 @@ async fn the_sqs_notification_extension_delivers_a_deployments_lifecycle_to_its_
     }
     // A strategy with a rollout window, so the deployment is in flight when the start
     // answers and its completion is reached by the clock rather than by the call.
-    let paced = given_strategy(&router, "notified-paced", 5, 0).await;
+    const PACED_WINDOW_IN_MINUTES: i32 = 5;
+    let paced = given_strategy(&router, "notified-paced", PACED_WINDOW_IN_MINUTES, 0).await;
     // And one with nothing to wait for, so the same delivery is asserted for a deployment
     // that completes at the instant it starts.
     let instant = given_strategy(&router, "notified-instant", 0, 0).await;
@@ -354,12 +376,12 @@ async fn the_sqs_notification_extension_delivers_a_deployments_lifecycle_to_its_
     .await;
     let number = deploy_and_wait_complete(
         &router,
+        &shared,
         "bound",
-        &application,
-        &environment,
-        &profile,
+        (&application, &environment, &profile),
         &paced,
         "1",
+        state::rollout_window(PACED_WINDOW_IN_MINUTES),
     )
     .await;
     let events = drain(&router, &queue_url).await;
@@ -382,12 +404,12 @@ async fn the_sqs_notification_extension_delivers_a_deployments_lifecycle_to_its_
     delete_association(&router, "deleted", &association).await;
     let silent = deploy_and_wait_complete(
         &router,
+        &shared,
         "deleted",
-        &application,
-        &environment,
-        &profile,
+        (&application, &environment, &profile),
         &instant,
         "2",
+        Duration::ZERO,
     )
     .await;
     assert!(
@@ -422,12 +444,12 @@ async fn the_sqs_notification_extension_delivers_a_deployments_lifecycle_to_its_
     );
     let third = deploy_and_wait_complete(
         &router,
+        &shared,
         "re-created",
-        &application,
-        &environment,
-        &profile,
+        (&application, &environment, &profile),
         &paced,
         "3",
+        state::rollout_window(PACED_WINDOW_IN_MINUTES),
     )
     .await;
     let restored_events = drain(&router, &queue_url).await;

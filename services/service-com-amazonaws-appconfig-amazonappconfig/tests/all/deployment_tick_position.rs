@@ -29,7 +29,6 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_appconfig_amazonappconfig::state::STAGE_DURATION;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::appconfig_workflow::{create_application, create_environment, create_profile};
@@ -40,14 +39,17 @@ use crate::extension_action_points::{
 };
 use crate::resource_tags::arn;
 
-/// How long the holding action keeps each tick dispatch: longer than ONE growth interval of
-/// a paced rollout (`state::STAGE_DURATION`, the span this emulator paces an owed
-/// transition by), so the clock owes the rollout a further share of its targets by the time
-/// the dispatch reaches the action invoked after it.
+/// How long the holding action keeps each tick dispatch, for a row whose rollout grows in
+/// `shares` steps: longer than ONE growth interval of that rollout, which is the declared
+/// rollout window divided across those steps, so the clock owes the rollout a further share
+/// of its targets by the time the dispatch reaches the action invoked after it.
 ///
 /// A span of the TARGET's, not a wait of this suite's: it is how long the function this row
 /// bound at the action point takes to answer.
-const HOLD_IN_SECONDS: u64 = STAGE_DURATION.as_secs() + 1;
+fn hold_in_seconds(shares: usize) -> u64 {
+    let window = u64::try_from(ROLLOUT_IN_MINUTES).unwrap_or_default() * 60;
+    window / u64::try_from(shares).unwrap_or(1).max(1) + 1
+}
 
 /// How many tick invocations of the observation action one row reads before it rules.
 ///
@@ -78,14 +80,14 @@ const ROLLOUT_IN_MINUTES: i32 = 1;
 const BAKE_IN_MINUTES: i32 = 1;
 
 /// The handler of the holding action: it answers nothing that steers the rollout, and takes
-/// [`HOLD_IN_SECONDS`] to answer it.
-fn holding_source() -> String {
+/// `hold_in_seconds` to answer it.
+fn holding_source(hold_in_seconds: u64) -> String {
     format!(
         "import time\n\
          \n\
          \n\
          def lambda_handler(event, context):\n\
-         \x20   time.sleep({HOLD_IN_SECONDS})\n\
+         \x20   time.sleep({hold_in_seconds})\n\
          \x20   return {{}}\n"
     )
 }
@@ -107,26 +109,31 @@ struct Row {
     shares: &'static [f64],
 }
 
-/// The rows: a rollout that takes several intervals to reach every target, one that takes
-/// two, and one whose share doubles each interval.
+/// The rows: rollouts that take ten, twenty and eight growth intervals to reach every
+/// target, the last of them doubling the share it grows by each interval. Each takes enough
+/// intervals that one of them is a few seconds of the declared window, which is what the
+/// holding action below outlasts.
 const ROWS: &[Row] = &[
     Row {
-        case: "a rollout growing by a quarter of its targets per interval",
+        case: "a rollout growing by a tenth of its targets per interval",
         growth_type: "LINEAR",
-        growth_factor: 25.0,
-        shares: &[25.0, 50.0, 75.0, 100.0],
+        growth_factor: 10.0,
+        shares: &[10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0],
     },
     Row {
-        case: "a rollout growing by half of its targets per interval",
+        case: "a rollout growing by a twentieth of its targets per interval",
         growth_type: "LINEAR",
-        growth_factor: 50.0,
-        shares: &[50.0, 100.0],
+        growth_factor: 5.0,
+        shares: &[
+            5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0,
+            75.0, 80.0, 85.0, 90.0, 95.0, 100.0,
+        ],
     },
     Row {
         case: "a rollout doubling the share it grows by each interval",
         growth_type: "EXPONENTIAL",
-        growth_factor: 25.0,
-        shares: &[25.0, 50.0, 100.0],
+        growth_factor: 1.0,
+        shares: &[1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 100.0],
     },
 ];
 
@@ -206,7 +213,7 @@ async fn a_tick_states_the_rollout_position_as_of_the_invocation_it_is_handed_to
             &engine,
             case,
             &format!("tick-hold-{suffix}"),
-            &holding_source(),
+            &holding_source(hold_in_seconds(row.shares.len())),
         )
         .await;
         let (queue_url, queue_arn) = given_queue(&router, &format!("tick-positions-{suffix}")).await;

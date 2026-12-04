@@ -24,13 +24,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use service_com_amazonaws_appconfig_amazonappconfig::state::{
-    self, ComAmazonawsAppconfigAmazonappconfigState,
-};
+use service_com_amazonaws_appconfig_amazonappconfig::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_profile, deployment_in_state, router_on,
+    bring_the_schedule_forward, create_application, create_environment, create_profile,
+    deployment_in_state, router_on,
 };
 use crate::extension_action_points::{
     create_version, get_deployment, given_strategy, start_deployment,
@@ -60,33 +59,6 @@ struct Row {
     state_at_start: &'static str,
     percentage_at_start: f64,
     logged_events: &'static [&'static str],
-}
-
-/// Bring the end of the declared final bake time forward for every deployment the
-/// environment holds, by moving the instant each one started back by that bake.
-///
-/// The bake keeps the minutes the caller declared (`state::bake_duration`) — it is the
-/// window they asked AppConfig to monitor the deployment for — so a row about the
-/// deployment SETTLING drives the clock that transition is owed by instead of waiting out
-/// the declared minutes. The transition itself is still the service's: nothing here moves
-/// a state or writes an event.
-fn bring_the_bake_forward(
-    shared: &Arc<engine::InMemoryEngine>,
-    application_id: &str,
-    environment_id: &str,
-    bake_in_minutes: i32,
-) {
-    let held = shared.state::<ComAmazonawsAppconfigAmazonappconfigState>();
-    let mut store = held.lock();
-    let Some(environment) = store
-        .application_mut(application_id)
-        .and_then(|application| application.environments.get_mut(environment_id))
-    else {
-        panic!("the environment the deployment was started into must be held");
-    };
-    for deployment in environment.deployments.values_mut() {
-        deployment.started_at -= state::bake_duration(bake_in_minutes);
-    }
 }
 
 /// Poll `GetDeployment` until the deployment reports a terminal state, and answer the
@@ -145,9 +117,9 @@ fn logged(document: &Value) -> BTreeSet<String> {
 
 #[tokio::test]
 async fn a_deployment_reaches_a_terminal_state_whatever_pacing_its_strategy_declares() {
-    // The engine behind the router, because a row whose strategy declares a final bake
-    // time drives the clock that bake is owed by (`bring_the_bake_forward`) instead of
-    // waiting out the declared minutes.
+    // The engine behind the router, because a row whose strategy declares a rollout window
+    // or a final bake time drives the clock those stages are owed by
+    // (`bring_the_schedule_forward`) instead of waiting out the declared minutes.
     let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&shared);
     let application = create_application(&router, "settling-app").await;
@@ -313,10 +285,22 @@ async fn a_deployment_reaches_a_terminal_state_whatever_pacing_its_strategy_decl
                 )
             }) as i32;
 
-        // A row whose strategy declares a final bake time: the bake BEGINS on its own, one
-        // span after the rollout reached its targets, and lasts the minutes the caller
-        // declared — so the row waits for the bake to begin and then brings its end
-        // forward, rather than waiting those minutes out.
+        // The rollout is paced over the window the row's strategy declares, so the clock
+        // that window is measured on is driven rather than waited out: what this row asserts
+        // is that the deployment settles, not how long its stages took.
+        bring_the_schedule_forward(
+            &shared,
+            row.case,
+            &application,
+            &environment,
+            i64::from(number),
+            state::rollout_window(row.duration_in_minutes),
+        );
+
+        // A row whose strategy declares a final bake time: the bake BEGINS on its own, once
+        // the rollout reached its targets, and lasts the minutes the caller declared — so
+        // the row waits for the bake to begin and then brings its end forward, rather than
+        // waiting those minutes out.
         if row.bake_in_minutes > 0 {
             deployment_in_state(
                 &router,
@@ -327,7 +311,14 @@ async fn a_deployment_reaches_a_terminal_state_whatever_pacing_its_strategy_decl
                 &["BAKING"],
             )
             .await;
-            bring_the_bake_forward(&shared, &application, &environment, row.bake_in_minutes);
+            bring_the_schedule_forward(
+                &shared,
+                row.case,
+                &application,
+                &environment,
+                i64::from(number),
+                state::bake_duration(row.bake_in_minutes),
+            );
         }
 
         let document = settled(&router, row.case, &application, &environment, number).await;

@@ -39,6 +39,10 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_appconfig_amazonappconfig::state::{
+    self as appconfig_state, ComAmazonawsAppconfigAmazonappconfigState,
+};
+
 use crate::rds_docdb_neptune_signing_name_routing::authorization;
 
 /// The Region every request here is signed for, and so the Region the queue ARN and the
@@ -137,16 +141,77 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// The rollout window every row's strategy declares
+/// (`CreateDeploymentStrategy$DeploymentDurationInMinutes`, `MinutesBetween0And24Hours`,
+/// `range 0..1440`): a window at all, so the deployment is paced through its growth steps
+/// rather than reaching every target inside the call that started it.
+const WINDOW_IN_MINUTES: i32 = 1;
+
 /// The emulator as it is ASSEMBLED, on one engine: an extension action's invocation is dispatched
 /// back into this same router, so the queue its `Uri` names is a record of this emulator's own.
-fn build_router() -> MultiServiceRouter {
+///
+/// The engine comes back with it, because a rollout is paced over the window its strategy
+/// declares and this suite drives the clock that window is measured on
+/// ([`bring_the_schedule_forward`]) rather than waiting the declared minutes out.
+fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = aws_emulator_router::build_router(engine);
+    let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
     // The suite exercises the services, not SigV4: each call carries a credential scope so the
     // router can name the target service, without a computed signature.
     router.set_request_authentication(false);
-    router
+    (router, engine)
 }
+
+/// Re-date one deployment as though it had started `by` earlier, so the growth step its own
+/// schedule owes next is that much closer.
+///
+/// A rollout lasts the window its strategy declares and each growth interval is that window
+/// divided across the shares the growth type reaches
+/// (`…appconfig…::state::Deployment::growth_interval`), so a suite watching the rollout drives
+/// that clock instead of waiting the declared minutes out. The instant the next TICK falls due
+/// moves with it, so the ticks of a rollout driven this way are dispatched at the same points
+/// of it they would have been at. The transitions, the shares and the ticks they owe stay the
+/// service's own: nothing here writes a state, a share or an event.
+fn bring_the_schedule_forward(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    application_id: &str,
+    environment_id: &str,
+    number: i64,
+    by: Duration,
+) {
+    let held = engine.state::<ComAmazonawsAppconfigAmazonappconfigState>();
+    let mut store = held.lock();
+    let deployment = store
+        .application_mut(application_id)
+        .and_then(|application| application.environments.get_mut(environment_id))
+        .and_then(|environment| {
+            environment
+                .deployments
+                .get_mut(&i32::try_from(number).unwrap_or_default())
+        })
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the environment must hold the deployment {number}")
+        });
+    deployment.started_at -= by;
+    if let Some(next_tick) = deployment.next_tick_due.as_mut() {
+        *next_tick -= by;
+    }
+}
+
+/// ONE growth interval of a row's rollout: the declared window divided across the shares its
+/// growth type reaches.
+fn growth_interval(row: &Row) -> Duration {
+    appconfig_state::rollout_window(WINDOW_IN_MINUTES)
+        / u32::try_from(row.grid.len()).unwrap_or(1).max(1)
+}
+
+/// How many looks one growth interval of a rollout is driven forward over.
+///
+/// More than one, so every row — including a rollout that reaches every target in a single
+/// interval — is read, and ticked, at several points INSIDE an interval rather than jumping
+/// from one share straight to the next.
+const LOOKS_PER_INTERVAL: u32 = 4;
 
 /// What one dispatched request answered.
 struct Answered {
@@ -345,7 +410,7 @@ async fn given_strategy(router: &MultiServiceRouter, case: &str, name: &str, row
             "Name": name,
             // A rollout window at all: a strategy that paces no stage leaves no deployment in
             // flight, and an action point of a deployment's lifecycle fires for one that is.
-            "DeploymentDurationInMinutes": 1,
+            "DeploymentDurationInMinutes": WINDOW_IN_MINUTES,
             "FinalBakeTimeInMinutes": 0,
             "GrowthFactor": row.growth_factor,
             "GrowthType": row.growth_type,
@@ -391,17 +456,30 @@ struct Observed {
 /// reported position be checked against the position the deployment stood at around it.
 async fn observe_ticks(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
-    application: &str,
-    environment: &str,
+    row: &Row,
+    estate: (&str, &str),
     number: i64,
     queue_url: &str,
 ) -> (Value, Vec<Observed>) {
+    let (application, environment) = estate;
     let deadline = Instant::now() + SETTLED_BY;
     let mut observed: Vec<Observed> = Vec::new();
     let mut previous = NO_TARGET;
     let mut previously_in_flight = true;
     loop {
+        // A fraction of one growth interval of the declared window per look, so the rollout
+        // walks its own grid a step at a time and the ticks each step owes are dispatched as
+        // they fall due.
+        bring_the_schedule_forward(
+            engine,
+            case,
+            application,
+            environment,
+            number,
+            growth_interval(row) / LOOKS_PER_INTERVAL,
+        );
         let read = appconfig(
             router,
             "GET",
@@ -463,7 +541,7 @@ async fn observe_ticks(
 /// one below what an earlier tick of the same rollout already reported.
 #[tokio::test]
 async fn an_at_deployment_tick_event_reports_the_rollout_position_it_is_asking_about() {
-    let router = build_router();
+    let (router, engine) = build_router();
 
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
@@ -589,9 +667,10 @@ async fn an_at_deployment_tick_event_reports_the_rollout_position_it_is_asking_a
 
         let (settled, ticks) = observe_ticks(
             &router,
+            &engine,
             case,
-            &application,
-            &environment,
+            row,
+            (&application, &environment),
             number,
             &queue_url,
         )

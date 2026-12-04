@@ -49,6 +49,10 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_appconfig_amazonappconfig::state::{
+    self as appconfig_state, ComAmazonawsAppconfigAmazonappconfigState,
+};
+
 use crate::query_wire::{form_encode, opt_element, outputs_of};
 
 /// The Region every request here is signed for, and so the Region the hierarchy, the role, the
@@ -150,11 +154,21 @@ def lambda_handler(event, context):
 /// The stack whose role, queues and functions every row's gate is made of.
 const STACK: &str = "xsvc-appconfig-prestart-gate";
 
+/// The rollout window the strategy every release here is paced by declares
+/// (`CreateDeploymentStrategy$DeploymentDurationInMinutes`, `MinutesBetween0And24Hours`,
+/// `range 0..1440`): a window at all, so a release is work the service's own clock owes rather
+/// than something finished before its start answers.
+const WINDOW_IN_MINUTES: i32 = 1;
+
 /// The services this suite exercises, on ONE engine exactly as `core/router/src/lib.rs` mounts
 /// them: the gate's invocation is dispatched back into this same router, so the function its
 /// `Uri` names, the queue its handler writes to and the configuration a session polls are all
 /// records of this one emulator.
-fn build_router() -> MultiServiceRouter {
+///
+/// The engine comes back with it, because a release is paced over the rollout window its
+/// strategy declares and this suite drives the clock that window is measured on
+/// ([`settled_deployment`]) rather than waiting the declared minutes out.
+fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The suite exercises the services, not SigV4: each call carries a credential scope so the
@@ -181,9 +195,11 @@ fn build_router() -> MultiServiceRouter {
         service_com_amazonaws_appconfig_amazonappconfig::EmulatedService::new(Arc::clone(&engine)),
     );
     router.register_service(
-        service_com_amazonaws_appconfigdata_appconfigdata::EmulatedService::new(engine),
+        service_com_amazonaws_appconfigdata_appconfigdata::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
     );
-    router
+    (router, engine)
 }
 
 /// A SigV4 `Authorization` whose credential scope names `signing_name`, which is what routes the
@@ -900,15 +916,23 @@ async fn deployment_numbers(
 
 /// Read one deployment until it reaches a state it can no longer leave, and answer the document it
 /// was last reported with. The wait is on the CONDITION.
+///
+/// A release is paced over the rollout window its strategy declares — one growth interval is
+/// that window divided across the shares its growth type reaches
+/// (`…appconfig…::state::Deployment::growth_interval`) — so the clock that window is measured
+/// on is driven here, one whole window per look, instead of waiting the declared minutes out.
+/// The transitions and the events they write stay the service's own.
 async fn settled_deployment(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
-    application: &str,
-    environment: &str,
+    estate: (&str, &str),
     number: i64,
 ) -> Value {
+    let (application, environment) = estate;
     let deadline = Instant::now() + SETTLED_BY;
     loop {
+        bring_the_schedule_forward(engine, application, environment, number);
         let read = appconfig(
             router,
             "GET",
@@ -934,6 +958,32 @@ async fn settled_deployment(
              reported {state:?}"
         );
         tokio::time::sleep(LOOK).await;
+    }
+}
+
+/// Re-date one deployment as though it had started a whole declared rollout window earlier, so
+/// the stages its own schedule owes it have fallen due.
+///
+/// Does nothing for a deployment the store does not hold: a release this suite's gate VETOED
+/// leaves no record, and nothing is owed for one.
+fn bring_the_schedule_forward(
+    engine: &Arc<engine::InMemoryEngine>,
+    application_id: &str,
+    environment_id: &str,
+    number: i64,
+) {
+    let held = engine.state::<ComAmazonawsAppconfigAmazonappconfigState>();
+    let mut store = held.lock();
+    if let Some(deployment) = store
+        .application_mut(application_id)
+        .and_then(|application| application.environments.get_mut(environment_id))
+        .and_then(|environment| {
+            environment
+                .deployments
+                .get_mut(&i32::try_from(number).unwrap_or_default())
+        })
+    {
+        deployment.started_at -= appconfig_state::rollout_window(WINDOW_IN_MINUTES);
     }
 }
 
@@ -1130,7 +1180,7 @@ fn assert_event(case: &str, leg: &str, event: &Value, release: &Release<'_>) {
 /// after which the identical call, with the target restored, is accepted.
 #[tokio::test]
 async fn a_pre_start_deployment_gate_runs_its_function_and_its_veto_leaves_no_record() {
-    let router = build_router();
+    let (router, engine) = build_router();
     let rows = rows();
     let fixture = deploy(&router, &rows).await;
     for index in 0..rows.len() {
@@ -1149,7 +1199,7 @@ async fn a_pre_start_deployment_gate_runs_its_function_and_its_veto_leaves_no_re
             "/deploymentstrategies",
             &json!({
                 "Name": "xsvc-appconfig-prestart-paced",
-                "DeploymentDurationInMinutes": 1,
+                "DeploymentDurationInMinutes": WINDOW_IN_MINUTES,
                 "FinalBakeTimeInMinutes": 0,
                 "GrowthFactor": 100.0,
                 "GrowthType": "LINEAR",
@@ -1313,7 +1363,8 @@ async fn a_pre_start_deployment_gate_runs_its_function_and_its_veto_leaves_no_re
                 content: &row.first,
             },
         );
-        let settled = settled_deployment(&router, case, &application, &environment, 1).await;
+        let settled =
+            settled_deployment(&router, &engine, case, (&application, &environment), 1).await;
         assert_eq!(
             settled["State"],
             json!(COMPLETE),
@@ -1450,7 +1501,8 @@ async fn a_pre_start_deployment_gate_runs_its_function_and_its_veto_leaves_no_re
                 content: &row.second,
             },
         );
-        let settled = settled_deployment(&router, case, &application, &environment, 2).await;
+        let settled =
+            settled_deployment(&router, &engine, case, (&application, &environment), 2).await;
         assert_eq!(
             settled["State"],
             json!(COMPLETE),
