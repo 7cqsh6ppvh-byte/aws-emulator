@@ -26,6 +26,12 @@
 //! becomes the one the application's grouping reads are about. The finished tasks
 //! stay addressable by their own `groupingId` while this emulator remembers them
 //! ([`MAX_GROUPING_TASKS_PER_APP`]).
+//!
+//! What a task PRODUCES — the grouping recommendations
+//! `ListResourceGroupingRecommendations` reports — is computed when the task is
+//! started and frozen on it ([`super::resource_groupings`]), so a read of them
+//! analyses nothing and a later edit of the application's template cannot change
+//! what a finished analysis recommended.
 
 use std::time::{Duration, SystemTime};
 
@@ -82,17 +88,30 @@ pub struct GroupingRecommendationTask {
     /// When this task finishes: the instant the clock owes its move from the
     /// non-terminal status to the terminal one, whether or not anybody asks.
     pub completes_at: SystemTime,
+    /// What this task's analysis of the application produced: the groupings it
+    /// recommends, computed from the application's resources as they stood when it
+    /// was started ([`super::resource_groupings`]) and reported by
+    /// `ListResourceGroupingRecommendations` once the task has finished.
+    ///
+    /// Each recommendation carries the decision taken about it, so this is also
+    /// where an accepted or rejected recommendation's status lives.
+    pub recommendations: Vec<crate::ops::types::GroupingRecommendation>,
 }
 
 impl GroupingRecommendationTask {
     /// A task of `app_arn` started at `now`, finishing one [`GROUPING_TASK_SPAN`]
-    /// later.
+    /// later, recommending `recommendations`.
     #[must_use]
-    pub fn started_at(app_arn: String, now: SystemTime) -> Self {
+    pub fn started_at(
+        app_arn: String,
+        now: SystemTime,
+        recommendations: Vec<crate::ops::types::GroupingRecommendation>,
+    ) -> Self {
         Self {
             grouping_id: mint_grouping_id(),
             app_arn,
             completes_at: now + GROUPING_TASK_SPAN,
+            recommendations,
         }
     }
 
@@ -120,21 +139,94 @@ impl super::ComAmazonawsResiliencehubAwsresiliencehubState {
     /// Start a task of `app_arn` at `now`, remember it as that application's newest,
     /// and hand back a copy of it.
     ///
+    /// The task's ANALYSIS runs here, over the application's app version as it
+    /// stands ([`super::resource_groupings::recommended_groupings`]): what the task
+    /// recommends is settled when it starts, and the clock is what decides when a
+    /// read may report it.
+    ///
     /// Enforces [`MAX_GROUPING_TASKS_PER_APP`] by forgetting the application's
     /// oldest remembered task, so the newest — the one the application's grouping
     /// reads are about — is always there.
+    ///
+    /// A task started once the previous one has ended also DROPS what every earlier
+    /// task recommended, keeping only the previous task's: a read reports the newest
+    /// FINISHED task's recommendations, so no earlier task's can ever be read again,
+    /// while each set is as large as the application's template
+    /// ([`super::MAX_RESOURCES_PER_APP_VERSION`] resources). That is a memory bound,
+    /// not an AWS behaviour, and it changes no answer: the task itself stays
+    /// addressable, exactly as before, by its own `groupingId`.
     pub fn start_grouping_task(
         &mut self,
         app_arn: &str,
         now: SystemTime,
     ) -> GroupingRecommendationTask {
-        let task = GroupingRecommendationTask::started_at(app_arn.to_string(), now);
+        // The recommendations are the analysis's OUTPUT, so they come into being with
+        // the task and carry the instant it finishes as their creation time: that is
+        // the instant the analysis produced them.
+        let recommendations = super::resource_groupings::recommended_groupings(
+            self.app_version(app_arn, super::DRAFT_APP_VERSION),
+            now + GROUPING_TASK_SPAN,
+        );
+        let task =
+            GroupingRecommendationTask::started_at(app_arn.to_string(), now, recommendations);
         let tasks = self.grouping_tasks.entry(app_arn.to_string()).or_default();
+        let unreadable = tasks.len().saturating_sub(1);
+        for superseded in tasks.iter_mut().take(unreadable) {
+            superseded.recommendations = Vec::new();
+        }
         tasks.push_back(task.clone());
         while tasks.len() > MAX_GROUPING_TASKS_PER_APP {
             tasks.pop_front();
         }
         task
+    }
+
+    /// The grouping recommendations of `app_arn` at `now`: the ones produced by its
+    /// newest task that has FINISHED.
+    ///
+    /// A task that is still running has produced nothing yet, so what an application
+    /// has is what its last completed analysis recommended — and an application no
+    /// task has finished for has none, which is an empty list rather than a missing
+    /// application.
+    #[must_use]
+    pub fn grouping_recommendations_of(
+        &self,
+        app_arn: &str,
+        now: SystemTime,
+    ) -> &[crate::ops::types::GroupingRecommendation] {
+        self.grouping_tasks
+            .get(app_arn)
+            .and_then(|tasks| {
+                tasks
+                    .iter()
+                    .rev()
+                    .find(|task| task.has_finished_at(now))
+                    .map(|task| task.recommendations.as_slice())
+            })
+            .unwrap_or_default()
+    }
+
+    /// The grouping recommendations of EVERY application this service holds at `now`,
+    /// each with the `appArn` whose analysis produced it and its POSITION in that
+    /// application's own list — what a listing that names no application reports.
+    /// Ordered by `appArn`, then by that position, so one listing's pages are cut out
+    /// of one order.
+    #[must_use]
+    pub fn all_grouping_recommendations(
+        &self,
+        now: SystemTime,
+    ) -> Vec<(&str, usize, &crate::ops::types::GroupingRecommendation)> {
+        let mut app_arns: Vec<&str> = self.grouping_tasks.keys().map(String::as_str).collect();
+        app_arns.sort_unstable();
+        app_arns
+            .into_iter()
+            .flat_map(|app_arn| {
+                self.grouping_recommendations_of(app_arn, now)
+                    .iter()
+                    .enumerate()
+                    .map(move |(position, recommendation)| (app_arn, position, recommendation))
+            })
+            .collect()
     }
 
     /// The NEWEST task of `app_arn` — the one a read that names no `groupingId` is

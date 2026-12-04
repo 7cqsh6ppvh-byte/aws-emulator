@@ -5,6 +5,7 @@
 pub mod grouping_recommendations;
 pub mod mapped_resources;
 pub mod metrics_export;
+pub mod resource_groupings;
 
 use crate::ops::types::{
     App, AppAssessment, AppComponent, DisruptionCompliance, FailurePolicy, LogicalResourceId,

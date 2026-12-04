@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListResourceGroupingRecommendations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListResourceGroupingRecommendations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListResourceGroupingRecommendations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the resource grouping recommendations this service holds —
+//! the ones the application's last COMPLETED grouping recommendation task produced
+//! ([`crate::state::resource_groupings`]), for the application the request names or
+//! for every application it holds when the request names none. A REPORTING
+//! operation: it writes nothing, and it analyses nothing — what a task recommends is
+//! settled when that task starts and becomes readable one
+//! [`crate::state::grouping_recommendations::GROUPING_TASK_SPAN`] later, so two
+//! readers at the same instant cannot disagree. An `appArn` this service holds no
+//! application under is refused with the modelled 404; an application whose
+//! analysis has not finished, or that has none, reports an empty list. The page is
+//! cut out of one total order, so a `nextToken` resumes at the recommendation after
+//! the last one returned.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +164,167 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListResourceGroupingRecommendations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListResourceGroupingRecommendationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListResourceGroupingRecommendations"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        let resume_from = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(decode_token(token).ok_or_else(|| {
+                invalid("nextToken: not a token this operation issued".to_string())
+            })?),
+        };
+        // `maxResults` is modeled `@range(min: 1, max: 100)`, which the boundary
+        // validator already enforces; absent means "as many as a page allows". A
+        // value that reaches here outside the range is refused rather than clamped,
+        // so a validator regression cannot be masked by silently narrowing a page.
+        let page_size = match input.max_results {
+            None => MAX_PAGE_SIZE,
+            Some(requested) if (1..=MAX_PAGE_SIZE).contains(&requested) => requested,
+            Some(requested) => {
+                return Err(invalid(format!(
+                    "maxResults: {requested} is outside the modeled range of 1 to {MAX_PAGE_SIZE}"
+                )))
+            }
+        } as usize;
+
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+
+        // An `appArn` names ONE application, so it has to resolve: answering an empty
+        // page for an application that does not exist would report that it has no
+        // grouping recommendation rather than that there is no such application.
+        if let Some(app_arn) = input.app_arn.as_deref() {
+            if !store.apps.contains_key(app_arn) {
+                return Err(app_not_found(app_arn));
+            }
+        }
+
+        // The recommendations this listing is over: one application's when the
+        // request names one, every application's when it names none. Either way the
+        // order is `page_key`'s — each application's recommendations in the order its
+        // analysis produced them — which is a TOTAL order over them, so a `nextToken`
+        // resumes at exactly the element after the last one returned and past
+        // anything a later analysis has replaced.
+        let mut listed: Vec<(String, &GroupingRecommendation)> = match input.app_arn.as_deref() {
+            Some(app_arn) => store
+                .grouping_recommendations_of(app_arn, now)
+                .iter()
+                .enumerate()
+                .map(|(position, recommendation)| {
+                    (page_key(app_arn, position, recommendation), recommendation)
+                })
+                .collect(),
+            None => store
+                .all_grouping_recommendations(now)
+                .into_iter()
+                .map(|(app_arn, position, recommendation)| {
+                    (page_key(app_arn, position, recommendation), recommendation)
+                })
+                .collect(),
+        };
+        listed.sort_by(|(left, _), (right, _)| left.cmp(right));
+
+        let start = match resume_from.as_deref() {
+            None => 0,
+            Some(token) => listed
+                .iter()
+                .position(|(key, _)| key.as_str() > token)
+                .unwrap_or(listed.len()),
+        };
+        let page = &listed[start..];
+        let returned = &page[..page_size.min(page.len())];
+
+        let next_token = (page.len() > returned.len())
+            .then(|| returned.last().map(|(key, _)| encode_token(key)))
+            .flatten();
+
+        Ok(ListResourceGroupingRecommendationsOutput {
+            grouping_recommendations: returned
+                .iter()
+                .map(|(_, recommendation)| (*recommendation).clone())
+                .collect(),
+            next_token,
+        })
     }
+}
+
+/// The largest page `maxResults` allows. Source: the `maxResults` member's
+/// `@range(min: 1, max: 100)` (smithy_query query="operation"
+/// operation="ListResourceGroupingRecommendations").
+const MAX_PAGE_SIZE: i32 = 100;
+
+/// One recommendation's place in the order this operation pages over: the
+/// application whose analysis produced it, then its position in what that analysis
+/// produced — the order the analysis settled on — then the handle the recommendation
+/// is addressed by, which is unique.
+///
+/// The parts are joined by a character the modelled `Arn` pattern does not carry
+/// (`smithy_query query="shape" shape="Arn"` allows `[A-Za-z0-9:_/+.-]` in the
+/// resource segment), and the position is zero-padded so it orders as a number,
+/// so no pair of values collides on one key and none sorts out of its order.
+fn page_key(
+    app_arn: &str,
+    position: usize,
+    recommendation: &GroupingRecommendation,
+) -> String {
+    format!(
+        "{app_arn}|{position:010}|{}",
+        recommendation.grouping_recommendation_id
+    )
+}
+
+/// The `nextToken` form of the key a page stopped at: hex-encoded with the workspace
+/// `hex` crate, the same codec `ListApps` and `ListAppVersionResources` use for their
+/// tokens. Hex is an ENCODING, not a secret, so the safety comes from
+/// [`decode_token`] doing bounded work: a token it cannot read is refused with a 400,
+/// and one it reads that no longer matches a stored recommendation simply resumes
+/// past everything up to it. The result carries no whitespace, so it satisfies
+/// `NextToken`'s `^\S{1,2000}$`.
+fn encode_token(key: &str) -> String {
+    ::hex::encode(key)
+}
+
+/// Parse a token this operation issued; `None` for anything else. Bounded work: one
+/// hex decode and one UTF-8 check.
+fn decode_token(token: &str) -> Option<String> {
+    let key = String::from_utf8(::hex::decode(token).ok()?).ok()?;
+    (!key.is_empty()).then_some(key)
+}
+
+/// A 400 `ValidationException` carrying `message`.
+///
+/// The MODELED error, not `crate::scaffolded::Scaffolded::validation`: this operation
+/// declares `ValidationException`, so the modeled shape is what a client
+/// deserializes (see the note in `crate::scaffolded`).
+fn invalid(message: impl Into<String>) -> ListResourceGroupingRecommendationsError {
+    ListResourceGroupingRecommendationsErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for an `appArn` that was never created, or was
+/// deleted, worded as this service words that error class
+/// ([`crate::state::app_not_found_message`]).
+fn app_not_found(app_arn: &str) -> ListResourceGroupingRecommendationsError {
+    ListResourceGroupingRecommendationsErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::app_not_found_message(app_arn)),
+            resource_id: Some(app_arn.to_string()),
+            resource_type: Some("App".to_string()),
+        },
+    )
+    .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> ListResourceGroupingRecommendationsError {
+    ListResourceGroupingRecommendationsErrorModeled::InternalServerException(
+        InternalServerException {
+            message: Some("resiliencehub state is unavailable on this engine".to_string()),
+        },
+    )
+    .into()
 }

@@ -2103,3 +2103,659 @@ async fn a_grouping_id_addresses_a_task_only_under_its_own_application() {
     }
 }
 
+// --------------------------------------------------------------------------------
+// What a finished task PRODUCED: `ListResourceGroupingRecommendations`.
+//
+// The rule pinned here: the grouping recommendations an application has are the ones
+// its last COMPLETED grouping recommendation task produced, and that analysis
+// recommends grouping the application's resources that were defined TOGETHER — in one
+// CloudFormation stack, one Terraform state file, one Amazon EKS cluster namespace or
+// one resource group, whichever its `logicalResourceId` names — into one Application
+// Component, as long as at least two of them share that source and they are not
+// grouped together already. A listing is a READ: it reports what the task settled, it
+// analyses nothing, and it changes nothing a later caller sees. The same rule through
+// the assembled router is
+// `core/router/tests/all/resiliencehub_resource_grouping_recommendations.rs`.
+// --------------------------------------------------------------------------------
+
+/// The `GroupingRecommendationStatusType` of a recommendation nobody has decided
+/// about, written out here rather than read from `crate::state` so a wrong value in
+/// `src/` cannot make this section pass (the modelled enum is
+/// `Accepted | Rejected | PendingDecision`, `smithy_query query="shape"
+/// shape="GroupingRecommendationStatusType"`).
+const PENDING_DECISION: &str = "PendingDecision";
+
+/// The two `GroupingRecommendationConfidenceLevel` values, written out here for the
+/// same reason (`smithy_query query="shape"
+/// shape="GroupingRecommendationConfidenceLevel"`).
+const CONFIDENCE_HIGH: &str = "High";
+const CONFIDENCE_MEDIUM: &str = "Medium";
+
+/// Every `GroupingRecommendationRejectionReason` value — "all the reasons available
+/// for rejecting a grouping recommendation", which is what
+/// `GroupingRecommendation$recommendationReasons` reports (`smithy_query query="doc"
+/// shape="GroupingRecommendation" member="recommendationReasons"`; the values are
+/// `query="shape" shape="GroupingRecommendationRejectionReason"`).
+const REJECTION_REASONS: [&str; 4] = [
+    "DistinctBusinessPurpose",
+    "DistinctUserGroupHandling",
+    "Other",
+    "SeparateDataConcern",
+];
+
+/// The Application Component type this service gives a component it proposes without
+/// a tier: the application-wide type from the Resilience Hub user guide's "Grouping
+/// resources in an AppComponent" list.
+const PROPOSED_COMPONENT_TYPE: &str = "AWS::ResilienceHub::AppCommonAppComponent";
+
+/// The resource type every mapping in this section names — one entry of the service's
+/// supported-resources catalogue.
+const GROUPED_RESOURCE_TYPE: &str = "AWS::S3::Bucket";
+
+/// Map one resource into the draft version of `app_arn`: `identifier` as its
+/// `logicalResourceId$identifier`, `source` as the other members of that logical id
+/// (which is what names the source the resource was defined in), and `components` as
+/// the Application Components it is grouped into.
+async fn map_a_resource(
+    router: &MultiServiceRouter,
+    app_arn: &str,
+    identifier: &str,
+    source: &[(&str, &str)],
+    components: &[&str],
+) {
+    let mut logical = serde_json::Map::new();
+    logical.insert("identifier".to_string(), json!(identifier));
+    for (member, value) in source {
+        logical.insert((*member).to_string(), json!(value));
+    }
+    post(
+        router,
+        "/create-app-version-resource",
+        &json!({
+            "appArn": app_arn,
+            "logicalResourceId": Value::Object(logical),
+            "physicalResourceId": format!("physical-{identifier}"),
+            "resourceType": GROUPED_RESOURCE_TYPE,
+            "appComponents": components,
+        }),
+    )
+    .await
+    .ok(identifier);
+}
+
+/// `ListResourceGroupingRecommendations` for one application.
+async fn list_grouping_recommendations(router: &MultiServiceRouter, app_arn: &str) -> Reply {
+    get(
+        router,
+        &format!("/list-resource-grouping-recommendations?appArn={app_arn}"),
+    )
+    .await
+}
+
+/// The `groupingRecommendations` of a successful listing.
+fn reported_recommendations(reply: &Reply, case: &str) -> Vec<Value> {
+    reply.ok(case)["groupingRecommendations"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: groupingRecommendations is @required, got {:?}",
+                reply.body
+            )
+        })
+        .clone()
+}
+
+/// The `resourceName`s one recommendation groups, sorted: WHICH resources it groups is
+/// the rule, the order it lists them in is not.
+fn grouped_resource_names(recommendation: &Value) -> Vec<String> {
+    let mut names: Vec<String> = recommendation["resources"]
+        .as_array()
+        .expect("resources is @required")
+        .iter()
+        .map(|resource| {
+            resource["resourceName"]
+                .as_str()
+                .expect("resourceName is @required")
+                .to_string()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// One resource a row of the table below maps.
+struct GroupedResource {
+    identifier: &'static str,
+    /// The `logicalResourceId` members, besides `identifier`, that name its source.
+    source: &'static [(&'static str, &'static str)],
+    components: &'static [&'static str],
+}
+
+/// What one recommendation of a row is expected to say.
+struct ExpectedGrouping {
+    /// The `appComponentId` and `appComponentName` of the component it proposes.
+    component: &'static str,
+    /// The `resourceName`s it groups, sorted.
+    resources: &'static [&'static str],
+    confidence: &'static str,
+    score: f64,
+}
+
+/// One row: an application's resources, and the recommendations an analysis of them
+/// produces.
+struct GroupingRow {
+    case: &'static str,
+    resources: &'static [GroupedResource],
+    expected: &'static [ExpectedGrouping],
+}
+
+/// The analysis recommends grouping the resources one source defined together, and
+/// nothing else. The rows vary the `logicalResourceId` member that names the source,
+/// how many resources share one, how many sources there are and how the resources are
+/// grouped already — the recorded case is one row of this table.
+#[tokio::test]
+async fn a_grouping_recommendation_groups_the_resources_one_source_defined_together() {
+    let rows: &[GroupingRow] = &[
+        GroupingRow {
+            case: "two resources of one CloudFormation stack",
+            resources: &[
+                GroupedResource {
+                    identifier: "Orders",
+                    source: &[("logicalStackName", "orders-stack")],
+                    components: &["appcommon"],
+                },
+                GroupedResource {
+                    identifier: "Invoices",
+                    source: &[("logicalStackName", "orders-stack")],
+                    components: &["appcommon"],
+                },
+            ],
+            expected: &[ExpectedGrouping {
+                component: "grouping-orders-stack",
+                resources: &["Invoices", "Orders"],
+                confidence: CONFIDENCE_HIGH,
+                score: 1.0,
+            }],
+        },
+        GroupingRow {
+            case: "two resources of one Terraform state file",
+            resources: &[
+                GroupedResource {
+                    identifier: "TfOne",
+                    source: &[("terraformSourceName", "main.tfstate")],
+                    components: &["appcommon"],
+                },
+                GroupedResource {
+                    identifier: "TfTwo",
+                    source: &[("terraformSourceName", "main.tfstate")],
+                    components: &["appcommon"],
+                },
+            ],
+            expected: &[ExpectedGrouping {
+                // `.` is not a character the modelled `EntityName255` carries.
+                component: "grouping-main-tfstate",
+                resources: &["TfOne", "TfTwo"],
+                confidence: CONFIDENCE_HIGH,
+                score: 1.0,
+            }],
+        },
+        GroupingRow {
+            case: "two resources of one Amazon EKS cluster namespace",
+            resources: &[
+                GroupedResource {
+                    identifier: "EksOne",
+                    source: &[("eksSourceName", "payments-namespace")],
+                    components: &["appcommon"],
+                },
+                GroupedResource {
+                    identifier: "EksTwo",
+                    source: &[("eksSourceName", "payments-namespace")],
+                    components: &["appcommon"],
+                },
+            ],
+            expected: &[ExpectedGrouping {
+                component: "grouping-payments-namespace",
+                resources: &["EksOne", "EksTwo"],
+                confidence: CONFIDENCE_HIGH,
+                score: 1.0,
+            }],
+        },
+        GroupingRow {
+            case: "two resources of one resource group",
+            resources: &[
+                GroupedResource {
+                    identifier: "RgOne",
+                    source: &[("resourceGroupName", "shared-group")],
+                    components: &["appcommon"],
+                },
+                GroupedResource {
+                    identifier: "RgTwo",
+                    source: &[("resourceGroupName", "shared-group")],
+                    components: &["appcommon"],
+                },
+            ],
+            expected: &[ExpectedGrouping {
+                component: "grouping-shared-group",
+                resources: &["RgOne", "RgTwo"],
+                confidence: CONFIDENCE_HIGH,
+                score: 1.0,
+            }],
+        },
+        GroupingRow {
+            case: "a stack and a Terraform state file that share a name",
+            resources: &[
+                GroupedResource {
+                    identifier: "AlikeStackOne",
+                    source: &[("logicalStackName", "alike")],
+                    components: &["appcommon"],
+                },
+                GroupedResource {
+                    identifier: "AlikeStackTwo",
+                    source: &[("logicalStackName", "alike")],
+                    components: &["appcommon"],
+                },
+                GroupedResource {
+                    identifier: "AlikeTfOne",
+                    source: &[("terraformSourceName", "alike")],
+                    components: &["appcommon"],
+                },
+                GroupedResource {
+                    identifier: "AlikeTfTwo",
+                    source: &[("terraformSourceName", "alike")],
+                    components: &["appcommon"],
+                },
+            ],
+            // Two sources, so two groupings — and two proposed components, which
+            // cannot share one name.
+            expected: &[
+                ExpectedGrouping {
+                    component: "grouping-alike",
+                    resources: &["AlikeStackOne", "AlikeStackTwo"],
+                    confidence: CONFIDENCE_HIGH,
+                    score: 1.0,
+                },
+                ExpectedGrouping {
+                    component: "grouping-alike-2",
+                    resources: &["AlikeTfOne", "AlikeTfTwo"],
+                    confidence: CONFIDENCE_HIGH,
+                    score: 1.0,
+                },
+            ],
+        },
+        GroupingRow {
+            case: "one resource alone in its stack",
+            resources: &[GroupedResource {
+                identifier: "Lonely",
+                source: &[("logicalStackName", "lonely-stack")],
+                components: &["appcommon"],
+            }],
+            expected: &[],
+        },
+        GroupingRow {
+            case: "resources that name no source at all",
+            resources: &[
+                GroupedResource {
+                    identifier: "Sourceless",
+                    source: &[],
+                    components: &["appcommon"],
+                },
+                GroupedResource {
+                    identifier: "AlsoSourceless",
+                    source: &[],
+                    components: &["appcommon"],
+                },
+            ],
+            expected: &[],
+        },
+        GroupingRow {
+            case: "one stack whose resources are grouped together already",
+            resources: &[
+                GroupedResource {
+                    identifier: "GroupedOne",
+                    source: &[("logicalStackName", "grouped-stack")],
+                    components: &["orders"],
+                },
+                GroupedResource {
+                    identifier: "GroupedTwo",
+                    source: &[("logicalStackName", "grouped-stack")],
+                    components: &["orders"],
+                },
+            ],
+            expected: &[],
+        },
+        GroupingRow {
+            case: "one stack where one resource is grouped and the other is not",
+            resources: &[
+                GroupedResource {
+                    identifier: "HalfGroupedOne",
+                    source: &[("logicalStackName", "half-stack")],
+                    components: &["orders"],
+                },
+                GroupedResource {
+                    identifier: "HalfGroupedTwo",
+                    source: &[("logicalStackName", "half-stack")],
+                    components: &["appcommon"],
+                },
+            ],
+            expected: &[ExpectedGrouping {
+                component: "grouping-half-stack",
+                resources: &["HalfGroupedOne", "HalfGroupedTwo"],
+                // Accepting it moves a resource out of a grouping the caller chose.
+                confidence: CONFIDENCE_MEDIUM,
+                score: 0.5,
+            }],
+        },
+    ];
+
+    let (router, engine) = emulator_and_engine();
+    let reasons: BTreeSet<String> = REJECTION_REASONS
+        .iter()
+        .map(|reason| (*reason).to_string())
+        .collect();
+
+    for (index, row) in rows.iter().enumerate() {
+        let app_arn = create_an_app(&router, &format!("grouping-recs-{index}")).await;
+        for resource in row.resources {
+            map_a_resource(
+                &router,
+                &app_arn,
+                resource.identifier,
+                resource.source,
+                resource.components,
+            )
+            .await;
+        }
+        let started = start_grouping_task(&router, &app_arn).await;
+        started.ok(row.case);
+        finish_the_grouping_task(&engine, &app_arn, &member(&started, "groupingId"));
+
+        let listed = list_grouping_recommendations(&router, &app_arn).await;
+        let reported = reported_recommendations(&listed, row.case);
+        assert_eq!(
+            reported.len(),
+            row.expected.len(),
+            "case {:?}: expected {} grouping recommendation(s), got {reported:?}",
+            row.case,
+            row.expected.len()
+        );
+        let mut handles = BTreeSet::new();
+        for (expected, actual) in row.expected.iter().zip(reported.iter()) {
+            let case = format!("{} / {}", row.case, expected.component);
+            assert_eq!(
+                actual["groupingAppComponent"]["appComponentName"].as_str(),
+                Some(expected.component),
+                "case {case:?}: the proposed component is named for the source, got {actual:?}"
+            );
+            assert_eq!(
+                actual["groupingAppComponent"]["appComponentId"].as_str(),
+                Some(expected.component),
+                "case {case:?}: the proposed component is addressed by that name, got {actual:?}"
+            );
+            assert_eq!(
+                actual["groupingAppComponent"]["appComponentType"].as_str(),
+                Some(PROPOSED_COMPONENT_TYPE),
+                "case {case:?}: the proposed component's type, got {actual:?}"
+            );
+            let expected_names: Vec<String> = expected
+                .resources
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect();
+            assert_eq!(
+                grouped_resource_names(actual),
+                expected_names,
+                "case {case:?}: the resources that source defined together, got {actual:?}"
+            );
+            assert_eq!(
+                actual["confidenceLevel"].as_str(),
+                Some(expected.confidence),
+                "case {case:?}: the confidence the analysis has in it, got {actual:?}"
+            );
+            assert_eq!(
+                actual["score"].as_f64(),
+                Some(expected.score),
+                "case {case:?}: the score beside that confidence, got {actual:?}"
+            );
+            assert_eq!(
+                actual["status"].as_str(),
+                Some(PENDING_DECISION),
+                "case {case:?}: nobody has decided about it yet, got {actual:?}"
+            );
+            assert!(
+                actual
+                    .get("rejectionReason")
+                    .is_none_or(serde_json::Value::is_null),
+                "case {case:?}: nobody has rejected it, so it states no reason, got {actual:?}"
+            );
+            let reported_reasons: BTreeSet<String> = actual["recommendationReasons"]
+                .as_array()
+                .expect("recommendationReasons is @required")
+                .iter()
+                .map(|reason| reason.as_str().expect("a String255 reason").to_string())
+                .collect();
+            assert_eq!(
+                reported_reasons, reasons,
+                "case {case:?}: the reasons available for rejecting it, got {actual:?}"
+            );
+            assert!(
+                actual["creationTime"].as_f64().is_some_and(|at| at > 0.0),
+                "case {case:?}: the instant the analysis produced it, got {actual:?}"
+            );
+            let handle = actual["groupingRecommendationId"]
+                .as_str()
+                .expect("groupingRecommendationId is @required")
+                .to_string();
+            assert!(
+                is_uuid(&handle),
+                "case {case:?}: an opaque server-minted handle, got {actual:?}"
+            );
+            assert!(
+                handles.insert(handle),
+                "case {case:?}: each recommendation has its own handle, got {reported:?}"
+            );
+            for resource in actual["resources"]
+                .as_array()
+                .expect("resources is @required")
+            {
+                // Every grouped resource is the STORED one: its own type, its own
+                // physical identifier, and the components it sits in today.
+                assert_eq!(
+                    resource["resourceType"].as_str(),
+                    Some(GROUPED_RESOURCE_TYPE),
+                    "case {case:?}: the resource's own type, got {resource:?}"
+                );
+                let name = resource["resourceName"]
+                    .as_str()
+                    .expect("resourceName is @required");
+                assert_eq!(
+                    resource["physicalResourceId"]["identifier"].as_str(),
+                    Some(format!("physical-{name}").as_str()),
+                    "case {case:?}: the resource's own physical identifier, got {resource:?}"
+                );
+                assert!(
+                    resource["sourceAppComponentIds"]
+                        .as_array()
+                        .is_some_and(|ids| !ids.is_empty()),
+                    "case {case:?}: the components it is grouped into today, got {resource:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A listing reports what a task SETTLED: nothing for an application nothing has
+/// analysed, nothing while a task runs, and the analysis's output from its end on. It
+/// is a read, so two listings answer identically and the task history is as the starts
+/// left it; and an analysis started after that one ended replaces the recommendations
+/// when IT ends.
+#[tokio::test]
+async fn grouping_recommendations_are_what_the_finished_analysis_produced() {
+    let (router, engine) = emulator_and_engine();
+    let app_arn = create_an_app(&router, "grouping-recs-clock").await;
+    for identifier in ["First", "Second"] {
+        map_a_resource(
+            &router,
+            &app_arn,
+            identifier,
+            &[("logicalStackName", "one-stack")],
+            &["appcommon"],
+        )
+        .await;
+    }
+
+    let before = list_grouping_recommendations(&router, &app_arn).await;
+    assert!(
+        reported_recommendations(&before, "before any task").is_empty(),
+        "case \"before any task\": an application nothing has analysed has no grouping \
+         recommendation, got {:?}",
+        before.body
+    );
+
+    let started = start_grouping_task(&router, &app_arn).await;
+    started.ok("the start");
+    let first_task = member(&started, "groupingId");
+    let running = list_grouping_recommendations(&router, &app_arn).await;
+    assert!(
+        reported_recommendations(&running, "while the task runs").is_empty(),
+        "case \"while the task runs\": an analysis that has not finished has produced \
+         nothing, got {:?}",
+        running.body
+    );
+
+    finish_the_grouping_task(&engine, &app_arn, &first_task);
+    let listed = list_grouping_recommendations(&router, &app_arn).await;
+    let first_round = reported_recommendations(&listed, "the finished analysis");
+    assert_eq!(
+        first_round.len(),
+        1,
+        "case \"the finished analysis\": the one stack's grouping, got {first_round:?}"
+    );
+    let first_handle = first_round[0]["groupingRecommendationId"].clone();
+
+    let again = list_grouping_recommendations(&router, &app_arn).await;
+    assert_eq!(
+        reported_recommendations(&again, "a second listing"),
+        first_round,
+        "case \"a second listing\": a read answers identically, got {:?}",
+        again.body
+    );
+    assert_eq!(
+        remembered_grouping_tasks(&engine, &app_arn),
+        1,
+        "case \"a second listing\": a read records no task of its own"
+    );
+
+    // A second analysis, over a template that has grown a second stack, replaces what
+    // the application's recommendations are once IT has ended.
+    for identifier in ["ThirdOne", "ThirdTwo"] {
+        map_a_resource(
+            &router,
+            &app_arn,
+            identifier,
+            &[("logicalStackName", "second-stack")],
+            &["appcommon"],
+        )
+        .await;
+    }
+    let restarted = start_grouping_task(&router, &app_arn).await;
+    restarted.ok("the second analysis");
+    let second_task = member(&restarted, "groupingId");
+    assert_ne!(
+        second_task, first_task,
+        "case \"the second analysis\": a start after the first ended mints a new task"
+    );
+    assert_eq!(
+        reported_recommendations(
+            &list_grouping_recommendations(&router, &app_arn).await,
+            "while the second analysis runs",
+        ),
+        first_round,
+        "case \"while the second analysis runs\": the ended analysis's output stands until \
+         the running one produces its own"
+    );
+
+    finish_the_grouping_task(&engine, &app_arn, &second_task);
+    let second_listing = list_grouping_recommendations(&router, &app_arn).await;
+    let second_round = reported_recommendations(&second_listing, "the second analysis ended");
+    assert_eq!(
+        second_round.len(),
+        2,
+        "case \"the second analysis ended\": both stacks' groupings, got {second_round:?}"
+    );
+    assert!(
+        second_round
+            .iter()
+            .all(|recommendation| recommendation["groupingRecommendationId"] != first_handle),
+        "case \"the second analysis ended\": its own recommendations, not the earlier task's, \
+         got {second_round:?}"
+    );
+}
+
+/// An application this service holds none of has no grouping recommendation to report:
+/// an empty page would say the application has none, which is not what "there is no
+/// such application" means. The rows are the same forms the task section refuses.
+#[tokio::test]
+async fn an_application_this_service_holds_none_of_has_no_grouping_recommendations() {
+    let (router, engine) = emulator_and_engine();
+
+    let live = create_an_app(&router, "grouping-recs-live").await;
+    let deleted = create_an_app(&router, "grouping-recs-deleted").await;
+    for identifier in ["Doomed", "AlsoDoomed"] {
+        map_a_resource(
+            &router,
+            &deleted,
+            identifier,
+            &[("logicalStackName", "doomed-stack")],
+            &["appcommon"],
+        )
+        .await;
+    }
+    let doomed = start_grouping_task(&router, &deleted).await;
+    doomed.ok("seeding the application to delete");
+    finish_the_grouping_task(&engine, &deleted, &member(&doomed, "groupingId"));
+    assert_eq!(
+        reported_recommendations(
+            &list_grouping_recommendations(&router, &deleted).await,
+            "before the delete",
+        )
+        .len(),
+        1,
+        "case \"before the delete\": the analysis of the application that is about to go"
+    );
+    post(&router, "/delete-app", &json!({"appArn": deleted}))
+        .await
+        .ok("deleting the application");
+
+    let resource = format!("app/{}", "00000000-0000-4000-8000-000000000000");
+    let rows: Vec<(&str, String)> = vec![
+        ("an application deleted since", deleted.clone()),
+        (
+            "an application id nothing was created under",
+            format!("arn:aws:resiliencehub:{REGION}:{ACCOUNT}:{resource}"),
+        ),
+        (
+            "the live application id in another Region",
+            format!("arn:aws:resiliencehub:eu-west-1:{ACCOUNT}:{resource}"),
+        ),
+        ("one character past the live ARN", format!("{live}0")),
+    ];
+
+    for (case, app_arn) in rows {
+        refused_as_not_found(
+            &list_grouping_recommendations(&router, &app_arn).await,
+            case,
+            &app_not_found_sentence(&app_arn),
+        );
+    }
+
+    // An application that resolved and has had no analysis reports an EMPTY list, not
+    // a refusal: it exists, it just has no recommendation yet.
+    let empty = list_grouping_recommendations(&router, &live).await;
+    assert!(
+        reported_recommendations(&empty, "the live application").is_empty(),
+        "case \"the live application\": an application nothing has analysed has no grouping \
+         recommendation, got {:?}",
+        empty.body
+    );
+}
+
