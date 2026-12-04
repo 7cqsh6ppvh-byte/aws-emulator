@@ -92,20 +92,24 @@ const PUBLISHED_CATEGORIES: [&str; 5] = [
 const PUBLISHED_SEVERITIES: [&str; 2] = ["ERROR", "INFO"];
 
 /// One `EventInfoMap` as the wire carries it.
+///
+/// `pub(crate)` with its reader below: the sibling suite that asserts how the
+/// catalog CATEGORISES its events reads the served structure through this one
+/// scanner rather than keeping a second copy of it.
 #[derive(Debug, PartialEq, Eq)]
-struct CatalogEvent {
-    event_id: Option<String>,
-    categories: Vec<String>,
-    description: Option<String>,
-    severity: Option<String>,
+pub(crate) struct CatalogEvent {
+    pub(crate) event_id: Option<String>,
+    pub(crate) categories: Vec<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) severity: Option<String>,
 }
 
 /// One `EventCategoriesMap` as the wire carries it: a source type and the events
 /// published for it.
 #[derive(Debug, PartialEq, Eq)]
-struct CatalogEntry {
-    source_type: Option<String>,
-    events: Vec<CatalogEvent>,
+pub(crate) struct CatalogEntry {
+    pub(crate) source_type: Option<String>,
+    pub(crate) events: Vec<CatalogEvent>,
 }
 
 /// Every `EventCategoriesMap` a `DescribeEventCategories` body carries, in the
@@ -116,7 +120,7 @@ struct CatalogEntry {
 /// and `EventCategoriesList`'s `xmlName: EventCategory`. A structure serializes
 /// its members in declaration order, so an entry's own source type is the FIRST
 /// inside its element.
-fn reported_catalog(xml: &str) -> Vec<CatalogEntry> {
+pub(crate) fn reported_catalog(xml: &str) -> Vec<CatalogEntry> {
     elements(xml, "EventCategoriesMap")
         .into_iter()
         .map(|entry| CatalogEntry {
@@ -143,7 +147,7 @@ fn reported_source_types(xml: &str) -> Vec<String> {
 }
 
 /// `DescribeEventCategories`, with the `SourceType` the row names or none.
-async fn read_catalog(emulator: &Emulator, source_type: Option<&str>) -> Answer {
+pub(crate) async fn read_catalog(emulator: &Emulator, source_type: Option<&str>) -> Answer {
     match source_type {
         None => emulator.call("DescribeEventCategories", &[]).await,
         Some(source_type) => {
@@ -273,10 +277,13 @@ async fn each_source_type_publishes_the_catalogued_events_of_its_resource() {
     // table so a wrong entry fails this suite.
     //
     // Source: the published Amazon Redshift event catalog ("Amazon Redshift
-    // event categories and event messages"), whose identifiers run in ranges
-    // that follow the category loosely — 1000 configuration, 2000 management,
-    // 3000 monitoring, 4000 security — with the published catalog, not the
-    // range, deciding each event's own identifier.
+    // event categories and event messages"), whose identifiers are grouped in
+    // BANDS of a thousand by what the event reports — 1000 configuration, 2000
+    // management, 3000 monitoring (or pending, where the event announces work
+    // still owed), 4000 security, 5000 pending — with the band deciding the
+    // category and the severity independent of it. That rule over the whole
+    // table is the `event_catalog_identifier_bands` suite's; the rows below pin
+    // one event of each source type.
     let rows: [(&str, &str, &[&str], &str); 7] = [
         ("cluster", "REDSHIFT-EVENT-2000", &["management"], "INFO"),
         (

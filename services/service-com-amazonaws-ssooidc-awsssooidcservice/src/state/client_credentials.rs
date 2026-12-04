@@ -187,7 +187,24 @@ impl ClientSecretKey {
     /// The nonce travels inside the secret, so the authenticator it carries is one this
     /// key can recompute from the secret and the client id alone, and two registrations
     /// are never issued one secret.
+    ///
+    /// Drawn until the value is one no reader can take for a client ID: the base64url of a
+    /// random leading byte is any character of the alphabet, [`CLIENT_ID_PREFIX`] among
+    /// them, so a draw that happened to begin with that prefix is DRAWN AGAIN rather than
+    /// handed out. That is what makes the two members of a pair structurally distinct for
+    /// every registration rather than for almost all of them, and the redraw is over fresh
+    /// nonce bytes, so the secret it returns is as unguessable as any other.
     pub(super) fn mint_secret(&self, client_id: &str) -> String {
+        loop {
+            let secret = self.draw_secret(client_id);
+            if !secret.starts_with(CLIENT_ID_PREFIX) {
+                return secret;
+            }
+        }
+    }
+
+    /// One draw of the value [`Self::mint_secret`] hands out.
+    fn draw_secret(&self, client_id: &str) -> String {
         let nonce = random_bytes(CLIENT_SECRET_NONCE_BYTES);
         let mut authenticated = nonce.clone();
         authenticated.extend_from_slice(client_id.as_bytes());

@@ -182,11 +182,16 @@ impl CatalogEvent {
 /// rather than instantiated messages.
 ///
 /// The identifiers are the ones the published catalog gives each event, not a
-/// number this emulator chose. They run in ranges that follow the CATEGORY
-/// loosely — the 1000 range for `configuration`, 2000 for `management`, 3000 for
-/// `monitoring`, 4000 for `security` — but the published catalog is the
-/// authority over the range, which is why a cluster's `pending` event is
-/// `REDSHIFT-EVENT-3015` and its ERROR event `REDSHIFT-EVENT-4502`.
+/// number this emulator chose, and it groups them in BANDS of a thousand by
+/// what the event reports: the 1000 band `configuration`, 2000 `management`,
+/// 3000 `monitoring`, 4000 `security` and 5000 `pending`. An event's band is
+/// what decides its category, so no event of one band is published under
+/// another band's category. SEVERITY is
+/// independent of the band — an event reporting a FAILURE is published ERROR
+/// inside the band of what it reports, which is why the cluster's ERROR event
+/// `REDSHIFT-EVENT-4502` is a `security` one — and an event of the 3000 band
+/// that announces work still OWED rather than work observed is published
+/// `pending`, as `REDSHIFT-EVENT-3015` is.
 ///
 /// Every source type the catalog read admits carries at least one event: an
 /// entry reporting an empty event list would say that source type raises no
@@ -270,10 +275,16 @@ pub const EVENT_CATALOG: &[CatalogEvent] = &[
         event_description:
             "Master credentials updated for cluster <cluster name> at <time in UTC>.",
     },
+    // The one ERROR event a cluster publishes. Its SEVERITY is what makes it an
+    // error; the band of its identifier is what decides its category, and the
+    // 4000 band is the one whose events report access to the resource
+    // ([`EVENT_CATEGORY_SECURITY`]) — losing access to the cluster is such an
+    // event, so this entry is published beside the credentials one above rather
+    // than among the events reporting what the cluster is observed doing.
     CatalogEvent {
         event_id: "REDSHIFT-EVENT-4502",
         source_type: EVENT_SOURCE_TYPE_CLUSTER,
-        event_categories: &[EVENT_CATEGORY_MONITORING],
+        event_categories: &[EVENT_CATEGORY_SECURITY],
         severity: EVENT_SEVERITY_ERROR,
         event_description:
             "Your Amazon Redshift cluster <cluster name> is unavailable at <time in UTC>. \
