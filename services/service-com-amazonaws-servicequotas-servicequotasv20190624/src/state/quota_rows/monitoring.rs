@@ -23,7 +23,9 @@ const CLOUDWATCH_USAGE_SERVICE: &str = "CloudWatch";
 /// The requests per second and the adjustability are NOT class members: AWS publishes
 /// them per quota, so every call site states the rate of the row it builds and the row
 /// says so where AWS publishes it as fixed. A rate shared by two rows is a coincidence of
-/// those two quotas, never a default for a third.
+/// those two quotas, never a default for a third — a row whose OWN figure is not sourced
+/// says at its call site which sourced row of its plane the figure comes from, the way the
+/// module header requires.
 ///
 /// SOURCE: the recorded default-quota listing of `monitoring` for the class's name form,
 /// its one-second window, the call-count metric each row carries and the sentence above.
@@ -72,6 +74,15 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
         cloudwatch_request_rate("ListDashboards", 10.0).code("L-69C44FFD"),
         cloudwatch_request_rate("DescribeAnomalyDetectors", 10.0).code("L-6300B446"),
         cloudwatch_request_rate("GetMetricData", 500.0).code("L-5E141212"),
+        cloudwatch_request_rate("GetMetricStatistics", 400.0).code("L-EE839489"),
+        cloudwatch_request_rate("StartMetricStreams", 10.0).code("L-787E531D"),
+        // The rate of the metric-stream plane's other control call. SOURCE: the recorded
+        // listing of this code, which states the operation it throttles; its own published
+        // figure is not among the data available here, so the row carries the rate this
+        // service publishes for the SOURCED sibling of the same plane
+        // (`StartMetricStreams`, ten requests a second) rather than a number chosen here,
+        // and it is replaced the moment its own figure is sourced.
+        cloudwatch_request_rate("StopMetricStreams", 10.0).code("L-A64F5500"),
         // A rate row whose SENTENCE is its own rather than the class's: the recorded
         // listing words this one with the shorter phrase that names the account and no
         // Region, so the row carries that wording instead of the class's. Its rate and its

@@ -77,6 +77,11 @@ pub(in crate::state) fn aws_mcp_quotas() -> Vec<QuotaRow> {
         // ten calls per second — rather than a number chosen here, and it is replaced the
         // moment its own figure is sourced.
         mcp_tool_request_rate("L-2765EEEC", "get_presigned_url", 10.0),
+        // The remaining per-tool rates. SOURCE: the recorded listing of these codes, which
+        // states the tool each throttles and publishes every one of them at ten calls per
+        // second — each row's own published figure, read per code.
+        mcp_tool_request_rate("L-63C418A4", "get_tasks", 10.0),
+        mcp_tool_request_rate("L-6A20922D", "list_regions", 10.0),
         // The SESSION plane of ONE USER, beside the account-wide session plane below:
         // metered by the `AWS/Usage` resource count of the sessions a user holds, so the
         // row carries the window those counts are published over, and worded with the
@@ -95,8 +100,10 @@ pub(in crate::state) fn aws_mcp_quotas() -> Vec<QuotaRow> {
                 "The maximum number of concurrent active sessions per user in this AWS \
                  account in the current region.",
             ),
+        mcp_tool_request_rate("L-75B52672", "run_script", 10.0),
         mcp_tool_request_rate("L-7A518ECF", "retrieve_skill", 10.0),
         mcp_tool_request_rate("L-A2044E93", "search_documentation", 10.0),
+        mcp_tool_request_rate("L-C8B14E7E", "read_documentation", 10.0),
         mcp_tool_request_rate("L-D98B3494", "get_regional_availability", 10.0),
         // The SESSION plane of the account, metered by the `AWS/Usage` resource count of
         // the sessions it holds — so the row also carries the window those counts are

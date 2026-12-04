@@ -109,6 +109,42 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         description: "The maximum number of GetMetricData requests that you can make, per \
                       second, in this account in the current region.",
     },
+    // The METRIC-READ and METRIC-STREAM rates of the same class: a read rate published at
+    // four hundred calls a second, and the two stream controls published at ten each — a
+    // rate two rows share without either being a default for the other.
+    PublishedRow {
+        quota_code: "L-EE839489",
+        quota_name: "Rate of GetMetricStatistics requests",
+        value: 400.0,
+        adjustable: true,
+        one_second_window: true,
+        throttled_api: Some("GetMetricStatistics"),
+        description: "The maximum number of GetMetricStatistics requests that you can make, per \
+                      second, in this account in the current region.",
+    },
+    PublishedRow {
+        quota_code: "L-787E531D",
+        quota_name: "Rate of StartMetricStreams requests",
+        value: 10.0,
+        adjustable: true,
+        one_second_window: true,
+        throttled_api: Some("StartMetricStreams"),
+        description: "The maximum number of StartMetricStreams requests that you can make, per \
+                      second, in this account in the current region.",
+    },
+    // CLASS-DERIVED: the ten of this row is the rate the sourced `StartMetricStreams` row
+    // of the same plane publishes, not a recorded figure of its own (see
+    // `src/state/quota_rows/monitoring.rs`).
+    PublishedRow {
+        quota_code: "L-A64F5500",
+        quota_name: "Rate of StopMetricStreams requests",
+        value: 10.0,
+        adjustable: true,
+        one_second_window: true,
+        throttled_api: Some("StopMetricStreams"),
+        description: "The maximum number of StopMetricStreams requests that you can make, per \
+                      second, in this account in the current region.",
+    },
     PublishedRow {
         quota_code: "L-C234EDB6",
         quota_name: "Rate of DisableInsightRules requests",

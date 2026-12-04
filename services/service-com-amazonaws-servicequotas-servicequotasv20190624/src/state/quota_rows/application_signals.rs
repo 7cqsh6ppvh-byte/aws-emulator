@@ -47,21 +47,30 @@ fn application_signals_request_rate(code: &str, api_name: &str, per_second: f64)
 ///
 /// SOURCE: the recorded default-quota listing of the `application-signals` service code,
 /// which states which operation each `QuotaCode` throttles, the rate published under it
-/// and the `AWS/Usage` metric it is metered by.
+/// and the `AWS/Usage` metric it is metered by, and which states the name, the limit and
+/// the sentence of the SLO-count plane of a service.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in code order. The quotas
 /// that listing carries under a code whose throttled OPERATION or published RATE no
 /// source available here states are left to the default-quota-set gap rather than
 /// published under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the
-/// rest of that service's catalog. The SLO-count plane of a service is one of them: its
-/// name, its sentence and its adjustability are stated, but no source available here
-/// states the number of SLOs it publishes, and `Value` is not a member a row may leave
-/// out, so the plane waits for its own figure instead of carrying one chosen here.
+/// rest of that service's catalog.
 pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
     vec![
+        // The SLO plane of ONE service: a plain count rather than a rate, so it carries
+        // neither the one-second window nor a call-count metric, and it is published as
+        // adjustable with the sentence this service words the plane with.
+        quota("Number of SLOs per Service", 100.0)
+            .code("L-660777C0")
+            .describe(
+                "The maximum number of SLOs that you can have per service in the current \
+                 region.",
+            ),
         application_signals_request_rate("L-661F9404", "ListEntityEvents", 10.0),
+        application_signals_request_rate("L-7A03F44C", "ListGroupingAttributeDefinitions", 10.0),
         application_signals_request_rate("L-7AB759D6", "UpdateServiceLevelObjective", 5.0),
         application_signals_request_rate("L-A3B40D72", "ListServiceDependencies", 10.0),
+        application_signals_request_rate("L-A755C830", "BatchUpdateExclusionWindows", 10.0),
         application_signals_request_rate("L-A7EC90F1", "GetService", 10.0),
         application_signals_request_rate("L-B4EFDB9E", "ListServiceLevelObjectives", 5.0),
         application_signals_request_rate("L-D898488F", "ListAuditFindings", 1.0),

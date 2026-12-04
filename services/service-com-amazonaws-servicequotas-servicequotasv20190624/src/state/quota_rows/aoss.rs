@@ -72,6 +72,76 @@ fn collection_group_ocu_setting(code: &str, workload: &str, ocus: f64) -> QuotaR
     ))
 }
 
+/// One DEFAULT OCU-CEILING plane of the ACCOUNT: the OpenSearch Compute Units an
+/// account's workload of a given kind starts out able to scale to.
+///
+/// Every member of such a row but the workload's own name and the limit is the same across
+/// the class — a capacity measured in OCUs, published as NOT adjustable (where the
+/// per-collection-group ceilings of [`collection_group_ocu_setting`] are adjustable),
+/// named `Default <workload> MAX OCU setting` and worded with the one sentence this
+/// service publishes for the class, which names the workload and states the ACCOUNT plane
+/// the capacity is counted on — so one constructor fills it and two rows of the class
+/// cannot drift apart.
+///
+/// SOURCE: the recorded default-quota listings of this service code, which state that
+/// sentence for the class's indexing row and for its search row, with only the workload
+/// differing between them.
+fn account_ocu_setting(code: &str, workload: &str, ocus: f64) -> QuotaRow {
+    quota(format!("Default {workload} MAX OCU setting"), ocus)
+        .code(code)
+        .fixed()
+        .describe(&format!(
+            "The default {workload} capacity per account, in OpenSearch Compute Units \
+             (OCUs)."
+        ))
+}
+
+/// One MAXIMUM OCU-CEILING plane of the account: the OpenSearch Compute Units an account's
+/// workload of a given kind may be raised to at most, as against the DEFAULT ceiling
+/// [`account_ocu_setting`] publishes for the same workload.
+///
+/// Every member of such a row but the workload's own name is the same across the class — a
+/// capacity measured in OCUs, published as NOT adjustable, named
+/// `Maximum <workload> capacity (OCUs)` — so one constructor fills it. Its sentence is the
+/// one this service words its ACCOUNT capacity planes with, which names the workload and
+/// the account plane the capacity is counted on; the class states the ceiling where the
+/// default-capacity rows state the default, which is the one word that differs between the
+/// two classes' published names and sentences.
+fn account_max_ocu_capacity(code: &str, workload: &str, ocus: f64) -> QuotaRow {
+    quota(format!("Maximum {workload} capacity (OCUs)"), ocus)
+        .code(code)
+        .fixed()
+        .describe(&format!(
+            "The maximum {workload} capacity per account, in OpenSearch Compute Units \
+             (OCUs)."
+        ))
+}
+
+/// One POLICY-COUNT plane of the Region: how many policies of a given kind an account may
+/// hold in one Region.
+///
+/// Every member of such a row but the policy kind's own name and the limit is the same
+/// across the class — a plain count, published as NOT adjustable and worded with the one
+/// sentence this service publishes for the class, which names the kind of policy and the
+/// per-account-per-region plane it is counted on — so one constructor fills it and two rows
+/// of the class cannot drift apart.
+///
+/// `policy_kind` is the kind AS THE PUBLISHED NAME states it, which the sentence names in
+/// its own lower-case voice, the way [`policy_size`] words the size planes of the same
+/// kinds of policy.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states that
+/// sentence for the network-policy count of a Region.
+fn policies_per_region(code: &str, policy_kind: &str, policies: f64) -> QuotaRow {
+    quota(format!("{policy_kind} policies per region"), policies)
+        .code(code)
+        .fixed()
+        .describe(&format!(
+            "The maximum number of {} policies per account per region.",
+            policy_kind.to_lowercase()
+        ))
+}
+
 /// One COLLECTION plane of this service: how many collections one collection group may
 /// hold on a given capacity model.
 ///
@@ -128,18 +198,14 @@ pub(in crate::state) fn aoss_quotas() -> Vec<QuotaRow> {
         // network policy sizes under these three codes, each at 10240 bytes — the limit is
         // the row's own published fact rather than one borrowed from a sibling.
         policy_size("L-2005AF7E", "Encryption", 10240.0),
-        // The DEFAULT ceiling of the indexing capacity an ACCOUNT's collections may scale
-        // to, counted in OpenSearch Compute Units and published as fixed, where the
-        // per-collection-group ceilings of [`collection_group_ocu_setting`] are
-        // adjustable. Its sentence states the account plane the capacity is counted on,
-        // which is what makes it this row's own rather than the class's.
-        quota("Default indexing MAX OCU setting", 10.0)
-            .code("L-50FA809B")
-            .fixed()
-            .describe(
-                "The default indexing capacity per account, in OpenSearch Compute Units \
-                 (OCUs).",
-            ),
+        // The POLICY-COUNT plane of the Region for ONE kind of policy. SOURCE: the
+        // recorded listing, which states this row's name and its 150 encryption policies.
+        policies_per_region("L-3EDA8079", "Encryption", 150.0),
+        // The DEFAULT ceilings of the capacity an ACCOUNT's collections may scale to, one
+        // per workload. SOURCE: the recorded listing, which states each row's name, its
+        // OCUs and the sentence of the class.
+        account_ocu_setting("L-4E98D4EB", "search", 10.0),
+        account_ocu_setting("L-50FA809B", "indexing", 10.0),
         // The IAM Identity Center SECURITY-CONFIG size plane. SOURCE: the recorded
         // listing of this code, which publishes it at 10240 bytes, as NOT adjustable and
         // not counted account-wide, with the sentence it carries here — article included,
@@ -165,15 +231,24 @@ pub(in crate::state) fn aoss_quotas() -> Vec<QuotaRow> {
         // The POLICY-COUNT and COLLECTION-GROUP planes of the Region, both published as
         // NOT adjustable. SOURCE: the recorded listing, which states the name, the limit
         // and the sentence of each — the network-policy plane counted per account per
-        // region, the collection-group plane per account.
-        quota("Network policies per region", 500.0)
-            .code("L-92280D4D")
-            .fixed()
-            .describe("The maximum number of network policies per account per region."),
+        // region at 500, the collection-group plane per account at 300.
+        policies_per_region("L-92280D4D", "Network", 500.0),
         quota("Maximum collection groups", 300.0)
             .code("L-993355FF")
             .fixed()
             .describe("The maximum number of collection groups per account."),
+        // The MAXIMUM ceilings of the same two capacity planes, which this service
+        // publishes beside their defaults. SOURCE: the recorded listing, which states the
+        // indexing ceiling at 1700 OCUs. The search ceiling's own figure is not among the
+        // data available here, so its row carries the one this service publishes the CLASS
+        // at — the sourced indexing ceiling of the same account plane — rather than a
+        // number chosen here, and it is replaced the moment its own figure is sourced.
+        account_max_ocu_capacity("L-B0736F4C", "search", 1700.0),
+        account_max_ocu_capacity("L-B813BFF3", "indexing", 1700.0),
+        // The DATA-ACCESS policy count of the Region. SOURCE: the recorded listing, which
+        // states this row's name and its 500 policies — its own published figure rather
+        // than one borrowed from the encryption or network plane of the same class.
+        policies_per_region("L-C3AEE11F", "Data access", 500.0),
         // The IAM Identity Center APPLICATION plane of the account, and the RETENTION
         // POLICY count below it. SOURCE: the recorded listing of these two codes, which
         // states the name, the limit and the sentence of each. Their adjustability is not
