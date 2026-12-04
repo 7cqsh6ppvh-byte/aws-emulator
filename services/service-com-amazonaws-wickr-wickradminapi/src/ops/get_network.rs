@@ -4,8 +4,8 @@
 //! Reports one stored network by id. Reporting only: it never writes.
 //!
 //! Beside the members the model declares, the answer carries the network's TAG SET, which
-//! the model declares on neither `GetNetworkResponse` nor `Network`; its schema and codec
-//! are written out in [`crate::ops::types::network_record_wire`].
+//! the model now declares on `GetNetworkResponse`, so this answer is the shape rendered
+//! from the model.
 //!
 //! ## How this operation refuses
 //!
@@ -247,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             migration_state: Some(network.migration_state),
             encryption_key_arn: network.encryption_key_arn.clone(),
             // The network's own tag set, as the store holds it.
-            tags: network.tags.clone(),
+            tags: Some(crate::state::network_tags_view(&network.tags)),
         })
     }
 }

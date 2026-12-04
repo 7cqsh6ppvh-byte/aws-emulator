@@ -89,6 +89,13 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The answer this operation serializes carries two members the model does not declare on
+// the record it lists, and writes a fixed member set, so both the answer and the record are
+// the hand-written shapes rather than the rendered ones; naming them explicitly shadows the
+// rendered `ListNetworksOutput` and `Network` the glob above brings in.
+use crate::service::types_local::network_record_wire::{
+    ListNetworksOutput, Network, LIST_NETWORKS_OUTPUT_SCHEMA,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -155,7 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "ListNetworks";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_NETWORKS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_NETWORKS_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = LIST_NETWORKS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -234,10 +241,10 @@ fn refused(field: &str, reason: String) -> ListNetworksError {
 
 /// One stored network as a listing reports it.
 ///
-/// Beside the modelled members, a listed network carries its tag set and the two
-/// translation members the model declares nowhere; the members this shape serializes
-/// unconditionally are written as an explicit null where the network holds no value for
-/// them (see [`crate::ops::types::network_record_wire`]).
+/// Beside the modelled members, a listed network carries the two translation members the
+/// model declares nowhere; the members this shape serializes unconditionally are written as
+/// an explicit null where the network holds no value for them (see
+/// [`crate::service::types_local::network_record_wire`]).
 fn network_view(record: &crate::state::NetworkRecord) -> Network {
     Network {
         network_id: record.network_id.clone(),

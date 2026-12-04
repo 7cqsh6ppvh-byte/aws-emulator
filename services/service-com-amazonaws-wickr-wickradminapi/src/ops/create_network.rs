@@ -7,6 +7,10 @@
 //! free-trial expiry), and the network's default security group, so the users
 //! operations have a group to reference.
 //!
+//! Beside the members the model declares, the answer states the create in a `message`,
+//! which the model does not declare on `CreateNetworkResponse`; that shape's schema and
+//! codec are written out in [`crate::service::types_local::create_network_wire`].
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -96,6 +100,12 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The answer this operation serializes carries one member the model does not declare, so
+// it is the hand-written shape rather than the rendered one; naming it explicitly shadows
+// the rendered `CreateNetworkOutput` the glob above brings in.
+use crate::service::types_local::create_network_wire::{
+    CreateNetworkOutput, CREATE_NETWORK_OUTPUT_SCHEMA,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -163,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "CreateNetwork";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_NETWORK_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_NETWORK_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = CREATE_NETWORK_OUTPUT_SCHEMA;
     /// 201 Created: the status this service answers a create that minted a network with.
     ///
     /// RECORDED behaviour: the on-disk model's `@http` binding says 200
@@ -207,6 +217,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let network_arn = ::engine::emulator_arn("wickr", &region, &format!("network/{network_id}"));
+        // The tag set the network comes into being with: the entry the service sets itself
+        // from that network's own ARN, and over it the pairs the request asked to apply
+        // "to the network when it is created" (`CreateNetworkRequest$tags`) — so a request
+        // naming no tag creates the network with the service-set entry alone, and a request
+        // naming a key keeps that key's value, this API publishing no reserved tag key.
+        let mut tags = crate::state::service_set_network_tags(&network_arn);
+        tags.extend(input.tags.unwrap_or_default());
         let record = crate::state::NetworkRecord {
             network_id: network_id.clone(),
             network_name: input.network_name,
@@ -221,9 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then(|| crate::state::free_trial_expiration(created_at)),
             migration_state: crate::state::MIGRATION_STATE_COMPLETED,
             encryption_key_arn: input.encryption_key_arn,
-            // The tag set the service puts on the network it just minted, built
-            // from that network's own ARN.
-            tags: crate::state::service_set_network_tags(&network_arn),
+            tags,
             network_arn,
         };
 

@@ -16,10 +16,14 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The bot accounts of a network: the record, the id minting and the view every
 /// operation that reports a bot answers from.
 mod bots;
+/// The tag set of a network: resolving the ARN that names one, and the form a read of
+/// the set reports it in.
+mod network_tags;
 /// The password policy a security group imposes on the accounts created under it.
 mod password_policy;
 
 pub use bots::*;
+pub use network_tags::*;
 pub use password_policy::*;
 
 /// The first `networkId` a store mints.
@@ -217,19 +221,20 @@ pub const NETWORK_STANDING_GOOD: i32 = 2;
 /// The tag key the service itself sets on every network, holding the network's
 /// own ARN.
 ///
-/// RECORDED behaviour: this API models no tagging operation at all
-/// (`smithy_query(query="list_operations")` lists none), and the recorded read of
-/// a network carries a tag set with this one service-set entry in it, whose value
-/// is the same ARN the record reports as `networkArn`. The KEY is fixed; the
-/// value is the network's own ARN, never a literal.
+/// RECORDED behaviour: the recorded read of a network carries a tag set with this
+/// one service-set entry in it, whose value is the same ARN the record reports as
+/// `networkArn`. The KEY is fixed; the value is the network's own ARN, never a
+/// literal. It is the tag set a network comes into being with and nothing more:
+/// this API publishes no reserved tag key, so the tagging operations change this
+/// entry exactly as they change any other.
 pub const NETWORK_TAG_RESOURCE_ARN: &str = "resourceArn";
 
 /// The tag set a network comes into being with: the one entry the service sets
 /// itself, naming the network's own ARN.
 ///
-/// Built from the record's ARN, so the tag and `networkArn` cannot disagree, and
-/// stored on the record rather than derived per read, so a later tagging
-/// operation has one place to add to.
+/// Built from the record's ARN, so the entry and `networkArn` cannot disagree, and
+/// stored on the record rather than derived per read, so the tagging operations
+/// have one place to change.
 pub fn service_set_network_tags(network_arn: &str) -> BTreeMap<String, String> {
     [(
         NETWORK_TAG_RESOURCE_ARN.to_string(),
@@ -259,9 +264,11 @@ const DEFAULT_REGION: &str = "us-east-1";
 /// value, so it says nothing about whether a network with that id exists.
 pub const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
-/// The fixed text this API answers for a `networkId` it can place as a network
-/// of this account that is gone — the deletion `DeleteNetwork` initiated has
-/// happened. It names no id either.
+/// The fixed text this API answers for a request naming a network it cannot
+/// resolve: a `networkId` it can place as a network of this account that is gone —
+/// the deletion `DeleteNetwork` initiated has happened — or an ARN that names no
+/// network of this account at all. It names neither the id nor the ARN, so the
+/// sentence is one value for every such request.
 pub const NETWORK_GONE_MESSAGE: &str = "Network not found";
 
 /// The fixed text this API answers for a `groupId` naming no security group of
@@ -314,9 +321,9 @@ pub struct NetworkRecord {
     pub free_trial_expiration: Option<String>,
     pub migration_state: i32,
     pub encryption_key_arn: Option<String>,
-    /// The network's tags, by key. Holds the service-set entry every network
-    /// carries ([`service_set_network_tags`]); this API models no operation that
-    /// adds another, so today that is the whole set.
+    /// The network's tags, by key. Starts as the service-set entry every network
+    /// comes into being with ([`service_set_network_tags`]) plus whatever the
+    /// create asked to apply, and is what the tagging operations change.
     pub tags: BTreeMap<String, String>,
 }
 

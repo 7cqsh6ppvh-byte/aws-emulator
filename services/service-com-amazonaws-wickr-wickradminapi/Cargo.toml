@@ -34,6 +34,9 @@ hex = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a new suite needs no edit here.
 automod = { workspace = true }
+# Percent-encodes the ARN a tagging request carries as a non-greedy `@httpLabel`, and the
+# tag keys it carries as `@httpQuery` values, the way a client does.
+percent-encoding = "2.3"
 # Draws the generated network ids and path labels the refusal-class property runs over.
 proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 

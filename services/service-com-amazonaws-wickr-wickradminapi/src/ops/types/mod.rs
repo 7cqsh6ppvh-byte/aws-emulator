@@ -38,6 +38,7 @@ pub mod get_network_types;
 pub mod get_oidc_info_types;
 pub mod get_opentdf_config_types;
 pub mod get_security_group_types;
+pub mod get_serverless_data_retention_resources_types;
 pub mod get_user_types;
 pub mod get_users_count_types;
 pub mod list_blocked_guest_users_types;
@@ -47,14 +48,18 @@ pub mod list_guest_users_types;
 pub mod list_networks_types;
 pub mod list_security_group_users_types;
 pub mod list_security_groups_types;
+pub mod list_tags_for_resource_types;
 pub mod list_users_types;
-/// The two network-record shapes a read answers with, whose schemas and codecs are written
-/// out rather than derived because the wire carries members the model does not declare.
-pub mod network_record_wire;
+pub mod put_serverless_data_retention_resources_types;
 pub mod register_oidc_config_test_types;
 pub mod register_oidc_config_types;
 pub mod register_opentdf_config_types;
+pub mod register_serverless_data_retention_portfolio_types;
 pub mod shared_types;
+pub mod start_serverless_data_retention_bot_device_types;
+pub mod stop_data_retention_bot_device_types;
+pub mod tag_resource_types;
+pub mod untag_resource_types;
 pub mod update_bot_types;
 pub mod update_data_retention_types;
 pub mod update_guest_user_types;
@@ -112,6 +117,8 @@ pub use get_opentdf_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_security_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_serverless_data_retention_resources_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_user_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_users_count_types::*;
@@ -130,9 +137,11 @@ pub use list_security_group_users_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_security_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_tags_for_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_users_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use network_record_wire::*;
+pub use put_serverless_data_retention_resources_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use register_oidc_config_test_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -140,7 +149,17 @@ pub use register_oidc_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use register_opentdf_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use register_serverless_data_retention_portfolio_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_serverless_data_retention_bot_device_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use stop_data_retention_bot_device_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use tag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_bot_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

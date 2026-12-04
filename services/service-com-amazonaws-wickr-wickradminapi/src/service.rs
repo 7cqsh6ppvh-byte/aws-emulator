@@ -92,6 +92,12 @@ pub mod untyped_refusal;
 
 pub mod untyped_security_group_refusal;
 
+/// This crate's HAND-AUTHORED type modules, whose `mod` lines cannot live in the generated
+/// `types/mod.rs` because a model update rewrites that file from the model and lists only
+/// the modules it rendered. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use response_envelope::ResponseEnvelopeOperation;
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Operation, Refusal, Refused, Service,

@@ -24422,6 +24422,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "percent-encoding",
  "proptest",
  "serde_json",
  "service-common",
