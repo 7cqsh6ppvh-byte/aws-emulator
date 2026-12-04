@@ -331,6 +331,11 @@ pub use deployed_agent::*;
 mod agent_runtime_run;
 pub use agent_runtime_run::*;
 
+/// WHERE what the deployed agent wrote goes: the log group the agent runtime endpoint vends,
+/// in the stream of the session the invocation ran under.
+mod runtime_log_delivery;
+pub use runtime_log_delivery::*;
+
 /// What the built-in tools publish about the sessions a caller holds open:
 /// [`report_active_sessions`], the `AWS/Bedrock-AgentCore` gauge every call that opens or
 /// closes a session samples, and the clock that keeps sampling it while one is open.

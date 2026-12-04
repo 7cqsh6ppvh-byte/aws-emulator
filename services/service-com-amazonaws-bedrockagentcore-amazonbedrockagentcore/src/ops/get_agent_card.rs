@@ -23,7 +23,11 @@
 //! 4. the CARD — the read is delivered to that code ([`crate::state::read_agent_card`]) in
 //!    the session the request names, and the document that code served is what this answers
 //!    with. A deployment serving no card at that route is the modelled 424, worded on what
-//!    its code answered: no card is composed here.
+//!    its code answered: no card is composed here;
+//! 5. the LOG — whatever that code wrote serving the read is put into the log group the
+//!    endpoint vends ([`crate::state::deliver_runtime_output`]), in the stream of the session
+//!    it ran under, exactly as an invocation's output is: a read refused on what the code
+//!    answered points a client at those logs, so what the code reported is in them.
 //!
 //! ## Shape of an operation
 //!
@@ -341,7 +345,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        let served = served.map_err(|failure| match failure {
+        // What the agent's own process wrote serving the card goes where the runtime's logs are
+        // read, exactly as an invocation's output does: the refusal below tells a client to
+        // read those logs, so what the code reported has to be in them.
+        crate::state::deliver_runtime_output(
+            ctx,
+            &region,
+            &addressed.agent_runtime_id,
+            &addressed.endpoint_name,
+            &session_id,
+            SystemTime::now(),
+            &served.output,
+        )
+        .await;
+
+        let served = served.answered.map_err(|failure| match failure {
             crate::state::AgentRunFailure::Raised {
                 error_type,
                 error_message,

@@ -25,7 +25,12 @@
 //!   `response` payload with the `contentType` it answered in. Nothing here composes a body:
 //!   an artifact nothing in this emulator can run (a container image, a runtime no engine
 //!   serves) is reported as work nothing ran, with the modelled `RuntimeClientError` (424),
-//!   and so is an agent that raised or ran past one of the invocation's bounds.
+//!   and so is an agent that raised or ran past one of the invocation's bounds;
+//! * the LOG — whatever the deployed code wrote to its standard streams is put into the log
+//!   group the endpoint vends ([`crate::state::deliver_runtime_output`]), in the stream of the
+//!   session the invocation ran under, so a client that tails the runtime reads the agent's
+//!   own output. It happens whatever the run came to, and it never fails an invocation the
+//!   agent answered.
 //!
 //! The invocation ESTABLISHES the runtime session it runs under, which is what
 //! `StopRuntimeSession` stops ([`crate::state::RuntimeSessionRecord`]): the caller's
@@ -406,7 +411,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?
             .map_err(|error| internal(format!("the run slots are gone: {error}")))?;
-        let answered = crate::state::run_agent(&crate::state::AgentRun {
+        let invoked = crate::state::run_agent(&crate::state::AgentRun {
             modules: &modules,
             entry_point: &deployed.entry_point,
             payload: &input.payload,
@@ -432,7 +437,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        let answered = answered.map_err(|failure| match failure {
+        // What the agent's own process wrote goes where the runtime's logs are read: the
+        // endpoint's vended log group, in the stream of the session this invocation ran under.
+        // It happens whatever the run came to — the lines a failing agent wrote are what an
+        // operator diagnosing it reads — and it is the agent's own output alone.
+        crate::state::deliver_runtime_output(
+            ctx,
+            &region,
+            &addressed.agent_runtime_id,
+            &addressed.endpoint_name,
+            &session_id,
+            SystemTime::now(),
+            &invoked.output,
+        )
+        .await;
+
+        let answered = invoked.answered.map_err(|failure| match failure {
             crate::state::AgentRunFailure::Raised {
                 error_type,
                 error_message,

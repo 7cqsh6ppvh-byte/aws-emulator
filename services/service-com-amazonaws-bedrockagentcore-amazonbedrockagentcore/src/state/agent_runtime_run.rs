@@ -83,7 +83,7 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::python::{
     self, Budget, Completion, Stop,
 };
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
-    ENVIRONMENT_BUILD_SPAN, INIT_PHASE_LIMIT,
+    Finished, ENVIRONMENT_BUILD_SPAN, INIT_PHASE_LIMIT,
 };
 
 /// The module the runtime contract is handed to the interpreter as, and the entry point it
@@ -332,6 +332,24 @@ pub enum AgentRunFailure {
     NotRun(String),
 }
 
+/// What one delivered invocation came to, AND what the deployed code wrote while serving it.
+///
+/// The two are reported together because they are both produced by the one run and both
+/// belong to the caller's invocation: the answer is the `response` the operation returns, and
+/// the output is what the agent's own process wrote to its standard streams — which on AWS is
+/// collected off the container the runtime serves the invocation in and ends up in the
+/// runtime endpoint's log group ([`super::runtime_log_delivery`]), whatever the run came to.
+/// So a run that RAISED, or that one of its bounds stopped, carries the lines it had already
+/// written just as a run that answered does.
+#[derive(Debug)]
+pub struct AgentInvocation {
+    /// The answer the deployed code served, or why the invocation carries none.
+    pub answered: Result<AgentAnswer, AgentRunFailure>,
+    /// What the deployed code wrote to its standard streams while serving the invocation, one
+    /// entry per LINE and in the order it wrote them ([`output_lines`]).
+    pub output: Vec<String>,
+}
+
 /// One READ of a deployed agent's own A2A agent card: the deployed code, and what the read is
 /// addressed to it as.
 ///
@@ -358,10 +376,12 @@ pub struct AgentCardRead<'a> {
 /// Nothing of the run happens on the async executor and nothing of it happens under this
 /// service's state guard: the interpreter is synchronous and CPU-bound, so it runs on a
 /// thread of its own and this call awaits its answer under a ceiling.
-pub async fn run_agent(run: &AgentRun<'_>) -> Result<AgentAnswer, AgentRunFailure> {
+/// The lines the run wrote come back beside its answer ([`AgentInvocation`]), because they are
+/// what the runtime's log group carries for this invocation.
+pub async fn run_agent(run: &AgentRun<'_>) -> AgentInvocation {
     let event = match run_event(run) {
         Ok(event) => event,
-        Err(reason) => return Err(AgentRunFailure::NotRun(reason)),
+        Err(reason) => return not_run(reason),
     };
     delivered(
         &event,
@@ -378,10 +398,13 @@ pub async fn run_agent(run: &AgentRun<'_>) -> Result<AgentAnswer, AgentRunFailur
 /// The same delivery an invocation takes, to the route the card is read at: nothing of the
 /// card is composed here, so an agent that serves no card answers the read as its own code
 /// does rather than with a document this emulator wrote.
-pub async fn read_agent_card(read: &AgentCardRead<'_>) -> Result<AgentAnswer, AgentRunFailure> {
+/// The lines the run wrote come back beside what it served ([`AgentInvocation`]), for the
+/// reason an invocation's do: a read of the card is delivered to the deployed code, so what
+/// that code wrote serving it belongs in the runtime's log group too.
+pub async fn read_agent_card(read: &AgentCardRead<'_>) -> AgentInvocation {
     let event = match card_event(read) {
         Ok(event) => event,
-        Err(reason) => return Err(AgentRunFailure::NotRun(reason)),
+        Err(reason) => return not_run(reason),
     };
     delivered(
         &event,
@@ -393,6 +416,41 @@ pub async fn read_agent_card(read: &AgentCardRead<'_>) -> Result<AgentAnswer, Ag
     .await
 }
 
+/// An invocation NOTHING ran: no answer and no output, because no line of the deployed code
+/// was read.
+fn not_run(reason: String) -> AgentInvocation {
+    AgentInvocation {
+        answered: Err(AgentRunFailure::NotRun(reason)),
+        output: Vec::new(),
+    }
+}
+
+/// The LINES a finished run wrote to its standard streams, in order: what the module-level
+/// code of the deployment wrote while the agent was being stood up, and then what it wrote
+/// serving the invocation.
+///
+/// One line is one entry. A run's output is captured as the RECORDS it was written in — a
+/// record a logging call framed carries however many line breaks its text has — and what
+/// collects a container's standard streams reads a LINE as the unit, so a record of several
+/// lines is several entries and the break that ended each is the delimiter rather than part of
+/// the line. A line with nothing on it carries no record at all.
+///
+/// How MUCH there can be is the run's own bound and not this reading's: the engine keeps at
+/// most the output budget one invocation is given ([`agent_run_budget`]'s `log_bytes`) and
+/// discards the rest inside the run, so what is read here is that much at most however long
+/// the agent went on reporting.
+fn output_lines(finished: &Finished) -> Vec<String> {
+    finished
+        .init_records
+        .iter()
+        .chain(finished.log_records.iter())
+        .flat_map(|record| record.split('\n'))
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// Hand ONE event to the deployed code and answer with what the contract reports: the one
 /// delivery path, taken by an invocation of the agent and by a read of its agent card alike.
 async fn delivered(
@@ -401,7 +459,7 @@ async fn delivered(
     environment: &BTreeMap<String, String>,
     session_id: &str,
     invoked_arn: &str,
-) -> Result<AgentAnswer, AgentRunFailure> {
+) -> AgentInvocation {
     // The artifact's own modules first, then the two this emulator supplies: the contract the
     // invocation is delivered by, and the app package the agent registered its entry point
     // with, so a vendored copy of that package is not what serves the invocation.
@@ -465,20 +523,24 @@ async fn delivered(
             let _ = sender.send(finished);
         });
     if spawned.is_err() {
-        return Err(AgentRunFailure::NotRun(
-            "the deployed agent could not be given a thread to run on".to_string(),
-        ));
+        return not_run("the deployed agent could not be given a thread to run on".to_string());
     }
     let waited = ::tokio::time::timeout(AGENT_RUN_HOST_WAIT, receiver).await;
     let finished = match waited {
         Ok(Ok(finished)) => finished,
         // The run was given up on, or its thread ended without reporting: the caller is
-        // answered now rather than left waiting for an agent that is not coming back.
+        // answered now rather than left waiting for an agent that is not coming back. Nothing
+        // reported what such a run had written, so it carries no output.
         Ok(Err(_)) | Err(_) => {
-            return Err(AgentRunFailure::Stopped(stopped_reason(Stop::HostCeiling)))
+            return AgentInvocation {
+                answered: Err(AgentRunFailure::Stopped(stopped_reason(Stop::HostCeiling))),
+                output: Vec::new(),
+            }
         }
     };
-    match &finished.completion {
+    // What the agent's own process wrote, whatever the run came to.
+    let output = output_lines(&finished);
+    let answered = match &finished.completion {
         // The engine's LATCH: a run whose budget was spent is a stopped run whatever the
         // agent went on to return or catch, so the bound is what this reports.
         Completion::Stopped(stop) => Err(AgentRunFailure::Stopped(stopped_reason(*stop))),
@@ -496,7 +558,8 @@ async fn delivered(
             "the deployed agent's answer was not the one the runtime contract reports"
                 .to_string(),
         )),
-    }
+    };
+    AgentInvocation { answered, output }
 }
 
 /// How a run the engine STOPPED is reported, in the words of the bound it ran past.

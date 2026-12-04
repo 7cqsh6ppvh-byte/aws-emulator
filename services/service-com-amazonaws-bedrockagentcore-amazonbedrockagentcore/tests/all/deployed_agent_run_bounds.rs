@@ -186,6 +186,7 @@ async fn invoke(
         environment: &environment,
     })
     .await
+    .answered
 }
 
 /// What an invocation answers is what the deployed code produced, however much of THIS

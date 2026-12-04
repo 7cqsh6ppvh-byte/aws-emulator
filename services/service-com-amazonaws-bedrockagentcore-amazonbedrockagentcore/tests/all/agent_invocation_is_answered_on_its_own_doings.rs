@@ -229,6 +229,7 @@ async fn invoked(
         environment: &environment,
     })
     .await
+    .answered
 }
 
 /// ONE row: the deployed code, how its entry point is addressed, and what that code answers.

@@ -119,6 +119,7 @@ async fn read(source: String) -> Result<agentcore::state::AgentAnswer, agentcore
         environment: &environment,
     })
     .await
+    .answered
 }
 
 /// The cards the rows below deploy: every JSON form a card document is made of, each with a
