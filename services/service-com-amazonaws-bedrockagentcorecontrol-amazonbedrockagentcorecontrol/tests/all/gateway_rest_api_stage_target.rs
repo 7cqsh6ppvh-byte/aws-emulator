@@ -13,8 +13,11 @@
 //! > string property per parameter the api's definition declares for the operation. A
 //! > `tools/call` on such a tool makes THAT method's request at the stage, as a session of
 //! > the gateway's role, and reports what the stage answered: the integration's response,
-//! > or — for a method the role may not invoke — the status, reason phrase and body of the
-//! > stage's own refusal, as a tool error.
+//! > or — for a method the role may not invoke — the stage's own refusal, as a tool error
+//! > relaying its status and its body under the fixed upstream-failure text.
+//!
+//! What that relay reads as for every non-2xx answer a stage may give, and the session name
+//! the call is made under, are pinned in `gateway_rest_stage_relayed_failure.rs`.
 //!
 //! The rows span what the rule generalises over: the filter form (an exact path, a wildcard
 //! path, a path no filter names), the verb (one a filter admits and one it does not), the
@@ -79,6 +82,12 @@ const NOT_AUTHORIZED_CLAUSE: &str = "is not authorized to perform: execute-api:I
 
 /// How long a session minted for a tool call may last, which the seeded role admits.
 const SESSION_SECONDS: i32 = 3600;
+
+/// The fixed text a gateway relays an upstream HTTP failure of a target by, and the
+/// separator the upstream's own body follows the status after.
+const RELAYED_FAILURE_PREFIX: &str = "Client error: API request failed with status: ";
+/// See [`RELAYED_FAILURE_PREFIX`].
+const RELAYED_FAILURE_SEPARATOR: &str = " - ";
 
 /// One method of the api under test, and what it contributes.
 struct ApiMethod {
@@ -586,7 +595,8 @@ fn tool_result(case: &str, answer: &Answer) -> (bool, String) {
 enum Expected {
     /// The stage served the call, with the body its integration answers.
     Served(&'static str),
-    /// The stage refused the call: the IAM authorization sentence, naming the method.
+    /// The stage refused the call: the relayed `403`, carrying the IAM authorization
+    /// sentence and naming the method.
     NotAuthorized,
     /// The tool's own schema refuses the call, naming the member it requires.
     MissingMember(&'static str),
@@ -795,9 +805,10 @@ async fn a_tool_call_makes_the_methods_request_at_the_stage_as_the_gateway_role(
                     is_error,
                     "case {case:?}: expected a tool error, got the result {text:?}"
                 );
+                let relayed = format!("{RELAYED_FAILURE_PREFIX}403{RELAYED_FAILURE_SEPARATOR}");
                 assert!(
-                    text.starts_with("403 Forbidden"),
-                    "case {case:?}: expected the status the stage answered, got {text:?}"
+                    text.starts_with(&relayed),
+                    "case {case:?}: expected the relay to open with {relayed:?}, got {text:?}"
                 );
                 for clause in [NOT_AUTHORIZED_CLAUSE, NO_IDENTITY_POLICY_CLAUSE] {
                     assert!(

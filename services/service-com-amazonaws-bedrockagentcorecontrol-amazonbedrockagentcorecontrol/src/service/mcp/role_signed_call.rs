@@ -55,7 +55,13 @@ const MAX_SESSION_DURATION_RANGE: ::std::ops::RangeInclusive<i32> = 3600..=43_20
 
 /// The name of the session a gateway opens of its role to reach a target: what the
 /// principal of such a call is named by, which is what a refusal of it blames.
-const ROLE_SESSION_NAME: &str = "BedrockAgentCoreGateway";
+///
+/// It is a FIXED name, the one recorded for the session a gateway invokes a target under
+/// its own role with, so the session-name component of the principal a called service
+/// resolves says that the call came from a gateway's invocation of a target rather than
+/// from anything else that role is assumed for — which is what a policy condition and a
+/// refusal of such a call are read against.
+const ROLE_SESSION_NAME: &str = "gateway-session-invocation";
 
 /// What one call a gateway made on a target's behalf came to.
 #[derive(Debug)]

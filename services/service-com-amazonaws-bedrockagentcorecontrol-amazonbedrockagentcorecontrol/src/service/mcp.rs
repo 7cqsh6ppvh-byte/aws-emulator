@@ -58,12 +58,12 @@
 //!   ([`payload_text`]); an invocation that did not produce one is reported as a tool
 //!   error, never as a result nothing produced, and carries nothing of the target's own
 //!   failure detail ([`TOOL_INVOCATION_FAILED`]). A target that ANSWERED and did not serve
-//!   the call is reported as the tool error that answer calls for: the status, the reason
-//!   phrase and the body a STAGE answered ([`relayed_answer`]), because that answer — the
-//!   authorization it refused the gateway's role among it — is what the caller has to act
-//!   on, and, for the service behind a CONNECTOR, the exception a failed dependency is
-//!   named by followed by the error code and sentence that service stated
-//!   ([`dependency_failure`]).
+//!   the call is reported as the tool error that answer calls for: for a STAGE, the fixed
+//!   text an upstream HTTP failure is relayed by, carrying the status it answered and the
+//!   body it carried ([`relayed_answer`]), because that answer — the authorization it
+//!   refused the gateway's role among it — is what the caller has to act on, and, for the
+//!   service behind a CONNECTOR, the exception a failed dependency is named by followed by
+//!   the error code and sentence that service stated ([`dependency_failure`]).
 //! * `ping` — the JSON-RPC liveness call, an empty result.
 //!
 //! A JSON-RPC notification is answered `202` with no body, as a request that expects no
@@ -1167,23 +1167,23 @@ const TOOL_INVOCATION_FAILED: &str = "An internal error occurred. Please retry l
 /// A stage that SERVED the call is reported as the response it served, which is the tool's
 /// result. A stage that ANSWERED WITHOUT SERVING it — the authorization it refused the
 /// gateway's role, a request no method serves — is a TOOL failure RELAYING that answer: the
-/// status it answered, the reason phrase of that status, and the body it carried, because
-/// what a caller has to act on is what the stage said and nothing here can say it better. A
+/// status it answered and the body it carried, under the fixed text such a failure is
+/// relayed by ([`relayed_answer`]), because what a caller has to act on is what the stage
+/// said and nothing here can say it better. A
 /// call NOTHING answered produced no response at all, so it is the one sentence every failed
 /// invocation of this surface reports ([`TOOL_INVOCATION_FAILED`]), with the detail logged
 /// instead.
 fn stage_call_result(answer: rest_api_stage::StageAnswer) -> Value {
     match answer {
         rest_api_stage::StageAnswer::Answered { status, body } => {
-            let text = payload_text(&body);
             if served(status) {
-                return served_result(text);
+                return served_result(payload_text(&body));
             }
             ::tracing::warn!(
                 status,
                 "the API Gateway stage behind a gateway tool did not serve the call"
             );
-            tool_error_result(relayed_answer(status, &text))
+            tool_error_result(relayed_answer(status, &body))
         }
         rest_api_stage::StageAnswer::Unreached(detail) => {
             ::tracing::warn!(
@@ -1301,21 +1301,30 @@ const DEPENDENCY_FAILED: &str = "DependencyFailedException";
 const DEPENDENCY_FAILED_SEPARATOR: &str = " - ";
 
 
-/// What a target's unsuccessful answer is relayed as: the status it answered, that status's
-/// own reason phrase (`::http::StatusCode::canonical_reason`, so nothing here words one) and
-/// the body it carried.
+/// What a target's unsuccessful answer is relayed as: the fixed text a gateway relays an
+/// upstream HTTP failure by, carrying the STATUS the upstream answered and, after the
+/// separator, the BODY it carried, byte for byte.
 ///
-/// Every part is read off the answer; none of it is written here.
-fn relayed_answer(status: u16, text: &str) -> String {
-    let reason = ::http::StatusCode::from_u16(status)
-        .ok()
-        .and_then(|status| status.canonical_reason())
-        .unwrap_or_default();
-    match reason.is_empty() {
-        true => format!("{status}: {text}"),
-        false => format!("{status} {reason}: {text}"),
-    }
+/// Only those two are variable, and both are read off the answer; nothing here words a
+/// reason of its own. That is also what the text is FOR: a client splits it at
+/// [`RELAYED_FAILURE_SEPARATOR`] to recover the upstream status and the document the
+/// upstream answered with, so neither may be reworded or re-rendered on the way through.
+fn relayed_answer(status: u16, body: &[u8]) -> String {
+    format!(
+        "{RELAYED_FAILURE_PREFIX}{status}{RELAYED_FAILURE_SEPARATOR}{}",
+        String::from_utf8_lossy(body)
+    )
 }
+
+/// The fixed text a gateway relays an upstream HTTP failure of a target by, and the
+/// separator the upstream's own body follows the status after.
+///
+/// Both are the RECORDED wording of such a tool error, which is the only account of it:
+/// the text is not a modelled shape of this service, whose control-plane model declares no
+/// error for an MCP tool call at all.
+const RELAYED_FAILURE_PREFIX: &str = "Client error: API request failed with status: ";
+/// See [`RELAYED_FAILURE_PREFIX`].
+const RELAYED_FAILURE_SEPARATOR: &str = " - ";
 
 /// The lowest and the first-unsuccessful HTTP status an endpoint SERVED a request with: the
 /// 2xx range, outside which it answered without serving the request.
@@ -1749,34 +1758,41 @@ mod tests {
     }
 
     /// RULE: a call naming a tool the gateway does not serve is refused by name, and an
-    /// answer the target did not serve the call with is relayed as the status, the reason
-    /// phrase of that status and the body it carried.
+    /// answer the target did not serve the call with is relayed as the fixed text an
+    /// upstream HTTP failure is relayed by, carrying that status and that body.
     #[test]
     fn an_answer_the_target_did_not_serve_is_relayed_as_the_answer_it_is() {
         // (case, the status the target answered, the body text, the relayed text)
         //
-        // The rows differ along the answer: a status with a reason phrase, another one,
-        // a status that has none, and a body that is empty.
+        // The rows differ along the answer: the status (a refusal, a resolution failure,
+        // one outside the statuses a reason phrase is published for, a server failure) and
+        // the body (a JSON document, text that is no JSON at all, none at all).
         let rows: Vec<(&str, u16, &str, &str)> = vec![
             (
                 "an authorization the target refused",
                 403,
                 r#"{"Message":"User: x is not authorized"}"#,
-                r#"403 Forbidden: {"Message":"User: x is not authorized"}"#,
+                "Client error: API request failed with status: 403 - \
+                 {\"Message\":\"User: x is not authorized\"}",
             ),
             (
                 "a request the target serves nothing for",
                 404,
                 r#"{"message":"Not Found"}"#,
-                r#"404 Not Found: {"message":"Not Found"}"#,
+                "Client error: API request failed with status: 404 - {\"message\":\"Not Found\"}",
             ),
             (
                 "a status with no reason phrase of its own",
                 599,
                 "unreadable",
-                r#"599: {"content":"unreadable"}"#,
+                "Client error: API request failed with status: 599 - unreadable",
             ),
-            ("an answer carrying no body", 500, "", r#"500 Internal Server Error: {"content":""}"#),
+            (
+                "an answer carrying no body",
+                500,
+                "",
+                "Client error: API request failed with status: 500 - ",
+            ),
         ];
         for (case, status, body, expected) in rows {
             let result = stage_call_result(rest_api_stage::StageAnswer::Answered {
