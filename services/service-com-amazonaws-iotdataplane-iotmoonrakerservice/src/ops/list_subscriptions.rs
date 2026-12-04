@@ -11,7 +11,10 @@
 //! answers for a client that has never connected.
 //!
 //! `nextToken` is this service's own offset into that ordered list, the same token form
-//! `ListRetainedMessages` and `ListNamedShadowsForThing` continue a page with.
+//! `ListRetainedMessages` and `ListNamedShadowsForThing` continue a page with. A token this
+//! listing did not issue is refused in a sentence of entirely fixed text
+//! ([`crate::state::INVALID_NEXT_TOKEN`]): the cursor is the caller's opaque value, so the
+//! refusal names neither it nor anything else of the request.
 //!
 //! ## Shape of an operation
 //!
@@ -166,12 +169,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `nextToken` is this service's own offset into the session's ordered topic
         // filters, so a token that is not one is an invalid request rather than an empty
-        // page.
+        // page, stated in this listing's own sentence for a token it did not issue
+        // (`crate::state::INVALID_NEXT_TOKEN`), which carries nothing of the caller's
+        // opaque cursor.
         let offset = match input.next_token.as_deref() {
             None => 0usize,
             Some(token) => token.parse::<usize>().map_err(|_| {
                 ListSubscriptionsErrorModeled::InvalidRequestException(
-                    InvalidRequestException::new(format!("the nextToken '{token}' is not valid")),
+                    InvalidRequestException::new(crate::state::INVALID_NEXT_TOKEN),
                 )
             })?,
         };

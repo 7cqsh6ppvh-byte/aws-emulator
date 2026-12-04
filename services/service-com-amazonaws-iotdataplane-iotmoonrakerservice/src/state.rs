@@ -594,12 +594,15 @@ pub const MAX_RESULTS_OUT_OF_RANGE: &str = "Invalid max results parameter";
 /// `maxResults` at all alike. The trailing period is the sentence's.
 pub const INVALID_SUBSCRIPTION_MAX_RESULTS: &str = "Invalid maxResults value.";
 
-/// The service's refusal of a page token the named-shadow listing did not issue.
+/// The service's refusal of a page token the named-shadow listing or the subscription
+/// listing did not issue.
 ///
-/// `nextToken` carries no bound the model can state — it is this listing's own opaque cursor
-/// into the thing's ordered shadow names — so the listing weighs it itself and refuses one it
-/// cannot read as a cursor it issued. Entirely fixed text: the token the caller sent is the
-/// caller's own opaque value and is not reflected back.
+/// `nextToken` carries no bound the model can state — it is a listing's own opaque cursor
+/// into its ordered keys (a thing's shadow names, a session's topic filters) — so each
+/// listing weighs it itself and refuses one it cannot read as a cursor it issued. Entirely
+/// fixed text: the token the caller sent is the caller's own opaque value and is not
+/// reflected back, so no refusal states a cursor's contents. The retained-message listing
+/// words the same condition in its own sentence ([`UNKNOWN_NEXT_TOKEN`]).
 pub const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
 
 /// The service's refusal of a page token the RETAINED-MESSAGE listing did not issue, which is
@@ -607,8 +610,8 @@ pub const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
 ///
 /// That listing's cursor is opaque too, and its sentence for one it cannot read is its own:
 /// one word, naming neither the member nor the token nor a bound. Its wording is not
-/// [`INVALID_NEXT_TOKEN`]'s, so the two listings do not share a sentence any more than they
-/// share one for their page size.
+/// [`INVALID_NEXT_TOKEN`]'s, so this listing does not share a sentence with the others any
+/// more than it shares one for its page size.
 pub const UNKNOWN_NEXT_TOKEN: &str = "unknown";
 
 

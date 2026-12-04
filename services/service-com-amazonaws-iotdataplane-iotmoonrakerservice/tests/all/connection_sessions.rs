@@ -30,6 +30,10 @@
 //!   connected with a clean session, for which there is no persistent state to keep).
 //! * A disconnected client's record is reported for exactly as long as the model
 //!   documents, and is released once the clock has passed that window.
+//! * A page cursor is a LISTING'S OWN opaque value, so every listing of this plane refuses
+//!   one it did not issue — whatever form the submitted token takes — in that listing's
+//!   fixed sentence for the condition, stating nothing of the cursor the caller sent, and
+//!   goes on answering a cursor it did issue.
 //!
 //! A session is opened by an MQTT CONNECT on the broker's own endpoint, which is a
 //! transport these cases do not stand up: they put sessions in the broker's table
@@ -1582,4 +1586,186 @@ async fn a_disconnected_sessions_record_is_reported_for_the_documented_window() 
         "expected the connected session to still be held, with {} session(s) in the table",
         harness.session_count()
     );
+}
+
+/// The sentence the named-shadow and subscription listings refuse a page cursor they did not
+/// issue in, written out here rather than read from the crate so the wording is pinned
+/// independently of the handlers under test.
+const INVALID_NEXT_TOKEN_SENTENCE: &str = "Invalid nextToken";
+
+/// The sentence the RETAINED-MESSAGE listing words that same condition in: its own, and one
+/// word.
+const UNKNOWN_NEXT_TOKEN_SENTENCE: &str = "unknown";
+
+/// The thing whose named shadows the cursor cases list. It holds no shadow, which the
+/// listing answers with an empty page — so a 400 below is the cursor's, not the thing's.
+const CURSOR_THING: &str = "cursor-thing";
+
+/// Every listing of this plane that continues a page with `nextToken`, as the request URI
+/// that sets that member to `token`, beside the sentence the listing refuses a cursor it
+/// did not issue in.
+///
+/// Source: `smithy_query(query="operation", operation="ListSubscriptions,
+/// ListRetainedMessages,ListNamedShadowsForThing")` — the three operations of this service
+/// whose input binds a `nextToken` to `@httpQuery("nextToken")`, each declaring
+/// `InvalidRequestException` (HTTP 400).
+fn cursor_listings(client_id: &str, token: &str) -> Vec<(&'static str, String, &'static str)> {
+    let cursor = encode_component(token);
+    vec![
+        (
+            "ListSubscriptions",
+            format!(
+                "/connections/{}/subscriptions?nextToken={cursor}",
+                encode_component(client_id)
+            ),
+            INVALID_NEXT_TOKEN_SENTENCE,
+        ),
+        (
+            "ListRetainedMessages",
+            format!("/retainedMessage?nextToken={cursor}"),
+            UNKNOWN_NEXT_TOKEN_SENTENCE,
+        ),
+        (
+            "ListNamedShadowsForThing",
+            format!(
+                "/api/things/shadow/ListNamedShadowsForThing/{CURSOR_THING}?nextToken={cursor}"
+            ),
+            INVALID_NEXT_TOKEN_SENTENCE,
+        ),
+    ]
+}
+
+/// A refusal body without the per-request correlation id — what to assert the ABSENCE of a
+/// submitted value against. `traceId` is minted per call as 32 hexadecimal characters, so a
+/// whole-body search for a token's text would pass or fail by which id the call happened to
+/// mint; the members the SERVICE composes (`__type` and `message`) are what such an
+/// assertion belongs on.
+fn body_without_trace_id(answer: &Answer) -> String {
+    match answer.json() {
+        Value::Object(mut members) => {
+            members.remove("traceId");
+            Value::Object(members).to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn an_unissued_page_cursor_is_refused_in_the_listings_own_fixed_sentence() {
+    let harness = Harness::new();
+    let client_id = "cursor-client";
+    let mut session = connected_session(client_id);
+    for index in 0..3 {
+        session.subscriptions.insert(format!("filter/{index}/#"), 0);
+    }
+    harness.connect(session);
+
+    // Token forms spanning what "a cursor this listing never issued" generalises over:
+    // alphabetic text, a negative offset, a fractional one, an empty value, one that is
+    // only whitespace, a forged base64-looking cursor, a decimal far past any offset a
+    // store could reach, and a non-decimal radix.
+    for token in [
+        "not-a-token",
+        "-1",
+        "1.5",
+        "",
+        " ",
+        "c2ltMnJlYWwtZm9yZ2VkLXBhZ2UtY3Vyc29y",
+        "99999999999999999999999999999999",
+        "0x10",
+    ] {
+        for (operation, uri, sentence) in cursor_listings(client_id, token) {
+            let case = format!("{operation} with nextToken {token:?}");
+            let answer = harness.send("GET", &uri, Vec::new()).await;
+            assert_eq!(
+                answer.status,
+                400,
+                "case {case:?}: expected 400 for a cursor the listing never issued, got {} \
+                 with body {}",
+                answer.status,
+                answer.text()
+            );
+            assert_eq!(
+                answer.error_code(),
+                "InvalidRequestException",
+                "case {case:?}: expected InvalidRequestException, got {}",
+                answer.text()
+            );
+            assert_eq!(
+                answer.message(),
+                sentence,
+                "case {case:?}: expected the sentence {sentence:?}, got {:?}",
+                answer.message()
+            );
+            // The cursor is the caller's own opaque value: the refusal states nothing of
+            // it. (A token that is empty or only whitespace has no text to look for.)
+            let body = body_without_trace_id(&answer);
+            if !token.trim().is_empty() {
+                assert!(
+                    !body.contains(token),
+                    "case {case:?}: the refusal must not state the submitted cursor, got {body}"
+                );
+            }
+        }
+    }
+
+    // The refusals changed nothing: a cursor each listing DID issue is still accepted, and
+    // walking it reaches the entries the first page left.
+    let first = harness.list_subscriptions(client_id, "?maxResults=1").await;
+    assert_eq!(
+        first.status,
+        200,
+        "expected the first page to answer after the refusals, got {} with body {}",
+        first.status,
+        first.text()
+    );
+    let issued = first
+        .json()
+        .get("nextToken")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a continuation token on a one-entry page, got {}",
+                first.text()
+            )
+        });
+    let continued = harness
+        .list_subscriptions(client_id, &format!("?maxResults=1&nextToken={issued}"))
+        .await;
+    assert_eq!(
+        continued.status,
+        200,
+        "expected the cursor this listing issued ({issued:?}) to be accepted, got {} with \
+         body {}",
+        continued.status,
+        continued.text()
+    );
+    let page = subscriptions_of("a cursor the listing issued", &continued);
+    assert_eq!(
+        page.len(),
+        1,
+        "expected the continued page to carry the one entry maxResults asked for, got {}",
+        continued.text()
+    );
+    assert_ne!(
+        page,
+        subscriptions_of("the first page", &first),
+        "expected the continued page to start where the first ended, got {}",
+        continued.text()
+    );
+
+    // The sibling listings answer the offset they themselves issue from the top of a
+    // listing — `0` — rather than refusing every stated cursor.
+    for (operation, uri, _) in cursor_listings(client_id, "0") {
+        let answer = harness.send("GET", &uri, Vec::new()).await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {operation:?}: expected the listing to accept the offset it issues, got {} \
+             with body {}",
+            answer.status,
+            answer.text()
+        );
+    }
 }
