@@ -135,7 +135,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The path names a configuration set of the region the request was signed for, so
+        // that region is where both steps of the address are resolved
+        // (`crate::state::request_region`).
+        let region = crate::state::request_region(ctx.parts());
 
         // A `@required` path label the request binds no usable value to names nothing to
         // update, so it is refused ahead of any lookup — which is why this is a 400 and
@@ -202,6 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // handler only wraps the payload in its own operation's variant.
         let destination = super::types::resource_resolution::event_destination_mut(
             &mut store,
+            &region,
             &input.configuration_set_name,
             &input.event_destination_name,
         )

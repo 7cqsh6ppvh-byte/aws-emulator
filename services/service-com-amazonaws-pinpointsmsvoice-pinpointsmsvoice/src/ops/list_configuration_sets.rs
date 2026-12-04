@@ -100,7 +100,11 @@ const MAX_PAGE_SIZE: usize = 1_000;
 /// It is NOT what makes a token this service's: a prefix declared in the source is a
 /// shape any caller can reproduce. That distinction is the authenticator
 /// [`crate::state::PageTokenKey`] puts over these bytes — see [`decode_token`].
-const TOKEN_SCOPE: &str = "pinpointsmsvoice:configuration-sets:2:";
+///
+/// The region the cursor was issued for travels inside those bytes after this prefix,
+/// because a position in a listing is a position in ONE region's listing: a token minted
+/// for one region names no position in another's.
+const TOKEN_SCOPE: &str = "pinpointsmsvoice:configuration-sets:3:";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -172,7 +176,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // This listing is of the sets of ONE region — the one the request was signed for
+        // (`crate::state::request_region`) — because that is the region a set created
+        // through this API belongs to.
+        let region = crate::state::request_region(ctx.parts());
 
         // The store comes first because validating `NextToken` needs this store's page
         // token key: a cursor is only a position in THIS store's listing if this store
@@ -215,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // forms resolve the same way: no position to resume from, and a finding
             // below.
             OptionalValue::Blank => None,
-            OptionalValue::Present(raw) => decode_token(&token_key, raw),
+            OptionalValue::Present(raw) => decode_token(&token_key, &region, raw),
         };
         if resume_after.is_none() && asked_token != OptionalValue::Nothing {
             unusable.push(("NextToken", Unusable::Unreadable));
@@ -250,12 +257,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // This listing is ACCOUNT-scoped — it names no configuration set — so it is not
-        // one of the resource-scoped actions `types::authorization` gates: it answers what
-        // is stored whether or not the account holds that entitlement.
-        // The store is a `BTreeMap`, so the listing order is total and stable and a
+        // This listing is ACCOUNT-scoped in the sense `types::authorization` means — it
+        // names no configuration set — so it is not one of the resource-scoped actions that
+        // module gates: it answers what is stored whether or not the account holds that
+        // entitlement. What it reports is the region's own partition and nothing else.
+        // That partition is a `BTreeMap`, so the listing order is total and stable and a
         // token naming the last name of a page resumes exactly after it.
-        let mut remaining = store.configuration_sets.keys().filter(|name| {
+        let mut remaining = store.region(&region).configuration_sets.keys().filter(|name| {
             resume_after
                 .as_deref()
                 .is_none_or(|after| name.as_str() > after)
@@ -269,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // must not hand back a token that resumes onto nothing.
         let more = remaining.next().is_some();
         let next_token = match (more, page.last()) {
-            (true, Some(last)) => Some(encode_token(&token_key, last)),
+            (true, Some(last)) => Some(encode_token(&token_key, &region, last)),
             _ => None,
         };
 
@@ -329,23 +337,35 @@ fn parse_page_size(raw: &str) -> Option<usize> {
     }
 }
 
-/// Mint the opaque `NextToken` for a page whose last entry was `after`.
+/// Mint the opaque `NextToken` for a page of `region`'s listing whose last entry was
+/// `after`.
 ///
-/// The cursor travels inside the token — [`TOKEN_SCOPE`] and then the exclusive-start
-/// name, which is enough to resume because the stored order is total — behind the
-/// authenticator this store's `key` puts over it. That authenticator is what makes the
-/// token THIS store's: the key is drawn from the system's randomness, stays in memory
-/// and is never reported, so no caller can produce the authenticator for a cursor of its
-/// own ([`decode_token`]).
+/// The cursor travels inside the token — [`TOKEN_SCOPE`], the region the listing was of,
+/// and then the exclusive-start name, which is enough to resume because the stored order
+/// of one region's partition is total — behind the authenticator this store's `key` puts
+/// over it. That authenticator is what makes the token THIS store's: the key is drawn from
+/// the system's randomness, stays in memory and is never reported, so no caller can produce
+/// the authenticator for a cursor of its own ([`decode_token`]).
 ///
 /// Rendered hex rather than base64 because the token travels back in a query string
 /// (`?NextToken=...`), where hex needs no escaping while base64's `+` would arrive as a
 /// space.
-fn encode_token(key: &crate::state::PageTokenKey, after: &str) -> String {
-    hex::encode(key.mint(&format!("{TOKEN_SCOPE}{after}")))
+fn encode_token(key: &crate::state::PageTokenKey, region: &str, after: &str) -> String {
+    hex::encode(key.mint(&cursor_scope(region, after)))
 }
 
-/// The inverse of [`encode_token`]; `None` for anything THIS store did not mint.
+/// The bytes a cursor of `region`'s listing is minted and verified over: the scope, the
+/// region and the exclusive-start name. Written once, so the mint and the verify cannot
+/// disagree about the layout.
+///
+/// A region label carries no `:`, so the region and the name that follows it cannot be read
+/// as each other.
+fn cursor_scope(region: &str, after: &str) -> String {
+    format!("{TOKEN_SCOPE}{region}:{after}")
+}
+
+/// The inverse of [`encode_token`]; `None` for anything THIS store did not mint for
+/// `region`'s listing.
 ///
 /// The authenticator is verified, not just the shape: a value that is not hex, one whose
 /// bytes this store's key does not authenticate (a cursor a caller assembled from the
@@ -353,7 +373,12 @@ fn encode_token(key: &crate::state::PageTokenKey, after: &str) -> String {
 /// a cursor of another layout all name no position in this listing. Checking the shape
 /// alone would honour any value of that shape, and a caller that assembled one would
 /// silently get a listing resumed after a position this service never handed out.
-fn decode_token(key: &crate::state::PageTokenKey, token: &str) -> Option<String> {
+///
+/// A token this store minted for ANOTHER region's listing is rejected the same way: it
+/// names a position among that region's sets, which is not a position among these.
+fn decode_token(key: &crate::state::PageTokenKey, region: &str, token: &str) -> Option<String> {
     let cursor = key.cursor_of(&hex::decode(token).ok()?)?;
-    cursor.strip_prefix(TOKEN_SCOPE).map(str::to_string)
+    cursor
+        .strip_prefix(&cursor_scope(region, ""))
+        .map(str::to_string)
 }

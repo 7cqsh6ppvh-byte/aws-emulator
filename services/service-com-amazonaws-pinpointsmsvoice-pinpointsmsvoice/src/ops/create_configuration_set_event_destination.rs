@@ -149,7 +149,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The path names a configuration set of the region the request was signed for, so
+        // that region is where the parent name is resolved
+        // (`crate::state::request_region`).
+        let region = crate::state::request_region(ctx.parts());
 
         // BOTH parameters this handler's own validation can reject are read before
         // anything is refused, and a finding is recorded in the order the input binds them
@@ -240,6 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this handler only wraps the payload in its own operation's variant.
         let set = super::types::resource_resolution::configuration_set_mut(
             &mut store,
+            &region,
             &input.configuration_set_name,
         )
         .map_err(CreateConfigurationSetEventDestinationErrorModeled::NotFoundException)?;

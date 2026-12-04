@@ -125,6 +125,9 @@ impl Harness {
         self.engine
             .state::<ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState>()
             .lock()
+            // The region every request of this suite is signed for: a configuration set
+            // belongs to one region's partition of the store.
+            .region_entry("us-east-1")
             .configuration_sets
             .insert(EXISTING_SET.to_string(), set);
     }
@@ -166,6 +169,7 @@ impl Harness {
             .state::<ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState>();
         let store = state.lock();
         let sets = store
+            .region("us-east-1")
             .configuration_sets
             .iter()
             .map(|(name, set)| (name.clone(), set.event_destinations.keys().cloned().collect()))

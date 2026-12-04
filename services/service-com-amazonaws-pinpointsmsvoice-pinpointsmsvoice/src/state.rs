@@ -8,13 +8,28 @@
 //! `GetConfigurationSetEventDestinations` carries precisely the members
 //! `CreateConfigurationSetEventDestination` was given.
 //!
+//! ## Regions
+//!
+//! This is a REGIONAL service: the region a request is signed for selects which
+//! configuration sets it can see and address, so a set created through one region's
+//! endpoint is reported, resolved, changed and deleted only by requests signed for that
+//! same region. The store therefore holds one [`RegionConfigurationSets`] partition per
+//! region, reached with [`request_region`], instead of one flat map keyed by the bare
+//! name. What the ACCOUNT holds whatever region it is addressed in — the legacy-surface
+//! entitlement and the page-token key — stays above the partitions.
+//!
 //! ## Bounds
 //!
 //! Every collection here is bounded at the handler that grows it, so no sequence of
 //! requests can grow this store without limit:
 //!
-//! * `configuration_sets` — `MAX_CONFIGURATION_SETS` in `ops::create_configuration_set`,
-//!   past which the create is refused with `LimitExceededException` (HTTP 412).
+//! * configuration sets — `MAX_CONFIGURATION_SETS` in `ops::create_configuration_set`,
+//!   counted across every region ([`ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState::configuration_set_count`]),
+//!   past which the create is refused with `LimitExceededException` (HTTP 412). Counting
+//!   the whole store rather than one partition is what keeps that one bound the ceiling
+//!   on the heap however many regions a caller signs for; a partition is created only by
+//!   a create and dropped as soon as its last set is deleted, so the store holds no more
+//!   partitions than sets.
 //! * `ConfigurationSet::event_destinations` —
 //!   `MAX_EVENT_DESTINATIONS_PER_CONFIGURATION_SET` in
 //!   `ops::create_configuration_set_event_destination`, same refusal; together the two
@@ -37,13 +52,14 @@ pub use ::service_common::page_tokens::PageTokenKey;
 /// Per-service state for com-amazonaws-pinpointsmsvoice-pinpointsmsvoice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState {
-    /// Configuration sets keyed by `ConfigurationSetName`.
+    /// One partition of configuration sets per region something is stored in, reached
+    /// through [`Self::region`], [`Self::region_mut`] and [`Self::region_entry`].
     ///
-    /// A `BTreeMap` rather than a `HashMap`: `ListConfigurationSets` pages over this
-    /// map, and a resumable `NextToken` needs a total order that does not change
-    /// between calls. Bounded at `MAX_CONFIGURATION_SETS` by the handler that inserts
-    /// into it (`ops::create_configuration_set`).
-    pub configuration_sets: BTreeMap<String, ConfigurationSet>,
+    /// Private, because WHICH partition a request may observe is not a handler's choice:
+    /// it is the region the request is signed for ([`request_region`]), and the methods
+    /// above are the only way in. A `BTreeMap` so the store has one stable order whatever
+    /// order regions were first written in.
+    regions: BTreeMap<String, RegionConfigurationSets>,
     /// Whether the account this emulator serves holds the entitlement this legacy API's
     /// RESOURCE-SCOPED actions need (`ops::types::authorization` states the rule and the
     /// refusal; `ops::list_configuration_sets`, which is account-scoped, does not consult
@@ -77,13 +93,89 @@ impl ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState {
     pub fn page_token_key(&self) -> PageTokenKey {
         self.page_token_key
     }
+
+    /// What a request signed for `region` may observe: that region's configuration sets,
+    /// and nothing else.
+    ///
+    /// A region nothing was ever stored in reads as an EMPTY partition, so a read
+    /// answers honestly for any region a caller signs for WITHOUT creating a partition
+    /// for it.
+    pub fn region(&self, region: &str) -> &RegionConfigurationSets {
+        static EMPTY: ::std::sync::OnceLock<RegionConfigurationSets> =
+            ::std::sync::OnceLock::new();
+        self.regions
+            .get(region)
+            .unwrap_or_else(|| EMPTY.get_or_init(RegionConfigurationSets::default))
+    }
+
+    /// `region`'s partition for a write INSIDE a set that is already stored there, or
+    /// `None` when nothing was ever stored in that region — so reaching for a set to
+    /// change creates no partition, and a region holding nothing resolves every name to
+    /// nothing.
+    pub fn region_mut(&mut self, region: &str) -> Option<&mut RegionConfigurationSets> {
+        self.regions.get_mut(region)
+    }
+
+    /// `region`'s partition for storing a NEW set in it, created when this is the first
+    /// set stored in that region.
+    ///
+    /// The store's only growth site in the number of regions; `MAX_CONFIGURATION_SETS`,
+    /// checked against [`Self::configuration_set_count`] by the create handler, is what
+    /// bounds it, since a partition is dropped again as soon as its last set is removed
+    /// ([`Self::remove_configuration_set`]).
+    pub fn region_entry(&mut self, region: &str) -> &mut RegionConfigurationSets {
+        self.regions.entry(region.to_string()).or_default()
+    }
+
+    /// Take the set named `name` out of `region`'s partition, or `None` when that region
+    /// holds no such set.
+    ///
+    /// Dropping the partition once its last set is gone is what keeps the number of
+    /// partitions bounded by the number of stored sets: an emptied region is
+    /// indistinguishable from one never written in ([`Self::region`]), so removing it
+    /// changes nothing a caller can observe.
+    pub fn remove_configuration_set(
+        &mut self,
+        region: &str,
+        name: &str,
+    ) -> Option<ConfigurationSet> {
+        let partition = self.regions.get_mut(region)?;
+        let removed = partition.configuration_sets.remove(name);
+        if partition.configuration_sets.is_empty() {
+            self.regions.remove(region);
+        }
+        removed
+    }
+
+    /// How many configuration sets the store holds across every region, which
+    /// `MAX_CONFIGURATION_SETS` bounds.
+    pub fn configuration_set_count(&self) -> usize {
+        self.regions
+            .values()
+            .map(|partition| partition.configuration_sets.len())
+            .sum()
+    }
+}
+
+/// The configuration sets of ONE region: what a request signed for that region sees.
+#[derive(Debug, Default)]
+pub struct RegionConfigurationSets {
+    /// This region's configuration sets, keyed by `ConfigurationSetName` — the name is
+    /// unique within an account and region, so the region partition plus this key is the
+    /// identity of a set.
+    ///
+    /// A `BTreeMap` rather than a `HashMap`: `ListConfigurationSets` pages over one
+    /// region's map, and a resumable `NextToken` needs a total order that does not change
+    /// between calls. Bounded across the whole store at `MAX_CONFIGURATION_SETS` by the
+    /// handler that inserts into it (`ops::create_configuration_set`).
+    pub configuration_sets: BTreeMap<String, ConfigurationSet>,
 }
 
 /// One configuration set and the event destinations attached to it.
 #[derive(Debug, Clone)]
 pub struct ConfigurationSet {
     /// The name the set was created with; also its key in
-    /// [`ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState::configuration_sets`].
+    /// [`RegionConfigurationSets::configuration_sets`].
     pub name: String,
     /// When `CreateConfigurationSet` inserted the set.
     pub created_at: SystemTime,
@@ -202,4 +294,22 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState>)
+}
+
+/// The region a request carrying no SigV4 credential scope is served in.
+pub const DEFAULT_REGION: &str = "us-east-1";
+
+/// The region the request was signed for, which is the one region its configuration sets
+/// live in — or [`DEFAULT_REGION`] for a request that names none.
+///
+/// The scope is parsed by `emulator_server::sigv4_credential_scope`, the framework's
+/// single source of SigV4-scope reading: it answers `None` for a header it cannot parse
+/// rather than failing, so a request with no or a malformed authorization header is served
+/// in the default region instead of being refused. Only that default lives here.
+///
+/// The value is a partition key of this store and nothing else — it reaches no response,
+/// no ARN and no endpoint — so it is used exactly as signed.
+pub fn request_region(parts: &::http::request::Parts) -> String {
+    ::emulator_server::sigv4_credential_scope(&parts.headers)
+        .map_or_else(|| DEFAULT_REGION.to_string(), |scope| scope.region)
 }

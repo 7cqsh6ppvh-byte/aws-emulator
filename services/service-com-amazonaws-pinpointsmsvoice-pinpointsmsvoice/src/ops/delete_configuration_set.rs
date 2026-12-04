@@ -130,7 +130,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The path names a configuration set of the region the request was signed for, so
+        // that region is where the name is resolved (`crate::state::request_region`).
+        let region = crate::state::request_region(ctx.parts());
 
         // A `{ConfigurationSetName}` path label the request binds no usable value to names
         // no configuration set to delete, so it is refused ahead of any lookup — which is
@@ -174,6 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its own operation's variant.
         super::types::resource_resolution::remove_configuration_set(
             &mut store,
+            &region,
             &input.configuration_set_name,
         )
         .map_err(DeleteConfigurationSetErrorModeled::NotFoundException)?;

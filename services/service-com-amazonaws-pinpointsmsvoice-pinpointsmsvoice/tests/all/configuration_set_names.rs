@@ -81,11 +81,13 @@ impl Harness {
         (status, body)
     }
 
-    /// The configuration set names currently in the shared store.
+    /// The configuration set names currently in the shared store, in the region every
+    /// request of this suite is signed for.
     fn stored_set_names(&self) -> Vec<String> {
         self.engine
             .state::<ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState>()
             .lock()
+            .region("us-east-1")
             .configuration_sets
             .keys()
             .cloned()

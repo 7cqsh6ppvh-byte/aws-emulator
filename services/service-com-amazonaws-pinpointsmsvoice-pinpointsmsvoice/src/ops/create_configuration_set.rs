@@ -64,7 +64,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// The most configuration sets this emulator will hold for the account.
+/// The most configuration sets this emulator will hold for the account, across every
+/// region.
 ///
 /// This is the EMULATOR's own capacity bound, not a published AWS quota: AWS does not
 /// document a configuration-set limit for this API, but a caller looping
@@ -147,7 +148,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // A configuration set belongs to the region the request was signed for, so that is
+        // the region the new set is stored in and the only one it is reachable from
+        // (`crate::state::request_region`).
+        let region = crate::state::request_region(ctx.parts());
 
         // `ConfigurationSetName` is the only input and it is what the set is keyed by, so
         // a name this service cannot file a set under names nothing to create: a parameter
@@ -192,8 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A configuration set name is unique within an account and region, so a second
-        // create of the same name is a conflict, not an idempotent no-op.
-        if store.configuration_sets.contains_key(&name) {
+        // create of the same name IN THAT REGION is a conflict, not an idempotent no-op —
+        // while the same name in another region names another set and is created there.
+        if store.region(&region).configuration_sets.contains_key(&name) {
             return Err(CreateConfigurationSetErrorModeled::AlreadyExistsException(
                 AlreadyExistsException {
                     message: Some(format!("configuration set {name} already exists")),
@@ -203,8 +208,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // CAP (`MAX_CONFIGURATION_SETS`): refuse past the emulator's capacity bound
-        // BEFORE inserting, so a caller cannot grow this map without limit.
-        if store.configuration_sets.len() >= MAX_CONFIGURATION_SETS {
+        // BEFORE inserting, so a caller cannot grow this store without limit. The count is
+        // the whole store's, across every region, so signing for further regions does not
+        // raise the ceiling.
+        if store.configuration_set_count() >= MAX_CONFIGURATION_SETS {
             return Err(CreateConfigurationSetErrorModeled::LimitExceededException(
                 LimitExceededException {
                     message: Some(format!(
@@ -216,6 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         store
+            .region_entry(&region)
             .configuration_sets
             .insert(name.clone(), crate::state::ConfigurationSet::new(name));
 

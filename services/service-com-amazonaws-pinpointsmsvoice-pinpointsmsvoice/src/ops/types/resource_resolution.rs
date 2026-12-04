@@ -14,6 +14,13 @@
 //! ways, exactly as [`super::refusal_wording`] is the single home of the bad-request
 //! sentences and [`super::authorization`] of the one entitlement question.
 //!
+//! A configuration set is addressed WITHIN A REGION: the name a path carries identifies a
+//! set of the region the request was signed for (`crate::state::request_region`), so every
+//! function here takes that region and a name stored in another region resolves to nothing
+//! exactly as an unknown name does. That is the same scope the uniqueness rule of
+//! `ops::create_configuration_set` enforces, so one name can name one set per region and
+//! no request reaches the set of a region it was not signed for.
+//!
 //! An event destination is addressed in TWO steps — the configuration set that owns it,
 //! then the destination inside that set — so each step has its own sentence and the FIRST
 //! one that fails is what the request is answered with: a request naming neither an
@@ -72,70 +79,76 @@ pub fn no_such_event_destination(
     }
 }
 
-/// The stored configuration set named `configuration_set_name`, for a handler that only
-/// REPORTS it, or [`no_such_configuration_set`] when the store carries no such set.
+/// The configuration set `region` holds under `configuration_set_name`, for a handler that
+/// only REPORTS it, or [`no_such_configuration_set`] when that region holds no such set.
 pub fn configuration_set<'store>(
     store: &'store ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState,
+    region: &str,
     configuration_set_name: &str,
 ) -> Result<&'store ConfigurationSet, NotFoundException> {
     store
+        .region(region)
         .configuration_sets
         .get(configuration_set_name)
         .ok_or_else(|| no_such_configuration_set(configuration_set_name))
 }
 
-/// The stored configuration set named `configuration_set_name`, for a handler that is about
-/// to CHANGE it or something inside it, or [`no_such_configuration_set`] when the store
-/// carries no such set.
+/// The configuration set `region` holds under `configuration_set_name`, for a handler that
+/// is about to CHANGE it or something inside it, or [`no_such_configuration_set`] when that
+/// region holds no such set.
 pub fn configuration_set_mut<'store>(
     store: &'store mut ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState,
+    region: &str,
     configuration_set_name: &str,
 ) -> Result<&'store mut ConfigurationSet, NotFoundException> {
     store
-        .configuration_sets
-        .get_mut(configuration_set_name)
+        .region_mut(region)
+        .and_then(|partition| partition.configuration_sets.get_mut(configuration_set_name))
         .ok_or_else(|| no_such_configuration_set(configuration_set_name))
 }
 
-/// Take the configuration set named `configuration_set_name` out of the store, or answer
-/// [`no_such_configuration_set`] when there is none to take — so a delete is not idempotent
-/// here: a second delete of the same name resolves to nothing like any other unknown name.
+/// Take the configuration set `region` holds under `configuration_set_name` out of the
+/// store, or answer [`no_such_configuration_set`] when that region has none to take — so a
+/// delete is not idempotent here: a second delete of the same name resolves to nothing like
+/// any other unknown name.
 ///
 /// The set owns its event destinations, so they go with it and nothing is left behind for a
 /// later create of the same name to inherit.
 pub fn remove_configuration_set(
     store: &mut ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState,
+    region: &str,
     configuration_set_name: &str,
 ) -> Result<ConfigurationSet, NotFoundException> {
     store
-        .configuration_sets
-        .remove(configuration_set_name)
+        .remove_configuration_set(region, configuration_set_name)
         .ok_or_else(|| no_such_configuration_set(configuration_set_name))
 }
 
-/// The stored event destination the two-step address names, for a handler that is about to
-/// change it — or the payload of whichever step could not be resolved.
+/// The stored event destination the two-step address names in `region`, for a handler that
+/// is about to change it — or the payload of whichever step could not be resolved.
 pub fn event_destination_mut<'store>(
     store: &'store mut ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState,
+    region: &str,
     configuration_set_name: &str,
     event_destination_name: &str,
 ) -> Result<&'store mut EventDestinationRecord, NotFoundException> {
-    configuration_set_mut(store, configuration_set_name)?
+    configuration_set_mut(store, region, configuration_set_name)?
         .event_destinations
         .get_mut(event_destination_name)
         .ok_or_else(|| no_such_event_destination(configuration_set_name, event_destination_name))
 }
 
-/// Take the event destination the two-step address names out of the set that owns it, or
-/// answer the payload of whichever step could not be resolved — including a destination
-/// that is already gone, which is why a second delete of one name is the same 404 an
-/// unknown name gets.
+/// Take the event destination the two-step address names in `region` out of the set that
+/// owns it, or answer the payload of whichever step could not be resolved — including a
+/// destination that is already gone, which is why a second delete of one name is the same
+/// 404 an unknown name gets.
 pub fn remove_event_destination(
     store: &mut ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState,
+    region: &str,
     configuration_set_name: &str,
     event_destination_name: &str,
 ) -> Result<EventDestinationRecord, NotFoundException> {
-    configuration_set_mut(store, configuration_set_name)?
+    configuration_set_mut(store, region, configuration_set_name)?
         .event_destinations
         .remove(event_destination_name)
         .ok_or_else(|| no_such_event_destination(configuration_set_name, event_destination_name))
