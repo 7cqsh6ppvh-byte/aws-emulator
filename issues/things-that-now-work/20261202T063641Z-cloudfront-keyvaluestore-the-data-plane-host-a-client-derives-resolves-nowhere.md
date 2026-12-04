@@ -8,6 +8,30 @@ Issue-Commit: 29545458f980dde1ec91918ea033bfe6de1a23d0
 
 # cloudfront-keyvaluestore: the data-plane host a client DERIVES from the store's ARN resolves nowhere in an emulator run, so the KVS-at-the-edge check reaches no verdict — no emulator-side work is left for it
 
+## Resolution
+
+The emulator half of this cause is implemented and is now pinned end to end on the ASSEMBLED
+emulator, where every service is mounted, by
+`core/router/tests/all/cloudfront_key_value_store_derived_host.rs`: CloudFront's
+`CreateKeyValueStore` mints the `arn:aws:cloudfront::<12-digit account>:key-value-store/<id>`
+the endpoint resolution reads, a client polls that control plane to `READY`, and all six
+data-plane operations (`DescribeKeyValueStore`, `GetKey`, `PutKey`, `ListKeys`, `UpdateKeys`,
+`DeleteKey`) are answered from the one store the `KvsARN` names at every address that
+resolution builds — the account-id-labelled loopback endpoint, the modelled default endpoint
+host, the published regional host, a label naming another account, the absolute-form request
+URI, and under both the `sigv4a` and the plain `sigv4` scope — with exactly one service
+claiming each of them. The second suite drives the recorded chain to its end: the pair
+written at the derived address is the pair a `cloudfront-js-2.0` function reads through
+`cf.kvs()` and reports from `TestFunction`.
+
+What remains is outside this repository and unchanged: the host is built CLIENT-side from the
+`KvsARN`, and a run may dial only the endpoint under test, so the address never becomes a
+request. Nothing the emulator can put in a well-formed `KvsARN` (twelve digits) makes the
+derived host equal the bare authority, and the process certificate names only the loopback
+addresses it is bound to (`vendor/server/src/tls_certificate_authority.rs`, read-only here),
+so a labelled host would not verify either. The check reaches a verdict once a run resolves
+`<label>.<endpoint-host>` to the endpoint under test.
+
 > _Split out of
 > `20261202T063641Z-cloudfront-2-net-new-causes-the-keyvaluestore-data.md` (cause 1 of 2) when
 > cause 2 of that bundle (the `InvalidArgument` wording of the >1-KeyValueStoreAssociation

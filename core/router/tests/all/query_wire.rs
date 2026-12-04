@@ -198,7 +198,11 @@ pub(crate) fn xml_escape(text: &str) -> String {
 
 /// The five entities an XML serializer escapes, decoded back. `&amp;` LAST, so a value
 /// that carried a literal `&lt;` is not turned into a `<`.
-fn unescape(text: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`xml_escape`] is: a suite reading a document that
+/// travelled inside an element (a function's reported output, say) shares this one decoder
+/// rather than writing a second copy of it.
+pub(crate) fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")

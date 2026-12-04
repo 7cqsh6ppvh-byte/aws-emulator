@@ -3,9 +3,11 @@
 //! Engine state for the com-amazonaws-cloudfrontkeyvaluestore-cloudfrontkeyvaluestore service.
 //!
 //! This service is the DATA PLANE of a CloudFront key value store: the store resource
-//! itself is created by CloudFront's `CreateKeyValueStore` (a different service crate,
-//! whose operation is still scaffolded), and every operation here is addressed by the
-//! store's ARN. So the record below is materialised on the first reference to a
+//! itself is created by CloudFront's `CreateKeyValueStore` (a different service crate),
+//! and every operation here is addressed by the store's ARN — which is also what a
+//! client's endpoint resolution builds this plane's HOST out of, prepending the ARN's
+//! account id to the endpoint authority, so the ARN decides the store whatever address
+//! the request arrives at. So the record below is materialised on the first reference to a
 //! well-formed key-value-store ARN and then reused by every later call: that is what
 //! makes `Created` stable across reads and the `ETag` a usable optimistic-concurrency
 //! token. An ARN that does not name a key value store materialises nothing — the caller
