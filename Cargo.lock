@@ -18689,6 +18689,7 @@ dependencies = [
  "aws-smithy-types",
  "bytes",
  "cavalier_contours",
+ "country-boundaries",
  "hex",
  "http",
  "percent-encoding",

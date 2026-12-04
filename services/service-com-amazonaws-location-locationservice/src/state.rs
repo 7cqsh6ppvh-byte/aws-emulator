@@ -185,6 +185,13 @@ pub mod places;
 /// because a matrix of routes and a single route ask exactly the same questions.
 pub mod routing;
 
+/// WHERE a route can be calculated at all: which positions the road network behind a
+/// route calculator covers, and the per-pair error code a position it does not cover
+/// is reported with. Beside this module, and beside [`routing`], because a route is
+/// measured only once both of its ends are found on the network.
+pub mod route_network;
+
+
 /// Epoch milliseconds. Amazon Location renders every timestamp in ISO 8601
 /// `YYYY-MM-DDThh:mm:ss.sssZ` (see the `CreateTime`/`SampleTime` member docs in the
 /// Smithy model), so millisecond resolution is the precision the wire carries.

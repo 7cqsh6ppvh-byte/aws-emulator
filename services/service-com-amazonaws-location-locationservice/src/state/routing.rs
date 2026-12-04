@@ -13,10 +13,18 @@
 //! a single route ask exactly the same questions of one calculator, so neither
 //! operation owns the answers.
 //!
-//! The emulator holds no road network and no traffic, so a route between two
-//! positions is the great-circle arc between them, timed at one average ground speed
-//! per travel mode: that is the one quantity both a route's `Distance` and its
-//! `DurationSeconds` are read from, computed the same way wherever the positions lie.
+//! The emulator holds no road geometry, so the ground a route covers is the
+//! great-circle arc between its two positions, which is what a route's `Distance`
+//! reports. Its `DurationSeconds` is the time that journey takes over a ROAD
+//! network: the roads between two places run longer than the line between them
+//! ([`ROAD_CIRCUITY`]), a journey starts and ends on local streets and runs the rest
+//! of its length on the through network ([`road_seconds`]), and the time is reported
+//! at the resolution the member names — whole seconds — rather than at the precision
+//! of the quotient that produced it.
+//!
+//! WHETHER a route between two positions can be calculated at all is not measured
+//! here: that is whether the network covers each position, which
+//! [`super::route_network`] answers.
 
 use super::places::great_circle_metres;
 use super::{metres_per_distance_unit, PROVIDER_GRAB};
@@ -58,14 +66,16 @@ pub const TRAVEL_MODE_MOTORCYCLE: &str = "Motorcycle";
 /// total for a mode the table does not name, with the figure stated once.
 const DEFAULT_TRAVEL_MODE_SPEED_METRES_PER_SECOND: f64 = 60.0 / 3.6;
 
-/// How fast each travel mode covers ground, in metres per second.
+/// How fast each travel mode travels where no road holds it slower, in metres per
+/// second: its TOP speed.
 ///
 /// EMULATOR MODEL, not an AWS figure: Amazon Location times a route over a road
-/// network under predicted traffic, neither of which this emulator holds, so a
-/// route's duration is its length divided by one average ground speed per travel
-/// mode. The figures are the ordinary average speeds of those modes — 60, 50, 45 and
-/// 16 km/h and a 5 km/h walk — so the ordering a caller can observe between two modes
-/// over one pair of positions is the ordering of the modes themselves.
+/// network under predicted traffic, neither of which this emulator holds, so a route
+/// is timed from the length of its roads and one top speed per travel mode, held
+/// against the speed the road it is on is travelled at ([`road_seconds`]). The
+/// figures are the ordinary speeds of those modes — 60, 50, 45 and 16 km/h and a
+/// 5 km/h walk — so the ordering a caller can observe between two modes over one
+/// pair of positions is the ordering of the modes themselves.
 const TRAVEL_MODE_SPEEDS_METRES_PER_SECOND: [(&str, f64); 5] = [
     (TRAVEL_MODE_CAR, DEFAULT_TRAVEL_MODE_SPEED_METRES_PER_SECOND),
     (TRAVEL_MODE_TRUCK, 45.0 / 3.6),
@@ -74,7 +84,7 @@ const TRAVEL_MODE_SPEEDS_METRES_PER_SECOND: [(&str, f64); 5] = [
     (TRAVEL_MODE_WALKING, 5.0 / 3.6),
 ];
 
-/// Metres covered in one second at `travel_mode`'s average ground speed.
+/// Metres covered in one second at `travel_mode`'s top speed.
 ///
 /// `TravelMode` is a modelled enum, so the request boundary already refused a value
 /// outside its members before any handler ran, and the table names every member the
@@ -188,12 +198,62 @@ pub fn reports_snapped_positions(data_source: &str) -> bool {
     data_source == super::PROVIDER_ESRI
 }
 
+/// How much longer the roads between two positions run than the straight line
+/// between them: the ratio of road distance to straight-line distance, which a road
+/// network's layout fixes.
+///
+/// EMULATOR MODEL, not an AWS figure: a road bends around whatever lies between two
+/// places and meets other roads at junctions a traveller gives way at, so a journey
+/// over a network covers about a third more ground than the arc between its ends and
+/// takes correspondingly longer. The time a route takes is read from that road
+/// length, which is why a duration this service reports is longer than the arc
+/// divided by the mode's top speed.
+const ROAD_CIRCUITY: f64 = 1.3;
+
+/// Posted speed of the local streets a journey starts and ends on, in km/h.
+///
+/// The speed of the workspace's own street class (the road network of the Routes V2
+/// plane posts its streets at this figure), so the two planes time a journey through
+/// a town at the same speed. A travel mode held slower than the street travels at its
+/// own top speed instead.
+const STREET_SPEED_KILOMETRES_PER_HOUR: f64 = 50.0;
+
+/// How much of a journey's road length runs on those local streets, in metres: the
+/// stretch at either end before the numbered through network is joined, and after it
+/// is left.
+///
+/// The spacing of the access points of that network, which the workspace's road model
+/// puts about 5 km apart — the spacing of the roads that carry traffic across a
+/// metropolitan area. So a journey across a town is on the streets throughout, and
+/// one between towns spends all but that stretch on the through network.
+const ACCESS_ROAD_METRES: f64 = 5_000.0;
+
+/// Kilometres per hour expressed in metres per second.
+const KILOMETRES_PER_HOUR_IN_METRES_PER_SECOND: f64 = 1.0 / 3.6;
+
+/// How long `road_metres` of road take at `travel_mode`: the stretch on the local
+/// streets at either end, at the lower of the street's posted speed and the mode's
+/// own top speed, and the rest on the through network, where only the mode's top
+/// speed holds it.
+///
+/// A journey shorter than that stretch is on the streets the whole way, which is why
+/// a short route averages less than the mode's top speed and a long one almost all of
+/// it — the one statement of a route's cost, used by every route this service times.
+fn road_seconds(road_metres: f64, travel_mode: &str) -> f64 {
+    let top_speed = travel_mode_speed_metres_per_second(travel_mode);
+    let street_speed =
+        (STREET_SPEED_KILOMETRES_PER_HOUR * KILOMETRES_PER_HOUR_IN_METRES_PER_SECOND).min(top_speed);
+    let on_streets = road_metres.min(ACCESS_ROAD_METRES);
+    on_streets / street_speed + (road_metres - on_streets) / top_speed
+}
+
 /// One calculated route: how far it runs and how long it takes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RouteEstimate {
     /// The length of the route, in the `DistanceUnit` it was asked for.
     pub distance: f64,
-    /// How long the route takes at the travel mode's ground speed, in seconds.
+    /// How long the route's roads take at the travel mode's ground speed, in whole
+    /// seconds.
     pub duration_seconds: f64,
 }
 
@@ -201,10 +261,10 @@ pub struct RouteEstimate {
 /// `distance_unit`.
 ///
 /// The length is the great-circle arc between the two positions, which is the arc
-/// this crate measures every distance on, and the duration is that length at the
-/// mode's average ground speed: two positions at the same place are a route of zero
-/// length taking no time, which is what the `@range(min: 0)` on both output members
-/// admits.
+/// this crate measures every distance on, and the duration is how long the ROADS over
+/// that ground ([`ROAD_CIRCUITY`]) take ([`road_seconds`]), counted in whole seconds:
+/// two positions at the same place are a route of zero length taking no time, which
+/// is what the `@range(min: 0)` on both output members admits.
 pub fn route_estimate(
     from: [f64; 2],
     to: [f64; 2],
@@ -214,7 +274,7 @@ pub fn route_estimate(
     let metres = great_circle_metres(from, to);
     RouteEstimate {
         distance: metres / metres_per_distance_unit(distance_unit),
-        duration_seconds: metres / travel_mode_speed_metres_per_second(travel_mode),
+        duration_seconds: road_seconds(metres * ROAD_CIRCUITY, travel_mode).round(),
     }
 }
 
@@ -293,6 +353,60 @@ mod tests {
             imperial.duration_seconds, metric.duration_seconds,
             "the distance unit must not change how long the route takes"
         );
+    }
+
+    /// A route's duration is the time its ROADS take, not the time the straight line
+    /// would take, and it is counted in whole seconds.
+    ///
+    /// The rows differ along what the rule generalises over: how long the route is
+    /// (shorter than the stretch on the local streets, a city hop, a long haul and a
+    /// zero-length route) and which mode travels it. The expectation is computed from
+    /// the arc, the detour a road network runs at and the two speeds a journey is
+    /// travelled at, which a straight-line duration cannot satisfy for any route of
+    /// some length.
+    #[test]
+    fn a_routes_duration_is_the_time_its_roads_take_in_whole_seconds() {
+        let pairs: &[(&str, [f64; 2], [f64; 2])] = &[
+            ("a few hundred metres", [-123.115, 49.285], [-123.112, 49.287]),
+            ("a city hop", [-123.115, 49.285], [-123.0, 49.25]),
+            ("a long haul", [-123.115, 49.285], [-122.339, 47.615]),
+            ("the same place", [8.6821, 50.1109], [8.6821, 50.1109]),
+        ];
+        for (case, from, to) in pairs {
+            for travel_mode in TRAVEL_MODE_VALUES {
+                let case = format!("{case} by {travel_mode}");
+                let route = route_estimate(*from, *to, travel_mode, DISTANCE_UNIT_KILOMETERS);
+                let straight_metres = great_circle_metres(*from, *to);
+                let top_speed = travel_mode_speed_metres_per_second(travel_mode);
+                // The road length, split at the stretch the journey spends on the
+                // local streets: 50 km/h posted, or the mode's own top speed where
+                // that is lower.
+                let road_metres = straight_metres * 1.3;
+                let street_speed = (50.0 / 3.6_f64).min(top_speed);
+                let on_streets = road_metres.min(5_000.0);
+                let expected = (on_streets / street_speed
+                    + (road_metres - on_streets) / top_speed)
+                    .round();
+                assert_eq!(
+                    route.duration_seconds, expected,
+                    "case {case:?}: expected {expected} seconds, got {}",
+                    route.duration_seconds
+                );
+                assert_eq!(
+                    route.duration_seconds.fract(),
+                    0.0,
+                    "case {case:?}: a duration is a whole number of seconds, got {}",
+                    route.duration_seconds
+                );
+                let straight_line = straight_metres / top_speed;
+                assert!(
+                    route.duration_seconds >= straight_line,
+                    "case {case:?}: roads are longer than the line between their ends, so {} \
+                     must be at least {straight_line}",
+                    route.duration_seconds
+                );
+            }
+        }
     }
 
     /// The provider restriction the `TravelMode` doc states, over every documented

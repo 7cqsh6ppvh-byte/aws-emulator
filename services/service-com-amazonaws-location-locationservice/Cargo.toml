@@ -35,6 +35,10 @@ cavalier_contours = "0.9"
 # PNG codec for the map sprite sheet a sprite read serves as `image/png`, and for
 # the raster map tiles a raster basemap's tile read serves.
 png = "0.17"
+# Offline reverse country geocoding, with the boundary data embedded: tells the route
+# network which positions lie in a mapped territory, so a position in international
+# waters is one no route can be calculated from or to.
+country-boundaries = "1.2"
 # `vector-tile` carries the workspace's ONE Mapbox Vector Tile encoder, which a
 # vector tile read answers through — the same codec the Maps V2 plane's tiles are
 # built with, rather than a second copy of that wire format here.

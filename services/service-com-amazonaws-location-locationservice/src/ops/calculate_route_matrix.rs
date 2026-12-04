@@ -10,11 +10,14 @@
 //! calculates one at, are [`crate::state::routing`]'s; this is the only file to touch
 //! for this operation.
 //!
-//! The emulator holds no road network, so the positions a route is calculated from
+//! The emulator holds no road geometry, so the positions a route is calculated from
 //! are the positions the request named: where the model documents the snapped
 //! positions as "the list of departure/origin positions used for calculation of the
 //! RouteMatrix", that is what those members report, and no coordinate is moved to a
-//! road.
+//! road. WHETHER each position is on the route network at all is
+//! [`crate::state::route_network`]'s: a pair with an end the network does not reach
+//! is reported as that cell's own `Error` instead of being measured, and the
+//! summary's `ErrorCount` is how many cells that is.
 //!
 //! ## Shape of an operation
 //!
@@ -168,6 +171,11 @@ use super::types::*;
 /// calculator's data provider calculates one at: shared with every other route this
 /// service calculates rather than written per operation.
 use crate::state::routing;
+
+/// Which positions the road network behind a calculator covers, and the per-pair
+/// error code a position it does not cover is reported with: shared for the same
+/// reason as [`routing`].
+use crate::state::route_network;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -349,6 +357,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         routing::validate_travel_mode(&data_source, &travel_mode)
             .map_err(|why| validation_failed(why, routing::TRAVEL_MODE_MEMBER))?;
 
+        // Whether the route network covers each submitted position is decided ONCE
+        // per position — not once per pair — before any route is measured: the
+        // network's coverage is a property of the position alone, and one position
+        // appears in as many cells as the other list is long.
+        let departures_covered: Vec<bool> = departures
+            .iter()
+            .map(|position| route_network::covers(*position))
+            .collect();
+        let destinations_covered: Vec<bool> = destinations
+            .iter()
+            .map(|position| route_network::covers(*position))
+            .collect();
+
         // One row per departure position, one entry per destination inside it, in the
         // order the request listed them: "given departure positions A and B, and
         // destination positions X and Y, CalculateRouteMatrix will return time and
@@ -356,18 +377,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // order)".
         let route_matrix: Vec<Vec<RouteMatrixEntry>> = departures
             .iter()
-            .map(|from| {
+            .zip(&departures_covered)
+            .map(|(from, departure_covered)| {
                 destinations
                     .iter()
-                    .map(|to| {
+                    .zip(&destinations_covered)
+                    .map(|(to, destination_covered)| {
+                        // A pair with an end the road network does not reach is not a
+                        // route at all: that cell carries the code naming the end
+                        // that was not found on the network, and NEITHER measurement
+                        // — reporting a distance for travel that cannot be made is
+                        // what a client reading `Error` before `Distance` is
+                        // protecting itself from.
+                        if let Some(code) =
+                            route_network::unroutable_pair(*departure_covered, *destination_covered)
+                        {
+                            return RouteMatrixEntry {
+                                distance: None,
+                                duration_seconds: None,
+                                error: Some(RouteMatrixEntryError {
+                                    code: code.to_string(),
+                                    // `Message` is optional and says "more
+                                    // information" about the failure; which position
+                                    // failed is already the code, and the positions
+                                    // themselves are `@sensitive`.
+                                    message: None,
+                                }),
+                            };
+                        }
                         let route =
                             routing::route_estimate(*from, *to, &travel_mode, &distance_unit);
                         RouteMatrixEntry {
                             distance: Some(route.distance),
                             duration_seconds: Some(route.duration_seconds),
-                            // Every pair of positions in the WGS 84 domain has a
-                            // great-circle arc between them, so no cell of the matrix
-                            // is an error result.
                             error: None,
                         }
                     })
@@ -382,6 +424,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for every request this handler serves.
         let route_count = i32::try_from(departures.len().saturating_mul(destinations.len()))
             .unwrap_or(i32::MAX);
+        // `CalculateRouteMatrixSummary$ErrorCount`: "The count of error results in the
+        // route matrix. If this number is 0, all routes were calculated
+        // successfully." Counted off the entries that carry an error, so the summary
+        // and the matrix cannot disagree about how many routes were calculated.
+        let error_count = i32::try_from(
+            route_matrix
+                .iter()
+                .flatten()
+                .filter(|entry| entry.error.is_some())
+                .count(),
+        )
+        .unwrap_or(i32::MAX);
         let snapped = routing::reports_snapped_positions(&data_source);
 
         Ok(CalculateRouteMatrixOutput {
@@ -393,9 +447,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             summary: CalculateRouteMatrixSummary {
                 data_source,
                 route_count,
-                // Nothing in the matrix failed: "If this number is 0, all routes were
-                // calculated successfully."
-                error_count: 0,
+                error_count,
                 distance_unit,
             },
         })

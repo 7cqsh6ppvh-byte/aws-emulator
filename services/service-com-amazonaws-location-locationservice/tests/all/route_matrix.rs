@@ -113,17 +113,19 @@ fn positions(departures: &[[f64; 2]], destinations: &[[f64; 2]]) -> Value {
 /// (`len 1..350`) at the small end and a rectangular matrix in both orientations.
 const MATRIX_SHAPES: &[(usize, usize)] = &[(1, 1), (1, 4), (4, 1), (2, 3), (3, 2), (7, 11)];
 
-/// A spread of positions inside the WGS 84 domain, `count` of them, each a different
-/// place: the two axes are walked with strides that do not divide their spans, so no
-/// two positions of one list coincide and every one stays inside the domain however
-/// many are asked for.
+/// A spread of positions inside ONE landmass, `count` of them, each a different
+/// place: a box of the Sahara (16°E to 28°E, 19°N to 26°N) that holds no sea, so
+/// every position of the list is one the route network covers and every pair of them
+/// is a route that can be calculated. The two axes are walked with strides that do
+/// not divide their spans, so no two positions of one list coincide and all of them
+/// stay inside the box however many are asked for.
 fn spread(count: usize, seed: f64) -> Vec<[f64; 2]> {
     (0..count)
         .map(|index| {
             let step = index as f64;
             [
-                -180.0 + (seed * 13.0 + step * 7.5) % 360.0,
-                -90.0 + (seed * 7.0 + step * 11.0) % 180.0,
+                16.0 + (seed * 0.37 + step * 0.031) % 12.0,
+                19.0 + (seed * 0.53 + step * 0.017) % 7.0,
             ]
         })
         .collect()
@@ -180,7 +182,7 @@ async fn the_matrix_has_one_row_per_departure_and_one_cell_per_destination() {
         assert_eq!(
             summary.get("ErrorCount").and_then(Value::as_i64),
             Some(0),
-            "case {case:?}: every route was calculated, so ErrorCount must be 0, got {summary}"
+            "case {case:?}: every position is on the route network, so every route was calculated and ErrorCount must be 0, got {summary}"
         );
         assert_eq!(
             summary.get("DataSource").and_then(Value::as_str),
@@ -203,9 +205,11 @@ async fn each_cell_is_the_route_from_its_row_to_its_column() {
 
     // Two departures and two destinations: the documented ordering is "routes from A
     // to X, A to Y, B to X, and B to Y (in that order)", so the cell at [i][j] is the
-    // route from departure i to destination j and nothing else.
-    let from = [[0.0, 0.0], [0.0, 10.0]];
-    let to = [[0.0, 1.0], [0.0, 30.0]];
+    // route from departure i to destination j and nothing else. All four lie on the
+    // 25°E meridian, which runs over land from the Congo basin to the Egyptian
+    // desert, so every cell is a route the network can calculate.
+    let from = [[25.0, 0.0], [25.0, 10.0]];
+    let to = [[25.0, 1.0], [25.0, 30.0]];
     let served = calculate(&router, "ordered", positions(&from, &to)).await;
     assert_eq!(
         served.status, 200,
@@ -283,14 +287,20 @@ async fn the_same_route_is_stated_in_the_unit_the_request_asked_for() {
     let router = emulator();
     create_calculator(&router, "units", "Here").await;
 
-    // One arc per row, each a central angle known analytically: a degree of latitude,
-    // a degree of longitude on the equator, a quarter of a great circle, and two
-    // antipodal positions (half of one).
+    // One arc per row, each a central angle known analytically: a degree of latitude
+    // and a degree of longitude at the small end, a fifth of a great circle along a
+    // meridian, a quarter of one along the equator, and two antipodal positions (half
+    // of one). Both ends of every row are on land the network covers — the Sahara and
+    // the Egyptian desert on the 25°E meridian, the Congo basin on the equator,
+    // Borneo 90° east of it, and Beijing with its antipode in the Argentine interior —
+    // so each row is a route that is measured rather than a cell that reports an
+    // error.
     let rows: &[(&str, [f64; 2], [f64; 2], f64)] = &[
-        ("one degree of latitude", [0.0, 0.0], [0.0, 1.0], 1.0),
-        ("one degree of longitude", [10.0, 0.0], [11.0, 0.0], 1.0),
-        ("pole from the equator", [0.0, 0.0], [0.0, 90.0], 90.0),
-        ("antipodal", [0.0, 0.0], [180.0, 0.0], 180.0),
+        ("one degree of latitude", [25.0, 20.0], [25.0, 21.0], 1.0),
+        ("one degree of longitude", [20.0, 0.0], [21.0, 0.0], 1.0),
+        ("a fifth of a great circle", [25.0, 5.0], [25.0, 25.0], 20.0),
+        ("a quarter of a great circle", [20.0, 0.0], [110.0, 0.0], 90.0),
+        ("antipodal", [116.4, 39.9], [-63.6, -39.9], 180.0),
     ];
 
     for (case, from, to, degrees) in rows {
@@ -340,7 +350,7 @@ async fn a_travel_mode_is_calculated_only_through_a_provider_that_has_it() {
         for data_source in available.iter() {
             let router = emulator();
             create_calculator(&router, "modes", data_source).await;
-            let mut body = positions(&[[0.0, 0.0]], &[[0.0, 1.0]]);
+            let mut body = positions(&[[25.0, 20.0]], &[[25.0, 21.0]]);
             body["TravelMode"] = json!(travel_mode);
             let served = calculate(&router, "modes", body).await;
             assert_eq!(
@@ -357,7 +367,7 @@ async fn a_travel_mode_is_calculated_only_through_a_provider_that_has_it() {
         for data_source in unavailable.iter() {
             let router = emulator();
             create_calculator(&router, "modes", data_source).await;
-            let mut body = positions(&[[0.0, 0.0]], &[[0.0, 1.0]]);
+            let mut body = positions(&[[25.0, 20.0]], &[[25.0, 21.0]]);
             body["TravelMode"] = json!(travel_mode);
             let refused = calculate(&router, "modes", body).await;
             let allowed: Vec<&str> = MODE_AVAILABILITY
