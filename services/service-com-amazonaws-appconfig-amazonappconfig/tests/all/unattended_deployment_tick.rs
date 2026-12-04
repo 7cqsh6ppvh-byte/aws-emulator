@@ -48,7 +48,12 @@ use crate::resource_tags::arn;
 /// A ceiling on the WAIT, not a statement about how long a rollout takes: a row that spends
 /// this long is one whose ticks nothing is dispatching, which is the defect this suite pins.
 /// Nothing here is decided by the clock short of it.
-const OBSERVED_BY: Duration = Duration::from_secs(120);
+///
+/// It is therefore many times the longest rollout any row below declares
+/// ([`Row::duration_in_minutes`]): a budget only as long as the work it waits for is a
+/// budget a loaded host runs out of while the rollout it is watching is still perfectly on
+/// schedule.
+const OBSERVED_BY: Duration = Duration::from_secs(600);
 
 /// How often the observing queue is re-read while waiting for that condition. The queue is
 /// the ONLY thing read in the wait: see this suite's own documentation.
@@ -115,11 +120,15 @@ const ROWS: &[Row] = &[
         expected_ending: "OnDeploymentRolledBack",
         expected_description: Some("the health signal is bad"),
     },
+    // The one row whose rollout is waited out in full rather than cut short by an abort, so
+    // it declares the SHORTEST window that still paces a rollout: what it pins is that the
+    // growth, the completion and the ticks between them fall due on the service's own
+    // schedule, which a longer window only makes the suite wait for.
     Row {
         case: "a rollout nothing aborts",
         growth_type: "LINEAR",
         growth_factor: 100.0,
-        duration_in_minutes: 2,
+        duration_in_minutes: 1,
         answer: r#"{"Directive": "CONTINUE", "Description": "the canary is healthy"}"#,
         expected_state: "COMPLETE",
         expected_ending: "OnDeploymentComplete",
