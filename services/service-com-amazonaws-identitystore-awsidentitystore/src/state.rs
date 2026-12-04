@@ -93,6 +93,12 @@ pub const MAX_MEMBERSHIPS_PER_GROUP: usize = 200;
 /// instance. A create that would record one more past this bound is refused with the
 /// `ServiceQuotaExceededException` those operations model (HTTP 402); capacity is
 /// released when a store's record is dropped.
+///
+/// It bounds each of the per-store records this emulator keys by store independently —
+/// what a store HOLDS ([`ComAmazonawsIdentitystoreAwsidentitystoreState::stores`]) and
+/// what it is UNDER
+/// ([`ComAmazonawsIdentitystoreAwsidentitystoreState::network_configurations`]) — so one
+/// kind of write cannot spend the room the other needs.
 pub const MAX_IDENTITY_STORES: usize = 64;
 
 /// The page size a list operation uses when the caller sends no `MaxResults`: the
@@ -706,20 +712,17 @@ pub fn release_unique_name(index: &mut HashMap<String, String>, name: &str, hold
 mod network_configuration;
 pub use network_configuration::*;
 
-/// One identity store: its identity, the configuration it is under, plus the users,
-/// groups and memberships it holds.
+/// One identity store: its identity plus the users, groups and memberships it holds.
+///
+/// What the store HOLDS, and nothing about the store itself beyond its identity: the
+/// configuration the store is UNDER is a property of the store rather than a resource in
+/// it, so it is recorded against the store key
+/// ([`ComAmazonawsIdentitystoreAwsidentitystoreState::network_configurations`]) and setting
+/// it adds no record here.
 #[derive(Debug, Default)]
 pub struct IdentityStoreData {
     pub identity_store_id: String,
     pub identity_store_arn: String,
-    /// The network configuration this store is under, as `UpdateIdentityStore` set it and
-    /// `DescribeIdentityStore` reports it.
-    ///
-    /// Every identity store IS under one, so this is not optional: a store nothing has
-    /// configured is under the unrestricted default
-    /// ([`NetworkConfigurationRecord::vpce_access_required`]), which is what a read of it
-    /// reports.
-    pub network_configuration: NetworkConfigurationRecord,
     /// Users by `UserId`.
     pub users: HashMap<String, User>,
     /// `UserName` -> `UserId`, keyed by the name's identity ([`identity_name_key`]).
@@ -1018,6 +1021,22 @@ pub struct ComAmazonawsIdentitystoreAwsidentitystoreState {
     /// [`MAX_GROUPS_PER_STORE`] and [`MAX_MEMBERSHIPS_PER_STORE`] — so total resident
     /// state is the product of two finite numbers.
     pub stores: HashMap<String, IdentityStoreData>,
+    /// The network configuration each identity store has been PUT UNDER, keyed by the
+    /// same store key as [`Self::stores`].
+    ///
+    /// A property of the identity STORE and not a resource in it, so it is recorded
+    /// here rather than inside [`IdentityStoreData`]: a configuration has to outlive the
+    /// request that set it, and the write that sets it stores no new resource, so it must
+    /// not register a store record (what [`Self::recorded_store_keys`] reports and what
+    /// [`MAX_IDENTITY_STORES`] bounds against the creates).
+    ///
+    /// An entry is a store some request CONFIGURED away from the unrestricted default: a
+    /// store with no entry is under that default
+    /// ([`NetworkConfigurationRecord::default`], what [`Self::network_configuration_of`]
+    /// reports), so the map is written only through [`Self::configure_store`] — which
+    /// drops the entry again when a request asks for that same default — and is bounded
+    /// by [`MAX_IDENTITY_STORES`] like the store records beside it.
+    pub network_configurations: HashMap<String, NetworkConfigurationRecord>,
 }
 
 impl Default for ComAmazonawsIdentitystoreAwsidentitystoreState {
@@ -1034,7 +1053,12 @@ impl Default for ComAmazonawsIdentitystoreAwsidentitystoreState {
             SEED_IDENTITY_STORE_ID.to_string(),
             IdentityStoreData::new(SEED_IDENTITY_STORE_ID.to_string()),
         );
-        Self { stores }
+        Self {
+            stores,
+            // Nothing has configured the seeded store, so it is under the unrestricted
+            // configuration a store with no entry is under.
+            network_configurations: HashMap::new(),
+        }
     }
 }
 
@@ -1128,6 +1152,64 @@ impl ComAmazonawsIdentitystoreAwsidentitystoreState {
             .stores
             .entry(store_key.to_string())
             .or_insert_with(|| IdentityStoreData::new(store_key.to_string())))
+    }
+
+    /// The network configuration the store `store_key` is UNDER: the one last set for it,
+    /// or the unrestricted default for a store nothing has configured.
+    ///
+    /// Every identity store is under a configuration, so this answers for every store key
+    /// [`addressed_store_key`] resolves and not only for a store the emulator holds a
+    /// record of — a store holds nothing until something is created in it, but it is under
+    /// a configuration from the start.
+    ///
+    /// A READ: it reports what [`Self::network_configurations`] holds at this instant and
+    /// records nothing.
+    pub fn network_configuration_of(&self, store_key: &str) -> NetworkConfigurationRecord {
+        self.network_configurations
+            .get(store_key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Put the store `store_key` UNDER `configuration`, which is what a later read of the
+    /// store reports ([`Self::network_configuration_of`]).
+    ///
+    /// The configuration is a property of the store itself, so this records it against the
+    /// store key and REGISTERS NO STORE RECORD: configuring a store stores no resource in
+    /// it, so it can no more add an entry to [`Self::stores`] — which is what the identity
+    /// stores this emulator reports and what [`MAX_IDENTITY_STORES`] bounds against the
+    /// creates — than it can bring an identity store into existence.
+    ///
+    /// The unrestricted configuration is exactly what a store with no entry is under, so a
+    /// request asking for that one DROPS any entry instead of holding a second
+    /// representation of the same state: what one store is under does not depend on which
+    /// sequence of configurations reached it. Everything else is one entry per configured
+    /// store, bounded like the store records are — reported, for a write to the store
+    /// itself, through [`store_record_unavailable`], since this operation models no quota
+    /// error.
+    ///
+    /// `store_key` has already been resolved by [`addressed_store_key`], so a store this
+    /// account does not have never reaches this.
+    pub fn configure_store(
+        &mut self,
+        store_key: &str,
+        configuration: NetworkConfigurationRecord,
+    ) -> Result<(), ServiceQuotaExceededException> {
+        if configuration == NetworkConfigurationRecord::default() {
+            self.network_configurations.remove(store_key);
+            return Ok(());
+        }
+        if !self.network_configurations.contains_key(store_key)
+            && self.network_configurations.len() >= MAX_IDENTITY_STORES
+        {
+            return Err(quota_exceeded(format!(
+                "this emulator already records the network configuration of {} identity stores",
+                self.network_configurations.len()
+            )));
+        }
+        self.network_configurations
+            .insert(store_key.to_string(), configuration);
+        Ok(())
     }
 
     /// The RECORD this emulator holds for the store `identifier` names, or `None` when it
@@ -1601,7 +1683,8 @@ pub fn store_unavailable() -> InternalServerException {
 }
 
 /// The modelled `InternalServerException` a write to the identity STORE answers when this
-/// emulator has no room to record one more store ([`MAX_IDENTITY_STORES`]).
+/// emulator has no room to record one more store ([`MAX_IDENTITY_STORES`]) — whether the
+/// record is what a store HOLDS or what it is UNDER.
 ///
 /// An operation that creates a RESOURCE reports that bound through the
 /// `ServiceQuotaExceededException` it models; a write to the store itself models no such

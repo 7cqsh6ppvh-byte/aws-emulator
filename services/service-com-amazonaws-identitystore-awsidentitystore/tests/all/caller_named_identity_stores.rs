@@ -879,6 +879,328 @@ async fn a_write_that_stores_nothing_records_no_identity_store() {
     }
 }
 
+/// The configuration the store `identifier` names is under, as `DescribeIdentityStore`
+/// reports it.
+async fn described_configuration(
+    router: &MultiServiceRouter,
+    identifier: &str,
+    case: &str,
+) -> Value {
+    let described = ok(
+        router,
+        "DescribeIdentityStore",
+        json!({ "IdentityStoreId": identifier }),
+        case,
+    )
+    .await;
+    described["NetworkConfiguration"].clone()
+}
+
+/// Configuring an identity store sets a property of the STORE and stores no resource in
+/// it, so — like every other write that stores none — it records no identity store: the
+/// stores the listing reports are the same before and after, the whole record bound stays
+/// there for the creates, and the configuration is nonetheless what a later describe
+/// reports.
+///
+/// Rows differ along the configuration the request specifies (which of the members it
+/// carries, how many entries a list holds, and the unrestricted configuration an
+/// unconfigured store is already under) and along the form the store is addressed in: the
+/// store this emulator advertises, a bare id of a store nothing has written to, and such a
+/// store written as its ARN.
+#[tokio::test]
+async fn configuring_an_identity_store_records_no_identity_store() {
+    let router = emulator();
+    let case = "before anything is configured";
+    let before = walk_identity_stores(&router, None, case).await;
+    assert_eq!(
+        before,
+        vec![STORE.to_string()],
+        "case {case:?}: expected the advertised store alone, got {before:?}"
+    );
+
+    // (case, the `IdentityStoreId` the request carries, the store it names, the
+    // configuration it asks for)
+    let rows: [(&str, String, String, Value); 6] = [
+        (
+            "the advertised store",
+            STORE.to_string(),
+            STORE.to_string(),
+            json!({ "VpceAccessRequired": true }),
+        ),
+        (
+            "a store nothing has written to, one allowed VPC",
+            "d-00000000a1".to_string(),
+            "d-00000000a1".to_string(),
+            json!({ "VpceAccessRequired": false, "ApiRestrictSourceVpcs": ["vpc-01234567"] }),
+        ),
+        (
+            "that same store written as its ARN, two allowed IP ranges",
+            store_arn("aws", &account_id(), "d-00000000a1"),
+            "d-00000000a1".to_string(),
+            json!({
+                "VpceAccessRequired": true,
+                "ApiAllowSourceIps": ["10.0.0.0/8", "192.168.0.0/16"],
+            }),
+        ),
+        (
+            "a second unwritten store, every list configured",
+            "d-00000000b2".to_string(),
+            "d-00000000b2".to_string(),
+            json!({
+                "VpceAccessRequired": true,
+                "ApiRestrictSourceVpcs": ["vpc-0123456789abcdef0"],
+                "ApiAllowSourceIps": ["203.0.113.0/24"],
+                "ScimAllowSourceIps": ["2001:db8::/32"],
+            }),
+        ),
+        (
+            "a third unwritten store, under the unrestricted configuration",
+            "d-00000000c3".to_string(),
+            "d-00000000c3".to_string(),
+            json!({ "VpceAccessRequired": false }),
+        ),
+        (
+            "the ARN form of a fourth unwritten store, SCIM from one address",
+            store_arn("aws", &account_id(), "d-00000000d4"),
+            "d-00000000d4".to_string(),
+            json!({ "VpceAccessRequired": true, "ScimAllowSourceIps": ["198.51.100.7/32"] }),
+        ),
+    ];
+
+    for (case, identifier, store, configuration) in &rows {
+        let updated = ok(
+            &router,
+            "UpdateIdentityStore",
+            json!({ "IdentityStoreId": identifier, "NetworkConfiguration": configuration }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            (
+                string(&updated, "IdentityStoreId", case),
+                string(&updated, "IdentityStoreArn", case),
+            ),
+            (
+                store.clone(),
+                store_arn("aws", &account_id(), store),
+            ),
+            "case {case:?}: expected the update to report the store it configured, got {updated}"
+        );
+        // The configuration OUTLIVES the request that set it: a describe of the store
+        // reports exactly what this request specified.
+        let described = described_configuration(&router, identifier, case).await;
+        assert_eq!(
+            described, *configuration,
+            "case {case:?}: expected the store to be under the configuration the request \
+             specified, got {described}"
+        );
+        // And it recorded no identity store: the listing reports the stores it did before.
+        let listed = walk_identity_stores(&router, None, case).await;
+        assert_eq!(
+            listed, before,
+            "case {case:?}: expected configuring a store to leave the reported stores \
+             alone, got {listed:?}"
+        );
+    }
+
+    // A store that is configured AND created in is one record of each: the CREATE is what
+    // puts the store in the listing, and the configuration it was put under is untouched
+    // by it.
+    let (_, _, configured_store, configured) = &rows[2];
+    let case = "a create in a configured store";
+    create_group(&router, configured_store, "group-in-a-configured-store", case).await;
+    let listed = walk_identity_stores(&router, None, case).await;
+    assert!(
+        listed.contains(configured_store),
+        "case {case:?}: expected the store just created in to be reported, got {listed:?}"
+    );
+    let described = described_configuration(&router, configured_store, case).await;
+    assert_eq!(
+        described, *configured,
+        "case {case:?}: expected the create to leave the store's configuration alone, \
+         got {described}"
+    );
+
+    // None of those configurations spent a store record, so the bound is still whole: the
+    // emulator holds two records — the advertised store and the one just created in — so a
+    // create in that many MORE fresh stores is served. None of their ids is one of the
+    // configured stores above.
+    let headroom = identitystore::state::MAX_IDENTITY_STORES - 2;
+    for index in 0..headroom {
+        let store = format!("d-{index:010x}");
+        let case = format!("create in fresh store {index}");
+        create_group(&router, &store, &format!("group-{index}"), &case).await;
+    }
+
+    // With every store record spent, a store that was only ever CONFIGURED is still absent
+    // from the listing and still under the configuration it was given.
+    let case = "the record bound is full";
+    let listed = walk_identity_stores(&router, None, case).await;
+    assert_eq!(
+        listed.len(),
+        identitystore::state::MAX_IDENTITY_STORES,
+        "case {case:?}: expected the creates to have recorded every store the bound \
+         admits, got {listed:?}"
+    );
+    for (index, (row_case, identifier, store, configuration)) in rows.iter().enumerate() {
+        if store != configured_store && store != STORE {
+            assert!(
+                !listed.contains(store),
+                "case {row_case:?}: expected a store only ever configured to be absent \
+                 from the listing, got {listed:?}"
+            );
+        }
+        // A LATER row naming the same store replaced this row's configuration, so the
+        // store is held against the last configuration set for it.
+        if rows[index + 1..]
+            .iter()
+            .any(|(_, _, later, _)| later == store)
+        {
+            continue;
+        }
+        let described = described_configuration(&router, identifier, row_case).await;
+        assert_eq!(
+            described, *configuration,
+            "case {row_case:?}: expected the configuration to outlive every later write, \
+             got {described}"
+        );
+    }
+
+    // And configuring one more store is still served at that capacity: the configuration is
+    // the store's own property, so it needs no store record to live in.
+    let case = "a configuration while the record bound is full";
+    let at_capacity = "d-00000000e5";
+    let configuration = json!({ "VpceAccessRequired": true, "ApiAllowSourceIps": ["198.51.100.0/24"] });
+    ok(
+        &router,
+        "UpdateIdentityStore",
+        json!({ "IdentityStoreId": at_capacity, "NetworkConfiguration": configuration }),
+        case,
+    )
+    .await;
+    let described = described_configuration(&router, at_capacity, case).await;
+    assert_eq!(
+        described, configuration,
+        "case {case:?}: expected a store to be configurable with every store record \
+         spent, got {described}"
+    );
+    let listed_again = walk_identity_stores(&router, None, case).await;
+    assert_eq!(
+        listed_again, listed,
+        "case {case:?}: expected that configuration to leave the reported stores alone, \
+         got {listed_again:?}"
+    );
+}
+
+/// The CONFIGURATIONS this emulator records are bounded too, and on their own axis: that
+/// many stores can be configured, a store already configured is re-configured at capacity,
+/// and one store past the bound is refused — a write to the store itself models no quota
+/// error, so the bound is reported as the server-side holding capacity it is.
+#[tokio::test]
+async fn the_number_of_configured_identity_stores_is_bounded() {
+    let router = emulator();
+    // Rows walk the bound: every store up to it is configured, each with a configuration
+    // of its own so no row is the unrestricted one (which is what an unconfigured store is
+    // already under, and so records nothing).
+    let bound = identitystore::state::MAX_IDENTITY_STORES;
+    for index in 0..bound {
+        let store = format!("d-c{index:09x}");
+        let case = format!("configured store {index} of the bound");
+        ok(
+            &router,
+            "UpdateIdentityStore",
+            json!({
+                "IdentityStoreId": store,
+                "NetworkConfiguration": {
+                    "VpceAccessRequired": index % 2 == 0,
+                    "ApiRestrictSourceVpcs": [format!("vpc-{index:08x}")],
+                },
+            }),
+            &case,
+        )
+        .await;
+    }
+
+    // One store MORE does not fit, and the refusal carries a message saying so.
+    let case = "one configured store past the bound";
+    let over = format!("d-c{bound:09x}");
+    let refusal = refused(
+        &router,
+        "UpdateIdentityStore",
+        json!({
+            "IdentityStoreId": over.clone(),
+            "NetworkConfiguration": { "VpceAccessRequired": true },
+        }),
+        500,
+        "InternalServerException",
+        case,
+    )
+    .await;
+    assert!(
+        !crate::harness::error_message(&refusal).is_empty(),
+        "case {case:?}: expected the refusal to say which bound was reached, got {refusal}"
+    );
+    // The refused store was configured by nothing, so it is still under the unrestricted
+    // configuration.
+    let described = described_configuration(&router, &over, case).await;
+    assert_eq!(
+        described,
+        json!({ "VpceAccessRequired": false }),
+        "case {case:?}: expected the refused configuration to have stored nothing, \
+         got {described}"
+    );
+
+    // The bound is on the RECORDS, not on the writes: a store already configured is
+    // re-configured at capacity, and a store put back under the unrestricted configuration
+    // frees its record for another store.
+    let case = "a store already configured, at capacity";
+    let held = "d-c000000000".to_string();
+    let replaced = json!({ "VpceAccessRequired": true, "ScimAllowSourceIps": ["203.0.113.4/32"] });
+    ok(
+        &router,
+        "UpdateIdentityStore",
+        json!({ "IdentityStoreId": held, "NetworkConfiguration": replaced }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        described_configuration(&router, &held, case).await,
+        replaced,
+        "case {case:?}: expected a configured store to be re-configurable at capacity"
+    );
+
+    let case = "a store put back under the unrestricted configuration";
+    ok(
+        &router,
+        "UpdateIdentityStore",
+        json!({
+            "IdentityStoreId": held,
+            "NetworkConfiguration": { "VpceAccessRequired": false },
+        }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        described_configuration(&router, &held, case).await,
+        json!({ "VpceAccessRequired": false }),
+        "case {case:?}: expected the full replacement to clear every configured value"
+    );
+    let case = "one more store, in the room that freed";
+    let configuration = json!({ "VpceAccessRequired": true });
+    ok(
+        &router,
+        "UpdateIdentityStore",
+        json!({ "IdentityStoreId": over.clone(), "NetworkConfiguration": configuration }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        described_configuration(&router, &over, case).await,
+        configuration,
+        "case {case:?}: expected the freed record to take another store's configuration"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The same set of identity stores, REPORTED: `ListIdentityStores`.
 // ---------------------------------------------------------------------------

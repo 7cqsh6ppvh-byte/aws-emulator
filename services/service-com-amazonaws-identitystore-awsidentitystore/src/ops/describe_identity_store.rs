@@ -162,20 +162,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // because the answer comes from another service's records.
         let store_key = crate::state::addressed_store_key(&*self.engine, &input.identity_store_id)
             .map_err(DescribeIdentityStoreErrorModeled::ResourceNotFoundException)?;
-        // `@readonly`: the store is RESOLVED and nothing is written, so describing it
-        // cannot change what a later caller sees. A store nothing has configured or
-        // written to resolves to the empty one and reports the identity it was addressed
-        // by, which is the store it is.
+        // `@readonly`: the store's configuration is READ and nothing is written, so
+        // describing it cannot change what a later caller sees — a store this emulator
+        // holds no record of stays one it holds no record of. The identity reported is the
+        // store's own, which is the store it was addressed by, and every identity store is
+        // UNDER a network configuration, so the member is reported rather than left out: a
+        // store nobody has configured is under the unrestricted one, and
+        // `UpdateIdentityStore` replaces it wholesale.
         let state = state.lock();
-        let store = state.resolve_store(&store_key);
+        let network_configuration = state.network_configuration_of(&store_key);
 
         Ok(DescribeIdentityStoreOutput {
-            identity_store_id: store.identity_store_id.clone(),
-            identity_store_arn: store.identity_store_arn.clone(),
-            // Every identity store IS under a network configuration, so the member is
-            // reported rather than left out: a store nobody has configured is under the
-            // unrestricted one, and `UpdateIdentityStore` replaces it wholesale.
-            network_configuration: Some(store.network_configuration.to_details()),
+            identity_store_arn: crate::state::identity_store_arn(&store_key),
+            identity_store_id: store_key,
+            network_configuration: Some(network_configuration.to_details()),
         })
     }
 }

@@ -179,30 +179,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cleared" rule is about the values WITHIN a configuration that was provided
         // ([`crate::state::NetworkConfigurationRecord::from_requested`]), not about the
         // configuration member itself.
-        let Some(requested) = input.network_configuration else {
-            return Ok(UpdateIdentityStoreOutput {
-                identity_store_arn: crate::state::identity_store_arn(&store_key),
-                identity_store_id: store_key,
-            });
-        };
-        let mut state = state.lock();
-        // A configuration has to OUTLIVE the request that set it, so the store's record is
-        // materialised here — the same registration a create of a resource in the store
-        // goes through, with the same single refusal: one more store record than this
-        // emulator holds.
-        let store = state.register_store_mut(&store_key).map_err(|quota| {
-            UpdateIdentityStoreErrorModeled::InternalServerException(
-                crate::state::store_record_unavailable(quota),
-            )
-        })?;
-        // A FULL REPLACEMENT: what the store is under afterwards is exactly what this
-        // request specified, so a value it omitted is cleared rather than carried over.
-        store.network_configuration =
-            crate::state::NetworkConfigurationRecord::from_requested(requested);
+        if let Some(requested) = input.network_configuration {
+            let mut state = state.lock();
+            // A configuration has to OUTLIVE the request that set it, so it is recorded
+            // against the store it was addressed to — and against the STORE, because that
+            // is whose property it is. This operation stores no resource in the store, so
+            // it registers no store record: an identity store is not a resource this API
+            // creates, so configuring one cannot change which stores this emulator reports
+            // or spend the room the creates need. Its one refusal is the room for one more
+            // configured store.
+            //
+            // A FULL REPLACEMENT: what the store is under afterwards is exactly what this
+            // request specified, so a value it omitted is cleared rather than carried over.
+            state
+                .configure_store(
+                    &store_key,
+                    crate::state::NetworkConfigurationRecord::from_requested(requested),
+                )
+                .map_err(|quota| {
+                    UpdateIdentityStoreErrorModeled::InternalServerException(
+                        crate::state::store_record_unavailable(quota),
+                    )
+                })?;
+        }
 
         Ok(UpdateIdentityStoreOutput {
-            identity_store_id: store.identity_store_id.clone(),
-            identity_store_arn: store.identity_store_arn.clone(),
+            identity_store_arn: crate::state::identity_store_arn(&store_key),
+            identity_store_id: store_key,
         })
     }
 }
