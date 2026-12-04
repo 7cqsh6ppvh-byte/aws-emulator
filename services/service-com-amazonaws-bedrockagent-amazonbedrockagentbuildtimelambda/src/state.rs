@@ -71,7 +71,7 @@
 //! change in flight — `UPDATING` for both a knowledge base and a data source —
 //! and leaves the settled status to the clock, by the same
 //! `pending_status` seam a create uses. What a data source's stored
-//! configuration settles at is [`settled_data_source_status`], so a create and
+//! configuration settles at is [`stored_data_source_outcome`], so a create and
 //! an update of one configuration reach one status.
 //!
 //! Both `UpdateDataSource` and `UpdateKnowledgeBase` hold members their own
@@ -1976,7 +1976,9 @@ pub enum DataSourceStatus {
     /// Created and ready to be ingested from — the modelled `DataSource$status`
     /// documents this as the status of a data source that "has been created and
     /// is ready for ingestion into the knowledge base", which a data source the
-    /// service has no source to reach for is as soon as it is stored.
+    /// service has no source to reach for is as soon as it is stored, and one
+    /// whose connector's connection DID come up settles at
+    /// ([`stored_data_source_outcome`]).
     Available,
     /// `UpdateDataSource` accepted, the change not applied yet — a modelled
     /// `DataSourceStatus` value the data source carries while the service
@@ -1984,11 +1986,14 @@ pub enum DataSourceStatus {
     /// once [`DATA_SOURCE_VALIDATION_SPAN`] has elapsed, the same outcome the
     /// same configuration takes at create time.
     Updating,
-    /// A modelled `DataSourceStatus` value nothing in this slice reaches: it is
-    /// the status of a data source whose own creation did not complete, and
-    /// every configuration this service accepts is stored and settles ready
-    /// ([`settled_data_source_status`]). A data source in it serves no
-    /// ingestion.
+    /// The modelled `DataSourceStatus` of a data source whose own creation did
+    /// not complete: where the service runs the connector, this is the outcome
+    /// of a connection that did not come up, which the clock settles the data
+    /// source at when the source its parameters name is not one this emulator
+    /// reaches ([`stored_data_source_outcome`]). The reason travels with it, in
+    /// the record's `failure_reasons`
+    /// ([`unreached_source_failure_reason`]), and a data source in this status
+    /// serves no ingestion.
     Failed,
     /// `DeleteDataSource` accepted, or the deletion of the knowledge base that
     /// contains it — the modelled `DataSource$status` documents this as the
@@ -2035,19 +2040,57 @@ pub fn ingestion_blocked_by_status_message(status: DataSourceStatus) -> String {
 /// The status a data source the service STORED settles at once the clock has
 /// made the outcome of storing it due.
 ///
-/// Every data source the service stored settles ready to be ingested from,
-/// which is what the modelled `DataSource$status` documents `AVAILABLE` as: a
-/// create tests no connection to the source a connector names — whether that
-/// source answers, and what it offers, is an ingestion job's to report — so
-/// nothing about a configuration this service accepted has failed by the time
-/// its status settles. `FAILED` is the status of a data source whose own
-/// creation did not complete, which is not an outcome a stored configuration
-/// reaches.
+/// A configuration the service has nothing to connect out for
+/// ([`connects_to_an_external_source`]) settles ready to be ingested from, which
+/// is what the modelled `DataSource$status` documents `AVAILABLE` as: its
+/// documents are pushed in or read by an ingestion job, so nothing has to come
+/// up for it.
+///
+/// A configuration whose connector the SERVICE runs settles at the outcome of
+/// bringing that connection UP, because that is what the service does with it
+/// before the data source is ready: `AVAILABLE` where the service really
+/// reached the source the connector names ([`ingestion::reaches_its_source`] —
+/// a container of the object store this emulator holds, the one kind of source
+/// anything here reads), and the modelled `FAILED` where it did not. Reporting
+/// a data source ready to ingest from a source nothing ever read would be a
+/// readiness it does not have, and `FAILED` is the modelled status of a data
+/// source whose creation did not complete; the reason travels with it
+/// ([`unreached_source_failure_reason`]).
 ///
 /// Stated here rather than at each call site, so the create and the update that
 /// store a configuration settle it the same way.
-pub fn settled_data_source_status() -> DataSourceStatus {
-    DataSourceStatus::Available
+///
+/// LOCK ORDER: reaches the object store, so call it with NO guard of this
+/// service's store held.
+pub fn stored_data_source_outcome<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    configuration: &DataSourceConfiguration,
+) -> DataSourceStatus {
+    if !connects_to_an_external_source(configuration)
+        || ingestion::reaches_its_source(engine, configuration)
+    {
+        return DataSourceStatus::Available;
+    }
+    DataSourceStatus::Failed
+}
+
+/// The `failureReasons` entry a data source whose connection did not come up
+/// reports: the modelled member is "the details of the failure reasons related
+/// to the data source", and this is that detail — the connector the service ran
+/// and the source it could not reach.
+///
+/// The connector the stored configuration names fills the one variable part; the
+/// rest is fixed text for this class of failure, and nothing of the call that
+/// stored the configuration appears in it.
+pub fn unreached_source_failure_reason(configuration: &DataSourceConfiguration) -> String {
+    match connector_kind(configuration) {
+        Some(connector) => format!(
+            "The {connector} connector could not connect to the source its \
+             connectorParameters name."
+        ),
+        None => "The connector could not connect to the source its connectorParameters name."
+            .to_string(),
+    }
 }
 
 /// Whether a knowledge base whose `knowledgeBaseConfiguration.type` is
@@ -3535,6 +3578,17 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
                 if now >= due {
                     data_source.status = next;
                     data_source.pending_status = None;
+                    // A settled outcome is reported WITH its reason: a data
+                    // source whose connection did not come up says why
+                    // ([`unreached_source_failure_reason`]), and one that
+                    // settled any other way carries no reason at all.
+                    data_source.failure_reasons = if next == DataSourceStatus::Failed {
+                        vec![unreached_source_failure_reason(
+                            &data_source.data_source_configuration,
+                        )]
+                    } else {
+                        Vec::new()
+                    };
                 }
             }
         }

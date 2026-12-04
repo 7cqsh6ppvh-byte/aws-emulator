@@ -6,17 +6,17 @@
 //! THE RULES UNDER TEST:
 //!
 //! * a data source whose configuration the service STORED settles in the one status the
-//!   modelled `DataSource$status` documents as ready for ingestion: a create tests no
-//!   connection to the source a connector names, so nothing about a stored configuration
-//!   has failed and `StartIngestionJob` over it is accepted;
+//!   modelled `DataSource$status` documents as ready for ingestion once the service reached
+//!   the source its connector names, and `StartIngestionJob` over it is accepted;
 //! * the source documents a job accounts for are the objects of the container the data
 //!   source's stored configuration names — the bucket a self-managed S3 configuration names
 //!   in its `bucketArn`, and the bucket a managed knowledge base connector names in the
 //!   `connectionConfiguration` its connector parameters carry — so one rule answers for
 //!   both kinds of configuration, and the documents are the knowledge base's afterwards;
 //! * a data source whose connector names no container this emulator holds has no source for
-//!   the service to enumerate, so its job accounts for the documents the knowledge base
-//!   already holds for it and takes nothing in.
+//!   the service to connect to at all, so its creation does not complete: it settles in the
+//!   modelled `FAILED`, saying why, and an ingestion job over it is refused with the
+//!   modelled conflict naming that status rather than accepted.
 //!
 //! The rows span what those rules generalise over: which connector the data source runs,
 //! whether its parameters name a container at all, whether that container is one this
@@ -72,6 +72,10 @@ const ABSENT_BUCKET: &str = "managed-connector-ingestion-absent";
 
 /// The one `DataSourceStatus` the model documents as ready for ingestion.
 const READY_FOR_INGESTION: &str = "AVAILABLE";
+
+/// The modelled `DataSourceStatus` of a data source whose creation did not complete, which
+/// is where one settles whose source the service could not reach.
+const CONNECTION_FAILED: &str = "FAILED";
 
 /// The terminal `IngestionJobStatus` of a run that finished.
 const JOB_COMPLETE: &str = "COMPLETE";
@@ -225,24 +229,43 @@ impl Emulator {
         read.string(&["dataSource", "status"])
     }
 
-    /// Read the data source until it reports the status that serves ingestion, answering
-    /// how it was reported. The CONDITION is what is waited for, not a span of time.
-    async fn wait_until_ready(&self, case: &str, knowledge_base_id: &str, data_source_id: &str) {
+    /// Read the data source until the plane reports `wanted`, the status this row's
+    /// configuration settles at. The CONDITION is what is waited for, not a span of time.
+    async fn wait_for_status(
+        &self,
+        case: &str,
+        knowledge_base_id: &str,
+        data_source_id: &str,
+        wanted: &str,
+    ) {
         let deadline = Instant::now() + POLL_DEADLINE;
         loop {
             let reported = self
                 .data_source_status(knowledge_base_id, data_source_id)
                 .await;
-            if reported == READY_FOR_INGESTION {
+            if reported == wanted {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "case {case:?}: expected the data source to reach {READY_FOR_INGESTION}, last \
-                 read {reported:?}"
+                "case {case:?}: expected the data source to reach {wanted}, last read \
+                 {reported:?}"
             );
             tokio::time::sleep(POLL_INTERVAL).await;
         }
+    }
+
+    /// One `StartIngestionJob` call, as the caller reads it.
+    async fn start_ingestion_job(&self, knowledge_base_id: &str, data_source_id: &str) -> Answer {
+        self.call(
+            "PUT",
+            &format!(
+                "/knowledgebases/{knowledge_base_id}/datasources/{data_source_id}\
+                 /ingestionjobs/"
+            ),
+            Some(json!({})),
+        )
+        .await
     }
 
     /// Start an ingestion job and read it back until the clock has completed it, answering
@@ -398,14 +421,20 @@ struct Row {
     data_source: Value,
     /// The objects the suite's source bucket holds for the row, as `(key, body)`.
     objects: Vec<(&'static str, &'static str)>,
-    /// The keys of the source bucket the job must take in, in URI order.
+    /// Whether the service REACHES the source the stored configuration names, which is what
+    /// decides whether the data source settles ready for ingestion. A row that does not
+    /// reach its source runs no job, so it states no `indexed` keys.
+    reached: bool,
+    /// The keys of the source bucket the job must take in, in URI order — read only for a
+    /// row whose source the service reached, which is the only row a job runs for.
     indexed: Vec<&'static str>,
 }
 
-/// RULE: a data source the service stored settles ready for ingestion, and the job started
-/// over it accounts for the objects of the container its stored configuration names —
-/// whichever kind of configuration names it — so the documents the knowledge base holds
-/// afterwards are exactly those objects.
+/// RULE: a data source settles ready for ingestion once the service reached the source its
+/// stored configuration names, and the job started over it accounts for the objects of the
+/// container that configuration names — whichever kind of configuration names it — so the
+/// documents the knowledge base holds afterwards are exactly those objects. One whose source
+/// the service did not reach settles FAILED instead and serves no ingestion at all.
 #[tokio::test]
 async fn an_ingestion_job_takes_in_the_objects_its_stored_configuration_names() {
     let rows = vec![
@@ -418,6 +447,7 @@ async fn an_ingestion_job_takes_in_the_objects_its_stored_configuration_names() 
                 Some(json!({ "bucketName": SOURCE_BUCKET })),
             ),
             objects: vec![("notes/pier.txt", "Pier nine is dredged every spring.")],
+            reached: true,
             indexed: vec!["notes/pier.txt"],
         },
         Row {
@@ -433,6 +463,7 @@ async fn an_ingestion_job_takes_in_the_objects_its_stored_configuration_names() 
                 ("notes/crane.txt", "Crane C-4 is inspected every 60 days."),
                 ("menu/galley.txt", "The galley serves barley stew on Monday."),
             ],
+            reached: true,
             indexed: vec!["menu/galley.txt", "notes/crane.txt", "notes/pier.txt"],
         },
         Row {
@@ -444,6 +475,7 @@ async fn an_ingestion_job_takes_in_the_objects_its_stored_configuration_names() 
                 Some(json!({ "bucketName": ABSENT_BUCKET })),
             ),
             objects: vec![("notes/pier.txt", "Pier nine is dredged every spring.")],
+            reached: false,
             indexed: Vec::new(),
         },
         Row {
@@ -451,6 +483,7 @@ async fn an_ingestion_job_takes_in_the_objects_its_stored_configuration_names() 
             knowledge_base: managed_knowledge_base("managed-confluence"),
             data_source: managed_connector("managed-confluence-source", "CONFLUENCE", None),
             objects: vec![("notes/pier.txt", "Pier nine is dredged every spring.")],
+            reached: false,
             indexed: Vec::new(),
         },
         Row {
@@ -458,6 +491,7 @@ async fn an_ingestion_job_takes_in_the_objects_its_stored_configuration_names() 
             knowledge_base: vector_knowledge_base("self-managed-one"),
             data_source: self_managed_s3("self-managed-source", SOURCE_BUCKET),
             objects: vec![("notes/pier.txt", "Pier nine is dredged every spring.")],
+            reached: true,
             indexed: vec!["notes/pier.txt"],
         },
     ];
@@ -471,8 +505,39 @@ async fn an_ingestion_job_takes_in_the_objects_its_stored_configuration_names() 
         let data_source_id = emulator
             .data_source(&knowledge_base_id, row.data_source)
             .await;
+        if !row.reached {
+            // The connection never came up, so the data source settles in the modelled
+            // failure status and the start is the conflict that status earns.
+            emulator
+                .wait_for_status(row.case, &knowledge_base_id, &data_source_id, CONNECTION_FAILED)
+                .await;
+            let refused = emulator
+                .start_ingestion_job(&knowledge_base_id, &data_source_id)
+                .await;
+            assert_eq!(
+                refused.status, 409,
+                "case {:?}: expected StartIngestionJob -> 409, got {refused:?}",
+                row.case
+            );
+            assert_eq!(
+                refused.body["message"].as_str(),
+                Some("You cannot start an ingestion job on a data source with status FAILED."),
+                "case {:?}: expected the conflict naming the data source's status, got \
+                 {refused:?}",
+                row.case
+            );
+            let held = emulator
+                .document_uris(&knowledge_base_id, &data_source_id)
+                .await;
+            assert!(
+                held.is_empty(),
+                "case {:?}: a data source no job ran over holds no document, got {held:?}",
+                row.case
+            );
+            continue;
+        }
         emulator
-            .wait_until_ready(row.case, &knowledge_base_id, &data_source_id)
+            .wait_for_status(row.case, &knowledge_base_id, &data_source_id, READY_FOR_INGESTION)
             .await;
 
         let completed = emulator

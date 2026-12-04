@@ -35,6 +35,10 @@ const EMBEDDING_MODEL: &str =
 const VECTOR_BUCKET: &str = "arn:aws:s3vectors:::bucket/preconditions-vectors";
 const VECTOR_INDEX: &str = "preconditions-index";
 
+/// The object-store container a reachable connector of this suite reads: the
+/// kind of source this emulator really connects to.
+const SOURCE_BUCKET: &str = "preconditions-connector-docs";
+
 /// A secret ARN matching the modelled `SecretArn` pattern, for the connectors
 /// whose source configuration requires credentials.
 const CREDENTIALS_SECRET: &str =
@@ -139,6 +143,7 @@ impl Answer {
 /// production router mounts this service.
 struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -156,8 +161,17 @@ impl Emulator {
         );
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
+    }
+
+    /// Hold `bucket` in Amazon S3's own store — the state a caller's
+    /// `CreateBucket` leaves behind, so a connector naming it names a container
+    /// this emulator really holds and its connection comes up.
+    fn hold_bucket(&self, bucket: &str) {
+        let state = ::service_com_amazonaws_s3_amazons3::state::service_state(&*self.engine)
+            .expect("the object store on this engine");
+        state.lock().create_bucket(bucket, "eu-west-1");
     }
 
     async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> Answer {
@@ -454,9 +468,30 @@ fn data_source_of_type(name: &str, data_source_type: &str) -> Value {
 }
 
 /// A `MANAGED_KNOWLEDGE_BASE_CONNECTOR` data source whose connector names a
-/// source OUTSIDE the service: the connection has to be brought up before the
-/// data source can serve ingestion, so it is not ready when it is created.
-fn connector_over_an_external_source(name: &str) -> Value {
+/// source OUTSIDE the service that this emulator REACHES: a container of its
+/// object store. The connection has to be brought up before the data source can
+/// serve ingestion, so it is not ready when it is created, and it settles ready
+/// once that connection is up.
+fn connector_over_a_reachable_source(name: &str, bucket: &str) -> Value {
+    json!({
+        "name": name,
+        "dataSourceConfiguration": {
+            "type": "MANAGED_KNOWLEDGE_BASE_CONNECTOR",
+            "managedKnowledgeBaseConnectorConfiguration": {
+                "connectorParameters": {
+                    "type": "S3",
+                    "version": "1",
+                    "connectionConfiguration": { "bucketName": bucket },
+                },
+            },
+        },
+    })
+}
+
+/// A `MANAGED_KNOWLEDGE_BASE_CONNECTOR` data source whose connector names a
+/// source nothing in this emulator serves, so the connection never comes up and
+/// the data source settles in the modelled failure status.
+fn connector_over_an_unreachable_source(name: &str) -> Value {
     json!({
         "name": name,
         "dataSourceConfiguration": {
@@ -668,11 +703,15 @@ async fn an_update_cannot_store_a_data_source_kind_the_knowledge_base_does_not_s
 ///
 /// The rows differ along the status the data source is in and how it got there:
 /// ready as soon as it was stored, still bringing its connector's connection up
-/// (the transient status a create leaves it in), settled on the outcome of that
-/// connection, and being changed by an update.
+/// (the transient status a create leaves it in), settled ready on the outcome of
+/// a connection that came up, settled on the failure of one that did not, and
+/// being changed by an update.
 #[tokio::test]
 async fn an_ingestion_job_is_refused_on_a_data_source_whose_status_does_not_serve_ingestion() {
     let emulator = Emulator::new();
+    // The container the reachable connector reads, held as a caller holds it
+    // before naming it.
+    emulator.hold_bucket(SOURCE_BUCKET);
     let vector_kb = emulator
         .knowledge_base(knowledge_base_of_type("ingestion-gate-vector", "VECTOR"))
         .await;
@@ -703,7 +742,10 @@ async fn an_ingestion_job_is_refused_on_a_data_source_whose_status_does_not_serv
     // in or already in the one that outcome settles at — and in neither does it
     // serve ingestion.
     let creating = emulator
-        .data_source_id(&managed_kb, connector_over_an_external_source("gate-creating"))
+        .data_source_id(
+            &managed_kb,
+            connector_over_a_reachable_source("gate-creating", SOURCE_BUCKET),
+        )
         .await;
     let case = "a data source whose connector's connection is still being brought up";
     // Read the status the data source is actually in FIRST, so what is asserted is the one
@@ -739,9 +781,9 @@ async fn an_ingestion_job_is_refused_on_a_data_source_whose_status_does_not_serv
         );
 
         // Once the clock has settled that connection's outcome the data source is
-        // ready to be ingested from — a create tests no connection to the source a
-        // connector names, so nothing about the stored configuration has failed —
-        // and the start the transient status refused is served.
+        // ready to be ingested from — the service reached the container the
+        // connector names, so the connection came up — and the start the
+        // transient status refused is served.
         let case = "a data source whose connector's connection has been brought up";
         emulator
             .data_source_in_status(case, &managed_kb, &creating, "AVAILABLE")
@@ -757,6 +799,32 @@ async fn an_ingestion_job_is_refused_on_a_data_source_whose_status_does_not_serv
             "case {case}: the accepted start leaves one job behind"
         );
     }
+
+    // A connector whose source nothing in this emulator serves never comes up,
+    // so the data source settles in the modelled failure status and every start
+    // over it is refused naming that status, however long the caller waits.
+    let failed = emulator
+        .data_source_id(
+            &managed_kb,
+            connector_over_an_unreachable_source("gate-unreachable"),
+        )
+        .await;
+    let case = "a data source whose connector's connection never came up";
+    emulator
+        .data_source_in_status(case, &managed_kb, &failed, "FAILED")
+        .await;
+    let refused = emulator.start_ingestion_job(&managed_kb, &failed).await;
+    let named = refused_status(case, &refused);
+    assert_eq!(
+        named, "FAILED",
+        "case {case}: expected the refusal to name the status the data source reports, got \
+         {named:?} in {refused:?}"
+    );
+    assert_eq!(
+        emulator.ingestion_job_count(&managed_kb, &failed).await,
+        0,
+        "case {case}: a refused start begins no job"
+    );
 
     // An accepted update leaves the data source in the transient status the
     // service applies the change in: either the start is refused naming that

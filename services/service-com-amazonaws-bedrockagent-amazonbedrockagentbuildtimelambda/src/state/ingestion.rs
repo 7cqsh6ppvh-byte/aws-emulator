@@ -362,6 +362,31 @@ fn crawled_bucket(configuration: &DataSourceConfiguration) -> Option<CrawledBuck
     .filter(|crawled| !crawled.bucket.is_empty())
 }
 
+/// Whether the source the data source `configuration` names is one this service
+/// REACHED: a container the object store of this emulator really holds.
+///
+/// This is what a connection to a data source's source comes down to here. A
+/// configuration that names a container ([`crawled_bucket`]) is connected by
+/// reading that container in the service that owns it, and a configuration
+/// naming any other source names one nothing in this emulator serves, so no
+/// connection to it can come up.
+///
+/// LOCK ORDER: as the module doc says — call with NO guard of this service's
+/// store held.
+pub fn reaches_its_source<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    configuration: &DataSourceConfiguration,
+) -> bool {
+    let Some(CrawledBucket { bucket, .. }) = crawled_bucket(configuration) else {
+        return false;
+    };
+    let Some(state) = ::service_com_amazonaws_s3_amazons3::state::service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    store.bucket(&bucket).is_some()
+}
+
 /// The source documents of the data source `configuration` describes, read in
 /// the service that owns them, each with the vector of its text in `dimension`
 /// values — the dimension of the store that will answer a retrieval of them

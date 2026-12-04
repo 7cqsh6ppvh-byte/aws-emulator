@@ -202,8 +202,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::complete_connector_defaults(&mut data_source_configuration);
         // The status the updated configuration settles at, by the same rule the
         // create settles one by: the outcome belongs to the configuration, not
-        // to the call that stored it.
-        let settled = crate::state::settled_data_source_status();
+        // to the call that stored it. Decided before the store is locked,
+        // because bringing the connector's connection up reaches the service
+        // that owns the source.
+        let settled =
+            crate::state::stored_data_source_outcome(&*self.engine, &data_source_configuration);
 
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();

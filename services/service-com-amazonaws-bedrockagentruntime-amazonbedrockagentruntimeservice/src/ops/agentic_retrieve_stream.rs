@@ -43,17 +43,24 @@
 //! The rules the SERVICE itself states about a request are read FIRST, before anything the
 //! request names is resolved, because such a request is wrong whatever the stores hold: a
 //! guardrail is only evaluated beside the model a `CUSTOM` retrieval names, a generated
-//! response takes an iteration so it cannot be asked for beside `maxAgentIteration` 0, no
-//! more iterations are planned than the service's ceiling, a memory configuration says what
-//! it reads from the memory it names, a message's content text is bounded, and each
-//! retriever reads a knowledge base of its own ([`inconsistent_request`]). Each is the
-//! modelled `ValidationException` (HTTP 400) — the status class that tells a client to fix
-//! the request — rather than the 404 the knowledge base it named would have answered.
+//! response takes an iteration so it cannot be asked for beside `maxAgentIteration` 0, a
+//! memory configuration says what it reads from the memory it names, a message's content
+//! text is bounded, and each retriever reads a knowledge base of its own
+//! ([`inconsistent_request`]). Each is the modelled `ValidationException` (HTTP 400) — the
+//! status class that tells a client to fix the request — rather than the 404 the knowledge
+//! base it named would have answered.
 //!
 //! Which knowledge bases are RETRIEVERS of this operation is then decided on each knowledge
 //! base itself: the agent plans over the store the SERVICE manages, so a knowledge base of
 //! any other kind is refused with the same 400 ([`unsupported_knowledge_base_message`]),
 //! after the 404 a knowledge base nothing holds earns.
+//!
+//! A bound on the PLANNING the service runs over those retrievers is read once they are
+//! resolved, not before: the ceiling on `maxAgentIteration` bounds how many passes the
+//! planner makes over the knowledge bases a retrieval reads, so it is decided on a
+//! retrieval whose knowledge bases are there to be read ([`iteration_ceiling`]) — one
+//! naming a knowledge base nothing holds earns that knowledge base's 404 whatever iteration
+//! count it asks for.
 //!
 //! A refusal the accepted retrieval runs INTO travels on the stream instead, as the union's
 //! own error member: the model a `CUSTOM` retrieval names is resolved by the planner, which
@@ -366,6 +373,12 @@ impl<Eng: Send + Sync + 'static> AgenticRetrieveStream<Eng> {
                 )));
             }
         }
+
+        // How much PLANNING the service runs over those retrievers is bounded, and that
+        // bound is read once they are resolved: the planner takes one iteration per pass it
+        // makes over the knowledge bases the retrieval reads, so there is a ceiling to
+        // apply only where those knowledge bases are there to be read.
+        iteration_ceiling(&input.agentic_retrieve_configuration)?;
 
         // The model the retrieval is PLANNED with and the answer generated against,
         // resolved before anything is retrieved so a reference this emulator cannot use is
@@ -840,6 +853,25 @@ const NO_AGENT_ITERATION: i32 = 0;
 /// caller learns the figure from the refusal ([`iteration_ceiling_message`] states it).
 const MAX_AGENT_ITERATION: i32 = 5;
 
+/// The ceiling on the PLANNING one retrieval may ask for: the planner takes one iteration
+/// per pass it makes over the knowledge bases the retrieval reads, and past
+/// [`MAX_AGENT_ITERATION`] the request asks for more passes than the service runs.
+///
+/// Read AFTER the retrievers are resolved, unlike the rules [`inconsistent_request`]
+/// states: this bound is about the planning run over those knowledge bases, so a retrieval
+/// naming a knowledge base nothing holds is answered with that knowledge base's own 404
+/// rather than with this 400 — the order the recorded behaviour of this operation shows, a
+/// request carrying an absent knowledge base beside an iteration count past the ceiling
+/// being answered with the modelled `ResourceNotFoundException`.
+fn iteration_ceiling(
+    configuration: &AgenticRetrieveConfiguration,
+) -> Result<(), AgenticRetrieveStreamError> {
+    if configuration.max_agent_iteration > MAX_AGENT_ITERATION {
+        return Err(validation(iteration_ceiling_message()));
+    }
+    Ok(())
+}
+
 /// The sentence a retrieval asking for more iterations than the service plans is refused
 /// with, as AWS words it for this error class: fixed text naming the modelled member and
 /// quoting the bound, which it takes FROM that bound ([`MAX_AGENT_ITERATION`]) rather than
@@ -895,12 +927,6 @@ fn inconsistent_request(
     // retrieval allowed none cannot be asked for one.
     if configuration.max_agent_iteration == NO_AGENT_ITERATION && input.generate_response {
         return Err(validation(RESPONSE_NEEDS_AN_ITERATION));
-    }
-    // The planner takes one iteration per pass it makes over the retrievers, and this
-    // service bounds how many passes one retrieval may ask for: past that ceiling the
-    // request asks for more planning than the service runs.
-    if configuration.max_agent_iteration > MAX_AGENT_ITERATION {
-        return Err(validation(iteration_ceiling_message()));
     }
     // A memory configuration says WHAT the retrieval reads from the memory resource it
     // names, and the service refuses one that says nothing — whether or not that memory

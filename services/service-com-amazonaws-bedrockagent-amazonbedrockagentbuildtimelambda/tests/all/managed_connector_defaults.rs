@@ -11,7 +11,7 @@
 //! than calling a handler directly.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -46,10 +46,14 @@ const DATA_SOURCE_STATUSES: [&str; 6] = [
     "FAILED",
 ];
 
-/// Longer than the span the emulator takes to bring a connector's connection
-/// up, so a read after it observes the outcome the clock owed rather than the
-/// transient status.
-const PAST_THE_SPAN: Duration = Duration::from_millis(900);
+/// How long a poll waits for the outcome the CLOCK owes a connector's connection:
+/// many times the span this service takes to bring one up, so a loaded machine
+/// still converges, and bounded so a hung poll fails the test rather than
+/// hanging the suite.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one poll attempt waits before reading again.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One HTTP answer from the emulator, parsed.
 #[derive(Debug)]
@@ -82,6 +86,7 @@ impl Answer {
 /// production router mounts this service.
 struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -98,8 +103,17 @@ impl Emulator {
         );
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
+    }
+
+    /// Hold `bucket` in Amazon S3's own store — the state a caller's
+        /// `CreateBucket` leaves behind, so a connector naming it names a
+    /// container this emulator really holds.
+    fn hold_bucket(&self, bucket: &str) {
+        let state = ::service_com_amazonaws_s3_amazons3::state::service_state(&*self.engine)
+            .expect("the object store on this engine");
+        state.lock().create_bucket(bucket, "eu-west-1");
     }
 
     async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> Answer {
@@ -544,23 +558,28 @@ async fn updated_managed_connector_configurations_are_stored_completed_too() {
 
 /// A data source whose connector has a source outside the service to reach is
 /// not ready when the create answers: it reports the modelled transient
-/// `CREATING`, and the CLOCK — not a read — carries it to the outcome of
-/// bringing that connection up, which is the one status the model documents as
-/// ready for ingestion: a create tests no connection, so nothing about the
-/// configuration it stored has failed. A data source the service has nothing to
-/// connect out for is stored ready, `AVAILABLE`, straight away.
+/// `CREATING`, and the CLOCK — not a read — carries it to the OUTCOME of
+/// bringing that connection up. That outcome is the one status the model
+/// documents as ready for ingestion where the service really reached the source
+/// the connector names — a container this emulator's object store holds — and
+/// the modelled `FAILED`, with the reason, where it did not. A data source the
+/// service has nothing to connect out for is stored ready, `AVAILABLE`,
+/// straight away.
 #[tokio::test]
 async fn data_source_status_follows_whether_its_connector_has_a_source_to_reach() {
     let emulator = Emulator::new();
+    // The container the rows that name a reachable source read: held in the
+    // object store, as a caller creates it before naming it.
+    emulator.hold_bucket("status-docs");
 
     // The rows differ along what the rule generalises over: whether the data
     // source is a managed connector at all, whether its parameters name a
     // source to connect to (a `connectionConfiguration`, or a connector other
-    // than the push-only `CUSTOM` one), and the kind of the owning knowledge
-    // base.
+    // than the push-only `CUSTOM` one), whether that source is one this
+    // emulator holds, and the kind of the owning knowledge base.
     let cases: Vec<(&str, Value, Value, &str, &str)> = vec![
         (
-            "a managed S3 connector naming a bucket to read",
+            "a managed S3 connector naming a bucket the object store holds",
             managed_knowledge_base("status-s3-kb"),
             managed_connector_data_source(
                 "status-s3-source",
@@ -576,6 +595,22 @@ async fn data_source_status_follows_whether_its_connector_has_a_source_to_reach(
             "AVAILABLE",
         ),
         (
+            "a managed S3 connector naming a bucket no object store holds",
+            managed_knowledge_base("status-absent-s3-kb"),
+            managed_connector_data_source(
+                "status-absent-s3-source",
+                json!({
+                    "connectorParameters": {
+                        "type": "S3",
+                        "version": "1",
+                        "connectionConfiguration": { "bucketName": "status-absent-docs" },
+                    },
+                }),
+            ),
+            "CREATING",
+            "FAILED",
+        ),
+        (
             "a managed CONFLUENCE connector, which reads from a site of its own",
             managed_knowledge_base("status-confluence-kb"),
             managed_connector_data_source(
@@ -585,7 +620,7 @@ async fn data_source_status_follows_whether_its_connector_has_a_source_to_reach(
                 }),
             ),
             "CREATING",
-            "AVAILABLE",
+            "FAILED",
         ),
         (
             "a managed CUSTOM connector, whose documents are pushed in",
@@ -663,18 +698,51 @@ async fn data_source_status_follows_whether_its_connector_has_a_source_to_reach(
         }
 
         // Once the clock has made the outcome due, every reader observes it —
-        // and it is terminal, so a further read reports the same.
-        tokio::time::sleep(PAST_THE_SPAN).await;
-        for attempt in ["once due", "and after that"] {
+        // and it is terminal, so a further read reports the same. The CONDITION
+        // is what is waited for, not a span of time.
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
             let fetched = emulator
                 .get_data_source(&knowledge_base_id, &data_source_id)
                 .await;
             let reported = fetched.ds_string("status");
             assert_modelled_status(case, &reported);
-            assert_eq!(
-                reported, once_due,
-                "case {case}, {attempt}: expected {once_due} once the span has elapsed, \
-                 got {reported:?}"
+            if reported == once_due {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case}: expected {once_due} once the clock had made the outcome \
+                 due, last read {reported:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        let again = emulator
+            .get_data_source(&knowledge_base_id, &data_source_id)
+            .await;
+        assert_eq!(
+            again.ds_string("status"),
+            once_due,
+            "case {case}: the settled status is terminal, so a further read reports \
+             {once_due}, got {:?}",
+            again.ds_string("status")
+        );
+        // A data source whose connection did not come up says WHY; one that came
+        // up carries no reason at all.
+        let reasons = again.ds("failureReasons");
+        if once_due == "FAILED" {
+            assert!(
+                reasons
+                    .as_array()
+                    .is_some_and(|reasons| !reasons.is_empty()),
+                "case {case}: a data source that settled FAILED reports the reason, got \
+                 {reasons:?}"
+            );
+        } else {
+            assert!(
+                reasons.is_null(),
+                "case {case}: nothing failed on this data source, so it reports no \
+                 reason, got {reasons:?}"
             );
         }
     }

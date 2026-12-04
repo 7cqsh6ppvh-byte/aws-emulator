@@ -212,8 +212,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::complete_connector_defaults(&mut data_source_configuration);
         let connects_out = crate::state::connects_to_an_external_source(&data_source_configuration);
         // The status this configuration settles at, by the rule every call that
-        // stores a configuration settles it by.
-        let settled = crate::state::settled_data_source_status();
+        // stores a configuration settles it by. Decided here, before the store
+        // is locked, because it is the outcome of bringing the connector's
+        // connection up and that reaches the service that owns the source.
+        let settled =
+            crate::state::stored_data_source_outcome(&*self.engine, &data_source_configuration);
 
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
@@ -333,11 +336,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             } else {
                 settled
             },
-            // That outcome is the status this configuration settles at, which
-            // for a source outside the emulator is FAILED: nothing here runs a
-            // connector, so a connection to such a source never comes up, and
-            // reporting the data source ready to ingest from a source nothing
-            // ever read would be a readiness it does not have.
+            // That outcome is the status this configuration settles at: the
+            // service brings the connector's connection up and the data source
+            // settles at what came of it, which for a source nothing here
+            // reaches is the modelled FAILED — reporting it ready to ingest
+            // from a source nothing ever read would be a readiness it does not
+            // have.
             pending_status: connects_out
                 .then(|| (now + crate::state::DATA_SOURCE_VALIDATION_SPAN, settled)),
             // Nothing has been deleted: a removal is owed only once a delete is
