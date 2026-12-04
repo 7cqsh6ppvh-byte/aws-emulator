@@ -1034,8 +1034,9 @@ const FIRST_VLAN_ID: i32 = 100;
 /// `CREATING` until the build the clock owes it, a management address out of the
 /// environment's own `vmkManagement` VLAN subnet, and the EC2 bare metal instance an ESX
 /// host IS. Every part of that is the rule `CreateEnvironmentHost` follows for the single
-/// host it adds, through the same state constructor and the same EC2 writer, so a host of
-/// a created environment and a host added afterwards are one kind of record.
+/// host it adds, and both paths run it through the one place this crate states it
+/// ([`crate::state::StoredEnvironment::add_host`]), so a host of a created environment
+/// and a host added afterwards are one kind of record.
 ///
 /// `installs_vcf` false adds NOTHING: "When you specify SELF_DEPLOYED for vcfVersion,
 /// Amazon EVS provisions only the VLAN subnets; no hosts are added and no VCF installation
@@ -1051,14 +1052,12 @@ fn add_requested_hosts<Eng: Send + Sync + 'static>(
     if !installs_vcf {
         return Vec::new();
     }
-    // The Region and the service access subnet the launch reads are the environment's
-    // own, cloned so the hosts can be written into the same record.
-    let region = environment.region.clone();
-    let service_access_subnet_id = environment.service_access_subnet_id.clone();
     // "When Amazon EVS installs VCF, the default ESX version for the selected VCF version
     // will be used" (this operation's doc): no member of this request names a version for
     // the hosts it adds, so each runs the default its VCF version's Bill Of Materials
-    // names — the same catalogue `CreateEnvironmentHost` defaults from.
+    // names — the same catalogue `CreateEnvironmentHost` defaults from. The one part of
+    // adding a host this path decides for itself, which is why it is read here and handed
+    // to the shared step below.
     let esx_version = crate::state::default_esx_version(&environment.vcf_version).map(str::to_string);
     let created_at_ms = environment.created_at_ms;
     let mut transitions_due = Vec::with_capacity(requested.len());
@@ -1070,55 +1069,24 @@ fn add_requested_hosts<Eng: Send + Sync + 'static>(
         if environment.host(&host.host_name).is_some() {
             continue;
         }
-        // The addresses the host takes out of the environment's own `vmkManagement` VLAN
-        // subnet ([`crate::state::StoredEnvironment::next_host_ips`]) — its management
-        // address and one more per further elastic network interface Amazon EVS provisions
-        // for it, the rule that also bounds how many hosts one environment holds. Too few
-        // addresses left, or no such VLAN, leaves the host unaddressable, so it is not added
-        // rather than stored with an address no subnet of the environment covers.
-        let Some(management_subnet_id) = environment
-            .vmk_management_vlan()
-            .map(|vlan| vlan.subnet_id.clone())
+        // Adding ONE ESX host, through the one place this crate states that step
+        // ([`crate::state::StoredEnvironment::add_host`]): the addresses out of the
+        // environment's own `vmkManagement` VLAN subnet, the EC2 bare metal instance an
+        // ESX host IS, and the `CREATING` record with the move to CREATED the clock owes
+        // it. `CreateEnvironmentHost` adds the single host it is given through that same
+        // step, which is what makes a host of a created environment and a host added
+        // afterwards one kind of record.
+        //
+        // `None` leaves the host UNADDRESSABLE — too few addresses left in that subnet,
+        // or no such VLAN at all — so it is not added rather than stored with an address
+        // no subnet of the environment covers, and no later entry could be addressed
+        // either.
+        let Some(added) = environment.add_host(engine, host, esx_version.clone(), created_at_ms)
         else {
             break;
         };
-        let Some(addresses) = environment.next_host_ips() else {
-            break;
-        };
-        // "An ESX host that runs on an Amazon EC2 bare metal instance" (`Host` doc): the
-        // instance IS the host, so it is launched into the account's own Amazon EC2 store.
-        // An EC2 store this emulator cannot reach leaves the host reporting neither
-        // `ec2InstanceId` nor `networkInterfaces`.
-        let ec2 = crate::state::ec2_resources::launch_host_instance(
-            engine,
-            crate::state::ec2_resources::HostLaunch {
-                region: &region,
-                instance_type: &host.instance_type,
-                key_name: &host.key_name,
-                management_ip: &addresses.management,
-                // …and the addresses its other interfaces hold, as the single-host path
-                // passes them.
-                standby_ips: &addresses.secondary,
-                management_subnet_id: &management_subnet_id,
-                service_access_subnet_id: &service_access_subnet_id,
-                // Where the entry placed the host, which the instance records just as the
-                // single-host path's does.
-                placement_group_id: host.placement_group_id.as_deref(),
-                dedicated_host_id: host.dedicated_host_id.as_deref(),
-            },
-        );
-        // The host is CREATING until it has been built and joined the environment, which
-        // is the move to CREATED the clock owes it.
-        let pending = crate::state::PendingStatus::starting_now(crate::state::HOST_CREATED);
-        transitions_due.push(pending.due_at);
-        environment.insert_host(crate::state::StoredHost::creating(
-            host,
-            addresses,
-            esx_version.clone(),
-            created_at_ms,
-            ec2,
-            pending,
-        ));
+        // Each host runs on its own clock, so each owed move to CREATED is noted.
+        transitions_due.push(added.transition_due_at);
     }
     transitions_due
 }

@@ -379,13 +379,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  must be unique across environments",
             ));
         }
-        // The addresses the host takes out of the environment's own `vmkManagement` VLAN
-        // subnet: its management address, and one more for each further elastic network
-        // interface Amazon EVS provisions for it, because no two interfaces of a subnet can
-        // hold one address. `None` means that subnet has fewer addresses left than a host
-        // needs, which is what bounds how many hosts one environment can hold.
-        let addresses = environment.next_host_ips();
-        if addresses.is_none() {
+        // Whether the host can be ADDRESSED at all: it takes one address of the
+        // environment's own `vmkManagement` VLAN subnet per elastic network interface
+        // Amazon EVS provisions for it, because no two interfaces of a subnet can hold
+        // one address. `None` means that subnet has fewer addresses left than a host
+        // needs, which is what bounds how many hosts one environment can hold. The
+        // addresses themselves are taken by the step below, which reads this same rule.
+        if environment.next_host_ips().is_none() {
             failures.push(crate::state::field_failure(
                 "host",
                 &format!(
@@ -401,51 +401,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // Reached only with addresses, because their absence is one of the failures above.
-        let Some(addresses) = addresses else {
-            return Err(CreateEnvironmentHostErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "No management address could be assigned to the host.".to_string(),
-                },
-            )
-            .into());
-        };
-
-        // The host is CREATING until it has been built and joined the environment,
-        // which is the move to CREATED the clock owes it.
-        let pending = crate::state::PendingStatus::starting_now(crate::state::HOST_CREATED);
-        let due_at = pending.due_at;
-        // "An ESX host that runs on an Amazon EC2 bare metal instance" (`Host` doc): the
-        // instance IS the host, so it is launched into the account's own Amazon EC2
-        // store here, from the key pair and instance type the request gave, in the
-        // environment's own `vmkManagement` VLAN subnet. It is launched only now, after
-        // every precondition above has passed, so a refused request launches nothing.
-        //
-        // No `vmkManagement` VLAN means no subnet to attach the host's interfaces to, so
-        // nothing is launched and the host reports neither member — rather than an
-        // instance in a subnet named by the empty string. Unreachable while the host's
-        // own management address comes out of that VLAN, which is the check above.
-        let ec2 = environment.vmk_management_vlan().and_then(|vlan| {
-            crate::state::ec2_resources::launch_host_instance(
-                &*self.engine,
-                crate::state::ec2_resources::HostLaunch {
-                    region: &region,
-                    instance_type: &input.host.instance_type,
-                    key_name: &input.host.key_name,
-                    management_ip: &addresses.management,
-                    // …and the addresses the host's other interfaces hold, so each is a
-                    // real interface of that subnet rather than one sharing an address.
-                    standby_ips: &addresses.secondary,
-                    management_subnet_id: &vlan.subnet_id,
-                    service_access_subnet_id: &environment.service_access_subnet_id,
-                    // Where the request placed the host, resolved above: the instance
-                    // records it, so EC2 reports the host's placement for the same host
-                    // Amazon EVS reports it for.
-                    placement_group_id: input.host.placement_group_id.as_deref(),
-                    dedicated_host_id: input.host.dedicated_host_id.as_deref(),
-                },
-            )
-        });
         // "If you don't specify an ESX version when adding hosts using
         // CreateEnvironmentHost action, Amazon EVS automatically uses the default ESX
         // version for your environment's VCF version" (this operation's doc): the
@@ -453,27 +408,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // default this service's own catalogue gives this environment's VCF version —
         // the same catalogue `GetVersions` reports. A VCF version the catalogue knows no
         // Bill Of Materials for resolves to no version at all, rather than to a made-up
-        // one.
+        // one. This is the one part of adding a host that is this operation's own, which
+        // is why it is decided here and handed to the step below.
         let esx_version = input.esx_version.clone().or_else(|| {
             crate::state::default_esx_version(&environment.vcf_version).map(str::to_string)
         });
-        let host = crate::state::StoredHost::creating(
-            &input.host,
-            addresses,
-            esx_version,
-            created_at_ms,
-            ec2,
-            pending,
-        );
+        // Adding ONE ESX host to the environment, through the one place this crate states
+        // that step ([`crate::state::StoredEnvironment::add_host`]): the addresses out of
+        // the environment's own `vmkManagement` VLAN subnet, the EC2 bare metal instance
+        // the host IS — launched only now, after every precondition above has passed, so
+        // a refused request launches nothing — and the `CREATING` record with the move to
+        // CREATED the clock owes it. The hosts a `CreateEnvironment` materialises go
+        // through that same step, so this host and one of a created environment are one
+        // kind of record.
+        //
+        // The step adds nothing when the environment cannot address another host, which
+        // the precondition above has already refused, so this is unreachable.
+        let Some(added) =
+            environment.add_host(&*self.engine, &input.host, esx_version, created_at_ms)
+        else {
+            return Err(CreateEnvironmentHostErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "No management address could be assigned to the host.".to_string(),
+                },
+            )
+            .into());
+        };
         // The name is free across the hosts that still occupy an environment, checked
-        // above, so the only record that can hold this name is a host
+        // above, so the only record that can have held this name is a host
         // `DeleteEnvironmentHost` has finished with — kept for reporting only — and the
-        // new host replaces it, whichever case that record was stored under
+        // new host replaced it, whichever case that record was stored under
         // ([`crate::state::StoredEnvironment::insert_host`]): a host added under a freed
         // DNS hostname is a new host.
-        let host_wire = host.to_wire();
-        environment.insert_host(host);
-        let host = host_wire;
+        let host = added.host;
+        let due_at = added.transition_due_at;
         // Adding a host changes the environment's host inventory, which is part of the
         // environment, so the record is re-stamped and the summary this operation
         // answers with reports that — exactly as removing one does.

@@ -1246,6 +1246,20 @@ pub struct HostAddresses {
     pub secondary: Vec<String>,
 }
 
+/// What adding ONE ESX host to a stored environment left behind
+/// ([`StoredEnvironment::add_host`]).
+#[derive(Debug, Clone)]
+pub struct AddedHost {
+    /// The host that was stored, as the modelled `Host` shape — read off the record, so
+    /// the answer a caller gets is the record a later read reports.
+    pub host: Host,
+    /// The instant the host's owed move to [`HOST_CREATED`] comes due, for the caller to
+    /// note on the store
+    /// ([`ComAmazonawsEvsAmazonelasticvmwareserviceState::note_transition_due`]): each
+    /// host runs on its own clock.
+    pub transition_due_at: Instant,
+}
+
 /// One ESX host of an environment, as `CreateEnvironmentHost` stored it.
 #[derive(Debug, Clone)]
 pub struct StoredHost {
@@ -2192,6 +2206,88 @@ impl StoredEnvironment {
     /// How many hosts still occupy this environment ([`Self::live_hosts`]).
     pub fn live_host_count(&self) -> usize {
         self.live_hosts().count()
+    }
+
+    /// Materialise ONE ESX host of this environment out of the values `requested`
+    /// supplied, and answer the record stored together with the instant its owed move to
+    /// [`HOST_CREATED`] comes due.
+    ///
+    /// The whole "add one host" step of this service, stated ONCE: an ESX host takes the
+    /// next free addresses of the environment's own `vmkManagement` VLAN subnet
+    /// ([`Self::next_host_ips`], one per elastic network interface Amazon EVS provisions
+    /// for it), it IS the EC2 bare metal instance launched on those addresses in that
+    /// subnet from the key pair, instance type and placement the request named
+    /// ([`ec2_resources::launch_host_instance`]), and it is stored `CREATING` with the
+    /// build the clock owes it ([`StoredHost::creating`]).
+    ///
+    /// Both operations that add a host run this one step — `CreateEnvironment` for each
+    /// entry of its `hosts`, `CreateEnvironmentHost` for the single host it adds — so a
+    /// host of a created environment and a host added afterwards are one kind of record,
+    /// and a fact added to a host's launch or stored record reaches both. What stays with
+    /// the CALLER is what the two paths genuinely differ in: where `esx_version` comes
+    /// from (the request's or the environment's default for `CreateEnvironmentHost`, the
+    /// VCF version's default for a create), and the re-stamp and summary steps that
+    /// follow.
+    ///
+    /// `None` — nothing stored, nothing launched — when the environment cannot address
+    /// another host at all: no `vmkManagement` VLAN, or fewer addresses left in its
+    /// subnet than a host's interfaces need, which is what bounds how many hosts one
+    /// environment holds. An Amazon EC2 store this emulator cannot reach is NOT that
+    /// case: the host is stored, reporting neither `ec2InstanceId` nor
+    /// `networkInterfaces`.
+    pub fn add_host<Eng: Send + Sync + 'static>(
+        &mut self,
+        engine: &Eng,
+        requested: &crate::ops::types::HostInfoForCreate,
+        esx_version: Option<String>,
+        created_at_ms: i64,
+    ) -> Option<AddedHost> {
+        let management_subnet_id = self
+            .vmk_management_vlan()
+            .map(|vlan| vlan.subnet_id.clone())?;
+        let addresses = self.next_host_ips()?;
+        // LOCK ORDER. The launch reads and writes Amazon EC2's store while this
+        // service's own store is held, which is the one order either lock is ever taken
+        // in (see [`ec2_resources::launch_host_instance`]).
+        let ec2 = ec2_resources::launch_host_instance(
+            engine,
+            ec2_resources::HostLaunch {
+                region: &self.region,
+                instance_type: &requested.instance_type,
+                key_name: &requested.key_name,
+                management_ip: &addresses.management,
+                // …and the addresses the host's other interfaces hold, so each is a real
+                // interface of that subnet rather than one sharing an address.
+                standby_ips: &addresses.secondary,
+                management_subnet_id: &management_subnet_id,
+                service_access_subnet_id: &self.service_access_subnet_id,
+                // Where the request placed the host: the instance records it, so EC2
+                // reports the host's placement for the same host Amazon EVS reports it
+                // for.
+                placement_group_id: requested.placement_group_id.as_deref(),
+                dedicated_host_id: requested.dedicated_host_id.as_deref(),
+            },
+        );
+        // The host is CREATING until it has been built and joined the environment, which
+        // is the move to CREATED the clock owes it.
+        let pending = PendingStatus::starting_now(HOST_CREATED);
+        let transition_due_at = pending.due_at;
+        let host = StoredHost::creating(
+            requested,
+            addresses,
+            esx_version,
+            created_at_ms,
+            ec2,
+            pending,
+        );
+        // The projection is taken off the record BEFORE it is stored, so what the adding
+        // operation answers with is the record this environment now holds.
+        let wire = host.to_wire();
+        self.insert_host(host);
+        Some(AddedHost {
+            host: wire,
+            transition_due_at,
+        })
     }
 
     /// The entitlements of this environment that still TRACK a virtual machine's usage —
