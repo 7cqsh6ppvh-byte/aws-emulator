@@ -1748,6 +1748,32 @@ impl TransitGatewayMulticastDomainRecord {
     }
 }
 
+/// A domain a delete has been asked for and that has not settled yet: that enum's `deleting`
+/// member, which is what `DeleteTransitGatewayMulticastDomain` answers with.
+pub const TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETING: &str = "deleting";
+
+/// The state that enum reaches once the deletion has settled: `deleted`, which the clock owes a
+/// [`TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETING`] domain one [`TRANSITION_DELAY`] after the
+/// call that asked for it.
+pub const TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETED: &str = "deleted";
+
+/// Whether the multicast domain `domain` has already had its deletion asked for — the transient
+/// [`TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETING`], or the terminal
+/// [`TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETED`] the clock then moves it to.
+///
+/// The ONE definition of "this domain is on its way out", on the contract of
+/// [`transit_gateway_connect_peer_is_deleting`], so the delete's refusal and every other reader
+/// of that fact cannot drift apart.
+pub fn transit_gateway_multicast_domain_is_deleting(
+    domain: &TransitGatewayMulticastDomainRecord,
+) -> bool {
+    matches!(
+        domain.state.as_str(),
+        TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETING
+            | TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETED
+    )
+}
+
 /// What `CreateTransitGatewayMulticastDomain` asks the store for: the facts the REQUEST
 /// carries about a new multicast domain, and nothing the service itself owns.
 ///
@@ -1798,13 +1824,34 @@ pub fn invalid_transit_gateway_multicast_domain_id_not_found<E>(domain_id: &str)
 }
 
 impl ComAmazonawsEc2Amazonec2State {
+    /// The transit gateway multicast domain `domain_id` names that the account still HOLDS, or
+    /// `None` for an id it holds no domain for and for one whose deletion has been asked for
+    /// ([`transit_gateway_multicast_domain_is_deleting`]).
+    ///
+    /// On the contract of [`Self::transit_gateway_in_service`]: a domain on its way out is still
+    /// stored and still REPORTED — that is what the `deleting` and `deleted` members of its state
+    /// catalog are for, and `DescribeTransitGatewayMulticastDomains` answers with it — but it
+    /// carries nothing and takes no further work, so an operation that resolves a domain in order
+    /// to ACT on it tells such an id apart from one the account holds a domain for. Which is
+    /// exactly what this family's not-found sentence says of it: `… was deleted or does not
+    /// exist.`
+    pub fn transit_gateway_multicast_domain_in_service(
+        &self,
+        domain_id: &str,
+    ) -> Option<&TransitGatewayMulticastDomainRecord> {
+        self.transit_gateway_multicast_domains
+            .get(domain_id)
+            .filter(|domain| !transit_gateway_multicast_domain_is_deleting(domain))
+    }
+
     /// The transit gateway multicast domain `domain_id` names, refusing a malformed id
     /// first and an unknown one second — the order [`require_well_formed_id`] documents, so
     /// "not a multicast domain id at all" is never reported as "no such multicast domain".
     ///
     /// The ONE place a `TransitGatewayMulticastDomainId` is resolved, on the contract of
     /// [`Self::require_transit_gateway_policy_table`], so every operation that takes one
-    /// refuses the same id the same way.
+    /// refuses the same id the same way — and a domain a delete has already been asked for is
+    /// one of the ids it refuses ([`Self::transit_gateway_multicast_domain_in_service`]).
     pub fn require_transit_gateway_multicast_domain<E>(
         &self,
         domain_id: &str,
@@ -1814,9 +1861,36 @@ impl ComAmazonawsEc2Amazonec2State {
             domain_id,
             INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_MALFORMED,
         )?;
-        self.transit_gateway_multicast_domains
-            .get(domain_id)
+        self.transit_gateway_multicast_domain_in_service(domain_id)
             .ok_or_else(|| invalid_transit_gateway_multicast_domain_id_not_found(domain_id))
+    }
+
+    /// Put the multicast domain `domain_id` into the transient state a delete leaves it in, with
+    /// the move to the terminal one the clock then owes it, and answer the domain as the store
+    /// now holds it — or `None` when no domain of that id is stored.
+    ///
+    /// The ONE place a multicast domain's deletion is recorded, the way
+    /// [`Self::insert_created_transit_gateway_multicast_domain`] is the one place one is created,
+    /// on the contract of [`Self::begin_transit_gateway_connect_peer_deletion`]: the state and
+    /// the owed move are set HERE, so no path can answer a deletion the store does not hold. Any
+    /// move the clock still owed the domain is superseded — one on its way out is not going to
+    /// land in the state its create was moving it to.
+    ///
+    /// The record itself is NOT dropped: `deleted` is a state the
+    /// `TransitGatewayMulticastDomainState` catalog publishes for a domain to be REPORTED in, so
+    /// `DescribeTransitGatewayMulticastDomains` keeps answering with it, exactly as a `deleted`
+    /// transit gateway stays readable ([`Self::finish_transit_gateway_deletion`]), where an id
+    /// the account never held stays a not-found.
+    pub fn begin_transit_gateway_multicast_domain_deletion(
+        &mut self,
+        domain_id: &str,
+    ) -> Option<TransitGatewayMulticastDomainRecord> {
+        let domain = self.transit_gateway_multicast_domains.get_mut(domain_id)?;
+        domain.state = TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETING.to_string();
+        domain.pending = Some(PendingStateMove::starting_now(
+            TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETED,
+        ));
+        Some(domain.clone())
     }
 }
 

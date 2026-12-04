@@ -214,6 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .transit_gateway_multicast_domains
             .get_mut(domain_id)
+            // A domain whose deletion has been asked for takes no further work, so it accepts
+            // nothing: the crate's one reading of that fact
+            // (`crate::state::transit_gateway_multicast_domain_in_service`), applied here on
+            // the mutable record this acceptance writes through.
+            .filter(|domain| !state::transit_gateway_multicast_domain_is_deleting(domain))
             .ok_or_else(|| {
                 state::invalid_transit_gateway_multicast_domain_id_not_found(domain_id)
             })?;

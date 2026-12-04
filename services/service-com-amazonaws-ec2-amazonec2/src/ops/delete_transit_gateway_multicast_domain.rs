@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteTransitGatewayMulticastDomain
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteTransitGatewayMulticastDomain`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteTransitGatewayMulticastDomain::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -135,18 +126,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteTransitGatewayMulticastDomain` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteTransitGatewayMulticastDomainErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteTransitGatewayMulticastDomain"))
+        // `ctx` carries request metadata only; this operation reads none of it — a multicast
+        // domain is named by id and carries the Region in the ARN its create stored. The store
+        // is reached through the engine held on `self`.
+        let _ = ctx;
+        use crate::state;
+
+        // "The ID of the transit gateway multicast domain"
+        // (`$TransitGatewayMulticastDomainId`) is `@required` but modelled `clientOptional`,
+        // so a request that left it out reaches this handler as an empty string rather than
+        // being refused at the boundary: a parameter the request did not carry is EC2's
+        // `MissingParameter`, worded as the operations that create and delete the rest of
+        // this family word it.
+        let domain_id = input.transit_gateway_multicast_domain_id.as_str();
+        if domain_id.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter transitGatewayMulticastDomainId",
+            ));
+        }
+        // The request's own FORM next, before anything is resolved: a value that is not a
+        // multicast domain id at all is refused as malformed, so "not an id of this kind"
+        // never reads as "no such domain" and is never answered by the DryRun arm below
+        // either.
+        state::require_well_formed_id(
+            state::TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_PREFIX,
+            domain_id,
+            state::INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_MALFORMED,
+        )?;
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation. Otherwise, it is
+        // UnauthorizedOperation" (`$DryRun`): the flag asks about PERMISSION, not about the
+        // domain the request names, so it is answered once the request's own form has been
+        // checked and before anything is resolved or written — the order the rest of this
+        // multicast surface answers it in — and every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // The clock first, the way every other state-touching handler of this crate starts: a
+        // domain whose `available` move has fallen due is already in that state, and so is an
+        // association of it, so every question below is asked of the state the store is
+        // ACTUALLY in. Those moves were due at this instant whether or not anybody called.
+        store.materialize_due_transitions();
+
+        // "Deletes the specified transit gateway multicast domain": the domain the request
+        // names, resolved through the crate's ONE reader of a
+        // `TransitGatewayMulticastDomainId` — so an id this account holds no domain for is a
+        // refusal rather than a no-op, in the wording every operation of this surface refuses
+        // an unknown domain with: a caller that deletes twice has to be able to tell the
+        // deletion it performed from one it did not. A domain whose deletion has ALREADY been
+        // asked for is one of those ids: that domain takes no further work, which is what the
+        // sentence this refusal carries says of it — `… was deleted or does not exist.` — so a
+        // repeated delete is told that rather than restarting the clock on it.
+        let domain = store
+            .require_transit_gateway_multicast_domain(domain_id)?
+            .clone();
+
+        // A subnet association is a part of the domain the CALLER takes away first, with
+        // `DisassociateTransitGatewayMulticastDomain`: deleting a domain subnets are still
+        // associated with would leave those associations under a
+        // `TransitGatewayMulticastDomainId` that takes no further work, so the dependency is
+        // refused here rather than cleaned up after. EC2 refuses it for the STATE those
+        // associations leave the domain in — `IncorrectState`, the code a client reads as
+        // "clear what holds it and ask again". The model publishes no error and no sentence of
+        // its own for this operation (`smithy_query(query="operation",
+        // operation="DeleteTransitGatewayMulticastDomain")` lists no error), so the sentence is
+        // the one this family builds for the class — `<id> has associated <parts>`, as
+        // `crate::ops::delete_transit_gateway_route_table` and
+        // `crate::ops::delete_transit_gateway_policy_table` build it — with the PART this
+        // resource holds, the subnets its `Associate` associates, and naming the domain THE
+        // REQUEST NAMED and no dependent id.
+        if !domain.associations.is_empty() {
+            return Err(state::incorrect_state(format!(
+                "{domain_id} has associated subnets"
+            )));
+        }
+
+        let Some(deleted) = store.begin_transit_gateway_multicast_domain_deletion(domain_id)
+        else {
+            // Unreachable: the domain was resolved above and the store is locked throughout.
+            // Kept so a delete that moved nothing can never read as a 200 over a domain the
+            // store still holds as it was.
+            return Err(state::internal_error(format!(
+                "the transit gateway multicast domain '{domain_id}' resolved a moment ago is \
+                 not in the store any more"
+            )));
+        };
+        // "Information about the deleted transit gateway multicast domain"
+        // (`$TransitGatewayMulticastDomain`) as the STORE now holds it: `deleting`, the state
+        // the `TransitGatewayMulticastDomainState` catalog gives a domain a delete has been
+        // asked for, with the clock owing it the terminal `deleted` — so the state this answer
+        // carries is one a read straight after this call corroborates. Reported through the ONE
+        // projection of a stored domain, so this delete, the create that minted it and every
+        // describe of it cannot report one domain differently.
+        Ok(DeleteTransitGatewayMulticastDomainOutput {
+            transit_gateway_multicast_domain: Some(deleted.view()),
+        })
     }
 }
