@@ -23,7 +23,10 @@ use std::time::Instant;
 
 use crate::ops::types::{BlockDeviceMapping, EbsBlockDevice};
 
-use super::{ComAmazonawsEc2Amazonec2State, InstanceStateName, PendingTransition, VolumeKeyRefusal};
+use super::{
+    ComAmazonawsEc2Amazonec2State, InstanceStateName, PendingTransition, VolumeKeyRefusal,
+    INSTANCE_TRANSITION_REASON_LAUNCH_FAILED,
+};
 
 /// The `StateReason$Code` Amazon EC2 records on an instance it took back because the KMS key
 /// its volumes were to be encrypted under will not produce their data key.
@@ -100,8 +103,10 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// The instance stays in the `pending` state the launch answered with — the launch itself
     /// was accepted — and the clock owes it the SHUTDOWN instead of `running`: `shutting-down`,
-    /// carrying the state reason that says why as that move is applied, and then `terminated`
-    /// one span later, the pair every instance that leaves on its way out makes
+    /// carrying as that move is applied the state reason that says why and the transition
+    /// reason of a launch EC2 itself ended
+    /// ([`INSTANCE_TRANSITION_REASON_LAUNCH_FAILED`]) rather than of a shutdown a caller asked
+    /// for, and then `terminated` one span later, the pair every instance that leaves on its way out makes
     /// ([`Self::materialize_due_transitions`], which completes it). So a caller that reads
     /// straight after the launch still sees the instance coming up, one that reads while it is
     /// going sees `shutting-down` with the reason, and one that waits sees it `terminated` —
@@ -135,7 +140,13 @@ impl ComAmazonawsEc2Amazonec2State {
         let (code, message) = invalid_kms_key_state_reason();
         instance.pending_transition = Some(
             PendingTransition::starting_now(InstanceStateName::ShuttingDown)
-                .reporting(code, message),
+                .reporting(code, message)
+                // Nobody asked for this shutdown: the instance terminates DURING ITS LAUNCH
+                // because a reference the launch carried would not serve it, which is the
+                // launch-failure class — so the member a client reads the most recent
+                // transition off carries that class instead of the user-initiated sentence a
+                // termination somebody asked for records.
+                .transitioning_because(INSTANCE_TRANSITION_REASON_LAUNCH_FAILED.to_string()),
         );
         // The guest never comes up: the instance it would have booted on is on its way out.
         instance.boot_due = None;

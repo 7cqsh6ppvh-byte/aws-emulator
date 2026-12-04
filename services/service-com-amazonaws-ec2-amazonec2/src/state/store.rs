@@ -465,6 +465,14 @@ pub struct PendingTransition {
     /// reason is the reason for the transition: an instance still in its previous state
     /// reports the reason of the transition that put it there, not of the one it is owed.
     pub reason: Option<(String, String)>,
+    /// The `StateTransitionReason` this move records when it is applied — "the reason for the
+    /// most recent state transition" (`Instance$StateTransitionReason`) — for a move whose
+    /// transition has a reason of its own, and `None` for one that changes none.
+    ///
+    /// Carried with the move for the reason [`Self::reason`] is: the member names the
+    /// transition that HAS happened, so a move still in its span leaves whatever the previous
+    /// transition recorded in place.
+    pub transition_reason: Option<String>,
 }
 
 impl PendingTransition {
@@ -474,6 +482,7 @@ impl PendingTransition {
             to,
             due_at: Instant::now() + TRANSITION_DELAY,
             reason: None,
+            transition_reason: None,
         }
     }
 
@@ -481,6 +490,14 @@ impl PendingTransition {
     #[must_use]
     pub fn reporting(mut self, code: String, message: String) -> Self {
         self.reason = Some((code, message));
+        self
+    }
+
+    /// The same transition, recording `reason` as the instance's `StateTransitionReason` when
+    /// it is applied.
+    #[must_use]
+    pub fn transitioning_because(mut self, reason: String) -> Self {
+        self.transition_reason = Some(reason);
         self
     }
 
@@ -516,6 +533,7 @@ impl PendingTransition {
             to,
             due_at: due_instant(span.saturating_sub(elapsed)),
             reason: None,
+            transition_reason: None,
         }
     }
 }

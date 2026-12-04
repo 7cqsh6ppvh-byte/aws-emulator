@@ -1049,9 +1049,20 @@ pub fn civil_utc(at: SystemTime, format: &str) -> String {
 /// in UTC, named by its zone.
 const USER_INITIATED_REASON_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S GMT";
 
+/// The `StateTransitionReason` EC2 records on an instance it TERMINATED DURING ITS LAUNCH
+/// because something the client's launch named would not serve it.
+///
+/// "The reason for the most recent state transition" (`Instance$StateTransitionReason`) for
+/// such an instance is the launch-failure CLASS, not the reason of a shutdown somebody asked
+/// for: the model's own catalog of state-change classes names it
+/// `Client.InternalError`, "a client error caused the instance to terminate during launch"
+/// (`smithy_query(query="doc",shape="StateReason",member="Message")`). Fixed text for the
+/// class — a launch nobody asked to end carries no instant of a caller's call and no sentence
+/// of its own; WHICH client error it was is the instance's `StateReason`, recorded beside it.
+pub const INSTANCE_TRANSITION_REASON_LAUNCH_FAILED: &str = "Client.InternalError";
+
 /// The `StateReason$Code` EC2 records on an instance a caller asked to shut down.
 pub const INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN: &str = "Client.UserInitiatedShutdown";
-
 /// The `StateReason$Message` that goes with [`INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN`]:
 /// "the message for the state change" EC2 spells as the code followed by its description
 /// (`StateReason$Message`).

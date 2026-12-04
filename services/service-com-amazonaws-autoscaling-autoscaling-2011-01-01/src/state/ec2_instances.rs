@@ -163,6 +163,26 @@ struct LaunchParameters {
     root_block_device: Option<EbsBlockDevice>,
 }
 
+/// The idempotency token Amazon EC2 Auto Scaling makes the launch of ONE instance under.
+///
+/// "The idempotency token you provided when you launched the instance, if applicable"
+/// (`Instance$ClientToken`): an instance a group launches is launched by a request of THIS
+/// service's — "the ID of the requester that launched the instances on your behalf … Auto
+/// Scaling" (`Reservation$RequesterId`) — and this service makes that request under a token of
+/// its own, so the instance reports one instead of the empty value Amazon EC2 renders for a
+/// launch that carried none.
+///
+/// ONE token per instance, because each instance is launched on its own (one reservation
+/// each): a token names the ONE launch it was spent on ("unique, case-sensitive identifier …
+/// to ensure the idempotency of the request", `RunInstancesRequest$ClientToken`, whose
+/// constraint is "maximum 64 ASCII characters"), so no two launches may share one. Minted as a
+/// v4 UUID through the maintained `uuid` crate — the form an idempotency token takes and 36 of
+/// the 64 characters the member admits — rather than derived from anything of the group, which
+/// would repeat a token across its capacity changes.
+fn launch_client_token() -> String {
+    ::uuid::Uuid::new_v4().to_string()
+}
+
 /// Launch `request.count` instances for the group and answer the ones Amazon EC2
 /// stored, in launch order.
 ///
@@ -454,8 +474,10 @@ pub fn launch<Eng: Send + Sync + 'static>(
             // CREATES beside the instance, read once above.
             launched_volume_tags: launched_volume_tags.clone(),
             launched_interface_tags: launched_interface_tags.clone(),
-            // No client token: this launch is not a caller's request to replay.
-            client_token: None,
+            // The idempotency token this service makes the launch under, one per instance
+            // ([`launch_client_token`]): the launch IS a request of Amazon EC2 Auto Scaling's,
+            // so the instance reports the token that request carried.
+            client_token: Some(launch_client_token()),
             // An Auto Scaling group's own capacity is on-demand here: no Spot Instance
             // request is modelled, so the instance fulfills none. A unit of capacity bought
             // as SPOT does fulfil one, which is recorded below once the instance it bought
@@ -473,7 +495,20 @@ pub fn launch<Eng: Send + Sync + 'static>(
         store.insert_reservation(ec2::ReservationRecord {
             reservation_id,
             owner_id: ::engine::emulator_account_id().to_string(),
-            requester_id: None,
+            // "The ID of the requester that launched the instances on your behalf (for
+            // example, Amazon Web Services Management Console or Auto Scaling)"
+            // (`Reservation$RequesterId`), and "the ID of the entity that launched the
+            // instance on your behalf" as the `requester-id` filter of a describe words it:
+            // this launch is a request of THIS service's, made on the account's behalf, so the
+            // reservation names the requester that made it rather than leaving the member out
+            // the way a reservation of the caller's OWN launch does — which is what tells an
+            // instance a group launched from one a client launched itself.
+            //
+            // The id is an ACCOUNT id, and this emulator serves exactly one account
+            // ([`engine::emulator_account_id`], the one such id in this tree): the service
+            // that made the launch is served out of it, so that is the id it is named by. No
+            // account number of an AWS-owned service account is invented here.
+            requester_id: Some(::engine::emulator_account_id().to_string()),
             instance_ids: Vec::new(),
         });
         store.insert_instance(record);
@@ -721,8 +756,9 @@ pub fn finish_starting<Eng: Send + Sync + 'static>(
             to: ec2::InstanceStateName::Running,
             due_at: ::std::time::Instant::now() + remaining,
             // Coming into service is the ordinary end of a launch, so the move records no
-            // state reason of its own.
+            // state reason of its own, and none for the transition either.
             reason: None,
+            transition_reason: None,
         });
         // The guest comes up with it: its first boot is what runs the user-data program the
         // wait state exists for, so it is owed at the same instant.

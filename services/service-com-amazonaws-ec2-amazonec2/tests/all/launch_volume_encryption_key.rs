@@ -46,7 +46,7 @@ use super::ec2_query::{call, element, elements, error_code, error_message, index
 use super::wire::{child, child_text, document};
 
 /// The Region every call here is signed for.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// An AMI id of the right FORM that this account holds no image for: the launch is served,
 /// and its root device is the one the image this crate publishes by default carries — which
@@ -55,7 +55,7 @@ const AMI: &str = "ami-0123456789abcdef0";
 
 /// A device that is not the AMI's root one, so a row can show the rules hold for any entry of
 /// the mapping rather than only for the device the instance boots from.
-const OTHER_DEVICE: &str = "/dev/sdf";
+pub(crate) const OTHER_DEVICE: &str = "/dev/sdf";
 
 /// The refusal a mapping that names a key without asking for encryption is answered with, and
 /// EC2's whole sentence for it — spelled out here rather than imported from the service crate,
@@ -70,25 +70,25 @@ const INVALID_KEY_STATE_MESSAGE: &str =
     "Client.InvalidKMSKey.InvalidState: The KMS key provided is in an incorrect state";
 
 /// The two `InstanceStateName`s a launch settles in.
-const RUNNING: &str = "running";
-const TERMINATED: &str = "terminated";
+pub(crate) const RUNNING: &str = "running";
+pub(crate) const TERMINATED: &str = "terminated";
 
 /// The state every launch answers with, and the state an instance on its way out passes
 /// through: the two a settling poll waits to leave, neither of them a state an instance stays
 /// in.
-const PENDING: &str = "pending";
-const SHUTTING_DOWN: &str = "shutting-down";
+pub(crate) const PENDING: &str = "pending";
+pub(crate) const SHUTTING_DOWN: &str = "shutting-down";
 
 /// How long a poll keeps looking for the move the clock owes an instance before it gives up: a
 /// generous multiple of the service's own span, so a loaded host is never the reason a case
 /// fails.
-const POLL_DEADLINE: Duration = Duration::from_secs(120);
+pub(crate) const POLL_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How long a poll waits before looking again.
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// One request's form parameters, as the ec2Query harness takes them.
-type Params = Vec<(String, String)>;
+pub(crate) type Params = Vec<(String, String)>;
 
 /// A `(key, value)` request parameter.
 fn p(key: &str, value: impl Into<String>) -> (String, String) {
@@ -98,7 +98,7 @@ fn p(key: &str, value: impl Into<String>) -> (String, String) {
 /// Amazon EC2 and AWS KMS over ONE shared engine, exactly as the assembled router mounts
 /// them: the key a launch's volumes name is a resource of that service, created through its
 /// own API.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -108,7 +108,12 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One AWS KMS call, which must be served, answering its payload.
-async fn kms_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+pub(crate) async fn kms_ok(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
     let request = ::http::Request::builder()
         .method("POST")
         .uri(format!("https://kms.{REGION}.amazonaws.com/"))
@@ -140,7 +145,7 @@ async fn kms_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: 
 }
 
 /// One customer managed key KMS minted, answering its key id.
-async fn key(router: &MultiServiceRouter, case: &str) -> String {
+pub(crate) async fn key(router: &MultiServiceRouter, case: &str) -> String {
     let created = kms_ok(router, case, "CreateKey", json!({})).await;
     created["KeyMetadata"]["KeyId"]
         .as_str()
@@ -151,7 +156,10 @@ async fn key(router: &MultiServiceRouter, case: &str) -> String {
 }
 
 /// One `RunInstances` of a single instance, with `extra` beside the members every row carries.
-async fn launch(router: &MultiServiceRouter, extra: &[(String, String)]) -> (u16, String) {
+pub(crate) async fn launch(
+    router: &MultiServiceRouter,
+    extra: &[(String, String)],
+) -> (u16, String) {
     let mut params = vec![p("ImageId", AMI), p("MinCount", "1"), p("MaxCount", "1")];
     params.extend_from_slice(extra);
     call(router, REGION, "RunInstances", &params).await
@@ -159,7 +167,7 @@ async fn launch(router: &MultiServiceRouter, extra: &[(String, String)]) -> (u16
 
 /// The root device name an instance launched from [`AMI`] reports, read off a probe launch
 /// rather than written here: it is the AMI's own `rootDeviceName`.
-async fn root_device(router: &MultiServiceRouter, case: &str) -> String {
+pub(crate) async fn root_device(router: &MultiServiceRouter, case: &str) -> String {
     let (status, body) = launch(router, &[]).await;
     assert_eq!(
         status, 200,
@@ -174,7 +182,7 @@ async fn root_device(router: &MultiServiceRouter, case: &str) -> String {
 }
 
 /// One `DescribeInstances` narrowed to `instance_id`, as its body.
-async fn describe(router: &MultiServiceRouter, case: &str, instance_id: &str) -> String {
+pub(crate) async fn describe(router: &MultiServiceRouter, case: &str, instance_id: &str) -> String {
     let (status, body) = call(
         router,
         REGION,
@@ -191,7 +199,7 @@ async fn describe(router: &MultiServiceRouter, case: &str, instance_id: &str) ->
 
 /// The `BlockDeviceMapping.1` fields of a REQUEST that name `device` with the Amazon EBS
 /// members `members` carries.
-fn request_mapping(device: &str, members: &[(&str, &str)]) -> Params {
+pub(crate) fn request_mapping(device: &str, members: &[(&str, &str)]) -> Params {
     let mut params = vec![p("BlockDeviceMapping.1.DeviceName", device)];
     for (member, value) in members {
         params.push(p(&format!("BlockDeviceMapping.1.Ebs.{member}"), *value));
@@ -200,7 +208,7 @@ fn request_mapping(device: &str, members: &[(&str, &str)]) -> Params {
 }
 
 /// The same mapping as the launch parameters of a launch template VERSION.
-fn template_mapping(device: &str, members: &[(&str, &str)]) -> Params {
+pub(crate) fn template_mapping(device: &str, members: &[(&str, &str)]) -> Params {
     let mut params = vec![p("LaunchTemplateData.BlockDeviceMapping.1.DeviceName", device)];
     for (member, value) in members {
         params.push(p(
@@ -217,7 +225,7 @@ fn template_mapping(device: &str, members: &[(&str, &str)]) -> Params {
 /// The template itself is always stored: Amazon EC2 keeps the launch parameters a version
 /// carries and resolves them when the version is CONSUMED, so a version naming a key — with or
 /// without the encryption flag, usable or not — is created and only its launch is judged.
-async fn template(
+pub(crate) async fn template(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,

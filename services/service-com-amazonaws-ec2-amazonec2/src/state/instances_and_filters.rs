@@ -732,11 +732,18 @@ impl ComAmazonawsEc2Amazonec2State {
             // bounded by the chain itself: [`InstanceRecord::state_after`] gives `terminated`
             // no successor, so at most the two moves of one chain are applied here, and a move
             // still in its span ends it.
-            while let Some((state, due_at, reason)) = instance
+            while let Some((state, due_at, reason, transition_reason)) = instance
                 .pending_transition
                 .as_ref()
                 .filter(|pending| now >= pending.due_at)
-                .map(|pending| (pending.to, pending.due_at, pending.reason.clone()))
+                .map(|pending| {
+                    (
+                        pending.to,
+                        pending.due_at,
+                        pending.reason.clone(),
+                        pending.transition_reason.clone(),
+                    )
+                })
             {
                 instance.state = state;
                 instance.pending_transition = None;
@@ -750,6 +757,13 @@ impl ComAmazonawsEc2Amazonec2State {
                 if let Some(reason) = reason {
                     instance.state_reason = Some(reason);
                 }
+                // And the reason of the TRANSITION itself, where the move carries one: "the
+                // reason for the most recent state transition"
+                // (`Instance$StateTransitionReason`) names the move that has just been made,
+                // so it is recorded here beside the state it put the instance in.
+                if let Some(transition_reason) = transition_reason {
+                    instance.state_transition_reason = Some(transition_reason);
+                }
                 // The SECOND half of a move that chains: an instance that has just begun
                 // shutting down is `terminated` a span later, whether or not anybody calls
                 // again ([`InstanceRecord::state_after`], the one statement of that pair).
@@ -758,6 +772,7 @@ impl ComAmazonawsEc2Amazonec2State {
                         to: next,
                         due_at: due_at + TRANSITION_DELAY,
                         reason: None,
+                        transition_reason: None,
                     });
                 }
                 // A completed termination releases the instance's primary private address:
