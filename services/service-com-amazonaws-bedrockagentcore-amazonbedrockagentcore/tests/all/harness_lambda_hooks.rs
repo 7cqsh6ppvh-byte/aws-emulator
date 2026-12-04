@@ -46,7 +46,7 @@ const RUNTIME_SESSION: &str = "harness-hooks-session-0000000000001";
 
 /// The prompt every invocation carries. The hook functions answer with it, so a reason that
 /// does not carry it is an event that did not carry the conversation.
-const PROMPT: &str = "look up the code for the dock";
+pub(crate) const PROMPT: &str = "look up the code for the dock";
 
 /// The tool the harness registers.
 const TOOL_NAME: &str = "lookup_code";
@@ -57,11 +57,11 @@ const RUNTIME: &str = "python3.12";
 const HANDLER: &str = "index.handler";
 
 /// `HarnessStopReason` members this suite asserts.
-const STOP_END_TURN: &str = "end_turn";
+pub(crate) const STOP_END_TURN: &str = "end_turn";
 /// See [`STOP_END_TURN`].
-const STOP_TOOL_USE: &str = "tool_use";
+pub(crate) const STOP_TOOL_USE: &str = "tool_use";
 /// See [`STOP_END_TURN`].
-const STOP_HOOK_STOPPED: &str = "hook_stopped";
+pub(crate) const STOP_HOOK_STOPPED: &str = "hook_stopped";
 
 /// The reason reported for a decision a target's `failureMode` settled rather than the
 /// target itself.
@@ -141,7 +141,7 @@ type Lambda =
     service_com_amazonaws_lambda_awsgirapiservice::EmulatedService<engine::InMemoryEngine>;
 
 /// The three services over ONE shared engine, as the router mounts them.
-fn router() -> MultiServiceRouter {
+pub(crate) fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -246,7 +246,11 @@ fn package(source: &str) -> String {
 
 /// Create a Lambda function whose handler is `source`, and answer the ARN Lambda minted —
 /// once the function has reached the state an invocation needs.
-async fn create_function(router: &MultiServiceRouter, name: &str, source: &str) -> String {
+pub(crate) async fn create_function(
+    router: &MultiServiceRouter,
+    name: &str,
+    source: &str,
+) -> String {
     let (status, created) = call(
         router,
         "lambda",
@@ -303,7 +307,7 @@ async fn await_active(router: &MultiServiceRouter, name: &str) {
 }
 
 /// A `lambda` hook target invoking `arn`, carrying `failure_mode` when the row states one.
-fn lambda_target(arn: &str, failure_mode: Option<&str>) -> Value {
+pub(crate) fn lambda_target(arn: &str, failure_mode: Option<&str>) -> Value {
     let mut target = json!({"arn": arn});
     if let (Some(members), Some(mode)) = (target.as_object_mut(), failure_mode) {
         members.insert("failureMode".to_string(), json!(mode));
@@ -312,12 +316,12 @@ fn lambda_target(arn: &str, failure_mode: Option<&str>) -> Value {
 }
 
 /// A hook of `event` named `name`, pointed at the target `target`.
-fn hook(event: &str, name: &str, target: Value) -> Value {
+pub(crate) fn hook(event: &str, name: &str, target: Value) -> Value {
     json!({event: {"name": name, "target": target}})
 }
 
 /// The inline-function tool a harness registers.
-fn registered_tool() -> Value {
+pub(crate) fn registered_tool() -> Value {
     registered_tool_of("inline_function", TOOL_NAME)
 }
 
@@ -351,7 +355,7 @@ fn registered_tool_of(tool_type: &str, name: &str) -> Value {
 
 /// Create a harness carrying `hooks`, and `tools` when the row registers any; answer its
 /// `harnessArn`.
-async fn create_harness(
+pub(crate) async fn create_harness(
     router: &MultiServiceRouter,
     name: &str,
     hooks: Value,
@@ -380,10 +384,10 @@ async fn create_harness(
 }
 
 /// One frame of the stream an invocation served: its event type and its payload.
-type Frame = (String, Value);
+pub(crate) type Frame = (String, Value);
 
 /// `InvokeHarness` over `messages`, answering the frames of the stream it served.
-async fn invoke_harness(
+pub(crate) async fn invoke_harness(
     router: &MultiServiceRouter,
     case: &str,
     harness_arn: &str,
@@ -448,12 +452,12 @@ fn decode_frames(case: &str, body: &[u8]) -> Vec<Frame> {
 }
 
 /// The conversation an invocation carries: one user turn stating [`PROMPT`].
-fn conversation() -> Value {
+pub(crate) fn conversation() -> Value {
     json!([{"role": "user", "content": [{"text": PROMPT}]}])
 }
 
 /// The `(name, type, decision, reason)` of every `hookEvent` the stream carried, in order.
-fn hook_events(frames: &[Frame]) -> Vec<(String, String, String, String)> {
+pub(crate) fn hook_events(frames: &[Frame]) -> Vec<(String, String, String, String)> {
     frames
         .iter()
         .filter(|(event_type, _)| event_type == "hookEvent")
@@ -470,7 +474,7 @@ fn hook_events(frames: &[Frame]) -> Vec<(String, String, String, String)> {
 }
 
 /// The stop reason of every `messageStop` the stream carried, in order.
-fn stop_reasons(frames: &[Frame]) -> Vec<String> {
+pub(crate) fn stop_reasons(frames: &[Frame]) -> Vec<String> {
     frames
         .iter()
         .filter(|(event_type, _)| event_type == "messageStop")
@@ -484,7 +488,7 @@ fn stop_reasons(frames: &[Frame]) -> Vec<String> {
 }
 
 /// The kinds of event the stream carried, in order.
-fn event_kinds(frames: &[Frame]) -> Vec<String> {
+pub(crate) fn event_kinds(frames: &[Frame]) -> Vec<String> {
     frames
         .iter()
         .map(|(event_type, _)| event_type.clone())
