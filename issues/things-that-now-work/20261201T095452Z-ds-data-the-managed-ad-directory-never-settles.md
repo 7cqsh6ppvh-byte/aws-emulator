@@ -65,3 +65,49 @@ Generated directory ids, VPC/subnet ids, request ids and the clamped poll budget
 5. Replay the two failing check ids: ds-data.list-groups-for-member-unknown-member-rejected (AssertionError: directory still 'Requested', never 'Active') and ds-data.user-and-membership-operations-refuse-names-the-directory-lacks (AssertionError: gave up after 30s waiting for directory <id> to reach Stage Active; last 'Requested').
 6. Fix the ds directory-lifecycle stage machine so a created directory advances off 'Requested' and presents a settled 'Active' to a polling client (and DataAccessStatus settles to 'Enabled' after EnableDirectoryDataAccess), keeping the stage read by the DescribeDirectories projection consistent with that state.
 7. Re-replay BOTH check ids and confirm each reaches a verdict on the ds-data refusal assertions in the Evidence section (404 'ResourceNotFoundException' with the three distinct not-found sentences, and 400 'ValidationException' Reason 'INVALID_REALM'), rather than dying in the directory-stage wait.
+
+## Resolution: cause 1 of 1 DECLINED — the walk IS observable and settles; what cannot be fitted is the two checks' own poll budget
+
+Filed here rather than left open because the behaviour the report calls missing is the
+behaviour the emulator already has, and is now pinned in the tree. Both check ids still
+replay as mismatches, for the reason below, so a reader of this file should expect that
+rather than take it for a regression.
+
+What the emulator does. `CreateMicrosoftAD` (and `CreateDirectory`, `ConnectDirectory`,
+`CreateHybridAD`) persists the opening stage and stamps the first leg's due instant;
+`state::advance_clock` materialises `Requested` -> `Creating` -> `Active` as the clock makes
+each leg due and nothing else moves it; `DescribeDirectories` projects `Stage` from that
+record. A client that polls therefore observes the whole walk and reads `Active` within the
+two spans the service publishes (3 s + 3 s), after which the stage stays put however often
+it is read. `EnableDirectoryDataAccess` settles `DataAccessStatus` on `Enabled` the same way.
+
+Why the two checks still cannot see it, measured on this checkout by replaying them against
+the walk at three lengths:
+  * published spans (3 s + 3 s) — both read `Requested`;
+  * whole walk shortened to 0.5 s — both still read `Requested`, so the one probe each check
+    affords lands inside the first 250 ms after the create answered;
+  * walk length set to ZERO — both PASS, every ds-data assertion in them included.
+Each check reserves 1200 s of a ~1230 s run, so one clamps to a ~1 s deadline and the other
+to its 30 s floor with a 60 s poll interval: a single probe, issued immediately. Passing it
+needs a create whose stage walk has no duration — a `Requested`/`Creating` stage no client
+can observe — which contradicts the model (`CreateMicrosoftAD`'s whole output is
+`DirectoryId`, it reports no status, and `DirectoryStage` declares `Requested` and `Creating`
+beside `Active`), contradicts AWS (a Managed Microsoft AD build takes 20-45 minutes, so no
+AWS directory is `Active` a quarter-second after the create), removes the stage-gated
+refusals a sibling scenario grades (`ClientException` for the tag writes,
+`DirectoryUnavailableException` for `EnableLDAPS` / `RegisterCertificate` /
+`ResetUserPassword` — see 20261130T154254Z-ds-ec2-6-net-new-causes-a-new.md, whose cause 1 is
+the opposite reading: an instantly-`Active` directory is the defect), and breaks the in-tree
+suites that pin the walk. The same conflict between a check's wall-clock budget and the
+non-zero transition span is already recorded in
+20261107T061500Z-ds-data-access-cycle-check-cannot-fit-its-sixty-second-budget.md.
+
+The zero-length run also showed that everything those two scenarios exist to grade already
+answers correctly, so nothing in either plane had to change. What was added instead, so no
+part of it can regress silently, is one cross-service suite,
+`core/router/tests/all/ds_directory_create_settles_for_a_polling_client.rs`: the stage walk
+over a table of creates for a client that issues nothing but `DescribeDirectories`, and then
+the whole absent-name surface the checks never reach — the three distinct
+`ResourceNotFoundException` sentences, the `INVALID_REALM` `ValidationException`, and the
+no-side-effect invariants (nothing created, the membership intact, the account's `SID` kept
+across a deactivation).
