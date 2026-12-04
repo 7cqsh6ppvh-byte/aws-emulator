@@ -20,7 +20,9 @@ pub struct BatchDescribeEntitiesInput {
 // `skip_validation` names `Catalog` (see `CancelChangeSetInput`) and `EntityId`: a batch
 // read reports a malformed entry PER ENTRY in `Errors`, so an `EntityId` outside the
 // published form must reach the handler rather than failing the whole call at the
-// boundary.
+// boundary. The member is still bounded by the modelled `@length` of the shape it
+// targets, which is the shape the `Errors` key carries too — the handler refuses an id
+// outside that length for the whole call, since no entry could be reported under it.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.marketplacecatalog#EntityRequest",
     skip_validation = ["Catalog", "EntityId"]

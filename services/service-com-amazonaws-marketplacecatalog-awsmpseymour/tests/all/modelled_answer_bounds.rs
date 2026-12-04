@@ -55,6 +55,13 @@ const MESSAGE_MAX: usize = 2048;
 /// message had room for: enough to see WHICH value was refused.
 const NAMED_HEAD: usize = 255;
 
+/// How long an entity id may be: the `@length(min: 1, max: 255)` of `EntityId`, the shape
+/// `EntityRequest$EntityId` targets and the KEY shape of the `EntityDetails` / `Errors`
+/// maps a batch read answers with (`smithy_query(query="shape", shape="EntityId,Errors")`).
+/// Written out here rather than read from the crate so an implementation quoting its own
+/// bound cannot make this suite pass.
+const ENTITY_ID_MAX: usize = 255;
+
 /// One emulator: a router carrying only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -292,13 +299,14 @@ async fn a_top_level_fault_quoting_a_submitted_value_stays_inside_its_message_le
     }
 }
 
-/// RULE, for the fault a batch read reports per entry: a `BatchDescribeErrorDetail`
-/// quotes the entry's own submitted id, so that `ErrorMessage` is held to the same bound
-/// as a top-level `Message` — the call still answering 200 and reporting the entry under
-/// the id that was asked for.
+/// RULE, on the batch read's two channels: an entry whose id is outside the modelled
+/// length of the key shape the answer would report it under refuses the whole call, its
+/// top-level `Message` held to the same bound as any other; an entry inside that length is
+/// reported per entry, and the `BatchDescribeErrorDetail` quoting its submitted id is held
+/// to that bound too.
 ///
-/// The rows differ along the size of the submitted id, and the last one carries a second
-/// entry beside it, so the bound is asserted on an entry of a mixed batch too.
+/// The rows differ along the size of the submitted id, and the last refused one carries a
+/// second entry beside it, so the bound is asserted on a mixed batch too.
 #[tokio::test]
 async fn a_batch_entry_quoting_its_submitted_id_stays_inside_its_message_length() {
     let router = emulator();
@@ -324,17 +332,44 @@ async fn a_batch_entry_quoting_its_submitted_id_stays_inside_its_message_length(
         )
         .await;
         assert_eq!(
+            (answer.status, answer.error_code()),
+            (422, "ValidationException"),
+            "case {case:?}: an id past the modelled length of the key it would be reported \
+             under must be the modelled 422, got {} {:?} with {:?}",
+            answer.status,
+            answer.error_code(),
+            answer.body
+        );
+        assert_inside_the_message_bound(&case, &answer.message(), &entity_id);
+    }
+
+    // An id INSIDE that length, outside the published form: the per-entry channel, whose
+    // own `ErrorMessage` is held to the same bound.
+    for size in [3, ENTITY_ID_MAX] {
+        let entity_id = format!("{}!", "a".repeat(size - 1));
+        let case = format!("a malformed entry of {size} characters");
+        let answer = call(
+            &router,
+            "POST",
+            "/BatchDescribeEntities",
+            Some(json!({"EntityRequestList": [
+                {"Catalog": CATALOG, "EntityId": entity_id},
+                {"Catalog": CATALOG, "EntityId": MISSING},
+            ]})),
+        )
+        .await;
+        assert_eq!(
             answer.status, 200,
-            "case {case:?}: a batch read answers 200 whatever its entries resolve to, got \
-             {} with {:?}",
+            "case {case:?}: an entry inside the key's modelled length is reported per \
+             entry, got {} with {:?}",
             answer.status, answer.body
         );
         let entry = format!("/Errors/{entity_id}");
         assert_eq!(
             answer.text(&format!("{entry}/ErrorCode")),
             "ValidationException",
-            "case {case:?}: an id past the modelled length is reported as the malformed \
-             id it is, under the id that was asked for, got {:?}",
+            "case {case:?}: a malformed id is reported under the id that was asked for, \
+             got {:?}",
             answer.body
         );
         assert_inside_the_message_bound(
@@ -342,14 +377,12 @@ async fn a_batch_entry_quoting_its_submitted_id_stays_inside_its_message_length(
             &answer.text(&format!("{entry}/ErrorMessage")),
             &entity_id,
         );
-        if beside {
-            assert_eq!(
-                answer.text(&format!("/Errors/{MISSING}/ErrorCode")),
-                "ResourceNotFoundException",
-                "case {case:?}: the entry beside it must still be reported on its own \
-                 terms, got {:?}",
-                answer.body
-            );
-        }
+        assert_eq!(
+            answer.text(&format!("/Errors/{MISSING}/ErrorCode")),
+            "ResourceNotFoundException",
+            "case {case:?}: the entry beside it must still be reported on its own terms, \
+             got {:?}",
+            answer.body
+        );
     }
 }

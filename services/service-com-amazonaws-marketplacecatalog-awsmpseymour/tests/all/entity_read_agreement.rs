@@ -217,12 +217,15 @@ async fn create_entity(router: &MultiServiceRouter, title: &str) -> String {
 }
 
 /// What the rule requires of an id: the catalog holds it, it is well formed and the
-/// catalog does not hold it, or it is no entity id at all.
+/// catalog does not hold it, it is no entity id at all, or it is outside the modelled
+/// length of the shape the entry would be REPORTED under — which no answer can key, so
+/// that one is refused for the whole call rather than per entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdict {
     Held,
     Missing,
     Malformed,
+    PastBound,
 }
 
 /// RULE: both read paths judge an entity id by the syntax the service publishes, so for
@@ -292,24 +295,39 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
         (
             format!("one past the published length bound ({})", ENTITY_ID_MAX + 1),
             &past_bound,
-            Verdict::Malformed,
+            Verdict::PastBound,
         ),
         (
             "far past the published length bound (1024)".to_string(),
             &far_past_bound,
-            Verdict::Malformed,
+            Verdict::PastBound,
         ),
     ];
 
     for (case, entity_id, verdict) in &rows {
         let single = describe_entity(&router, entity_id).await;
         let batch = batch_describe_entities(&router, &[entity_id]).await;
-        assert_eq!(
-            batch.status, 200,
-            "case {case:?}: a batch read answers 200 whatever its entries resolve to, got \
-             {} with {:?}",
-            batch.status, batch.body
-        );
+        // An id inside the modelled length of the key shape is reported per entry, so the
+        // call still answers 200; one outside it could be keyed by no answer, so the batch
+        // read refuses the whole call exactly as the single read does.
+        if *verdict == Verdict::PastBound {
+            assert_eq!(
+                (batch.status, batch.error_code()),
+                (422, "ValidationException"),
+                "case {case:?}: an id past the modelled length of the key it would be \
+                 reported under must be refused for the whole call, got {} {:?} with {:?}",
+                batch.status,
+                batch.error_code(),
+                batch.body
+            );
+        } else {
+            assert_eq!(
+                batch.status, 200,
+                "case {case:?}: a batch read answers 200 whatever its entries inside the \
+                 key length resolve to, got {} with {:?}",
+                batch.status, batch.body
+            );
+        }
 
         match verdict {
             Verdict::Held => {
@@ -361,7 +379,7 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
                     single.message()
                 );
             }
-            Verdict::Malformed => {
+            Verdict::Malformed | Verdict::PastBound => {
                 assert_eq!(
                     (single.status, single.error_code()),
                     (422, "ValidationException"),
@@ -385,6 +403,25 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
         }
 
         if *verdict == Verdict::Held {
+            continue;
+        }
+
+        // An entry refused for the whole call is reported in no map at all, so the
+        // agreement between the two paths is in the top-level fault itself.
+        if *verdict == Verdict::PastBound {
+            assert_eq!(
+                batch.message(),
+                single.message(),
+                "case {case:?}: both paths must state the same fault, got {:?} beside {:?}",
+                batch.message(),
+                single.message()
+            );
+            assert!(
+                batch.body.pointer("/Errors").is_none()
+                    && batch.body.pointer("/EntityDetails").is_none(),
+                "case {case:?}: a refused call keys nothing at all, got {:?}",
+                batch.body
+            );
             continue;
         }
 
@@ -423,7 +460,13 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
     // One call carrying every id of the table at once — the published maximum for
     // `EntityRequestList` is 20 (`@length(min: 1, max: 20)`), so the whole class fits in
     // one batch. Each entry lands under its own id, whatever the entries beside it are.
-    let requested: Vec<&str> = rows.iter().map(|(_, entity_id, _)| *entity_id).collect();
+    // The ids past the key's modelled length are left out: one of them refuses the whole
+    // call, so no mixed batch carrying one reports an entry for anything beside it.
+    let mixed: Vec<&(String, &str, Verdict)> = rows
+        .iter()
+        .filter(|(_, _, verdict)| *verdict != Verdict::PastBound)
+        .collect();
+    let requested: Vec<&str> = mixed.iter().map(|(_, entity_id, _)| *entity_id).collect();
     assert!(
         requested.len() <= 20,
         "the table must fit one batch, got {} entries",
@@ -435,7 +478,7 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
         "a mixed batch answers 200, got {} with {:?}",
         batch.status, batch.body
     );
-    for (case, entity_id, verdict) in &rows {
+    for (case, entity_id, verdict) in &mixed {
         let served = batch.holds("/EntityDetails", entity_id);
         let failed = batch.holds("/Errors", entity_id);
         assert_eq!(
@@ -448,7 +491,7 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
         let expected_code = match verdict {
             Verdict::Held => continue,
             Verdict::Missing => "ResourceNotFoundException",
-            Verdict::Malformed => "ValidationException",
+            Verdict::Malformed | Verdict::PastBound => "ValidationException",
         };
         let reported_code = batch.text(&format!(
             "/Errors/{}/ErrorCode",

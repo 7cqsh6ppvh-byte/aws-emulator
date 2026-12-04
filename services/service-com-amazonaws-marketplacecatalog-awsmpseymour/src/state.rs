@@ -4602,7 +4602,7 @@ pub const ENTITY_ID_PATTERN: &str = "^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$";
 /// id is three characters long), the whole id within the modelled
 /// [`ENTITY_MEMBER_MAX`].
 pub fn is_entity_id(value: &str) -> bool {
-    if value.chars().count() > ENTITY_MEMBER_MAX {
+    if !is_entity_id_length(value) {
         return false;
     }
     let mut middle = value.chars();
@@ -4613,6 +4613,38 @@ pub fn is_entity_id(value: &str) -> bool {
         && last.is_ascii_alphanumeric()
         && !middle.as_str().is_empty()
         && middle.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-'))
+}
+
+/// Whether `value` is inside the modelled `@length` of the shape every member
+/// naming an entity targets: at least one character and at most
+/// [`ENTITY_MEMBER_MAX`].
+///
+/// The length half of [`is_entity_id`], named on its own because it is the half
+/// that bounds a RESPONSE as well as a request: `EntityId` is the key shape of
+/// the maps a batch read answers with, so a value outside this length is one no
+/// answer can report under itself.
+fn is_entity_id_length(value: &str) -> bool {
+    (1..=ENTITY_MEMBER_MAX).contains(&value.chars().count())
+}
+
+/// The length check every member naming an entity runs on a submitted id, and
+/// the fault for one outside it.
+///
+/// A member whose boundary validation this service replaces with a predicate of
+/// its own is still bounded by the modelled `@length` of the shape it targets
+/// ([`ENTITY_MEMBER_MAX`]), and that same shape keys the `EntityDetails` /
+/// `Errors` maps of a batch read: a value outside the length can therefore
+/// neither be accepted nor reported back under itself, so it is refused for the
+/// whole call — with the fault a single read of that id raises
+/// ([`invalid_entity_id`]) — before anything is read. Which strings of that
+/// length are entity ids at all is the other half of the judgement
+/// ([`is_entity_id`]), and that one a batch read may report per entry.
+pub fn check_entity_id_length(entity_id: &str) -> Result<(), ValidationException> {
+    if is_entity_id_length(entity_id) {
+        Ok(())
+    } else {
+        Err(invalid_entity_id(entity_id))
+    }
 }
 
 /// The modelled `ValidationException` payload for an entity id outside
