@@ -3,11 +3,11 @@
 //! What a refused `ScanSbom` call REPORTS about the failure, end-to-end over
 //! HTTP.
 //!
-//! RULE: a refusal states its class in the `message` and in nothing else — the
-//! HTTP 400 `ValidationException` body Amazon Inspector Scan answers an
-//! unscannable `sbom` with carries `message` alone, with no classification
-//! member and no per-member field list beside it, so the sentence is the whole
-//! of what a caller reads. The sentence is the fixed text
+//! RULE: a refusal of client input is answered through the service's own
+//! modeled error shape — the HTTP 400 `ValidationException` body carries the
+//! sentence, the `reason` classifying the defect and, where the defect is
+//! located at a named member, a `fields` entry naming it, and nothing beside
+//! the members the model declares. The sentence is the fixed text
 //! `Input SBOM failed validation: ` followed by the clause for the CLASS of
 //! defect:
 //!
@@ -23,13 +23,16 @@
 //! The rows differ along what the rule generalises over: the class of defect,
 //! the JSON type the request sent, the member that failed (the document's own
 //! and a component's), the nesting level it failed at, and — for the component
-//! ceiling — the count.
+//! ceiling — the count. WHICH classification each class carries, and which
+//! member it names, is pinned in `scan_sbom_refusal_classification.rs`.
 //!
 //! Shares the HTTP helpers of `scan_sbom.rs` through the `super` path the test
 //! crate root gives it.
 
 use super::scan_sbom::{bom, component, emulator, post_scan};
 use serde_json::{json, Value};
+use service_com_amazonaws_inspectorscan_inspectorscan::ops::types::VALIDATION_EXCEPTION_REASON_VALUES;
+use std::collections::BTreeSet;
 
 /// The fixed text every input-SBOM refusal's `message` opens with.
 const PREFIX: &str = "Input SBOM failed validation: ";
@@ -257,11 +260,11 @@ fn cases() -> Vec<Case> {
 }
 
 /// Every class of defect is refused with HTTP 400 `ValidationException` whose
-/// body is the sentence for that class and nothing else: no classification
-/// member, no field list, nothing a client could read as a second statement
-/// about the failure.
+/// body is the sentence for that class, the classification the model declares
+/// for it, and — at most — the member it was found at: never a member the
+/// modeled shape does not declare.
 #[tokio::test]
-async fn every_refusal_states_its_class_in_the_message_alone() {
+async fn every_refusal_states_its_class_in_the_modeled_members() {
     let (_engine, router) = emulator();
     for case in cases() {
         let (status, response) = post_scan(&router, &json!({ "sbom": case.sbom })).await;
@@ -284,9 +287,11 @@ async fn every_refusal_states_its_class_in_the_message_alone() {
             case.what
         );
         // `__type` is the protocol's error discriminator; every other member of
-        // the body is something the refusal states, and it states only the
-        // sentence above.
-        let members: Vec<String> = response
+        // the body is one the modeled shape declares. The two the model marks
+        // required are always there, and the optional field list is there
+        // exactly when the clause names the member that failed — a document
+        // nothing was read out of locates the defect at no member.
+        let members: BTreeSet<String> = response
             .as_object()
             .map(|body| {
                 body.keys()
@@ -295,11 +300,22 @@ async fn every_refusal_states_its_class_in_the_message_alone() {
                     .collect()
             })
             .unwrap_or_default();
+        let mut expected_members: BTreeSet<String> =
+            ["message", "reason"].into_iter().map(str::to_string).collect();
+        if case.condition != INVALID_JSON {
+            expected_members.insert("fields".to_string());
+        }
         assert_eq!(
-            members,
-            vec!["message".to_string()],
-            "case {:?}: the refusal carries the message alone, got {members:?} in \
+            members, expected_members,
+            "case {:?}: expected the members {expected_members:?}, got {members:?} in \
              {response}",
+            case.what
+        );
+        let reason = response["reason"].as_str().unwrap_or_default();
+        assert!(
+            VALIDATION_EXCEPTION_REASON_VALUES.contains(&reason),
+            "case {:?}: expected a classification the model's enum declares \
+             {VALIDATION_EXCEPTION_REASON_VALUES:?}, got {reason:?} in {response}",
             case.what
         );
     }

@@ -8,8 +8,11 @@
 //! naming the CLASS of defect (never an index, a member path, or a value read
 //! back out of the submitted document).
 //!
-//! The refusal body carries that sentence ALONE: `message` is the whole of it,
-//! as `scan_sbom_refusal_reason.rs` pins over the same classes of defect.
+//! The refusal body carries that sentence beside the members the modeled
+//! `ValidationException` declares — the `reason` classifying the defect and the
+//! `fields` entry naming the member it was found at — as
+//! `scan_sbom_refusal_reason.rs` and `scan_sbom_refusal_classification.rs` pin
+//! over the same classes of defect.
 //!
 //! The table below is that rule's cases, grouped by class. Each class is
 //! exercised in several forms — an absent member and a wrongly-valued one, a
@@ -23,6 +26,7 @@
 
 use super::scan_sbom::{bom, component, emulator, post_scan};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 /// The fixed text every input-SBOM refusal opens with.
 const PREFIX: &str = "Input SBOM failed validation: ";
@@ -370,10 +374,13 @@ async fn every_class_of_input_defect_is_refused_with_the_services_own_sentence()
             case.what,
             case.expect
         );
-        // The body carries the one member the recorded refusals of this
-        // operation carry: `message`. `__type` is the protocol's error
-        // discriminator, not a member of the shape.
-        let members: Vec<String> = response
+        // The body carries the members the modeled shape declares and nothing
+        // beside them. `__type` is the protocol's error discriminator, not a
+        // member of the shape; the optional field list is there exactly when
+        // the defect was located at a member, and WHICH classification and
+        // which member each class carries is pinned in
+        // `scan_sbom_refusal_classification.rs`.
+        let members: BTreeSet<String> = response
             .as_object()
             .map(|body| {
                 body.keys()
@@ -382,10 +389,14 @@ async fn every_class_of_input_defect_is_refused_with_the_services_own_sentence()
                     .collect()
             })
             .unwrap_or_default();
+        let mut expected_members: BTreeSet<String> =
+            ["message", "reason"].into_iter().map(str::to_string).collect();
+        if case.expect != cannot_parse() {
+            expected_members.insert("fields".to_string());
+        }
         assert_eq!(
-            members,
-            vec!["message".to_string()],
-            "case {:?}: the refusal body carries the message alone, got {members:?} in \
+            members, expected_members,
+            "case {:?}: expected the members {expected_members:?}, got {members:?} in \
              {response}",
             case.what
         );

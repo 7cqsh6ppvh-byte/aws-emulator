@@ -2,15 +2,18 @@
 
 //! The whole JSON body a refused `ScanSbom` answers with, compared byte for byte.
 //!
-//! RULE: the refusal a client parses is the error code and the sentence, and nothing else —
-//! Amazon Inspector Scan answers an unscannable `sbom` with HTTP 400 and a body whose only
-//! member is `message`, under the protocol's `__type` discriminator. So the body is a function
-//! of the CLASS of defect alone: two documents defective the same way are answered the same
-//! bytes, and two defective in different ways differ only in the sentence.
+//! RULE: the refusal a client parses is the error code and the service's own modeled
+//! `ValidationException` — Amazon Inspector Scan answers an unscannable `sbom` with HTTP 400
+//! and a body carrying the sentence, the `reason` classifying the defect and, where the defect
+//! is located at a named member, the `fields` entry naming it, under the protocol's `__type`
+//! discriminator. So the body is a function of the CLASS of defect alone: two documents
+//! defective the same way are answered the same bytes, and two defective in different ways
+//! differ in the sentence and in the classification beside it.
 //!
-//! `scan_sbom_refusals.rs` pins the sentence for every class of defect and
-//! `scan_sbom_refusal_reason.rs` pins the member set over that same table; this suite pins the
-//! document as a WHOLE, which is what forbids a member being added beside the sentence.
+//! `scan_sbom_refusals.rs` pins the sentence for every class of defect,
+//! `scan_sbom_refusal_reason.rs` pins the member set over that same table and
+//! `scan_sbom_refusal_classification.rs` the classification per class; this suite pins the
+//! document as a WHOLE, which is what forbids a member being added beside those.
 //!
 //! The rows differ along what the rule generalises over: the class of defect (a document no
 //! BOM is read out of, a BOM type no scan reads, a member absent where the specification
@@ -30,17 +33,28 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// The fixed text every input-SBOM refusal's `message` opens with.
 const PREFIX: &str = "Input SBOM failed validation: ";
 
-/// The whole body a refusal stating `condition` answers with: the discriminator and the
-/// sentence, and no other member.
-fn refusal_body(condition: &str) -> Value {
-    json!({ "__type": VALIDATION_EXCEPTION, "message": format!("{PREFIX}{condition}") })
+/// The whole body a refusal stating `condition` answers with: the discriminator, the
+/// sentence, the classification and — where the defect is located at a named member — that
+/// member listed with the clause stating what failed at it.
+fn refusal_body(condition: &str, reason: &str, member: Option<&str>) -> Value {
+    let mut body = json!({
+        "__type": VALIDATION_EXCEPTION,
+        "message": format!("{PREFIX}{condition}"),
+        "reason": reason,
+    });
+    if let Some(member) = member {
+        body["fields"] = json!([{ "name": member, "message": condition }]);
+    }
+    body
 }
 
-/// One class of defect: two unlike documents that fail it, and the clause the sentence states
-/// for the class.
+/// One class of defect: two unlike documents that fail it, the clause the sentence states for
+/// the class, the classification it carries and the member it names.
 struct Class {
     what: &'static str,
     condition: &'static str,
+    reason: &'static str,
+    member: Option<&'static str>,
     documents: Vec<Value>,
 }
 
@@ -49,11 +63,15 @@ fn classes() -> Vec<Class> {
         Class {
             what: "nothing a BOM document is read out of",
             condition: "Invalid json",
+            reason: "CANNOT_PARSE",
+            member: None,
             documents: vec![json!("not-an-sbom"), json!([1, 2, 3])],
         },
         Class {
             what: "a bomFormat naming a standard no scan reads",
             condition: "Invalid value for \"bomFormat\"",
+            reason: "UNSUPPORTED_SBOM_TYPE",
+            member: Some("bomFormat"),
             documents: vec![
                 json!({ "bomFormat": "SPDX", "specVersion": "1.5", "components": [] }),
                 json!({ "bomFormat": "cyclonedx", "specVersion": "1.5", "components": [] }),
@@ -62,6 +80,8 @@ fn classes() -> Vec<Class> {
         Class {
             what: "a specVersion naming another CycloneDX revision",
             condition: "Invalid value for \"specVersion\"",
+            reason: "UNSUPPORTED_SBOM_TYPE",
+            member: Some("specVersion"),
             documents: vec![
                 json!({ "bomFormat": "CycloneDX", "specVersion": "1.4", "components": [] }),
                 json!({ "bomFormat": "CycloneDX", "specVersion": "1.6", "components": [] }),
@@ -70,6 +90,8 @@ fn classes() -> Vec<Class> {
         Class {
             what: "a components member carrying a value it cannot hold",
             condition: "Invalid value for \"components\"",
+            reason: "FIELD_VALIDATION_FAILED",
+            member: Some("components"),
             documents: vec![
                 json!({ "bomFormat": "CycloneDX", "specVersion": "1.5", "components": {} }),
                 bom(vec![json!("left-pad@1.0.0")]),
@@ -84,10 +106,10 @@ fn clean_component() -> Value {
 }
 
 #[tokio::test]
-async fn a_refusal_body_is_the_error_code_and_the_sentence_and_nothing_else() {
+async fn a_refusal_body_is_the_error_code_the_sentence_and_the_classification() {
     let (_engine, router) = emulator();
     for class in classes() {
-        let expected = refusal_body(class.condition);
+        let expected = refusal_body(class.condition, class.reason, class.member);
         for (index, document) in class.documents.iter().enumerate() {
             let case = format!("{} ({index})", class.what);
             let (status, response) = post_scan(&router, &json!({ "sbom": document })).await;
