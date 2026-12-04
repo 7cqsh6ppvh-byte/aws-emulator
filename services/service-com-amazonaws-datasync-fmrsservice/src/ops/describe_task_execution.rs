@@ -364,20 +364,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// is absent for it. For a run that was configured with one, this is what the report of
 /// that run came to ([`crate::state::task_report`]): DataSync is still working on it while
 /// the run has not ended (`PENDING`), the report is complete once it has been written
-/// (`SUCCESS`), and no complete report could be made (`ERROR`) for a run with no finished
-/// transfer to describe — one a caller stopped part way through.
+/// (`SUCCESS`), and no report was generated (`ERROR`, with the error that outcome carries)
+/// for a run with no finished transfer to describe — one a caller stopped part way through.
 fn report_result(execution: &crate::state::TaskExecution) -> Option<ReportResult> {
     execution.task_report_config.as_ref()?;
-    let status = execution
-        .report_outcome
-        .unwrap_or(crate::state::PhaseStatus::Pending);
+    // A run whose report has not settled yet is one DataSync is still working on, which
+    // carries no error of its own.
+    let Some(outcome) = execution.report_outcome else {
+        return Some(ReportResult {
+            status: Some(crate::state::PhaseStatus::Pending.as_str().to_string()),
+            error_code: None,
+            error_detail: None,
+        });
+    };
     Some(ReportResult {
-        status: Some(status.as_str().to_string()),
-        // `ErrorCode` and `ErrorDetail` describe an error DataSync hit while CREATING a
-        // report. Nothing failed in the report of a run that was stopped: there is no
-        // finished transfer for it to describe, which the status is the whole of.
-        error_code: None,
-        error_detail: None,
+        status: Some(outcome.status.as_str().to_string()),
+        // `ErrorCode` and `ErrorDetail` describe why no complete report could be made, so
+        // they are reported exactly for the outcome that carries one: a run that generated
+        // no report at all states that, rather than leaving the reason unsaid.
+        error_code: outcome.error_code.map(ToString::to_string),
+        error_detail: outcome.error_detail.map(ToString::to_string),
     })
 }
 

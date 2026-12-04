@@ -992,10 +992,10 @@ pub struct TaskExecution {
     /// been settled ([`task_report`]).
     ///
     /// `None` while there is nothing settled to report: a run that has not ended, and one
-    /// whose report the clock has made due but no pass has written yet. `Some(Success)` is
-    /// a report this emulator's object store holds; `Some(Error)` is a run no complete
-    /// report could be made for.
-    pub report_outcome: Option<PhaseStatus>,
+    /// whose report the clock has made due but no pass has written yet. A written outcome
+    /// is a report this emulator's object store holds; the other outcome is a run no
+    /// complete report could be made for, with the error every observer of it reads.
+    pub report_outcome: Option<task_report::ReportOutcome>,
     pub counters: ExecutionCounters,
     /// What the phases that have already run established. See [`ExecutionProgress`].
     pub progress: ExecutionProgress,
@@ -1181,7 +1181,7 @@ impl ComAmazonawsDatasyncFmrsserviceState {
             return Err(execution_not_found(arn));
         };
         if execution.status.is_terminal() {
-            return Err(execution_not_cancellable(arn, execution.status));
+            return Err(execution_not_cancellable(execution.status));
         }
         if execution.cancellation.is_none() {
             let had_launched = execution.schedule.is_some();
@@ -1874,20 +1874,39 @@ pub const CANCELLED_ERROR_CODE: &str = "SyncCancelled";
 /// The `ErrorDetail` reported beside [`CANCELLED_ERROR_CODE`].
 pub const CANCELLED_ERROR_DETAIL: &str = "This task execution was cancelled";
 
+/// The status word the run bookkeeping BEHIND the API records for a run that has ENDED.
+///
+/// The API-level [`TaskExecutionStatus`] of an ended run says HOW it ended — it finished
+/// its work, or it did not — while the bookkeeping the service refuses requests against
+/// records only that the run is over, so every ended run sits in this one status whichever
+/// of the two API statuses it reports.
+pub const ENDED_INTERNAL_STATUS: &str = "COMPLETED";
+
+/// The status word a refusal that states the status a run is in uses for a run in API
+/// status `status`.
+///
+/// The refusals of the run surface are worded against the internal bookkeeping, which
+/// collapses both ways a run can end into [`ENDED_INTERNAL_STATUS`]; a run that has not
+/// ended is in the status every observer of it reads.
+fn internal_status(status: TaskExecutionStatus) -> &'static str {
+    if status.is_terminal() {
+        ENDED_INTERNAL_STATUS
+    } else {
+        status.as_str()
+    }
+}
+
 /// The refusal a request to stop a run that has already ENDED earns.
 ///
 /// A run that has ended has no transfer left to interrupt, so what the refusal states is
-/// the status the run is in: the same sentence shape this service's task surface refuses a
-/// task it cannot start from, with the run identified by its bare resource id
-/// ([`resource_id`]) as every refusal of the run surface identifies one.
-pub fn execution_not_cancellable(
-    task_execution_arn: &str,
-    status: TaskExecutionStatus,
-) -> InvalidRequestException {
+/// the status the run is in — the INTERNAL status of the run ([`internal_status`]), which is
+/// the one every ended run sits in — and nothing else: the sentence names neither the run
+/// nor the API-level status `DescribeTaskExecution` reports for it, so one error class
+/// reports one string however the run ended.
+pub fn execution_not_cancellable(status: TaskExecutionStatus) -> InvalidRequestException {
     let message = format!(
-        "Task execution {execution} is in status {status} and cannot be cancelled.",
-        execution = resource_id(task_execution_arn),
-        status = status.as_str()
+        "Sync task cannot be cancelled in its current status: {status}.",
+        status = internal_status(status)
     );
     InvalidRequestException {
         message: Some(message),

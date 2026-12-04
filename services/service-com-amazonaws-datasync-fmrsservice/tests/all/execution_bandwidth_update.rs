@@ -454,11 +454,22 @@ async fn an_update_changes_no_option_but_the_bandwidth_limit() {
     }
 }
 
+/// The one message an update of a run that has already ENDED is refused with: the whole
+/// sentence is fixed text of the error class, naming the rule it broke and no request value,
+/// status or run.
+const COMPLETED_RUN_REFUSAL: &str = "Invalid parameter: When dynamically updating \
+     syncOptions, one cannot specify a task that's already completed.";
+
+/// The class this service reports in both code members for a refusal of the bad-parameter
+/// family, which this message's own prefix names.
+const INVALID_PARAMETER_CODE: &str = "InvalidParameter";
+
 /// A run that has ENDED is refused: it moves no more data, so there is no bandwidth left to
 /// throttle, and the refusal leaves the limit the run applied where it stands.
 ///
-/// The rows differ along how far past its end the clock has carried the run, and whether the
-/// refusal is the first one the caller has had for it.
+/// The rows differ along how the run ended, how far past its end the clock has carried it, and
+/// whether the refusal is the first one the caller has had for it — and every row earns the
+/// same fixed sentence, because the error class words one.
 #[tokio::test]
 async fn an_update_of_a_run_that_has_ended_is_refused() {
     struct Row {
@@ -466,6 +477,11 @@ async fn an_update_of_a_run_that_has_ended_is_refused() {
         /// How many of a run's steps the clock crosses before the update — four is the
         /// instant the last phase of a run ends.
         spans: u32,
+        /// Whether the run is STOPPED rather than left to finish its work, which is the
+        /// other way a run can end.
+        stopped: bool,
+        /// The status `DescribeTaskExecution` reports for the ended run.
+        status: &'static str,
         /// Whether the case asks twice, so a refusal that armed something on the first call
         /// fails the row.
         twice: bool,
@@ -475,17 +491,30 @@ async fn an_update_of_a_run_that_has_ended_is_refused() {
         Row {
             case: "the run has just ended",
             spans: 4,
+            stopped: false,
+            status: "SUCCESS",
             twice: false,
         },
         Row {
             case: "the clock is far past the end of the run",
             spans: SPANS_PAST_THE_END,
+            stopped: false,
+            status: "SUCCESS",
             twice: false,
         },
         Row {
             case: "the same ended run asked twice",
             spans: 4,
+            stopped: false,
+            status: "SUCCESS",
             twice: true,
+        },
+        Row {
+            case: "the run was stopped rather than left to finish",
+            spans: 1,
+            stopped: true,
+            status: "ERROR",
+            twice: false,
         },
     ];
 
@@ -505,13 +534,23 @@ async fn an_update_of_a_run_that_has_ended_is_refused() {
             row.case,
         )
         .await;
+        if row.stopped {
+            ok(
+                &router,
+                "CancelTaskExecution",
+                json!({ "TaskExecutionArn": execution_arn }),
+                row.case,
+            )
+            .await;
+        }
         move_the_clock(&engine, row.spans);
         let ended = describe_run(&router, &execution_arn, row.case).await;
         assert_eq!(
             string(&ended, "Status", row.case),
-            "SUCCESS",
-            "case {:?}: expected the run to have ended before the update, got {ended}",
-            row.case
+            row.status,
+            "case {:?}: expected the run to have ended in {:?} before the update, got {ended}",
+            row.case,
+            row.status
         );
 
         let attempts = if row.twice { 2 } else { 1 };
@@ -527,14 +566,28 @@ async fn an_update_of_a_run_that_has_ended_is_refused() {
             )
             .await;
             assert_eq!(
-                body["message"].as_str().unwrap_or_default(),
-                format!(
-                    "Task execution {} is in status SUCCESS and cannot be updated.",
-                    execution_id(&execution_arn)
-                ),
+                body["message"].as_str(),
+                Some(COMPLETED_RUN_REFUSAL),
                 "case {:?}, attempt {attempt}: wrong refusal wording, got {body}",
                 row.case
             );
+            assert!(
+                !body["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(execution_id(&execution_arn)),
+                "case {:?}, attempt {attempt}: the refusal names no run, got {body}",
+                row.case
+            );
+            for member in ["errorCode", "datasyncErrorCode"] {
+                assert_eq!(
+                    body[member].as_str(),
+                    Some(INVALID_PARAMETER_CODE),
+                    "case {:?}, attempt {attempt}: {member} carries the class the message's \
+                     own prefix names, got {body}",
+                    row.case
+                );
+            }
         }
 
         let after = run_options(&router, &execution_arn, row.case).await;

@@ -45,6 +45,10 @@ const REPORT_BUCKET: &str = "datasync-cancellation-reports";
 /// The prefix under that bucket the report configuration asks for.
 const REPORT_PREFIX: &str = "reports";
 
+/// The segment a summary report is published under inside that prefix, which is the
+/// report-type segment of AWS's task report layout.
+const SUMMARY_SEGMENT: &str = "Summary-Reports";
+
 /// How long each step of a run takes, as this service's own `state::TRANSITION_SPAN`
 /// declares it: one span per phase, and one to stop a run whose transfer is under way.
 const TRANSITION_SPAN: Duration =
@@ -421,6 +425,11 @@ const INTERRUPTED_ERROR_DETAIL: &str = "Invalid operation on a cancelled task";
 const CANCELLED_ERROR_CODE: &str = "SyncCancelled";
 const CANCELLED_ERROR_DETAIL: &str = "This task execution was cancelled";
 
+/// The `ReportResult.ErrorCode` and `ReportResult.ErrorDetail` a run that generated no
+/// task report at all reports.
+const NO_REPORTS_CODE: &str = "TaskReportNoReportsGenerated";
+const NO_REPORTS_DETAIL: &str = "Execution error occurred prior to generating any task reports";
+
 /// One row of the stop table: a run is stopped once `spans` of its spans have been
 /// crossed, where it reports `status_before`, and afterwards the phases that had already
 /// run report `phases` and the destination holds `copied` of the source's objects.
@@ -524,6 +533,16 @@ async fn a_run_under_way_is_stopped_wherever_the_clock_left_it() {
             ended["ReportResult"]["Status"].as_str(),
             Some("ERROR"),
             "case {case:?}: no complete task report can be made for a stopped run, got {ended}"
+        );
+        assert_eq!(
+            ended["ReportResult"]["ErrorCode"].as_str(),
+            Some(NO_REPORTS_CODE),
+            "case {case:?}: the report result states that no report was generated, got {ended}"
+        );
+        assert_eq!(
+            ended["ReportResult"]["ErrorDetail"].as_str(),
+            Some(NO_REPORTS_DETAIL),
+            "case {case:?}: the report result describes why none was generated, got {ended}"
         );
         let reports = aws.bucket_keys(REPORT_BUCKET).await;
         assert!(
@@ -633,6 +652,16 @@ async fn a_run_still_waiting_its_turn_is_stopped_without_ever_launching() {
         "case {case:?}: a run that never transferred has no report to make, got {stopped}"
     );
     assert_eq!(
+        stopped["ReportResult"]["ErrorCode"].as_str(),
+        Some(NO_REPORTS_CODE),
+        "case {case:?}: the report result states that no report was generated, got {stopped}"
+    );
+    assert_eq!(
+        stopped["ReportResult"]["ErrorDetail"].as_str(),
+        Some(NO_REPORTS_DETAIL),
+        "case {case:?}: the report result describes why none was generated, got {stopped}"
+    );
+    assert_eq!(
         aws.listed_status(&task_arn, &waiting, case).await,
         "ERROR",
         "case {case:?}: the stopped run's list entry reports the status it ended in"
@@ -692,26 +721,27 @@ async fn a_run_still_waiting_its_turn_is_stopped_without_ever_launching() {
     );
     let report = aws.report_body(&report_key(&ahead), case).await;
     assert_eq!(
-        report["TaskExecutionArn"].as_str(),
-        Some(ahead.as_str()),
+        report["TaskExecutionId"].as_str(),
+        Some(ahead.rsplit('/').next().unwrap_or(ahead.as_str())),
         "case {case:?}: the report names the run it describes, got {report}"
     );
     assert_eq!(
-        report["FilesTransferred"].as_i64(),
+        report["Result"]["FilesTransferred"].as_i64(),
         ahead_report["FilesTransferred"].as_i64(),
         "case {case:?}: the report states what the run transferred, got {report}"
     );
 }
 
 /// The key the report of `execution_arn` is written under: the prefix the configuration
-/// asked for, then the task and the run the report describes.
+/// asked for, the segment of the report's own type, then the task and the run the report
+/// describes.
 fn report_key(execution_arn: &str) -> String {
     let id = execution_arn.rsplit('/').next().unwrap_or(execution_arn);
     let task = execution_arn
         .split('/')
         .nth(1)
         .unwrap_or_else(|| panic!("a task execution ARN nests under its task: {execution_arn}"));
-    format!("{REPORT_PREFIX}/{task}/{id}/{id}.summary.json")
+    format!("{REPORT_PREFIX}/{SUMMARY_SEGMENT}/{task}/{id}/{id}.summary.json")
 }
 
 /// A task whose run was stopped runs again: the next run of it copies the source in full.
@@ -818,6 +848,10 @@ struct RefusalRow {
     error_code: Option<&'static str>,
 }
 
+/// The one message a stop of a run that has ENDED is refused with: the status it states is
+/// the internal status every ended run is in, not the one `DescribeTaskExecution` reports.
+const ENDED_RUN_REFUSAL: &str = "Sync task cannot be cancelled in its current status: COMPLETED.";
+
 /// A run that has ENDED cannot be stopped, whichever way it ended.
 const REFUSAL_ROWS: [RefusalRow; 2] = [
     RefusalRow {
@@ -873,14 +907,16 @@ async fn a_run_that_has_ended_cannot_be_stopped() {
         let execution_id = run.rsplit('/').next().unwrap_or(&run);
         assert_eq!(
             body["message"].as_str(),
-            Some(
-                format!(
-                    "Task execution {execution_id} is in status {status} and cannot be cancelled.",
-                    status = row.status
-                )
+            Some(ENDED_RUN_REFUSAL),
+            "case {case:?}: the refusal states the internal status of an ended run and \
+             names neither the run nor its API status, got {body}"
+        );
+        assert!(
+            !body["message"]
                 .as_str()
-            ),
-            "case {case:?}: the refusal names the run and the status it is in, got {body}"
+                .unwrap_or_default()
+                .contains(execution_id),
+            "case {case:?}: the refusal never names the run it refused, got {body}"
         );
         assert_eq!(
             body["errorCode"].as_str(),

@@ -17,21 +17,13 @@
 //! the queued one the same sentence names, so the two terminal values are the whole of what
 //! is left to refuse.
 //!
-//! ## How the ended-run refusal is worded, and what is not known about it
+//! ## How the ended-run refusal is worded
 //!
-//! Neither this service's model nor any response preserved in this repository carries AWS's
-//! own sentence for this error class, so the refusal states it the way this service already
-//! states a status refusal (`start_task_execution.rs`, for a task too busy to start a run):
-//! fixed text around variable parts taken from the request and from stored state. The two
-//! variable parts are the execution's BARE resource id — the naming every refusal of this
-//! surface uses, as [`crate::state::execution_not_found`] does, which is why this message
-//! names the `exec-…` id where the task-status refusal beside it names a whole task ARN —
-//! and the status the run settled in. Three other forms were tried against the recorded
-//! behaviour of this operation and are not AWS's wording either: the same sentence with the
-//! whole ARN interpolated, one naming no execution at all ("Task execution is not in
-//! progress."), and the unresolved-reference refusal. Should AWS's sentence for this class
-//! become known, it replaces the one below; the status code (400) and the modelled shape
-//! (`InvalidRequestException`) are the model's and are not in doubt.
+//! A run that has ENDED earns one fixed sentence ([`COMPLETED_RUN_REFUSAL`]): the whole
+//! string is text of the error class, naming the rule the request broke rather than the run
+//! it addressed or the status that run is in, so one error class answers with one string
+//! whichever way the run ended. The status code (400) and the modelled shape
+//! (`InvalidRequestException`) are the model's.
 //!
 //! ## Shape of an operation
 //!
@@ -198,19 +190,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A run that reached a terminal status moves no more data, so there is no
-        // bandwidth for this call to throttle: the status it settled in is the refusal,
-        // worded like the busy-task refusal `StartTaskExecution` answers with.
+        // bandwidth for this call to throttle. The refusal is the one fixed sentence this
+        // error class reports: it names the rule the request broke — syncOptions cannot be
+        // updated dynamically on a run that is over — and no request value and no status,
+        // so the same string answers whichever way the run ended.
         if execution.status.is_terminal() {
-            let status = execution.status.as_str();
+            let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
             return Err(UpdateTaskExecutionErrorModeled::InvalidRequestException(
                 InvalidRequestException {
-                    message: Some(format!(
-                        "Task execution {} is in status {} and cannot be updated.",
-                        crate::state::resource_id(&input.task_execution_arn),
-                        status
-                    )),
-                    error_code: None,
-                    datasync_error_code: None,
+                    message: Some(COMPLETED_RUN_REFUSAL.to_string()),
+                    error_code: code.clone(),
+                    datasync_error_code: code,
                 },
             )
             .into());
@@ -227,3 +217,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(UpdateTaskExecutionOutput {})
     }
 }
+
+/// The refusal a run that has already ENDED earns from this call.
+///
+/// The whole sentence is fixed text for this error class: it states the rule the request
+/// broke — the sync options of a run that is over cannot be updated while it runs, because
+/// it no longer runs — and interpolates nothing, so it names neither the run the request
+/// addressed nor any status. Its own `Invalid parameter: ` prefix is the class this
+/// service's bad-parameter refusals carry ([`crate::state::INVALID_PARAMETER_CODE`]) in
+/// both code members.
+const COMPLETED_RUN_REFUSAL: &str = "Invalid parameter: When dynamically updating \
+     syncOptions, one cannot specify a task that's already completed.";

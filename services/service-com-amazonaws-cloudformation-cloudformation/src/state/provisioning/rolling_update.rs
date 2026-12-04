@@ -133,13 +133,14 @@ pub(super) async fn settle_rolling_updates(
                 // is. The claim is taken in the lock its step was decided in (below), so a
                 // claim this read cannot have seen is exactly one made since it began: this
                 // pass holds, and the next one asks the owning service again.
-                if open.as_ref().is_some_and(|open| {
-                    !open.batch.is_empty() && open.batch_started_at >= read_at
-                }) {
+                if open
+                    .as_ref()
+                    .is_some_and(|open| !open.batch.is_empty() && open.batch_started_at >= read_at)
+                {
                     None
                 } else {
-                    let step = open
-                        .map(|open| open.next_step(&reported, &signals, withheld, now));
+                    let step =
+                        open.map(|open| open.next_step(&reported, &signals, withheld, now));
                     // A batch is CLAIMED in the very lock its step was decided in, before the
                     // lock is released and before any call: a pass of this module runs beside
                     // every other one (every operation that reports a stack's progress drives
