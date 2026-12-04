@@ -26,18 +26,18 @@
 //! resource carries — are two rows of it.
 //!
 //! The second rule here is about the ENVELOPE rather than the sentence: every failure of
-//! this service names its error shape in `x-amzn-errortype` as a QUALIFIED value — that
-//! shape's NAME, the name the model declares it under, LEADING the value, then the separator
-//! and the locator of the namespace that declares the shape. It holds for a modelled refusal
-//! an operation answered and for one the framework raised before any handler ran, and a
-//! success names no shape at all.
+//! this service names its error shape in `x-amzn-errortype` by that shape's NAME and nothing
+//! else — the name the wire declares it under, with no namespace in front of it and no
+//! locator of a declaring namespace behind it. It holds for a modelled refusal an operation
+//! answered and for one the framework raised before any handler ran, and a success names no
+//! shape at all.
 //!
 //! The third rule is the one the two HEADERS of such a refusal carry together, which is
 //! what a client classifies the answer by before it parses a byte of the body: **a refusal
 //! of the ARN-addressed tagging surface announces its JSON payload as the generic
 //! `application/json`, whatever media type the request named for its own payload, and names
-//! the modelled error shape in `x-amzn-errortype` with that shape's name as the value's
-//! LEADING token** — so a client that dispatches on the media type, and one that resolves
+//! the modelled error shape in `x-amzn-errortype` with that shape's name as the WHOLE
+//! value** — so a client that dispatches on the media type, and one that resolves
 //! the error shape from the header, both read what AWS answers. The rule is about the
 //! surface and not about one status or one caller, so the last table spans all three tagging
 //! operations, every JSON media type a request can name (including naming none and naming
@@ -86,13 +86,13 @@ const TAGGING_NOT_FOUND_SHAPE: &str = "NotFoundException";
 
 /// The namespace this service's shapes are declared in, as its service shape id carries it
 /// (`smithy_query(query="service_info")`:
-/// `com.amazonaws.docdbelastic#ChimeraDbLionfishServiceLambda`) — what the locator after the
-/// leading shape name names.
+/// `com.amazonaws.docdbelastic#ChimeraDbLionfishServiceLambda`) — named here because it is
+/// what the header must NOT carry behind the shape's name.
 const NAMESPACE: &str = "com.amazonaws.docdbelastic";
 
-/// The locator a qualified value carries after the shape name: the separator, the service
-/// stack's locator root, then the namespace that declares the shape.
-fn locator() -> String {
+/// The text a shape's name in this header is NOT followed by: the separator and the service
+/// stack's internal locator root, with the namespace that declares the shape under it.
+fn locator_this_wire_does_not_carry() -> String {
     format!(":http://internal.amazon.com/coral/{NAMESPACE}/")
 }
 
@@ -546,7 +546,7 @@ async fn an_operation_asked_for_one_named_class_keeps_its_own_sentence() {
 }
 
 #[tokio::test]
-async fn every_failure_names_its_error_shape_in_the_qualified_form() {
+async fn every_failure_names_its_error_shape_by_its_name_alone() {
     // The envelope rule, over everything that can answer a failure: the modelled refusal
     // each tag operation answers for an ARN it holds nothing under, a refusal the
     // framework raises before any handler runs, and a typed reader's own refusal. A
@@ -585,7 +585,7 @@ async fn every_failure_names_its_error_shape_in_the_qualified_form() {
             status, 404,
             "case {case:?}: expected HTTP 404, got {status} with {body}"
         );
-        let expected = format!("{TAGGING_NOT_FOUND_SHAPE}{}", locator());
+        let expected = TAGGING_NOT_FOUND_SHAPE.to_string();
         assert_eq!(
             error_type.as_deref(),
             Some(expected.as_str()),
@@ -623,8 +623,8 @@ async fn every_failure_names_its_error_shape_in_the_qualified_form() {
     );
     assert_eq!(
         named,
-        format!("{}{}", leading_token(&named), locator()),
-        "case \"an omitted required member\": expected the shape name leading one locator in \
+        leading_token(&named),
+        "case \"an omitted required member\": expected the shape's name alone in \
          {ERROR_TYPE_HEADER}, got {named:?}"
     );
 
@@ -641,7 +641,7 @@ async fn every_failure_names_its_error_shape_in_the_qualified_form() {
         status, 404,
         "case \"GetCluster on an absent cluster\": expected HTTP 404, got {status} with {body}"
     );
-    let expected = format!("{NOT_FOUND_SHAPE}{}", locator());
+    let expected = NOT_FOUND_SHAPE.to_string();
     assert_eq!(
         error_type.as_deref(),
         Some(expected.as_str()),
@@ -772,12 +772,16 @@ async fn a_tagging_refusal_announces_the_generic_media_type_and_leads_with_its_e
                     "case {case:?}: expected {TAGGING_NOT_FOUND_SHAPE:?} to lead \
                      {ERROR_TYPE_HEADER}, got {named_shape:?}"
                 );
-                // One locator rides along, whichever layer answered: a value that passed a
-                // response layer twice would carry two.
+                // Nothing rides along behind the name, whichever layer answered: a value
+                // that passed a qualifying layer would carry a locator this wire does not.
                 assert_eq!(
                     named_shape,
-                    format!("{TAGGING_NOT_FOUND_SHAPE}{}", locator()),
-                    "case {case:?}: expected one locator after the shape name, got \
+                    TAGGING_NOT_FOUND_SHAPE,
+                    "case {case:?}: expected the shape's name alone, got {named_shape:?}"
+                );
+                assert!(
+                    !named_shape.contains(&locator_this_wire_does_not_carry()),
+                    "case {case:?}: an internal locator is not part of this value, got \
                      {named_shape:?}"
                 );
                 // The envelope the two headers announce is the one the body carries.

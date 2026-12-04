@@ -4,37 +4,34 @@
 //! refused call is refused with — and the one place that naming is composed with the other
 //! response header this service's wire completes.
 //!
-//! A restJson1 client resolves the error shape from that header, and the framework's
-//! renderers write the shape's bare name into it. What the wire of this service family
-//! carries is the QUALIFIED form: the shape's name, the separator, and then the locator of
-//! the namespace that declares the shape, under the service stack's locator root —
+//! A `restJson1` client resolves the error shape from that header, and what this service's
+//! wire carries is the shape's NAME and nothing else: no namespace in front of it, no
+//! separator, and no locator of the namespace that declares the shape behind it —
 //!
 //! ```text
 //! HTTP/1.1 404 Not Found
-//! x-amzn-errortype: ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.docdbelastic/
+//! x-amzn-errortype: NotFoundException
 //!
-//! {"__type":"ResourceNotFoundException","message":"Resource was not found", …}
+//! {"__type":"NotFoundException","message":"Resource was not found"}
 //! ```
 //!
-//! The locator is not part of the shape's NAME — every SDK resolves the shape from the
-//! LEADING token, the text before the separator (and after a `#`, for a namespaced name), so
-//! nothing a client resolves changes, and the body keeps naming the bare shape in `__type` —
-//! but the value this service's wire carries is the qualified one, and a client that reads or
-//! validates the whole value sees it.
+//! so the whole value a client reads is the token it resolves the shape from, and the body
+//! keeps naming that same shape in `__type`. A value carrying anything else — a namespace a
+//! renderer wrote in front of the name, a service-stack locator appended behind it — names a
+//! shape no client resolves from the whole value, and an internal locator is not something a
+//! response of this service carries.
 //!
-//! The form, the writer and both wrappers are [`service_common::error_type_locator`]'s, which
-//! is where this wire family's one rule for the header lives: the locator is DERIVED from this
-//! service's own generated identity
-//! (`com.amazonaws.docdbelastic#ChimeraDbLionfishServiceLambda` carries the namespace that
-//! declares this service's shapes), so nothing about the value is written out here, a model
-//! moved to another namespace follows with no edit, and no part of it comes from the request
-//! or from state.
+//! The writer and both wrappers are [`service_common::error_type_locator`]'s, which is where
+//! this wire family's one rule for the header lives; the one fact this module states is that
+//! THIS service's wire appends no locator, so the shared writer is handed none and the value
+//! it writes back is the bare shape name the renderer's own shape resolves to. Nothing about
+//! the value is composed here either way: no part of it comes from the request or from state.
 //!
-//! What this module owns is the COMPOSITION, which the shared wrappers cannot do for it:
-//! this service completes a second response header of its own — the media type a JSON payload
-//! is announced with ([`super::json_media_type`]) — and both have to be completed at the two
-//! layers every response of this service passes through, or one operation's success and
-//! another's refusal disagree about one request:
+//! What this module owns beyond that is the COMPOSITION, which the shared wrappers cannot do
+//! for it: this service completes a second response header of its own — the media type a JSON
+//! payload is announced with ([`super::json_media_type`]) — and both have to be completed at
+//! the two layers every response of this service passes through, or one operation's success
+//! and another's refusal disagree about one request:
 //!
 //! * [`NamingErrorShape`], the wrapper [`crate::service::EmulatedService`] hands the router
 //!   from `Service::override_operation`, covers everything an operation answers: a success
@@ -44,9 +41,9 @@
 //!   covers a response NO operation produced: a routing failure, a transport failure detected
 //!   up front, and a pre-dispatch refusal.
 //!
-//! Each layer is the shared qualifying wrapper with this service's media type announced over
-//! it. Nothing else about a response changes: the status, the body and every other header stay
-//! as the renderer wrote them, and a success keeps every byte.
+//! Each layer is the shared writer with this service's media type announced over it. Nothing
+//! else about a response changes: the status, the body and every other header stay as the
+//! renderer wrote them, and a success keeps every byte.
 
 use super::json_media_type::{announced_media_type, with_json_media_type};
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -55,13 +52,24 @@ use smithy_server_runtime::{
     Refused, Service, ServerHttpProtocol, ServiceIdentity,
 };
 
-/// The shared per-operation wrapper that qualifies the error shape of whatever an operation
-/// answered, for every operation of a service.
-type Qualifying = ::service_common::error_type_locator::QualifiedErrorTypeOperation;
+/// The shared per-operation wrapper that writes the error shape of whatever an operation
+/// answered into the header, for every operation of a service.
+type Naming = ::service_common::error_type_locator::QualifiedErrorTypeOperation;
 
-/// The shared definition wrapper that qualifies the error shape of every framework-level
+/// The shared definition wrapper that writes the error shape of every framework-level
 /// response a generated definition renders.
-type QualifyingDefinition<D> = ::service_common::error_type_locator::QualifiedErrorTypeDefinition<D>;
+type NamingDefinition<D> = ::service_common::error_type_locator::QualifiedErrorTypeDefinition<D>;
+
+/// What this service appends to the shape's name in the header: NOTHING.
+///
+/// The shared writer takes the text that follows the name, so the empty text is how a service
+/// whose wire carries the bare shape name states that — and it is what makes the writer a
+/// NORMALISER here: whatever form the renderer wrote the shape in, the value written back is
+/// the shape's own name (`service_common::error_type_locator::header_shape_named` reads it out
+/// of either form).
+fn no_locator() -> String {
+    String::new()
+}
 
 /// `resp` with the media type this service announces a JSON payload to `req` with.
 ///
@@ -80,13 +88,19 @@ fn announced(resp: RtResponse, req: &RtRequest) -> RtResponse {
 /// whole deserialize -> validate -> handle -> serialize sequence and every status, shape and
 /// message it answers with. One wrapper serves every operation of this service, and it is the
 /// one place each of their responses passes through.
-pub struct NamingErrorShape(Qualifying);
+pub struct NamingErrorShape(Naming);
 
 impl NamingErrorShape {
-    /// Serve every operation of this service, qualifying its failures with `locator` — the one
-    /// [`ErrorTypeHeaderDefinition`] names, so the two layers cannot disagree.
-    pub fn new(locator: String) -> Self {
-        Self(Qualifying::new(locator))
+    /// Serve every operation of this service, naming the shape of its failures the way
+    /// [`ErrorTypeHeaderDefinition`] names it, so the two layers cannot disagree.
+    pub fn new() -> Self {
+        Self(Naming::new(no_locator()))
+    }
+}
+
+impl Default for NamingErrorShape {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -113,12 +127,12 @@ impl ErasedOperation for NamingErrorShape {
 ///
 /// Identity, the routing table and the protocol come from the wrapped definition untouched:
 /// nothing model-derived is restated here.
-pub struct ErrorTypeHeaderDefinition<D>(QualifyingDefinition<D>);
+pub struct ErrorTypeHeaderDefinition<D>(NamingDefinition<D>);
 
 impl<D: ErasedServiceDefinition> ErrorTypeHeaderDefinition<D> {
     /// Wrap `inner`, completing both headers of every framework-level response it renders.
     pub fn new(inner: D) -> Self {
-        Self(QualifyingDefinition::new(inner))
+        Self(NamingDefinition::with_locator(inner, no_locator()))
     }
 
     /// Whether the generated routing table can serve this request — the condition under
@@ -126,12 +140,6 @@ impl<D: ErasedServiceDefinition> ErrorTypeHeaderDefinition<D> {
     /// modelled operation stays the framework's routing failure.
     pub fn routes(&self, req: &RtRequest) -> bool {
         self.0.routes(req)
-    }
-
-    /// The locator every layer of this service qualifies an error shape with, derived once
-    /// from this service's own identity.
-    pub fn locator(&self) -> &str {
-        self.0.locator()
     }
 }
 

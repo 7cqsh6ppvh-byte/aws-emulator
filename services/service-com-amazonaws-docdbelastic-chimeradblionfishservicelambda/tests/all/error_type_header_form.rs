@@ -3,20 +3,19 @@
 //! What this service writes in the `x-amzn-errortype` response header of a failure.
 //!
 //! The rule these suites assert: **a failure of this service names the error shape it is
-//! refused with in `x-amzn-errortype` as a QUALIFIED value — the shape's NAME, as the model
-//! declares it, then the separator, then the locator of the namespace that declares the
-//! shape**, so the LEADING token a client resolves the error from is exactly the shape's name
-//! and is the same shape the body names in `__type`. Exactly one locator rides along,
-//! whichever of the service's two response layers answered. A success names no error shape at
-//! all.
+//! refused with in `x-amzn-errortype` by that shape's NAME, as the wire declares it, and
+//! nothing else — no namespace in front of it and no locator of the declaring namespace
+//! behind it**, so the WHOLE value a client resolves the error from is the shape's name, and
+//! it is the same shape the body names in `__type`. That holds whichever of the service's two
+//! response layers answered. A success names no error shape at all.
 //!
-//! The model declares nothing about this header (the service only `@cors`-exposes it), so
-//! the leading token is the protocol's: restJson1 resolves an error shape from the text
-//! before the separator, and the shape names available are exactly the error shapes this
-//! model declares (`smithy_query(query="shape",
-//! shape="ResourceNotFoundException,ValidationException,ConflictException")`). The qualified
-//! FORM is the one this wire family's shared module states and writes, with the locator
-//! derived from this service's own shape id.
+//! The model declares nothing about this header (the service only `@cors`-exposes it), so the
+//! value is the protocol's: restJson1 resolves an error shape from the text before a
+//! separator, and the shape names available are exactly the error shapes this model declares
+//! (`smithy_query(query="shape",
+//! shape="ResourceNotFoundException,ValidationException,ConflictException")`) plus the shared
+//! tagging frontend's own, which no model declares. The bare FORM is what this service's wire
+//! carries: an internal service-stack locator is not part of it.
 //!
 //! The rule generalises over the operation, over the error shape, over the resource class an
 //! ARN names and over WHAT answered the failure — a handler's modelled refusal, a
@@ -42,7 +41,8 @@ const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 
 /// The namespace this service's shapes are declared in, as its service shape id carries it
 /// (`smithy_query(query="service_info")`:
-/// `com.amazonaws.docdbelastic#ChimeraDbLionfishServiceLambda`).
+/// `com.amazonaws.docdbelastic#ChimeraDbLionfishServiceLambda`). Named here because it is
+/// what the header must NOT carry: a client resolves the shape from the name alone.
 const NAMESPACE: &str = "com.amazonaws.docdbelastic";
 
 /// The error shape the ARN-ADDRESSED tagging surface is refused with for an ARN that names
@@ -50,12 +50,12 @@ const NAMESPACE: &str = "com.amazonaws.docdbelastic";
 /// serves `/tags/{resourceArn}` in front of this service.
 const TAGGING_NOT_FOUND_SHAPE: &str = "NotFoundException";
 
-/// The locator a qualified value carries after the shape name: the separator, the service
-/// stack's locator root, then the namespace that declares the shape.
+/// The text a shape's name in this header is NOT followed by: the separator and the service
+/// stack's internal locator root, with the namespace that declares the shape under it.
 ///
-/// Spelled out here on purpose rather than taken from the module the service writes it with,
-/// so this suite keeps its own INDEPENDENT oracle for the value on the wire.
-pub(crate) fn locator() -> String {
+/// Spelled out here on purpose rather than taken from the module the service writes the
+/// header with, so this suite keeps its own INDEPENDENT oracle for the value on the wire.
+pub(crate) fn locator_this_wire_does_not_carry() -> String {
     format!(":http://internal.amazon.com/coral/{NAMESPACE}/")
 }
 
@@ -134,7 +134,7 @@ pub(crate) async fn answer(
 
 /// The error shape a body names in `__type`, read whether the renderer wrote it bare or
 /// namespaced.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     let raw = body
         .get("__type")
         .and_then(Value::as_str)
@@ -155,7 +155,7 @@ pub(crate) fn minimal_create(name: &str) -> Value {
 }
 
 /// Create a cluster that must succeed and return its ARN.
-async fn create_arn(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn create_arn(router: &MultiServiceRouter, name: &str) -> String {
     let (status, _, response) = answer(router, "POST", "/cluster", Some(minimal_create(name))).await;
     assert_eq!(
         status, 200,
@@ -167,38 +167,31 @@ async fn create_arn(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
-/// Assert `named` is one shape named in the qualified form, and return the shape's NAME —
-/// the leading token, which is what a client resolves the error from.
+/// Assert `named` names one error shape the way this service's wire names it, and return that
+/// shape's NAME — which is the whole value, and what a client resolves the error from.
 ///
-/// The form asserted: the shape name, which is what the model declares an error shape under
-/// (letters and digits, with no namespace before it), then exactly one locator of the
-/// namespace that declares it. Asserting the WHOLE value is what pins the "exactly one
-/// locator" half of the rule: a value that passed both of the service's response layers
-/// twice would carry two.
-pub(crate) fn qualified_shape_named(case: &str, named: &Option<String>) -> String {
+/// The form asserted: the shape name and nothing else — what the wire declares an error shape
+/// under (letters and digits), with no namespace before it and no locator after it. Asserting
+/// the WHOLE value is what pins the "nothing else rides along" half of the rule: a value that
+/// passed a qualifying layer, once or twice, would carry more.
+pub(crate) fn shape_named_on_the_wire(case: &str, named: &Option<String>) -> String {
     let named = named.clone().unwrap_or_else(|| {
         panic!("case {case:?}: a failure must name its error shape in {ERROR_TYPE_HEADER}")
     });
-    let (leading, _) = named.split_once(':').unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: the header must carry a qualified value — the shape name, the \
-             separator and the locator — got {named:?}"
-        )
-    });
     assert!(
-        !leading.is_empty(),
+        !named.is_empty(),
         "case {case:?}: the named shape must not be empty, got {named:?}"
     );
     assert!(
-        leading.chars().all(|c| c.is_ascii_alphanumeric()),
-        "case {case:?}: the leading token is a shape name, so alphanumeric, got {leading:?}"
+        named.chars().all(|c| c.is_ascii_alphanumeric()),
+        "case {case:?}: the value is a shape name, so alphanumeric with no namespace and no \
+         locator, got {named:?}"
     );
-    let expected = format!("{leading}{}", locator());
-    assert_eq!(
-        named, expected,
-        "case {case:?}: expected {expected:?}, got {named:?}"
+    assert!(
+        !named.contains(&locator_this_wire_does_not_carry()),
+        "case {case:?}: an internal locator is not part of this wire's value, got {named:?}"
     );
-    leading.to_string()
+    named
 }
 
 /// One failure to drive, and the error shape the model says answers it.
@@ -214,7 +207,7 @@ struct Failure {
 }
 
 #[tokio::test]
-async fn every_failure_names_its_error_shape_in_the_qualified_form() {
+async fn every_failure_names_its_error_shape_by_its_name_alone() {
     let router = emulator();
     let held = create_arn(&router, "named").await;
     let absent_cluster = format!(
@@ -356,7 +349,7 @@ async fn every_failure_names_its_error_shape_in_the_qualified_form() {
             "case {case:?}: expected HTTP {}, got {status} with {body}",
             failure.status
         );
-        let named = qualified_shape_named(case, &error_type);
+        let named = shape_named_on_the_wire(case, &error_type);
         if let Some(expected) = failure.shape {
             assert_eq!(
                 named, expected,
@@ -424,7 +417,7 @@ async fn a_success_names_no_error_shape() {
 }
 
 #[tokio::test]
-async fn a_request_naming_no_modeled_operation_is_qualified_the_same_way() {
+async fn a_request_naming_no_modeled_operation_is_named_the_same_way() {
     // The other layer of the service: a request the routing table cannot name is answered
     // by the framework's routing-failure renderer, which this service's response path also
     // passes through. Whatever shape that names, it names it the same way — and the header
@@ -442,7 +435,7 @@ async fn a_request_naming_no_modeled_operation_is_qualified_the_same_way() {
             "case {case:?}: a request naming no operation is a failure, got {status} with \
              {body}"
         );
-        let named = qualified_shape_named(case, &error_type);
+        let named = shape_named_on_the_wire(case, &error_type);
         assert!(
             !named.is_empty(),
             "case {case:?}: the named shape must not be empty, got {named:?}"
