@@ -288,6 +288,31 @@ pub(crate) fn reported(body: &Value) -> Vec<EntryId> {
         .collect()
 }
 
+/// The billing months a response reports, in the order it reports them.
+pub(crate) fn reported_months(body: &Value) -> Vec<String> {
+    reported(body).into_iter().map(|entry| entry.0).collect()
+}
+
+/// A `(year, month)` as the modeled `BillingMonth` `YYYY-MM` string.
+pub(crate) fn billing_month((year, month): (i64, i64)) -> String {
+    format!("{year:04}-{month:02}")
+}
+
+/// The month after `(year, month)` on the civil calendar.
+pub(crate) fn next_month((year, month): (i64, i64)) -> (i64, i64) {
+    if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    }
+}
+
+/// The first instant of `(year, month)` in Unix epoch seconds — the instant the
+/// half-open `startDate`..`endDate` window places inside or outside itself.
+pub(crate) fn month_begins((year, month): (i64, i64)) -> i64 {
+    at(year, month, 1, 0)
+}
+
 /// A request covering every seeded month for `account`.
 pub(crate) fn whole_range(account: &str) -> Value {
     json!({

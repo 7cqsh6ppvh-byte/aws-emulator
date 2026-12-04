@@ -33,7 +33,10 @@ use service_com_amazonaws_billing_awsbilling::state::{CreditAllocation, CreditAm
 use service_com_amazonaws_billing_awsbilling::ComAmazonawsBillingAwsbillingState;
 use std::sync::Arc;
 
-use crate::credit_allocation_history::{at, call, emulator, error_code, reported, ACCOUNT_ID};
+use crate::credit_allocation_history::{
+    at, billing_month, call, emulator, error_code, month_begins, next_month, reported_months,
+    ACCOUNT_ID,
+};
 
 /// One billing month holding one allocation of the caller's own account, as
 /// `(year, month)` — the whole calendar this suite asks about.
@@ -51,26 +54,6 @@ const SEEDED: [(i64, i64); 8] = [
     (2025, 3),
     (2026, 1),
 ];
-
-/// A `(year, month)` as the modeled `BillingMonth` `YYYY-MM` string.
-fn billing_month((year, month): (i64, i64)) -> String {
-    format!("{year:04}-{month:02}")
-}
-
-/// The month after `(year, month)` on the civil calendar.
-fn next_month((year, month): (i64, i64)) -> (i64, i64) {
-    if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    }
-}
-
-/// The first instant of `(year, month)` in Unix epoch seconds — the instant the
-/// rule places inside or outside a window.
-fn month_begins((year, month): (i64, i64)) -> i64 {
-    at(year, month, 1, 0)
-}
 
 /// Put one allocation in each seeded billing month.
 fn seed(engine: &Arc<engine::InMemoryEngine>) {
@@ -107,11 +90,6 @@ fn selected_by_the_rule(start: i64, end: i64) -> Vec<String> {
         .collect();
     months.sort_by(|left, right| right.cmp(left));
     months
-}
-
-/// The billing months a response reports, in the order it reports them.
-fn reported_months(body: &Value) -> Vec<String> {
-    reported(body).into_iter().map(|entry| entry.0).collect()
 }
 
 #[tokio::test]
