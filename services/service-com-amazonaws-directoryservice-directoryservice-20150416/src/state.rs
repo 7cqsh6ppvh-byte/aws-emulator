@@ -178,16 +178,19 @@ use crate::ops::types::{
 /// value is `Creating` — and `StartADAssessment` answers while the run it started is
 /// still `IN_PROGRESS`, so the move to `Active`/`Completed`/a terminal assessment status
 /// is owed by the clock rather
-/// than by any later call. The project's emulator contract requires such a transition to
-/// fall due 250–750 ms after the call that starts it, so a caller acting immediately
-/// after the create still observes the transient state. 500 ms sits in the middle of
-/// that band.
+/// than by any later call. The project's emulator contract compresses such a transition
+/// into a span of a few seconds, so a caller acting immediately after the call still
+/// observes the transient state AND a client that polls the call at the cadence a
+/// waiter polls at — seconds between looks, not milliseconds — still reads that state
+/// rather than skipping over it. Three seconds is the span this emulator gives every one
+/// of them.
 ///
-/// A directory's create owes a CHAIN rather than one transition, so it splits this one
-/// span into its two legs ([`DIRECTORY_REQUESTED_SPAN`], [`DIRECTORY_BUILD_SPAN`]) rather
-/// than spending a whole one on each: the chain is what a client polling a create waits
-/// out, and it is bounded by the same band as every single transition here.
-pub const TRANSITION_SPAN: Duration = Duration::from_millis(500);
+/// A directory's create owes a CHAIN rather than one transition, and each LEG of that
+/// chain ([`DIRECTORY_REQUESTED_SPAN`], [`DIRECTORY_BUILD_SPAN`]) is one whole span of
+/// this length rather than a fraction of one: the legs stand for different work — the
+/// request being accepted, then the servers the directory is made of coming up — and a
+/// stage no client can observe is a stage whose stage-gated refusals no client can reach.
+pub const TRANSITION_SPAN: Duration = Duration::from_secs(3);
 
 /// The stage a directory is in between `CreateDirectory` and
 /// [`DIRECTORY_REQUESTED_SPAN`].
@@ -196,12 +199,10 @@ pub const STAGE_REQUESTED: &str = "Requested";
 /// How long a created directory is reported [`STAGE_REQUESTED`] before it reaches
 /// [`STAGE_CREATING`].
 ///
-/// The FIRST leg of the chain a create owes, and the shortest: accepting the request is
-/// all it stands for. It is the floor of the band a clock-owed transition falls due in
-/// (see [`TRANSITION_SPAN`]), so the two legs of the chain together take the band's
-/// CEILING rather than more than it — a client that polls a create reaches the stage the
-/// chain ends on within one span of asking, however many legs the chain has.
-pub const DIRECTORY_REQUESTED_SPAN: Duration = Duration::from_millis(250);
+/// The FIRST leg of the chain a create owes: accepting the request is all it stands for.
+/// It is a whole [`TRANSITION_SPAN`] all the same, because a leg shorter than the span a
+/// clock-owed transition takes is a stage a polling client reads straight past.
+pub const DIRECTORY_REQUESTED_SPAN: Duration = TRANSITION_SPAN;
 
 /// The stage a directory is in while its servers are being built: the `Creating` value of
 /// the modelled `DirectoryStage` enum
@@ -218,20 +219,20 @@ pub const STAGE_CREATING: &str = "Creating";
 /// How long a created directory is reported [`STAGE_CREATING`] before it reaches
 /// [`STAGE_ACTIVE`].
 ///
-/// Its own span rather than [`DIRECTORY_REQUESTED_SPAN`]: this is the window the
-/// directory's servers come up in — Directory Service documents the build of a Managed
-/// Microsoft AD directory as taking 20 to 45 minutes — and it is the stage a caller that
-/// polls a create spends that whole build in, so it is the LONGER leg of the chain.
+/// The SECOND leg of the chain, and its own span rather than a share of the first one:
+/// this is the window the directory's servers come up in — Directory Service documents
+/// the build of a Managed Microsoft AD directory as taking 20 to 45 minutes — and it is
+/// the stage a caller that polls a create spends that whole build in.
 ///
-/// Compressed, like every clock-owed transition of this service, into the band
-/// [`TRANSITION_SPAN`] names: the build leg plus [`DIRECTORY_REQUESTED_SPAN`] is that
-/// band's ceiling, so the whole chain a create owes has run out one span after the create
-/// and a client that polls the create is never left waiting longer for the stage the chain
-/// ends on than for any other transition this service owes. A create is still answered
-/// before the directory exists and both transient stages are still observable — the chain
-/// is as long as the contract allows, not longer. The same for every directory type: all
-/// of them answer their create before their servers exist.
-pub const DIRECTORY_BUILD_SPAN: Duration = Duration::from_millis(500);
+/// Compressed, like every clock-owed transition of this service, to one whole
+/// [`TRANSITION_SPAN`], which is what makes the stage OBSERVABLE: a client's waiter looks
+/// again seconds apart, so a build window shorter than the span it waits between looks is
+/// a window it never reads, and every refusal this service states while a directory is
+/// still being built would be unreachable to it. The whole chain a create owes has
+/// therefore run out two spans after the create, one per leg — a create is still answered
+/// before the directory exists and both transient stages are still observable. The same
+/// for every directory type: all of them answer their create before their servers exist.
+pub const DIRECTORY_BUILD_SPAN: Duration = TRANSITION_SPAN;
 
 /// The instant a directory whose create ran at `now` reaches [`STAGE_ACTIVE`]: the end of
 /// the chain that create owes, [`DIRECTORY_REQUESTED_SPAN`] in [`STAGE_REQUESTED`]
@@ -288,7 +289,8 @@ pub const SNAPSHOT_TYPE_MANUAL: &str = "Manual";
 /// another account, which the owner snapshots — with it.
 pub const SNAPSHOTTABLE_DIRECTORY_TYPES: [&str; 2] = [TYPE_SIMPLE_AD, "MicrosoftAD"];
 
-/// The stage a created directory reaches once [`TRANSITION_SPAN`] has elapsed.
+/// The stage a created directory reaches once the whole chain its create owes — one
+/// [`DIRECTORY_REQUESTED_SPAN`] then one [`DIRECTORY_BUILD_SPAN`] — has run out.
 pub const STAGE_ACTIVE: &str = "Active";
 
 /// The stage a directory is in while the teardown `DeleteDirectory` started runs: the

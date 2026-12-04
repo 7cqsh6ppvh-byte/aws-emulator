@@ -50,13 +50,16 @@ use service_com_amazonaws_directoryservice_directoryservice_20150416::state::{
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 use crate::ad_connector::minimal_connect;
+use crate::certificate_functions::listed;
+use crate::certificates::{certificate_pem, TYPE_CLIENT_LDAPS};
+use crate::directory_build_stages::{directory_unavailable, refused_with as refused_stating};
 use crate::directory_deletion::{
     delete, does_not_exist, invalid_directory_ids, refused_with, stages_until_gone,
 };
 use crate::directory_dns_addresses::{assert_address_in, ec2_client, network, AccountSubnet};
 use crate::directory_lifecycle::{
-    describe_one, descriptions, minimal_create, PASSWORD, REGION, STAGE_ACTIVE, STAGE_CREATING,
-    STAGE_REQUESTED,
+    describe_one, descriptions, minimal_create, tag_map, PASSWORD, REGION, STAGE_ACTIVE,
+    STAGE_CREATING, STAGE_REQUESTED,
 };
 use crate::directory_networking_and_settings::routes_of;
 use crate::directory_security_group::{block_of_vpc, group_reported_by_ec2};
@@ -1151,6 +1154,296 @@ async fn the_managed_microsoft_ad_chain_from_create_to_absence_is_one_walk() {
             directory_interfaces(&ec2, directory_id, case).await.len(),
             0,
             "case {case:?}: expected the directory's interfaces to be released"
+        );
+    }
+}
+
+/// How long a client's own waiter leaves between looks at a create it is waiting out.
+///
+/// A client polls a provisioning call at HUMAN intervals — seconds between looks, not
+/// milliseconds — so a stage of the chain a create owes is reachable by that client only if
+/// the stage lasts at least that long. This is the cadence the case below polls at, and it
+/// is deliberately coarse against the spans this service publishes: a transient stage that
+/// only a tighter poll can catch is a stage no client reads, and every refusal the service
+/// states from it is unreachable.
+const CLIENT_CADENCE: Duration = Duration::from_secs(1);
+
+/// How many such looks a case takes before giving up: a generous bound on a chain that
+/// never settles rather than a wait for a known duration, so no outcome depends on how fast
+/// the host runs.
+const CLIENT_LOOKS: usize = 120;
+
+/// The `Type` of LDAP security a client asks for, from the modelled `LDAPSType` enum
+/// (`smithy_query(query="shape", shape="LDAPSType")` answers `["Client"]`).
+const LDAPS_TYPE_CLIENT: &str = "Client";
+
+/// The administrator account a directory is created with, from
+/// `CreateMicrosoftADRequest$Password`'s own documentation: "The password for the default
+/// administrative user named `Admin`".
+const ADMINISTRATOR: &str = "Admin";
+
+/// A password the modelled `ResetUserPasswordRequest$NewPassword` length admits and the
+/// directory's own policy accepts.
+const NEW_PASSWORD: &str = "Sim2Real-Cadence-Pw1!";
+
+/// A `CertificateData` body that is not a certificate at all, long enough to be well inside
+/// the modelled `@length 1..8192` bound, so what refuses it is its CONTENT.
+const NOT_A_PEM: &str = "not-a-pem-not-a-pem-not-a-pem-not-a-pem-not-a-pem-";
+
+/// The tag every row's create carries, so a refused tag write is visible as a change to what
+/// the directory already holds.
+const CREATE_TIME_TAG: (&str, &str) = ("owner", "provisioning");
+
+/// The tag a caller tries to add while the directory is still being built.
+const LATE_TAG: (&str, &str) = ("late", "during-the-build");
+
+/// Assert that every write the build stage gates is REACHABLE from `stage` — refused with
+/// the modelled error class and the sentence its own family states — and that each refusal
+/// left the directory exactly as it found it.
+///
+/// The rows are the whole gated surface of a fresh directory: its tags, its LDAP security,
+/// its certificate inventory (both a body that is not a certificate, which is judged before
+/// the stage is, and one that is, which the stage refuses) and its users' passwords. Each
+/// family states its own sentence, so the one gate cannot be read as one message.
+async fn the_gated_writes_are_refused_from(
+    router: &MultiServiceRouter,
+    directory_id: &str,
+    stage: &str,
+    pem: &str,
+    case: &str,
+) {
+    // (the operation, its body, the modelled error class, the sentence that class states)
+    let rows: [(&str, Value, &str, String); 5] = [
+        (
+            "AddTagsToResource",
+            json!({
+                "ResourceId": directory_id,
+                "Tags": [{ "Key": LATE_TAG.0, "Value": LATE_TAG.1 }]
+            }),
+            "ClientException",
+            format!(
+                "The operation is not supported for directories in this state. Directory \
+                 Status: {stage}"
+            ),
+        ),
+        (
+            "EnableLDAPS",
+            json!({ "DirectoryId": directory_id, "Type": LDAPS_TYPE_CLIENT }),
+            "DirectoryUnavailableException",
+            format!("Directory: '{directory_id}' is not available for LDAPS operation."),
+        ),
+        (
+            "RegisterCertificate",
+            json!({
+                "DirectoryId": directory_id,
+                "CertificateData": NOT_A_PEM,
+                "Type": TYPE_CLIENT_LDAPS
+            }),
+            "InvalidCertificateException",
+            format!(
+                "Certificate is not valid. Could not register the certificate with the \
+                 directory {directory_id}"
+            ),
+        ),
+        (
+            "RegisterCertificate",
+            json!({
+                "DirectoryId": directory_id,
+                "CertificateData": pem,
+                "Type": TYPE_CLIENT_LDAPS
+            }),
+            "DirectoryUnavailableException",
+            directory_unavailable(directory_id),
+        ),
+        (
+            "ResetUserPassword",
+            json!({
+                "DirectoryId": directory_id,
+                "UserName": ADMINISTRATOR,
+                "NewPassword": NEW_PASSWORD
+            }),
+            "DirectoryUnavailableException",
+            format!("Could not reset user password as directory: {directory_id} is not in Active state."),
+        ),
+    ];
+    for (operation, body, code, sentence) in rows {
+        refused_stating(
+            router,
+            operation,
+            body,
+            code,
+            &sentence,
+            &format!("{case}: {operation} from {stage}"),
+        )
+        .await;
+    }
+
+    // What the refusals left behind: the tag the create came with and no other, no LDAP
+    // security setting, and no registration — a gate that refused and wrote would show here.
+    let held = tag_map(
+        &ok(
+            router,
+            "ListTagsForResource",
+            json!({ "ResourceId": directory_id }),
+            case,
+        )
+        .await,
+        case,
+    );
+    let expected: BTreeMap<String, String> = [(
+        CREATE_TIME_TAG.0.to_string(),
+        CREATE_TIME_TAG.1.to_string(),
+    )]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        held, expected,
+        "case {case:?}: expected the refused tag write to leave only the create-time tag \
+         from {stage}, got {held:?}"
+    );
+
+    let settings = ok(
+        router,
+        "DescribeLDAPSSettings",
+        json!({ "DirectoryId": directory_id, "Type": LDAPS_TYPE_CLIENT }),
+        case,
+    )
+    .await;
+    let reported = settings["LDAPSSettingsInfo"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        reported.is_empty(),
+        "case {case:?}: expected the refused enable to leave no LDAPS setting from {stage}, \
+         got {settings}"
+    );
+
+    let registrations = listed(router, directory_id, case).await;
+    assert!(
+        registrations.is_empty(),
+        "case {case:?}: expected the refused registrations to store nothing from {stage}, \
+         got {registrations:?}"
+    );
+}
+
+/// RULE: each stage of the chain a create owes DWELLS one whole clock-owed transition span,
+/// so a client that polls the create the way a waiter does — looking again seconds apart —
+/// reads every transient stage of the chain in order instead of skipping over it, and every
+/// write that stage gates is reachable from it: refused with the error class and the
+/// sentence its own family states, changing nothing. Once the chain ends, the same write is
+/// served.
+#[tokio::test]
+async fn a_create_polled_at_a_clients_cadence_reads_the_build_stage_and_its_refusals() {
+    let router = service();
+
+    // Built before the creates below, so generating a key pair cannot eat into the stage the
+    // rows are asserted in.
+    let (pem, _) = certificate_pem(Some("cadence.example.com"), (2035, 3, 4));
+
+    // The rows span the directory types a fresh directory's gated surface applies to — Simple
+    // AD and Managed Microsoft AD at both of its editions — so what the waiter reads is a rule
+    // about a directory build rather than about one create. Each carries one tag, which is
+    // what a refused tag write must leave untouched.
+    let rows: [(&str, &str, Value); 3] = [
+        (
+            "a Simple AD directory",
+            "CreateDirectory",
+            minimal_create("simple.cadence.example.com"),
+        ),
+        (
+            "a Managed Microsoft AD directory, default edition",
+            "CreateMicrosoftAD",
+            minimal_microsoft_ad("managed.cadence.example.com"),
+        ),
+        (
+            "a Managed Microsoft AD directory, Standard",
+            "CreateMicrosoftAD",
+            {
+                let mut body = minimal_microsoft_ad("standard.cadence.example.com");
+                body["Edition"] = json!("Standard");
+                body
+            },
+        ),
+    ];
+
+    let mut created: Vec<(&str, String)> = Vec::new();
+    for (case, operation, mut body) in rows {
+        body["Tags"] = json!([{ "Key": CREATE_TIME_TAG.0, "Value": CREATE_TIME_TAG.1 }]);
+        let answer = ok(&router, operation, body, case).await;
+        created.push((case, string(&answer, "DirectoryId", case)));
+    }
+
+    // What each row's waiter has read so far, consecutive repeats collapsed: the stages the
+    // chain is OBSERVED in at a client's cadence, in the order it was observed in.
+    let mut walked: Vec<Vec<String>> = vec![Vec::new(); created.len()];
+    // Whether the row's gated writes have been exercised from the build stage yet.
+    let mut gated: Vec<bool> = vec![false; created.len()];
+
+    for _ in 0..CLIENT_LOOKS {
+        for (at, (case, directory_id)) in created.iter().enumerate() {
+            let stage = directory_stage(&router, directory_id, case).await;
+            if walked[at].last().map(String::as_str) != Some(stage.as_str()) {
+                walked[at].push(stage.clone());
+            }
+            // The stage the build runs in is the one a client acts on, so the gate is
+            // exercised the moment that client reads it — not after a span this case would
+            // have to know.
+            if stage == STAGE_CREATING && !gated[at] {
+                the_gated_writes_are_refused_from(&router, directory_id, &stage, &pem, case).await;
+                gated[at] = true;
+            }
+        }
+        if walked
+            .iter()
+            .all(|seen| seen.last().map(String::as_str) == Some(STAGE_ACTIVE))
+        {
+            break;
+        }
+        tokio::time::sleep(CLIENT_CADENCE).await;
+    }
+
+    for (at, (case, directory_id)) in created.iter().enumerate() {
+        let seen: Vec<&str> = walked[at].iter().map(String::as_str).collect();
+        assert_eq!(
+            seen,
+            vec![STAGE_REQUESTED, STAGE_CREATING, STAGE_ACTIVE],
+            "case {case:?}: expected a waiter looking every {CLIENT_CADENCE:?} to read every \
+             stage of the chain in order, it read {seen:?}"
+        );
+        assert!(
+            gated[at],
+            "case {case:?}: expected the build stage to be reachable at a client's cadence, \
+             so its refusals could be exercised"
+        );
+
+        // The gate is the STAGE and nothing else: the tag write the build refused is served
+        // once the chain has ended, and the directory reports what it stored.
+        ok(
+            &router,
+            "AddTagsToResource",
+            json!({
+                "ResourceId": directory_id,
+                "Tags": [{ "Key": LATE_TAG.0, "Value": LATE_TAG.1 }]
+            }),
+            case,
+        )
+        .await;
+        let held = tag_map(
+            &ok(
+                &router,
+                "ListTagsForResource",
+                json!({ "ResourceId": directory_id }),
+                case,
+            )
+            .await,
+            case,
+        );
+        assert_eq!(
+            held.get(LATE_TAG.0).map(String::as_str),
+            Some(LATE_TAG.1),
+            "case {case:?}: expected the tag the build refused to land once the directory is \
+             in service, got {held:?}"
         );
     }
 }

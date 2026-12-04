@@ -745,21 +745,36 @@ async fn the_region_inventory_is_reported_from_persisted_state() {
         );
     }
 
-    // The transition each replication owes falls due with nobody writing.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // The transition each replication owes falls due with nobody writing, so each Region is
+    // polled for THAT CONDITION — the status the clock settles it on — rather than waited on
+    // for a span the case would have to know: the polls only READ, and the bound is the
+    // harness's, far beyond any span this service publishes.
     for region in added {
         let case = format!("the inventory of {region} once its transition fell due");
-        let answer = ok(
-            &emulator,
-            "DescribeRegions",
-            json!({ "DirectoryId": &directory, "RegionName": region }),
+        let described = crate::harness::poll_until_reported(
             &case,
+            &format!("{region} to report the replication settled"),
+            crate::harness::POLL_DEADLINE,
+            || async {
+                let answer = ok(
+                    &emulator,
+                    "DescribeRegions",
+                    json!({ "DirectoryId": &directory, "RegionName": region }),
+                    &case,
+                )
+                .await;
+                answer["RegionsDescription"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            },
+            |reported: &Vec<Value>| {
+                reported
+                    .first()
+                    .is_some_and(|entry| entry["Status"] == json!("Active"))
+            },
         )
         .await;
-        let described = answer["RegionsDescription"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
         assert_eq!(
             described.len(),
             1,
