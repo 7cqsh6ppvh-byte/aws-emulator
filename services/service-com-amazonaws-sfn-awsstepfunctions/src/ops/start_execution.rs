@@ -640,7 +640,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // taken while the walk ran. The lock is held for THIS block alone, because the
         // publication below must not hold the store while it is in flight; the block
         // answers whether the walk parked at a job of its own.
-        let (watching, parked_wait) = {
+        let (watching, parked_wait, parked_map_run) = {
             let mut store = state.lock();
             store.settle(started);
             let Some(machine) = store.state_machines.get(&machine_arn) else {
@@ -696,13 +696,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let waiting = planned.waiting;
             let parked = planned.parked;
             let parked_wait = planned.parked_wait;
+            let parked_map_run = planned.parked_map_run;
             let task_bytes = waiting
                 .as_ref()
                 .map_or(0, crate::state::PlannedActivityTask::measure)
                 + parked.as_ref().map_or(0, crate::state::PlannedJob::measure)
                 + parked_wait
                     .as_ref()
-                    .map_or(0, crate::state::PlannedWait::measure);
+                    .map_or(0, crate::state::PlannedWait::measure)
+                + parked_map_run
+                    .as_ref()
+                    .map_or(0, crate::state::PlannedMapRunPark::measure);
             let map_run_bytes = crate::state::planned_map_run_bytes(&planned.map_runs);
             if let Some(why) = store.execution_rejection(
                 &machine_arn,
@@ -736,7 +740,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(parked) = parked {
                 store.park_job(&arn, parked, &region);
             }
-            (watching, parked_wait)
+            (watching, parked_wait, parked_map_run)
         };
         // Every guard on this service's store is released with the block above, which
         // is what lets the writes below reach another service's store.
@@ -777,6 +781,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 parked_wait,
             );
         }
+        // And the walk suspended at a DISTRIBUTED `Map` state whose items are not done: a
+        // child workflow execution one of them runs as is waiting at an activity task of
+        // its own, so the states after the `Map` state run once that Map Run has finished
+        // its items — work of its own held by a task that outlives this call
+        // (`crate::state::map_run_clock`). This call answers now, with the execution
+        // RUNNING, exactly as the service answers while a Map Run is working.
+        crate::state::map_run_clock::watch_parked(
+            &self.engine,
+            ctx.callback(),
+            crate::state::integration::chain_depth(ctx),
+            &arn,
+            parked_map_run,
+        );
         // The execution is now RUNNING, which is a status it has MOVED INTO, and this
         // start — like every outcome the settles above materialised — publishes what it
         // owes about itself: the status change onto the account's default event bus, the

@@ -169,6 +169,11 @@ pub struct Planned {
     /// into the instant its span runs out at: what the clock continues the execution
     /// from then ([`super::wait_clock`]).
     pub parked_wait: Option<PlannedWait>,
+    /// The `Map` state the walk suspended at, because a child workflow execution one of
+    /// its items runs as is waiting at an activity task of its own: what continues the
+    /// execution from that state once the Map Run has finished its items
+    /// ([`super::map_run_clock`]).
+    pub parked_map_run: Option<PlannedMapRunPark>,
     /// The jobs the walk STARTED and then abandoned, which the operation that planned
     /// the run stops through each one's own integration
     /// ([`integration::stop_abandoned`]): the task that started one will never
@@ -220,11 +225,19 @@ pub struct PlannedMapRun {
     pub total_items: i64,
     pub total_executions: i64,
     /// Each item the `Map` state iterated, with the instant its iteration finished:
-    /// what the stored record counts its items from.
+    /// what the stored record counts its items from. An item whose own child execution
+    /// is still RUNNING carries no such instant yet ([`MapRunItem::due_at`]).
     pub items: Vec<MapRunItem>,
     /// The child execution each of those items ran as, in the order they started:
     /// what `ListExecutions` reports for this Map Run once the store holds them.
     pub children: Vec<PlannedChildExecution>,
+    /// Whether this Map Run's items are NOT all done: one of its child executions is
+    /// waiting at an activity task of its own, so the run has reached no status yet and
+    /// the store owes the clock none for it ([`asl::StartedMapRun::suspended`]).
+    pub suspended: bool,
+    /// The definition the child workflow executions of this run are walked as, for a run
+    /// with a child that can be CONTINUED ([`asl::StartedMapRun::processor_definition`]).
+    pub processor_definition: Option<String>,
 }
 
 /// One child workflow execution a planned run's Distributed Map state started, ready
@@ -247,6 +260,11 @@ pub struct PlannedChildExecution {
     pub start_date: SystemTime,
     pub due_at: SystemTime,
     pub item_count: i32,
+    /// The activity task this child SCHEDULED and is WAITING at, with the walk's offsets
+    /// turned into instants ([`asl::StartedChildExecution::waiting`]): the store queues
+    /// it under its activity for a worker to claim and the child owes the clock no
+    /// outcome, because what happens next is the worker's reply.
+    pub waiting: Option<PlannedActivityTask>,
     /// Whether this is an execution an EARLIER attempt started that this one KEPT
     /// ([`asl::StartedChildExecution::kept`]): the record it already has is left
     /// exactly as it is, so a redrive does not restart a child that had succeeded.
@@ -272,6 +290,9 @@ impl PlannedChildExecution {
             // The two history events a child's own life appends: the one it opens
             // with and the terminal one it ends on.
             + 2 * (std::mem::size_of::<HistoryEvent>() + EVENT_EXECUTION_FAILED.len())
+            // And the activity task a SUSPENDED child is waiting at, which the store
+            // queues beside that child's own record.
+            + self.waiting.as_ref().map_or(0, PlannedActivityTask::measure)
     }
 }
 
@@ -298,6 +319,9 @@ impl PlannedMapRun {
                 .iter()
                 .map(PlannedChildExecution::measure)
                 .sum::<usize>()
+            // The processor definition a run with a continuable child carries, which the
+            // walk of such a child is run against.
+            + self.processor_definition.as_ref().map_or(0, String::len)
     }
 }
 
@@ -563,6 +587,60 @@ pub fn plan_wait_reply(
     ))
 }
 
+/// Plan the CONTINUATION of an execution whose suspended `Map` state's Map Run has
+/// FINISHED its items.
+///
+/// The `Map` state is entered AGAIN, with the raw input it was entered with (see
+/// [`asl::resume_map_run`]), so it reads its item source again and runs the items whose
+/// child workflow executions have not reached an outcome — the ones that have are not run
+/// a second time, and what they produced is what the state's own result is built from. So
+/// what this reports is what the execution does from the end of that Map Run's work
+/// onward: the events the states after it produce and the terminal outcome they reach,
+/// owed to the clock one [`EXECUTION_SETTLE_DELAY`] later exactly as a worker's reply's
+/// outcome is owed after the reply — or the SAME `Map` state again, when the items this
+/// entry started are waiting at activity tasks of their own.
+///
+/// `start` is the execution's own start, which the context object (`$$`) reports; `now` is
+/// the instant the entry is made at, which its own events are stamped from.
+///
+/// `None` when the definition no longer declares that state, so there is no continuation
+/// to record.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_map_run_reply(
+    definition: &str,
+    input: &str,
+    start: SystemTime,
+    now: SystemTime,
+    context: &asl::Context,
+    from: &asl::RedriveStep,
+    entered_at: Option<i64>,
+    previous_event_id: i64,
+    tasks: &dyn integration::Tasks,
+) -> Option<Planned> {
+    // What the execution has already spent, which a definition-level `TimeoutSeconds`
+    // counts: the span a Map Run's items took is part of this execution's run.
+    let elapsed = now.duration_since(start).unwrap_or_default();
+    let run = asl::resume_map_run(
+        definition,
+        input,
+        start,
+        context,
+        from,
+        entered_at,
+        elapsed,
+        first_walked_event_id(previous_event_id, false),
+        EXECUTION_SETTLE_DELAY,
+        tasks,
+    )?;
+    Some(plan_from_run(
+        run,
+        now,
+        EXECUTION_SETTLE_DELAY,
+        None,
+        previous_event_id,
+    ))
+}
+
 /// What a worker's reply that reports its activity task FAILED leaves for the store
 /// to record, once no `Retry` of the scheduling state answers for the error.
 ///
@@ -622,7 +700,9 @@ pub fn plan_task_failure(
         parked: None,
         parked_wait: None,
         // Nothing was walked here, so no job was started and none abandoned, and no
-        // `Wait` state was reached: this plan is the closure of a task the clock closed.
+        // `Wait` state and no `Map` state was reached: this plan is the closure of a
+        // task the clock closed.
+        parked_map_run: None,
         abandoned: Vec::new(),
         map_runs: Vec::new(),
         // The attempt stopped at the state that scheduled the task, which the caller
@@ -690,6 +770,7 @@ pub fn plan_attempt_that_cannot_run(
         parked_wait: None,
         // Nothing was walked, so no job was started and none abandoned, and no Map state
         // was entered.
+        parked_map_run: None,
         abandoned: Vec::new(),
         map_runs: Vec::new(),
         // No state was entered either, so a later redrive of this execution walks the
@@ -859,7 +940,7 @@ fn plan_from_run(
             // counted in the call that started the execution.
             items: map_run
                 .items
-                .into_iter()
+                .iter()
                 .map(|item| MapRunItem {
                     // And each item is RUNNING from the instant its own iteration was
                     // started, which is the instant the child execution that ran it
@@ -867,11 +948,39 @@ fn plan_from_run(
                     // finished is one it is working on, and one it has not started is
                     // still pending ([`MapRun::item_tally`]).
                     started_at: after(start, item.started_at),
-                    due_at: after(start, settle.saturating_add(item.finished_at))
-                        .max(no_sooner_than),
+                    // An item an EARLIER entry into the state already ran is counted
+                    // from the instant it really finished, which the child execution it
+                    // ran as reports: it is not run again, so nothing of it is owed to
+                    // the clock a second time and the counts a caller has already read
+                    // do not move ([`asl::MapItemOutcome::kept_at`]).
+                    due_at: Some(item.kept_at.unwrap_or_else(|| {
+                        after(start, settle.saturating_add(item.finished_at))
+                            .max(no_sooner_than)
+                    })),
                     failed: item.failed,
                     count: i64::try_from(item.count).unwrap_or(i64::MAX),
+                    // An item this walk finished names no child of its own: what it
+                    // reached is already counted here.
+                    child_arn: None,
                 })
+                // And the item of every child this walk left WAITING at an activity
+                // task: the Map Run is working on it — so it is counted as running,
+                // with no instant it is finished from — until the worker's reply
+                // carries that child to an outcome
+                // ([`ComAmazonawsSfnAwsstepfunctionsState::resolve_map_run_item`]).
+                .chain(
+                    map_run
+                        .children
+                        .iter()
+                        .filter(|child| child.waiting.is_some())
+                        .map(|child| MapRunItem {
+                            started_at: after(start, child.started_at),
+                            due_at: None,
+                            failed: false,
+                            count: i64::from(child.item_count.max(1)),
+                            child_arn: Some(child.arn.clone()),
+                        }),
+                )
                 .collect(),
             // And each CHILD execution: it started when its own iteration did, and the
             // terminal status that iteration produced is owed one `settle` after the
@@ -895,9 +1004,17 @@ fn plan_from_run(
                     start_date: after(start, child.started_at),
                     due_at: after(start, settle.saturating_add(child.finished_at)),
                     item_count: child.item_count,
+                    // The task a child that SUSPENDED is waiting at: it is available to
+                    // a worker from the offset the child's own walk reached, exactly as
+                    // the task of an execution that suspended at the top level is.
+                    waiting: child
+                        .waiting
+                        .map(|scheduled| planned_activity_task(scheduled, start, false)),
                     preserved: child.kept.is_some(),
                 })
                 .collect(),
+            suspended: map_run.suspended,
+            processor_definition: map_run.processor_definition,
         })
         .collect();
     // A walk that SUSPENDED computed no outcome: what it produced is the task it is
@@ -916,6 +1033,7 @@ fn plan_from_run(
             waiting: Some(scheduled),
             parked: None,
             parked_wait: None,
+            parked_map_run: None,
             abandoned,
             map_runs,
             stopped_at,
@@ -934,6 +1052,7 @@ fn plan_from_run(
             waiting: None,
             parked: Some(planned_job(parked, start)),
             parked_wait: None,
+            parked_map_run: None,
             abandoned,
             map_runs,
             stopped_at,
@@ -960,6 +1079,32 @@ fn plan_from_run(
             waiting: None,
             parked: None,
             parked_wait: Some(waits),
+            parked_map_run: None,
+            abandoned,
+            map_runs,
+            stopped_at,
+        };
+    }
+    // And a walk that suspended at a `MAP` state computed no outcome either: a child
+    // workflow execution one of its items runs as is waiting at an activity task of its
+    // own, so what happens next is the worker's reply that carries that child on, and
+    // the states after the `Map` state run once the Map Run has finished its items. The
+    // events of the states it walked are history, so they are recorded now rather than
+    // parked.
+    if let Some(parked) = run.parked_map_run {
+        let mut history = opened;
+        history.extend(events);
+        return Planned {
+            opening: history,
+            pending: None,
+            waiting: None,
+            parked: None,
+            parked_wait: None,
+            parked_map_run: Some(PlannedMapRunPark {
+                state_name: parked.state_name,
+                state_input: parked.raw_input.to_string(),
+                map_run_arn: parked.map_run_arn,
+            }),
             abandoned,
             map_runs,
             stopped_at,
@@ -1008,6 +1153,7 @@ fn plan_from_run(
         waiting: aborted,
         parked: None,
         parked_wait: None,
+        parked_map_run: None,
         abandoned,
         map_runs,
         stopped_at,
@@ -1086,6 +1232,34 @@ impl PlannedWait {
     /// job).
     pub fn measure(&self) -> usize {
         std::mem::size_of::<Self>() + self.state_name.len() + self.state_input.len()
+    }
+}
+
+/// One `Map` state a walk suspended at, ready for the clock to continue the execution
+/// from once the Map Run has finished its items: [`asl::ParkedMapRun`] with the state's
+/// raw input as its text.
+///
+/// It carries no instant, because nothing the clock owes resumes it: what the execution
+/// waits for is the Map Run's own children reaching their outcomes, which a worker's
+/// reply to each of them is what decides ([`super::map_run_clock`]).
+#[derive(Debug, Clone)]
+pub struct PlannedMapRunPark {
+    /// The `Map` state the walk stopped at.
+    pub state_name: String,
+    /// The RAW input that state was entered with, as its text: what the continuation
+    /// enters it with again.
+    pub state_input: String,
+    /// The Map Run whose items the continuation waits for.
+    pub map_run_arn: String,
+}
+
+impl PlannedMapRunPark {
+    /// The bytes the record this will become retains, counted as a parked wait's are.
+    pub fn measure(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.state_name.len()
+            + self.state_input.len()
+            + self.map_run_arn.len()
     }
 }
 

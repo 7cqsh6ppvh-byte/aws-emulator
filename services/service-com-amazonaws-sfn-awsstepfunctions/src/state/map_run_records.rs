@@ -61,6 +61,15 @@ pub struct MapRun {
     /// [`ComAmazonawsSfnAwsstepfunctionsState::settle`] into the counts above, which
     /// is also where the failure budget is weighed.
     pub items: Vec<MapRunItem>,
+    /// The definition the CHILD workflow executions of this run are walked as: the
+    /// `ItemProcessor` its `Map` state declares, as a state machine definition of its
+    /// own ([`asl::StartedMapRun::processor_definition`]).
+    ///
+    /// It is what the walk continuing a child of this run is run against
+    /// ([`super::child_runs`]), so a worker's reply to such a child's activity task is
+    /// applied at the state of the processor that scheduled it and the states after it
+    /// are the processor's own. `None` for a run no child of which can be continued.
+    pub processor_definition: Option<String>,
     /// How many times the parent execution has been redriven since this Map Run was
     /// created, which re-ran the Map state this record belongs to.
     pub redrive_count: i32,
@@ -117,6 +126,11 @@ pub struct PendingChildStart {
     /// The record itself, built when the walk reported the fan-out, with the bytes it
     /// retains already counted.
     pub record: Execution,
+    /// The activity task this child begins WAITING at, for one whose own first `Task`
+    /// state schedules one: it is queued under its activity as the child starts, so the
+    /// task of a child the run has not begun is handed to no worker
+    /// ([`asl::StartedChildExecution::waiting`]).
+    pub waiting: Option<PlannedActivityTask>,
 }
 
 /// One item of a Map Run, as the clock owes it: the instant its iteration finished
@@ -126,19 +140,30 @@ pub struct PendingChildStart {
 /// Map Run counts an item from this instant on, so the counts it reports are what its
 /// items have done SO FAR — the item ran in the walk, but nothing it produced is
 /// reported before the clock reaches the instant it produced it at.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct MapRunItem {
     /// The instant the run STARTED this item's iteration: it is RUNNING from here
     /// until `due_at` and PENDING before it ([`asl::MapItemOutcome::started_at`]), so a
     /// Map Run that runs fewer iterations at a time than it has items reports the ones
     /// it is working on apart from the ones it has not reached.
     pub started_at: SystemTime,
-    pub due_at: SystemTime,
+    /// The instant this item's iteration finished, from which the run counts it under
+    /// the status it reached; `None` for an item the run is still WORKING on, because
+    /// the child workflow execution it runs as is waiting at an activity task of its
+    /// own and nothing has answered that task yet
+    /// ([`ComAmazonawsSfnAwsstepfunctionsState::resolve_map_run_item`]). Such an item is
+    /// counted as running for as long as it has none.
+    pub due_at: Option<SystemTime>,
     pub failed: bool,
     /// How many of the run's ITEMS this one outcome covers: one, or every item of the
     /// batch an `ItemBatcher` grouped them into, which one iteration processes whole
     /// ([`asl::MapItemOutcome::count`]).
     pub count: i64,
+    /// The CHILD workflow execution this item runs as, for one the run is still working
+    /// on: what the reply to that child's own activity task resolves this item by
+    /// ([`ComAmazonawsSfnAwsstepfunctionsState::resolve_map_run_item`]). `None` for an
+    /// item whose outcome the walk already computed.
+    pub child_arn: Option<String>,
 }
 
 /// What a Map Run reports as its `maxConcurrency` for a declared limit of `limit`:
@@ -193,9 +218,11 @@ pub fn within_tolerated_failures(
 pub enum MapRunUpdateRejection {
     /// The store holds no Map Run under that ARN — the modelled `ResourceNotFound`.
     NotFound,
-    /// The Map Run has already reached a terminal status, so it has no in-progress
-    /// configuration to change — the modelled `ValidationException` carrying
-    /// [`VALIDATION_REASON_COMPLETED_MAP_RUN`].
+    /// The Map Run has COMPLETED its items — it reached the status they produced — so
+    /// it has no in-progress configuration to change: the modelled `ValidationException`
+    /// carrying [`VALIDATION_REASON_COMPLETED_MAP_RUN`]. A run that was ABORTED with the
+    /// execution around it completed nothing and is not refused for it
+    /// ([`MapRun::is_completed`]).
     Completed,
 }
 
@@ -203,6 +230,18 @@ impl MapRun {
     /// Whether this Map Run has reached a terminal status.
     pub fn is_terminal(&self) -> bool {
         self.status != MAP_RUN_STATUS_RUNNING
+    }
+
+    /// Whether this Map Run ran its items to a CONCLUSION of their own: it reached the
+    /// status its items produced, which is what `UpdateMapRun` has nothing left to
+    /// govern on ([`MapRunUpdateRejection::Completed`]).
+    ///
+    /// `MapRunStatus` is `RUNNING | SUCCEEDED | FAILED | ABORTED`, and `ABORTED` is a
+    /// value of its own: such a run did not complete its items, it was ENDED by the stop
+    /// of the execution around it — so the settings a caller writes on it are recorded,
+    /// as they are on one still running, while a run that completed is refused.
+    pub fn is_completed(&self) -> bool {
+        self.status == MAP_RUN_STATUS_SUCCEEDED || self.status == MAP_RUN_STATUS_FAILED
     }
 
     /// What this Map Run's ITEMS stand at, as of `now`.
@@ -286,7 +325,15 @@ impl MapRun {
             + self.state_machine_arn.len()
             + self.label.len()
             + self.status.len()
-            + self.items.len().saturating_mul(std::mem::size_of::<MapRunItem>())
+            + self
+                .items
+                .iter()
+                .map(|item| {
+                    std::mem::size_of::<MapRunItem>()
+                        + item.child_arn.as_ref().map_or(0, String::len)
+                })
+                .sum::<usize>()
+            + self.processor_definition.as_ref().map_or(0, String::len)
             + self
                 .pending
                 .as_ref()
@@ -310,18 +357,24 @@ impl MapRun {
     /// at is the one the walk computed for it: the execution around it reached its own
     /// outcome through the same `Map` state, so the two never come to contradict each
     /// other.
+    ///
+    /// An item the run is still WORKING on is counted by nothing here: its own child
+    /// workflow execution is waiting at an activity task, so it has reached no outcome
+    /// for the run to count ([`MapRunItem::due_at`]). The items BEHIND such an one are
+    /// counted as they come due all the same — a worker can answer one child's task
+    /// before another's, so what one item is waiting for says nothing about the next.
     pub(super) fn advance(&mut self, now: SystemTime) {
         let fails_on_budget = self
             .pending
             .as_ref()
             .is_some_and(|pending| pending.status == MAP_RUN_STATUS_FAILED);
         let mut breached_at: Option<SystemTime> = None;
-        let mut counted = 0usize;
-        while let Some(item) = self.items.get(counted).copied() {
-            if item.due_at > now {
-                break;
-            }
-            counted += 1;
+        let mut working: Vec<MapRunItem> = Vec::new();
+        for item in std::mem::take(&mut self.items) {
+            let Some(due_at) = item.due_at.filter(|due_at| *due_at <= now) else {
+                working.push(item);
+                continue;
+            };
             // An iteration handed a BATCH processed every item in it, so what it
             // reached is counted for each of them ([`MapRunItem::count`]) — while the
             // CHILD EXECUTION that ran the batch is one execution however many items
@@ -342,10 +395,10 @@ impl MapRun {
                     f64::from(self.tolerated_failure_percentage),
                 )
             {
-                breached_at = Some(item.due_at);
+                breached_at = Some(due_at);
             }
         }
-        self.items.drain(..counted);
+        self.items = working;
         if let Some(breached_at) = breached_at.filter(|_| !self.is_terminal()) {
             self.status = MAP_RUN_STATUS_FAILED.to_string();
             self.stop_date = Some(breached_at);
@@ -364,6 +417,41 @@ impl MapRun {
         {
             self.apply_pending();
         }
+    }
+
+    /// Count the item the child workflow execution `child_arn` ran as finished at
+    /// `due_at`, and report whether this run holds such an item.
+    ///
+    /// An item whose child was waiting at an activity task has no instant it is counted
+    /// from ([`MapRunItem::due_at`]): what that item reached is what the child reached,
+    /// so the reply that carries the child to an outcome is what gives the item its
+    /// instant — and the run counts it from there exactly as it counts an item its own
+    /// walk ran ([`MapRun::advance`]).
+    pub(super) fn resolve_item(
+        &mut self,
+        child_arn: &str,
+        due_at: SystemTime,
+        failed: bool,
+    ) -> bool {
+        let Some(item) = self.items.iter_mut().find(|item| {
+            item.due_at.is_none()
+                && item
+                    .child_arn
+                    .as_deref()
+                    .is_some_and(|waiting| waiting == child_arn)
+        }) else {
+            return false;
+        };
+        item.due_at = Some(due_at);
+        item.failed = failed;
+        true
+    }
+
+    /// Whether this run is still WORKING on an item whose child workflow execution has
+    /// not reached an outcome: one waiting at an activity task of its own, which nothing
+    /// has answered yet ([`MapRunItem::due_at`]).
+    pub fn awaits_a_child(&self) -> bool {
+        self.items.iter().any(|item| item.due_at.is_none())
     }
 
     /// Apply the terminal status the clock now owes.

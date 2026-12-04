@@ -1386,12 +1386,20 @@ impl Interpreter<'_> {
         // A `Map` ITERATION is walked to its own end inside the enclosing state's turn,
         // and what the Map Run around it reports — the items it has finished, the child
         // execution each item ran as — is counted as those iterations finish, which an
-        // iteration waiting for a worker has not done. So a task scheduled inside one is
-        // not run, rather than run as though a worker had already answered; a `Parallel`
-        // BRANCH suspends, because a branch reports nothing until it ends, and the frames
-        // the suspension records are what the continuation re-enters it through
-        // ([`ParkedFrame`]).
-        if self.map_depth > 0 {
+        // iteration waiting for a worker has not done. So a task scheduled inside an
+        // INLINE iteration is not run, rather than run as though a worker had already
+        // answered; a `Parallel` BRANCH suspends, because a branch reports nothing until
+        // it ends, and the frames the suspension records are what the continuation
+        // re-enters it through ([`ParkedFrame`]).
+        //
+        // A DISTRIBUTED `Map` is different, and this is where that difference lives:
+        // "Step Functions starts a child workflow execution for each item", so the item's
+        // states are a CHILD EXECUTION's and the task one of them schedules is queued
+        // under its activity for a worker to claim exactly as any other is — with that
+        // CHILD waiting at it ([`Interpreter::suspended_item`]). The item is then neither
+        // finished nor failed: what happens next is the worker's reply, which carries
+        // that child to its own outcome, and the Map Run goes on running meanwhile.
+        if self.map_depth > 0 && !self.suspends_a_child() {
             return Err(runtime(format!(
                 "state '{name}' schedules an activity task inside a 'Map' iteration, which this \
                  emulator does not wait at, so nothing was run for it"
@@ -1403,8 +1411,11 @@ impl Interpreter<'_> {
         // resolves it resumes that one state. So a second concurrent suspension — a
         // sibling branch of the same `Parallel` reaching a task or a job of its own — is
         // not scheduled either. The same question the run-a-job path and the callback
-        // path ask ([`Interpreter::suspended_in_a_branch`]).
-        if self.suspended_in_a_branch() {
+        // path ask ([`Interpreter::suspended_in_a_branch`]). A child workflow execution
+        // of a Distributed Map waits at a task of ITS OWN, which is not this execution
+        // waiting at one, so the question is not asked of it: each child is one execution
+        // and each of them waits at one task.
+        if !self.suspends_a_child() && self.suspended_in_a_branch() {
             return Err(runtime(format!(
                 "state '{name}' schedules a second activity task while this execution is \
                  already waiting at one, which this emulator does not wait at, so nothing was \
@@ -1625,7 +1636,7 @@ impl Interpreter<'_> {
             let next = self.next_of(state).map_err(|failure| failure.at(at))?;
             return Ok(StateStep { value, at, next });
         }
-        self.waiting = Some(ScheduledActivity {
+        let scheduled = ScheduledActivity {
             activity_arn: Some(resource.to_string()),
             // An activity's task is queued for a worker to claim, and the token that
             // names it is minted when the store queues it.
@@ -1644,12 +1655,34 @@ impl Interpreter<'_> {
             // states that enclose it, as the walk leaves each of them
             // ([`Interpreter::run_branches`]).
             frames: Vec::new(),
-        });
+        };
+        // Which execution waits at it: the CHILD workflow execution, for a task a
+        // Distributed Map's item scheduled — the item's states are that child's, so the
+        // child is what the worker's reply carries on — and this execution for every
+        // other task.
+        match self.suspends_a_child() {
+            true => self.suspended_item = Some(scheduled),
+            false => self.waiting = Some(scheduled),
+        }
         Ok(StateStep {
             value: input,
             at,
             next: Next::Suspended,
         })
+    }
+
+    /// Whether the activity task the state being walked schedules suspends a CHILD
+    /// workflow execution of a Distributed `Map` rather than this execution.
+    ///
+    /// "Step Functions starts a child workflow execution for each item": the states of
+    /// such an item are that child's, which is exactly what the walk records into a
+    /// history of its own ([`Interpreter::unheld`]) — so a task one of them schedules is
+    /// the CHILD's to wait at. The item's own state list is walked one level inside the
+    /// `Map` state, which is one level inside the definition: a task deeper than that is
+    /// nested inside a `Parallel` state or another `Map` of the item's own, which this
+    /// emulator does not wait at ([`Interpreter::activity_task_state`]).
+    pub(super) fn suspends_a_child(&self) -> bool {
+        self.unheld.is_some() && self.map_depth == 1 && self.depth == 1
     }
 
     /// A `Task` state's `TimeoutSeconds` or `HeartbeatSeconds`, from the literal

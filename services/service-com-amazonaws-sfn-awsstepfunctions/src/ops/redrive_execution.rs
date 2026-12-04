@@ -396,7 +396,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // of the successful steps, and doesn't rerun these steps when you redrive
                 // an execution".
                 let acting = crate::state::task_authorization::Acting {
-                    map_runs: crate::state::map_runs::resumed(&self.engine, &input.execution_arn),
+                    map_runs: crate::state::map_runs::resumed(
+                        &self.engine,
+                        &input.execution_arn,
+                        crate::state::map_runs::ChildrenKept::Succeeded,
+                    ),
                     ..acting
                 };
                 crate::state::integration::interpret(ctx, &region, acting, move |tasks| {
@@ -438,7 +442,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the walk ran. The lock is held for THIS block alone, because the publication
         // below must not hold the store while it is in flight; the block answers the
         // `redriveDate` the redrive reached and whether the re-run parked at a job.
-        let (redrive_date, watching, parked_wait) = {
+        let (redrive_date, watching, parked_wait, parked_map_run) = {
             let mut store = state.lock();
             store.settle(now);
             let Some(execution) = store.executions.get(&input.execution_arn) else {
@@ -476,13 +480,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let waiting = planned.waiting;
             let parked = planned.parked;
             let parked_wait = planned.parked_wait;
+            let parked_map_run = planned.parked_map_run;
             let task_bytes = waiting
                 .as_ref()
                 .map_or(0, crate::state::PlannedActivityTask::measure)
                 + parked.as_ref().map_or(0, crate::state::PlannedJob::measure)
                 + parked_wait
                     .as_ref()
-                    .map_or(0, crate::state::PlannedWait::measure);
+                    .map_or(0, crate::state::PlannedWait::measure)
+                + parked_map_run
+                    .as_ref()
+                    .map_or(0, crate::state::PlannedMapRunPark::measure);
             let map_runs = planned.map_runs;
             let map_run_bytes = crate::state::planned_map_run_bytes(&map_runs);
             let redriven = store.redrive_execution(
@@ -516,7 +524,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         let region = crate::state::arn_region(&machine_arn);
                         store.park_job(&input.execution_arn, parked, &region);
                     }
-                    (redrive_date, watching, parked_wait)
+                    (redrive_date, watching, parked_wait, parked_map_run)
                 }
                 Err(crate::state::RedriveRejection::NotFound) => {
                     return Err(RedriveExecutionErrorModeled::ExecutionDoesNotExist(
@@ -567,6 +575,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 parked_wait,
             );
         }
+        // Or it suspended at a DISTRIBUTED `Map` state whose items are not done, which a
+        // task of its own holds exactly as a start's is
+        // (`crate::state::map_run_clock`).
+        crate::state::map_run_clock::watch_parked(
+            &self.engine,
+            ctx.callback(),
+            crate::state::integration::chain_depth(ctx),
+            &input.execution_arn,
+            parked_map_run,
+        );
         // The redrive moved the execution back into `RUNNING`, carrying the redrive
         // accounting this attempt reached: that status change is published onto the
         // account's default event bus, and the clock this starts publishes the re-run's

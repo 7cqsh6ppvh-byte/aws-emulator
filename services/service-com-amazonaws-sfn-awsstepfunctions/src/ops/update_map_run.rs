@@ -205,11 +205,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into())
             }
-            // A Map Run that has finished has no in-progress configuration to change,
-            // which this operation's own `ValidationException` reports, carrying the
-            // reason the model declares for exactly that and naming the Map Run the
-            // request addressed, so a caller retuning several of them knows which one
-            // was refused.
+            // A Map Run that has COMPLETED its items has no in-progress configuration
+            // to change, which this operation's own `ValidationException` reports,
+            // carrying the reason the model declares for exactly that and naming the
+            // Map Run the request addressed, so a caller retuning several of them knows
+            // which one was refused. A run the stop of its execution ABORTED completed
+            // nothing, so it is not refused for it.
             Err(crate::state::MapRunUpdateRejection::Completed) => Err(
                 UpdateMapRunErrorModeled::ValidationException(ValidationException {
                     message: Some(crate::state::completed_map_run_message(&input.map_run_arn)),

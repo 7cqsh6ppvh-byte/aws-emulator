@@ -17,8 +17,9 @@
 //!    `map_run_failure_budget`);
 //! 3. a request the operation cannot serve is refused with the modelled error for
 //!    what is wrong with it — a defective ARN, a Map Run no record answers for, and a
-//!    Map Run that has already finished, which has no in-progress configuration to
-//!    change.
+//!    Map Run that has COMPLETED its items, which has no in-progress configuration to
+//!    change; a run the stop of its execution ABORTED completed none of them, so it
+//!    records what a request names and keeps everything the stop decided.
 //!
 //! The tables span those rules along which settings a request carries, the values it
 //! carries them with (including each published bound of the ranges the model
@@ -710,10 +711,13 @@ async fn a_completed_map_run_cannot_be_updated() {
     );
 }
 
-/// A Map Run whose execution was STOPPED has finished too, so it is refused the same
-/// way: the status it is left at is not re-decided by a threshold a later caller sends.
+/// A Map Run whose execution was STOPPED completed none of its items: `MapRunStatus`
+/// holds `ABORTED` apart from the two statuses a completed run reaches, so the update is
+/// ACCEPTED and recorded — while the stop's own record of what happened (the status, the
+/// instant it stopped at, what its items reached) is left exactly as the stop left it,
+/// and none of the items it never started is begun by the limit a caller raised.
 #[tokio::test]
-async fn an_aborted_map_run_cannot_be_updated() {
+async fn an_aborted_map_run_records_the_update_it_is_sent() {
     let emulator = Emulator::new();
     // The `Wait` keeps the EXECUTION running past the stop, so what is observed is
     // what the stop did to the Map Run.
@@ -748,24 +752,166 @@ async fn an_aborted_map_run_cannot_be_updated() {
         .ok("StopExecution", &json!({ "executionArn": execution }))
         .await;
 
-    let (status, parsed) = emulator
-        .call(
+    let case = "a Map Run whose execution was stopped";
+    let stopped = describe(&emulator, &arn).await;
+    assert_eq!(
+        string(&stopped, "status"),
+        "ABORTED",
+        "case {case:?}: the stop left the Map Run ABORTED, got {stopped:?}"
+    );
+    // The children the run had started by the time it was stopped, which a raised limit
+    // must not add to: a Map Run that has stopped works on nothing.
+    let children_before = emulator
+        .ok("ListExecutions", &json!({ "mapRunArn": arn }))
+        .await;
+
+    // The update is accepted: `UpdateMapRunOutput` declares no members, so the answer
+    // is an empty 200.
+    let updated = emulator
+        .ok(
             "UpdateMapRun",
-            &json!({ "mapRunArn": arn, "toleratedFailureCount": 2 }),
+            &json!({ "mapRunArn": arn, "maxConcurrency": 3 }),
         )
         .await;
-    let code = error_code(&parsed);
     assert_eq!(
-        (status, code.as_str()),
-        (400, "ValidationException"),
-        "case {:?}: expected 400 ValidationException, got {status} {code} with {parsed:?}",
-        "a Map Run whose execution was stopped"
+        updated,
+        json!({}),
+        "case {case:?}: expected an empty UpdateMapRunOutput, got {updated:?}"
     );
+
     let described = describe(&emulator, &arn).await;
+    assert_eq!(
+        settings(&described),
+        (3, 0, 0.0),
+        "case {case:?}: expected the limit the request named recorded and the rest left where \
+         the state put them — this one declares neither threshold, so each reports its own \
+         default — got {described:?}"
+    );
+    // And nothing the stop decided moves with it: the status it ended at, the instant it
+    // stopped and what its items reached are the stop's own.
     assert_eq!(
         string(&described, "status"),
         "ABORTED",
-        "case {:?}: the stopped Map Run is still ABORTED, got {described:?}",
-        "a Map Run whose execution was stopped"
+        "case {case:?}: an accepted update leaves the status where the stop left it, got \
+         {described:?}"
     );
+    assert_eq!(
+        described.get("stopDate"),
+        stopped.get("stopDate"),
+        "case {case:?}: an accepted update leaves the stop's own instant alone, got {described:?}"
+    );
+    for tally in ["itemCounts", "executionCounts"] {
+        assert_eq!(
+            described.get(tally),
+            stopped.get(tally),
+            "case {case:?} / {tally}: an accepted update counts nothing of its own, got \
+             {described:?}"
+        );
+    }
+    // The raised limit dispatches no child of an ended run: the executions it had
+    // started before the stop are all it ever reports.
+    let children_after = emulator
+        .ok("ListExecutions", &json!({ "mapRunArn": arn }))
+        .await;
+    assert_eq!(
+        children_after, children_before,
+        "case {case:?}: expected the stopped run to have started no further child, got \
+         {children_after:?}"
+    );
+}
+
+/// RULE: "the maximum number of child workflow executions that can be specified to run in
+/// parallel for the Map Run at the same time" is a limit the run goes on working under, so
+/// a limit a caller RAISES admits items the run was holding back for want of a slot: each
+/// of them is STARTED — "Step Functions starts a child workflow execution for each item" —
+/// with the work its own iteration has still to do ahead of it.
+///
+/// The rows differ along what the rule generalises over: how many items the state fans out
+/// over, the limit they ran under, and the limit a caller raises it to (its own `0`, the
+/// language's "no limit", included).
+#[tokio::test]
+async fn a_raised_limit_starts_the_items_the_run_was_holding() {
+    let emulator = Emulator::new();
+
+    // (case, items, declared limit, raised limit, how many items run under the new one)
+    let rows: [(&str, i64, i64, i64, i64); 3] = [
+        ("one at a time, raised to three", 3, 1, 3, 3),
+        ("one at a time, raised to two of four", 4, 1, 2, 2),
+        ("two at a time, raised to no limit at all", 3, 2, 0, 3),
+    ];
+
+    for (index, (case, items, declared, raised, running)) in rows.into_iter().enumerate() {
+        // Each item's iteration holds for a span of its own, charged to the execution's
+        // clock rather than slept, so every item is unfinished while the row reads the
+        // counts.
+        let parking: Vec<Value> = (0..items).map(|_| json!({ "park": 600 })).collect();
+        let state = distributed_map(
+            json!(parking),
+            json!({ "MaxConcurrency": declared }),
+            json!({
+                "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                "StartAt": "Park",
+                "States": { "Park": { "Type": "Wait", "SecondsPath": "$.park", "End": true } },
+            }),
+        );
+        let (_, arn) = running_map_run(&emulator, &format!("update-dispatch-{index}"), state).await;
+
+        let before = describe(&emulator, &arn).await;
+        let started = declared.min(items);
+        assert_eq!(
+            (
+                before.pointer("/itemCounts/running").and_then(Value::as_i64),
+                before.pointer("/itemCounts/pending").and_then(Value::as_i64),
+            ),
+            (Some(started), Some(items - started)),
+            "case {case:?}: expected the declared limit to be holding items back, got {before:?}"
+        );
+
+        emulator
+            .ok(
+                "UpdateMapRun",
+                &json!({ "mapRunArn": &arn, "maxConcurrency": raised }),
+            )
+            .await;
+
+        let described = describe(&emulator, &arn).await;
+        for tally in ["itemCounts", "executionCounts"] {
+            assert_eq!(
+                (
+                    described
+                        .pointer(&format!("/{tally}/running"))
+                        .and_then(Value::as_i64),
+                    described
+                        .pointer(&format!("/{tally}/pending"))
+                        .and_then(Value::as_i64),
+                ),
+                (Some(running), Some(items - running)),
+                "case {case:?} / {tally}: expected the raised limit to have started {running} of \
+                 {items} items, got {described:?}"
+            );
+        }
+        // And one child workflow execution per item it is now working on, each RUNNING:
+        // the item the limit admitted really was started.
+        let listed = emulator
+            .ok("ListExecutions", &json!({ "mapRunArn": &arn }))
+            .await;
+        let children = listed
+            .get("executions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let still_running = children
+            .iter()
+            .filter(|child| child.get("status").and_then(Value::as_str) == Some("RUNNING"))
+            .count();
+        assert_eq!(
+            (
+                i64::try_from(children.len()).expect("a small count"),
+                i64::try_from(still_running).expect("a small count")
+            ),
+            (running, running),
+            "case {case:?}: expected the {running} child execution(s) the run is working on, all \
+             RUNNING, got {listed:?}"
+        );
+    }
 }

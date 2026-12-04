@@ -330,6 +330,15 @@ impl Interpreter<'_> {
                 Ok(end) => at = end,
                 Err(attempt) => return attempt,
             }
+            // A chunk one of whose items SUSPENDED is not done: the child workflow
+            // execution that item runs as is waiting at an activity task of its own, and
+            // the items this attempt has not started yet are started by the entry into
+            // this state that follows the Map Run finishing the ones it is working on
+            // ([`super::ParkedMapRun`]) — exactly as the chunks of a state whose items
+            // all run here are started as the ones before them end.
+            if suspended(tallied) {
+                return (Ok(in_item_order(&mut tallied.results)), at);
+            }
             // A state that tolerates no failure has already failed, so the items it
             // had not started yet are never started.
             if tallied.failures > 0 && !tolerant {
@@ -533,6 +542,17 @@ impl Interpreter<'_> {
             let Some(mut iteration) = running.get_mut(slot).and_then(Option::take) else {
                 break;
             };
+            // Or it has SUSPENDED: the child workflow execution it runs as is waiting at
+            // an activity task of its own, so this item has neither produced a result
+            // nor failed — what happens next is the worker's reply, which carries that
+            // child to its own outcome ([`Interpreter::suspends_a_child`]). The task is
+            // recorded on the child, the item is counted as one the run is WORKING on,
+            // and the siblings this chunk admits are started beside it as ever.
+            if let Some(scheduled) = branch.suspended.then(|| self.suspended_item.take()).flatten()
+            {
+                self.child_suspended(&mut iteration, &branch, scheduled, tallied);
+                continue;
+            }
             Self::item_done(&mut iteration, &branch, tallied);
             let index = iteration.index;
             // How many of the state's ITEMS this iteration processed: the batch it was
@@ -583,6 +603,9 @@ impl Interpreter<'_> {
                     tallied.items.push(MapItemOutcome {
                         started_at: started,
                         finished_at: branch.end,
+                        // This item ran HERE, so what it reached is counted from this
+                        // walk's own offsets.
+                        kept_at: None,
                         failed: false,
                         count: processed,
                     });
@@ -592,6 +615,7 @@ impl Interpreter<'_> {
                     tallied.items.push(MapItemOutcome {
                         started_at: started,
                         finished_at: branch.end,
+                        kept_at: None,
                         failed: true,
                         count: processed,
                     });
@@ -666,34 +690,46 @@ impl Interpreter<'_> {
         };
         // "Step Functions preserves the results and execution history of the successful
         // steps, and doesn't rerun these steps when you redrive an execution": an item
-        // whose child workflow execution SUCCEEDED in the attempt being continued is not
-        // run a second time. Its result stands as this attempt's, the execution it ran
-        // as is reported unchanged — and so is left untouched by the store — and the
-        // per-item work it already did is therefore not repeated.
+        // whose child workflow execution already reached an outcome in the attempt being
+        // continued is not run a second time. What that execution produced stands as
+        // this attempt's, the execution itself is reported unchanged — and so is left
+        // untouched by the store — and the per-item work it already did is therefore not
+        // repeated. WHICH outcomes count as done is the continuation's to say
+        // ([`super::super::map_runs`]): a redrive runs the items that did not succeed
+        // again, while an entry into the state that carries ONE Map Run on keeps every
+        // item that finished, failures and all, because those items really ran.
         let document = item_input.to_string();
         if let Some((position, kept)) = self.kept_child(plan, index, &document, &tallied.claimed) {
             if let Some(claimed) = tallied.claimed.get_mut(position) {
                 *claimed = true;
             }
-            let value = kept
-                .output
-                .as_deref()
-                .and_then(|output| serde_json::from_str(output).ok())
-                .unwrap_or(Value::Null);
-            let bytes = measure_payload(&value, UNNAMED_PRODUCER)?;
-            tallied.results_bytes = tallied.results_bytes.saturating_add(bytes);
-            tallied.results.push((index, value));
             tallied.items.push(MapItemOutcome {
                 // The item was run by the attempt being continued, so this one neither
                 // started nor finished it: both instants are the one its child
                 // execution already reports, which the record it keeps carries.
                 started_at: batch_start,
                 finished_at: batch_start,
-                failed: false,
+                kept_at: Some(kept.stop_date),
+                failed: kept.failed,
                 // The items the child it KEPT processed, which that execution already
                 // reports ([`super::super::integration::FinishedChild::item_count`]).
                 count: u64::try_from(kept.item_count).unwrap_or(1),
             });
+            // An item whose child FAILED is one of the failures this attempt's budget is
+            // weighed against, exactly as one that failed here is: it really failed, and
+            // the Map Run's own status follows from how many of its items did.
+            if kept.failed {
+                tallied.failures += u64::try_from(kept.item_count).unwrap_or(1);
+            } else {
+                let value = kept
+                    .output
+                    .as_deref()
+                    .and_then(|output| serde_json::from_str(output).ok())
+                    .unwrap_or(Value::Null);
+                let bytes = measure_payload(&value, UNNAMED_PRODUCER)?;
+                tallied.results_bytes = tallied.results_bytes.saturating_add(bytes);
+                tallied.results.push((index, value));
+            }
             tallied.children.push((
                 index,
                 StartedChildExecution {
@@ -701,11 +737,16 @@ impl Interpreter<'_> {
                     arn: kept.arn.clone(),
                     input: kept.input.clone(),
                     output: kept.output.clone(),
-                    error: None,
-                    cause: None,
-                    status: super::super::EXECUTION_STATUS_SUCCEEDED,
+                    error: kept.error.clone(),
+                    cause: kept.cause.clone(),
+                    status: match kept.failed {
+                        true => super::super::EXECUTION_STATUS_FAILED,
+                        false => super::super::EXECUTION_STATUS_SUCCEEDED,
+                    },
                     started_at: batch_start,
                     finished_at: batch_start,
+                    // A child that already reached an outcome waits at nothing.
+                    waiting: None,
                     item_count: kept.item_count,
                     // The dates the execution it ran as already reports, which do not
                     // move by being kept.
@@ -1030,6 +1071,9 @@ impl Interpreter<'_> {
                 status,
                 started_at: iteration.started_at,
                 finished_at: branch.end,
+                // This child's own walk reached an outcome, so it is waiting at
+                // nothing.
+                waiting: None,
                 item_count: iteration.item_count,
                 // This item RAN in this attempt, so the execution it ran as is one this
                 // attempt started.
@@ -1037,6 +1081,58 @@ impl Interpreter<'_> {
             },
         ));
     }
+
+    /// Record the child workflow execution ONE item runs as, as it stands SUSPENDED at
+    /// an activity task one of its states scheduled.
+    ///
+    /// "Step Functions starts a child workflow execution for each item", and that child
+    /// is the execution waiting at the task: it is RUNNING, with no output and no
+    /// failure, and the task travels with it so the store queues it under its activity
+    /// for a worker to claim ([`StartedChildExecution::waiting`]). The ITEM is therefore
+    /// not counted as finished — it is one the Map Run is working on — which is why
+    /// nothing of it goes into the results, the failures or the item outcomes this
+    /// attempt reports.
+    fn child_suspended(
+        &mut self,
+        iteration: &mut Iteration,
+        branch: &Branch,
+        scheduled: ScheduledActivity,
+        tallied: &mut Tallied,
+    ) {
+        let Some((name, arn)) = iteration.child.take() else {
+            return;
+        };
+        tallied.children.push((
+            iteration.index,
+            StartedChildExecution {
+                name,
+                arn,
+                input: iteration.child_input.take().unwrap_or_default(),
+                // An execution that is still running has produced nothing and failed at
+                // nothing.
+                output: None,
+                error: None,
+                cause: None,
+                status: super::super::EXECUTION_STATUS_RUNNING,
+                started_at: iteration.started_at,
+                // It has not finished: the offset it suspended at is as far as it got.
+                finished_at: branch.end,
+                waiting: Some(scheduled),
+                item_count: iteration.item_count,
+                kept: None,
+            },
+        ));
+    }
+}
+
+/// Whether one of the items this attempt STARTED is waiting at an activity task of its
+/// own: the child workflow execution it runs as suspended there
+/// ([`StartedChildExecution::waiting`]), so the attempt has not finished its items.
+fn suspended(tallied: &Tallied) -> bool {
+    tallied
+        .children
+        .iter()
+        .any(|(_, child)| child.waiting.is_some())
 }
 
 /// How many ITEMS a `Map` state's plan covers: one per iteration, and every item of

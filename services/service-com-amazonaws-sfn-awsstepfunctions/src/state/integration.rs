@@ -2089,17 +2089,24 @@ pub struct ResumedMapRun {
     /// The Map Run's own ARN, which this attempt goes on reporting under.
     pub arn: String,
     /// What the attempt being continued ran each item as, by item index: the child
-    /// workflow execution that item SUCCEEDED as, and `None` for an item that failed
-    /// or was never started — the ones this attempt runs again.
+    /// workflow execution that item FINISHED as, and `None` for an item that is run
+    /// again or was never started.
+    ///
+    /// Which finished children are reported is the CONTINUATION's to decide
+    /// ([`super::map_runs`]): a redrive reports only the ones that SUCCEEDED, because
+    /// "it continues the failed execution from the unsuccessful step" and the items that
+    /// failed are part of what is re-run, while an entry into the state that carries one
+    /// Map Run on reports every child that reached an outcome \u2014 those items really ran,
+    /// and the run counts what they reached.
     pub items: Vec<Option<FinishedChild>>,
 }
 
 /// One child workflow execution an earlier attempt of a Distributed Map state's item
-/// SUCCEEDED as, as the store holds it.
+/// FINISHED as, as the store holds it.
 ///
-/// It is what the item contributes to this attempt without being run: its result
-/// stands as the iteration's own, and the execution record itself is left untouched,
-/// so the per-item work it did is not repeated.
+/// It is what the item contributes to this attempt without being run: what that
+/// execution produced stands as the iteration's own, and the execution record itself is
+/// left untouched, so the per-item work it did is not repeated.
 #[derive(Debug, Clone)]
 pub struct FinishedChild {
     pub name: String,
@@ -2108,6 +2115,12 @@ pub struct FinishedChild {
     /// with, and the output it succeeded with.
     pub input: String,
     pub output: Option<String>,
+    /// Whether it FAILED rather than succeeded, with the error and cause it failed
+    /// with: an item whose child failed really failed, so the attempt that keeps it
+    /// counts it against the Map Run's failure budget rather than as a result.
+    pub failed: bool,
+    pub error: Option<String>,
+    pub cause: Option<String>,
     /// The instants that execution really ran between, as its own record carries them:
     /// it is not run again, so those are the dates it goes on reporting.
     pub start_date: ::std::time::SystemTime,

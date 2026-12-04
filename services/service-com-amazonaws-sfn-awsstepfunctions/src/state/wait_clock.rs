@@ -257,17 +257,21 @@ async fn run_on<Eng: Send + Sync + 'static>(
     // Phase 3, under the lock again: record it. Everything is re-read, because the
     // execution could have been stopped while the walk ran. The lock is held for THIS
     // block alone, because the publication below must not hold the store.
-    let (watching, waits) = {
+    let (watching, waits, parked_map_run) = {
         let mut store = state.lock();
         store.settle(now);
         let waiting = planned.waiting;
         let parked_job = planned.parked;
         let parked_wait = planned.parked_wait;
+        let parked_map_run = planned.parked_map_run;
         let extra_bytes = waiting
             .as_ref()
             .map_or(0, super::PlannedActivityTask::measure)
             + parked_job.as_ref().map_or(0, super::PlannedJob::measure)
             + parked_wait.as_ref().map_or(0, super::PlannedWait::measure)
+            + parked_map_run
+                .as_ref()
+                .map_or(0, super::PlannedMapRunPark::measure)
             + super::planned_map_run_bytes(&planned.map_runs);
         if store
             .continue_execution(
@@ -291,7 +295,7 @@ async fn run_on<Eng: Send + Sync + 'static>(
             store.park_job(execution_arn, parked_job, &region);
         }
         store.append_map_runs(execution_arn, &machine_arn, planned.map_runs);
-        (watching, parked_wait)
+        (watching, parked_wait, parked_map_run)
     };
     // A job the continuation started is polled by a watcher of its own, exactly as a
     // start's is.
@@ -303,6 +307,9 @@ async fn run_on<Eng: Send + Sync + 'static>(
             execution_arn.to_string(),
         );
     }
+    // And a DISTRIBUTED `Map` state whose items it left being worked on is held by one
+    // of its own ([`super::map_run_clock`]).
+    super::map_run_clock::watch_parked(engine, callback, depth, execution_arn, parked_map_run);
     // The states after the wait may have carried the execution to its terminal status,
     // which is a status change this service publishes. Published with no store of this
     // service locked.

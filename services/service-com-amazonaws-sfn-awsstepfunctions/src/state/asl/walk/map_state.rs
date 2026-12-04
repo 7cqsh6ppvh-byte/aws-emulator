@@ -180,6 +180,10 @@ impl Interpreter<'_> {
                         total_executions: 0,
                         items: Vec::new(),
                         children: Vec::new(),
+                        // A run that failed on entry is working on nothing, so no child
+                        // of it waits at anything and no child of it can be continued.
+                        suspended: false,
+                        processor_definition: None,
                     },
                 ));
                 self.closed_map_run(name, &map_run_arn, Some(&failure), at);
@@ -290,8 +294,21 @@ impl Interpreter<'_> {
             let spent = crate::state::now()
                 .duration_since(me.start)
                 .unwrap_or_default();
+            // An iteration that SUSPENDED has not finished, so the span this walk
+            // really spent says nothing about it: what it reports is where it got to,
+            // which is the offset its own task was scheduled at.
             for child in &mut tally.children {
-                child.finished_at = child.finished_at.max(spent);
+                if child.waiting.is_none() {
+                    child.finished_at = child.finished_at.max(spent);
+                }
+            }
+            // An attempt one of whose items is waiting at an activity task of its own has
+            // produced NO result: the Map Run is still working on its items, so there is
+            // nothing to write for them and the state has not succeeded. What it reached
+            // is reported below, where the state suspends ([`ParkedMapRun`]).
+            if tally.children.iter().any(|child| child.waiting.is_some()) {
+                written = None;
+                return (outcome, end);
             }
             // "ResultWriter — specifies the Amazon S3 location where Step Functions
             // writes all child workflow execution results": writing them is part of
@@ -326,6 +343,60 @@ impl Interpreter<'_> {
         // `Retry` made.
         if outcome.is_err() {
             self.push(crate::state::EVENT_MAP_STATE_FAILED, name, end);
+        }
+        // Or one of this state's items is waiting at an activity task of its own: the
+        // child workflow execution it runs as suspended there, so the Map Run is still
+        // working on its items and this state has no result yet. What the state has done
+        // so far is recorded — the run, the items it finished, the children it started
+        // and the task each suspended child waits at — and the walk stops here: the
+        // states after this one run when the Map Run has finished its items
+        // ([`ParkedMapRun`], [`crate::state::map_run_clock`]).
+        let suspended = tally.children.iter().any(|child| child.waiting.is_some());
+        if suspended {
+            let mut finished_items = std::mem::take(&mut tally.items);
+            finished_items.sort_by_key(|item| item.finished_at);
+            self.map_runs.push((
+                entered,
+                StartedMapRun {
+                    arn: map_run_arn.clone(),
+                    label: label.clone(),
+                    // "A Map Run whose items have not all finished yet": the status the
+                    // items will produce is not known, because they have not produced it.
+                    status: crate::state::MAP_RUN_STATUS_RUNNING,
+                    started_at: at,
+                    stopped_at: end,
+                    max_concurrency: crate::state::reported_max_concurrency(
+                        i64::try_from(concurrency).unwrap_or(i64::MAX),
+                    ),
+                    tolerated_failure_count: i64::try_from(tolerated_count).unwrap_or(i64::MAX),
+                    tolerated_failure_percentage: tolerated_percentage as f32,
+                    total_items: i64::try_from(total_items).unwrap_or(i64::MAX),
+                    total_executions: i64::try_from(total_executions).unwrap_or(i64::MAX),
+                    items: finished_items,
+                    children: std::mem::take(&mut tally.children),
+                    suspended: true,
+                    // The walk that CONTINUES a suspended child is run against the
+                    // processor this state declares, which is that child's own state
+                    // machine: it travels with the run so the reply to a worker's token
+                    // can be interpreted from the state it answers.
+                    processor_definition: Some(
+                        child_definition(processor, language).to_string(),
+                    ),
+                },
+            ));
+            self.parked_map_run = Some(ParkedMapRun {
+                state_name: name.to_string(),
+                raw_input: raw,
+                map_run_arn,
+                at: end,
+            });
+            return Ok(StateStep {
+                // The state has produced nothing: what it will put out is built from
+                // what its items produce, which the entry that finds them done does.
+                value: Value::Null,
+                at: end,
+                next: Next::Suspended,
+            });
         }
         // A Distributed Map "starts a Map Run", a resource of its own; an INLINE Map
         // starts none, so only the distributed mode records one.
@@ -369,6 +440,10 @@ impl Interpreter<'_> {
                     // One child execution per item of the attempt the state ended
                     // on, which is what `ListExecutions` reports for this Map Run.
                     children: std::mem::take(&mut tally.children),
+                    // Every item of this run is done: the state reached its outcome,
+                    // so no child of it is waiting at a task of its own.
+                    suspended: false,
+                    processor_definition: None,
                 },
             ));
         }
@@ -403,4 +478,29 @@ impl Interpreter<'_> {
             ),
         }
     }
+}
+
+/// The state machine definition the CHILD workflow executions of a Distributed `Map`
+/// state run: the `ItemProcessor` the state declares, as a definition of its own.
+///
+/// "ItemProcessor ... contains the StartAt and States fields": those are what a state
+/// machine definition is made of, so the processor IS the child's definition — with its
+/// `ProcessorConfig` left out, because that member says how the children RUN (their mode
+/// and their workflow type) rather than anything a walk of one reads, and with the query
+/// language the `Map` state itself is written in stated on it, because a state of the
+/// processor that declares none inherits the one in force where it was written.
+///
+/// It is what the walk continuing a suspended child is run against
+/// ([`StartedMapRun::processor_definition`]): a worker's reply is the result of one state
+/// of this definition, and the states after it are this definition's own.
+fn child_definition(processor: &Value, language: &'static str) -> Value {
+    let Some(object) = processor.as_object() else {
+        return processor.clone();
+    };
+    let mut definition = object.clone();
+    definition.remove("ProcessorConfig");
+    definition
+        .entry("QueryLanguage")
+        .or_insert_with(|| Value::String(language.to_string()));
+    Value::Object(definition)
 }

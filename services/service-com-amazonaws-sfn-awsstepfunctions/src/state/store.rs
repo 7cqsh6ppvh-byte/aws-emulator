@@ -110,6 +110,20 @@ fn modifies_configuration(machine: &StateMachine, updated: &StateMachine) -> boo
             != effective_encryption_configuration(updated.encryption_configuration.as_ref())
 }
 
+/// Which kind of write of a Map Run's record one entry into its `Map` state makes
+/// ([`ComAmazonawsSfnAwsstepfunctionsState::put_map_run`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapRunWrite {
+    /// An attempt at the state: the first one, or the one a `RedriveExecution` re-ran it
+    /// with — which is a REDRIVE of the Map Run the state already started, counted on
+    /// the record a client goes on reading under the same ARN.
+    Entered,
+    /// An entry that carries the SAME run on, made once its children have reached their
+    /// outcomes ([`super::map_run_clock`]): it is not an attempt of its own, so the run's
+    /// redrive count and what a stop of it aborted stand as they are.
+    Continued,
+}
+
 /// What a `SendTask*` quoting a token found when it looked for a handed-over callback
 /// token ([`ComAmazonawsSfnAwsstepfunctionsState::answer_callback_handover`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -721,8 +735,30 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         if candidate.pending.is_some() {
             self.pending_executions.push(execution_arn.to_string());
         }
+        // A continuation that carried a CHILD workflow execution of a Map Run to an
+        // outcome is what that run's own item reached: the item was waiting for exactly
+        // this answer, so it is counted from the instant the child's outcome comes due
+        // ([`MapRun::resolve_item`]) and the run goes on with the items it has left. A
+        // continuation that suspended the child at another task of its own resolves
+        // nothing: that item is still being worked on.
+        let resolved = candidate.map_run_arn.clone().zip(
+            candidate
+                .pending
+                .as_ref()
+                .map(|pending| (pending.due_at, pending.status != EXECUTION_STATUS_SUCCEEDED)),
+        );
         self.executions
             .insert(execution_arn.to_string(), candidate);
+        if let Some((map_run_arn, (due_at, failed))) = resolved {
+            if let Some(map_run) = self.map_runs.get_mut(&map_run_arn) {
+                if map_run.resolve_item(execution_arn, due_at, failed) {
+                    map_run.retained_bytes = map_run.measure();
+                    if !self.pending_map_runs.contains(&map_run_arn) {
+                        self.pending_map_runs.push(map_run_arn);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -922,6 +958,19 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         // execution the clock failed is counted exactly as one that failed any other
         // way.
         self.observe_execution_settled(&execution_arn);
+        // A CHILD workflow execution of a Map Run that the clock failed is what that
+        // run's own item reached: the item was waiting for the task this bound closed,
+        // so it is counted as the failure it is from the instant the bound ran out
+        // ([`MapRun::resolve_item`]).
+        let map_run_arn = self
+            .executions
+            .get(&execution_arn)
+            .and_then(|execution| execution.map_run_arn.clone());
+        if let Some(map_run) = map_run_arn.and_then(|arn| self.map_runs.get_mut(&arn)) {
+            if map_run.resolve_item(&execution_arn, due, true) {
+                map_run.retained_bytes = map_run.measure();
+            }
+        }
     }
 
     /// Whether the state the task `token` names belongs to — or any concurrent state it is
@@ -1369,8 +1418,28 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
     /// a version — runs that version's immutable snapshot; every other runs what the
     /// state machine holds. The same choice `plan_reply`'s callers make, so a retried
     /// task's `Retry` is read from the definition the execution is running.
+    /// The definition the execution `arn` RUNS, which is where its states are read
+    /// from.
+    ///
+    /// An execution started through a version ARN — or through an alias that routed to
+    /// a version — runs that version's immutable snapshot; every other runs what the
+    /// state machine holds. The same choice `plan_reply`'s callers make, so a retried
+    /// task's `Retry` is read from the definition the execution is running.
+    ///
+    /// A CHILD workflow execution of a Map Run runs the `ItemProcessor` its `Map` state
+    /// declares, which is the state machine it ran ([`super::child_runs`]): the states a
+    /// report of one names, and the `Retry` and `Catch` they declare, are the processor's
+    /// own.
     fn definition_of_execution(&self, arn: &str) -> Option<String> {
         let execution = self.executions.get(arn)?;
+        if let Some(processor) = execution
+            .map_run_arn
+            .as_deref()
+            .and_then(|map_run_arn| self.map_runs.get(map_run_arn))
+            .and_then(|map_run| map_run.processor_definition.clone())
+        {
+            return Some(processor);
+        }
         if let Some(version) = execution
             .state_machine_version_arn
             .as_deref()
@@ -2549,6 +2618,35 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         state_machine_arn: &str,
         planned: Vec<PlannedMapRun>,
     ) {
+        self.write_map_runs(execution_arn, state_machine_arn, planned, MapRunWrite::Entered);
+    }
+
+    /// Record the Map Runs an entry into a `Map` state that CARRIES ONE OF THEM ON
+    /// reported: the entry the clock makes once a Map Run's children have reached their
+    /// outcomes ([`super::map_run_clock`]).
+    ///
+    /// It is the SAME Map Run going on running, not a second attempt at it: it keeps the
+    /// ARN a client is holding, the redrives it has counted and the items a stop of it
+    /// aborted, and what the entry reports is where its items now stand — the ones that
+    /// finished counted from the instants they really finished at
+    /// ([`asl::MapItemOutcome::kept_at`]), and the ones this entry started beside them.
+    pub fn continue_map_runs(
+        &mut self,
+        execution_arn: &str,
+        state_machine_arn: &str,
+        planned: Vec<PlannedMapRun>,
+    ) {
+        self.write_map_runs(execution_arn, state_machine_arn, planned, MapRunWrite::Continued);
+    }
+
+    /// [`Self::record_map_runs`] and [`Self::continue_map_runs`]' own work.
+    fn write_map_runs(
+        &mut self,
+        execution_arn: &str,
+        state_machine_arn: &str,
+        planned: Vec<PlannedMapRun>,
+        write: MapRunWrite,
+    ) {
         // An attempt that entered no Distributed Map state reports nothing, and says
         // nothing about the records an earlier attempt left.
         if planned.is_empty() {
@@ -2571,7 +2669,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             if !recorded.contains(&arn) {
                 recorded.push(arn.clone());
             }
-            self.put_map_run(arn, execution_arn, state_machine_arn, plan);
+            self.put_map_run(arn, execution_arn, state_machine_arn, plan, write);
         }
         self.map_runs_by_execution
             .insert(execution_arn.to_string(), recorded);
@@ -2602,7 +2700,13 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             .unwrap_or_default();
         for plan in planned {
             let arn = plan.arn.clone();
-            self.put_map_run(arn.clone(), execution_arn, state_machine_arn, plan);
+            self.put_map_run(
+                arn.clone(),
+                execution_arn,
+                state_machine_arn,
+                plan,
+                MapRunWrite::Entered,
+            );
             recorded.push(arn);
         }
         self.map_runs_by_execution
@@ -2612,22 +2716,42 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
     /// Store one Map Run under `arn`, counting what it retains and queueing the
     /// terminal status its items produced for the clock.
     ///
-    /// A record already at that ARN is the SAME Map Run running again — which is what
-    /// a redrive of its execution does — so it keeps the ARN a client may be holding
-    /// and counts the redrive; the bytes it held are given back and the new record's
-    /// are counted.
+    /// A record already at that ARN is the SAME Map Run — which is what a redrive of its
+    /// execution re-runs, and what the entry that carries a suspended run on reports
+    /// again — so it keeps the ARN a client may be holding; the bytes it held are given
+    /// back and the new record's are counted. `write` is which of the two it is: a
+    /// redriven attempt counts the redrive and starts the counts afresh, while an entry
+    /// CONTINUING one run keeps what that run has already counted of itself
+    /// ([`MapRunWrite`]).
     fn put_map_run(
         &mut self,
         arn: String,
         execution_arn: &str,
         state_machine_arn: &str,
         plan: PlannedMapRun,
+        write: MapRunWrite,
     ) {
-        let (redrive_count, retained_before) = match self.map_runs.get(&arn) {
-            Some(map_run) => (
-                map_run.redrive_count.saturating_add(1),
-                map_run.retained_bytes,
-            ),
+        let held = self.map_runs.get(&arn);
+        let retained_before = held.map_or(0, |map_run| map_run.retained_bytes);
+        // A CONTINUED run is not a second attempt at its `Map` state: it is the one run
+        // going on, so the redrives it has counted stand and nothing of it is a redrive
+        // of its own.
+        let counts_a_redrive = write == MapRunWrite::Entered && held.is_some();
+        let redrive_count = match (held, counts_a_redrive) {
+            (Some(map_run), true) => map_run.redrive_count.saturating_add(1),
+            (Some(map_run), false) => map_run.redrive_count,
+            (None, _) => 0,
+        };
+        let redrive_date = match held.filter(|_| !counts_a_redrive) {
+            Some(map_run) => map_run.redrive_date,
+            // "If you have not yet redriven [...] the redriveDate is null": the
+            // instant the re-run that produced this record began.
+            None => (redrive_count > 0).then_some(plan.start_date),
+        };
+        // What a stop of this run ABORTED stands too: those items were caught in flight
+        // by something that has already happened, and no entry into the state runs them.
+        let (aborted_items, aborted_executions) = match held.filter(|_| !counts_a_redrive) {
+            Some(map_run) => (map_run.aborted_items, map_run.aborted_executions),
             None => (0, 0),
         };
         let mut record = MapRun {
@@ -2641,7 +2765,10 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             status: MAP_RUN_STATUS_RUNNING.to_string(),
             start_date: plan.start_date,
             stop_date: None,
-            pending: Some(PendingMapRunOutcome {
+            // A run whose items are NOT all done owes the clock no status at all: what
+            // its items will produce is not known, because a child of it is waiting at
+            // an activity task and nothing has answered it ([`PlannedMapRun::suspended`]).
+            pending: (!plan.suspended).then_some(PendingMapRunOutcome {
                 due_at: plan.due_at,
                 status: plan.status,
             }),
@@ -2652,20 +2779,20 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             total_executions: plan.total_executions,
             // Nothing this Map Run iterated is counted yet: each item is counted from
             // the instant its own iteration finished, which the clock has still to
-            // reach, exactly as the Map Run's status is.
+            // reach, exactly as the Map Run's status is. An entry that CONTINUES a run
+            // reports every item that has finished again, each from the instant it
+            // really finished at, so the counts a caller has already read are reached
+            // again by the next settle rather than carried over by hand.
             succeeded_items: 0,
             failed_items: 0,
             succeeded_executions: 0,
             failed_executions: 0,
-            // And nothing of it has been aborted: a stop is what aborts the items a run
-            // was working on, and nothing has stopped this one.
-            aborted_items: 0,
-            aborted_executions: 0,
+            aborted_items,
+            aborted_executions,
             items: plan.items,
+            processor_definition: plan.processor_definition,
             redrive_count,
-            // "If you have not yet redriven [...] the redriveDate is null": the
-            // instant the re-run that produced this record began.
-            redrive_date: (redrive_count > 0).then_some(plan.start_date),
+            redrive_date,
             retained_bytes: 0,
         };
         record.retained_bytes = record.measure();
@@ -2763,6 +2890,21 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                     None,
                 ),
             };
+            // A child WAITING at an activity task has reached no outcome: what happens
+            // next is the worker's reply, which carries it on exactly as a reply carries
+            // on any execution suspended at a task ([`Self::continue_execution`]), so the
+            // clock owes this record nothing and its history holds the events its own
+            // states walked up to the task.
+            let waiting = child.waiting;
+            let pending = waiting.is_none().then(|| PendingOutcome {
+                due_at: child.due_at,
+                status: child.status,
+                output: child.output,
+                error: child.error,
+                cause: child.cause,
+                diagnosed_state: None,
+                events: vec![terminal],
+            });
             let record = Execution {
                 arn: child.arn.clone(),
                 state_machine_arn: state_machine_arn.clone(),
@@ -2783,15 +2925,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 redrive_tokens: Vec::new(),
                 history: vec![opened],
                 redrive_step: None,
-                pending: Some(PendingOutcome {
-                    due_at: child.due_at,
-                    status: child.status,
-                    output: child.output,
-                    error: child.error,
-                    cause: child.cause,
-                    diagnosed_state: None,
-                    events: vec![terminal],
-                }),
+                pending,
                 map_run_arn: Some(map_run_arn.to_string()),
                 item_count: Some(child.item_count),
                 // Measured and counted below, exactly as `insert_execution` does.
@@ -2811,11 +2945,19 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             // children it really started and no record of an item still waiting its
             // turn, exactly as the Map Run's own item counts report that item pending.
             if child.start_date > super::now() {
-                self.queue_child_start(map_run_arn, child.start_date, record);
+                self.queue_child_start(map_run_arn, child.start_date, record, waiting);
                 continue;
             }
-            recorded.push(record.arn.clone());
+            let arn = record.arn.clone();
+            recorded.push(arn.clone());
             self.insert_child_execution(record);
+            // And the task the child it started is waiting at is queued under its
+            // activity, so a worker polling that activity is handed it exactly as it is
+            // handed the task of an execution that suspended at the top level: the child
+            // is the execution waiting on it, and the reply resumes that child.
+            if let Some(waiting) = waiting {
+                self.schedule_activity_task(&arn, waiting);
+            }
         }
         self.executions_by_map_run
             .insert(map_run_arn.to_string(), recorded);
@@ -2831,6 +2973,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         map_run_arn: &str,
         start_date: SystemTime,
         mut record: Execution,
+        waiting: Option<PlannedActivityTask>,
     ) {
         record.retained_bytes = record.measure();
         self.retained_bytes = self.retained_bytes.saturating_add(record.retained_bytes);
@@ -2838,6 +2981,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             map_run_arn: map_run_arn.to_string(),
             start_date,
             record,
+            waiting,
         });
     }
 
@@ -2870,7 +3014,14 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 .entry(pending.map_run_arn.clone())
                 .or_default()
                 .push(pending.record.arn.clone());
+            let arn = pending.record.arn.clone();
             self.insert_child_execution(pending.record);
+            // A child that begins SUSPENDED at an activity task has that task queued
+            // under its activity as it starts, so no worker is handed the task of a
+            // child the run has not begun ([`PendingChildStart::waiting`]).
+            if let Some(waiting) = pending.waiting {
+                self.schedule_activity_task(&arn, waiting);
+            }
         }
         self.pending_child_starts = still_waiting;
     }
@@ -2996,9 +3147,14 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         let Some(map_run) = self.map_runs.get_mut(arn) else {
             return Err(MapRunUpdateRejection::NotFound);
         };
-        // "Updates an IN-PROGRESS Map Run's configuration": a Map Run that has
-        // reached a terminal status has no configuration left to govern it.
-        if map_run.is_terminal() {
+        // "Updates an IN-PROGRESS Map Run's configuration": the refusal is for a Map Run
+        // that has COMPLETED its items, which is the status the modelled reason names
+        // ([`MapRun::is_completed`]). A run the stop of its execution ABORTED completed
+        // none of them — `MapRunStatus` holds that value apart from the two a completed
+        // run reaches — so it records what the request names, and what the stop left on
+        // the record (its status, the instant it stopped at and the counts its items
+        // reached) is not touched by a change of settings.
+        if map_run.is_completed() {
             return Err(MapRunUpdateRejection::Completed);
         }
         let before = map_run.retained_bytes;
@@ -3026,7 +3182,165 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             .retained_bytes
             .saturating_add(after)
             .saturating_sub(before);
+        // And the limit a caller RAISED is a limit the Map Run goes on working under, so
+        // the items it was holding back for want of a slot are started under it
+        // ([`Self::start_admitted_items`]).
+        self.start_admitted_items(arn, super::now());
         Ok(())
+    }
+
+    /// Start the items the Map Run `arn` has not begun that its CURRENT
+    /// `maxConcurrency` admits, at `now`.
+    ///
+    /// "The maximum number of child workflow executions that can be specified to run in
+    /// parallel for the Map Run at the same time": the limit bounds how many items the
+    /// run works on at once, so one a caller raised admits items the run was holding
+    /// back — "Step Functions starts a child workflow execution for each item", and the
+    /// ones it has not started yet are started now, each with the work its own iteration
+    /// has to do still ahead of it. A limit a caller LOWERED starts nothing and stops
+    /// nothing: the items already in flight are being worked on.
+    ///
+    /// A Map Run that has ENDED works on nothing, so it starts nothing: its items were
+    /// aborted with it, and a change of settings is not what begins one of them.
+    fn start_admitted_items(&mut self, arn: &str, now: SystemTime) {
+        let Some(map_run) = self.map_runs.get(arn).filter(|run| !run.is_terminal()) else {
+            return;
+        };
+        // How many items the run may work on at once, and how many of them it already
+        // is: `MaxConcurrency`'s own `0` is the language's "no limit", which admits
+        // every item the run has left.
+        let admitted = match map_run.max_concurrency {
+            limit if limit <= 0 => usize::MAX,
+            limit => usize::try_from(limit).unwrap_or(usize::MAX),
+        };
+        let in_flight = map_run
+            .items
+            .iter()
+            .filter(|item| item.started_at <= now)
+            .count();
+        let mut free = admitted.saturating_sub(in_flight);
+        if free == 0 {
+            return;
+        }
+        // The items it has not started, in the order their iterations were to begin:
+        // what a freed slot admits is the next item waiting for one.
+        let mut waiting: Vec<SystemTime> = map_run
+            .items
+            .iter()
+            .filter(|item| item.started_at > now)
+            .map(|item| item.started_at)
+            .collect();
+        waiting.sort();
+        waiting.truncate(free);
+        if waiting.is_empty() {
+            return;
+        }
+        let before = map_run.retained_bytes;
+        let Some(map_run) = self.map_runs.get_mut(arn) else {
+            return;
+        };
+        // Each admitted item begins NOW, and what its iteration does is still ahead of
+        // it: the span between its start and the instant it finishes is the work it has
+        // to do, which a slot opening earlier does not shorten.
+        let mut brought_forward: Vec<(SystemTime, SystemTime)> = Vec::new();
+        for item in &mut map_run.items {
+            if free == 0 {
+                break;
+            }
+            if !waiting.contains(&item.started_at) {
+                continue;
+            }
+            let was = item.started_at;
+            let ahead = was.duration_since(now).unwrap_or_default();
+            item.started_at = now;
+            item.due_at = item
+                .due_at
+                .map(|due_at| due_at.checked_sub(ahead).unwrap_or(due_at));
+            brought_forward.push((was, item.due_at.unwrap_or(now)));
+            free -= 1;
+        }
+        map_run.retained_bytes = map_run.measure();
+        let after = map_run.retained_bytes;
+        self.retained_bytes = self
+            .retained_bytes
+            .saturating_add(after)
+            .saturating_sub(before);
+        // The child workflow execution each of those items runs as starts with it: the
+        // record the run was holding until that item's turn came is stored now, with the
+        // outcome its own iteration reaches owed from the instant the item finishes
+        // ([`PendingChildStart`]).
+        for (was, finishes_at) in brought_forward {
+            self.bring_child_start_forward(arn, was, now, finishes_at);
+        }
+        // The execution around the run reaches its own outcome through the same `Map`
+        // state, so it cannot end before the items it is still working on: an outcome
+        // the clock owed for the span the items were going to take is owed from the
+        // instant they now finish instead.
+        self.hold_execution_to_its_items(arn);
+    }
+
+    /// Start the child workflow execution the Map Run `arn` was holding for the item
+    /// whose iteration was to begin at `was`: it begins at `now` and the outcome its
+    /// iteration reaches is owed at `finishes_at`.
+    fn bring_child_start_forward(
+        &mut self,
+        arn: &str,
+        was: SystemTime,
+        now: SystemTime,
+        finishes_at: SystemTime,
+    ) {
+        let Some(queued) = self.pending_child_starts.iter_mut().find(|pending| {
+            pending.map_run_arn == arn && pending.start_date == was && pending.waiting.is_none()
+        }) else {
+            return;
+        };
+        queued.start_date = now;
+        queued.record.start_date = now;
+        if let Some(opened) = queued.record.history.first_mut() {
+            opened.timestamp = now;
+        }
+        if let Some(pending) = queued.record.pending.as_mut() {
+            pending.due_at = finishes_at;
+            for event in &mut pending.events {
+                event.timestamp = finishes_at;
+            }
+        }
+    }
+
+    /// Hold the execution the Map Run `arn` belongs to to the items that run is still
+    /// working on: its own outcome is owed no earlier than the last of them finishes.
+    ///
+    /// The `Map` state is where that execution's outcome came from, so the two never come
+    /// to disagree: a run whose items now finish earlier than the walk had them finish
+    /// does not leave the execution around it reporting `RUNNING` long after the run has
+    /// ended.
+    fn hold_execution_to_its_items(&mut self, arn: &str) {
+        let Some(map_run) = self.map_runs.get(arn) else {
+            return;
+        };
+        let execution_arn = map_run.execution_arn.clone();
+        let Some(last) = map_run
+            .items
+            .iter()
+            .filter_map(|item| item.due_at)
+            .max()
+            .map(|due_at| after(due_at, EXECUTION_SETTLE_DELAY))
+        else {
+            return;
+        };
+        let Some(execution) = self.executions.get_mut(&execution_arn) else {
+            return;
+        };
+        let Some(pending) = execution.pending.as_mut() else {
+            return;
+        };
+        if pending.due_at <= last {
+            return;
+        }
+        pending.due_at = last;
+        for event in &mut pending.events {
+            event.timestamp = last;
+        }
     }
 
     /// One execution's Map Runs, in the order their `Map` states were entered.

@@ -1534,6 +1534,12 @@ pub struct MapItemOutcome {
     pub started_at: Duration,
     /// How far into the run this item's iteration finished.
     pub finished_at: Duration,
+    /// The instant this item REALLY finished, for one an EARLIER entry into the state
+    /// already ran ([`StartedChildExecution::kept`]): it is not run again, so it is
+    /// counted from the instant the child execution it ran as reports rather than from
+    /// an offset into this walk — which is what keeps the counts a caller has already
+    /// read where they are. `None` for an item THIS walk ran.
+    pub kept_at: Option<SystemTime>,
     /// Whether the iteration FAILED, which is what a Map Run's failure budget counts.
     pub failed: bool,
     /// How many of the state's ITEMS this iteration processed: one, or every item of the
@@ -1565,7 +1571,9 @@ pub struct StartedMapRun {
     pub label: String,
     /// The status the state's items left the Map Run in: `SUCCEEDED` when the
     /// iterations produced a result, `FAILED` when more of them failed than the
-    /// state tolerates.
+    /// state tolerates, and `RUNNING` for a run whose items are not all done — one
+    /// whose child executions this walk left waiting at activity tasks of their own
+    /// ([`StartedMapRun::suspended`]).
     pub status: &'static str,
     /// How far into the run the state was entered.
     pub started_at: Duration,
@@ -1589,6 +1597,19 @@ pub struct StartedMapRun {
     /// The child execution each item of the state was run as, in the order the
     /// iterations were started: what `ListExecutions` reports for this Map Run.
     pub children: Vec<StartedChildExecution>,
+    /// Whether this Map Run's items are NOT all done: one of the child executions it
+    /// started is waiting at an activity task of its own, so the run has reached no
+    /// status yet and the `Map` state around it has suspended ([`ParkedMapRun`]).
+    pub suspended: bool,
+    /// The definition the child workflow executions of this run are walked as: the
+    /// `ItemProcessor` the `Map` state declares, as a state machine definition of its
+    /// own.
+    ///
+    /// Carried only for a run whose children can be CONTINUED — one with a child waiting
+    /// at an activity task — because that is what the walk continuing such a child is
+    /// run against ([`super::child_runs`]): a worker's reply is the result of one state
+    /// of the processor, and the states after it are the processor's own.
+    pub processor_definition: Option<String>,
 }
 
 /// One child workflow execution a Distributed Map state started: the execution ONE
@@ -1616,12 +1637,24 @@ pub struct StartedChildExecution {
     /// The error and cause its iteration failed with, for one that did not.
     pub error: Option<String>,
     pub cause: Option<String>,
-    /// `SUCCEEDED` or `FAILED`, as its own iteration ended.
+    /// `SUCCEEDED` or `FAILED`, as its own iteration ended — or `RUNNING` for a child
+    /// that is waiting at an activity task of its own
+    /// ([`StartedChildExecution::waiting`]).
     pub status: &'static str,
     /// How far into the run its iteration started, and how far into the run it
-    /// finished.
+    /// finished. A child that SUSPENDED has not finished, so both are the offset it
+    /// suspended at.
     pub started_at: Duration,
     pub finished_at: Duration,
+    /// The activity task a `Task` state of THIS child scheduled and the child is
+    /// WAITING at.
+    ///
+    /// "Step Functions starts a child workflow execution for each item", and a state of
+    /// one of those children whose `Resource` names an ACTIVITY schedules a task a
+    /// worker claims with `GetActivityTask`: the task is queued under that activity and
+    /// the CHILD waits at it, so the item it runs is neither finished nor failed until
+    /// the worker answers. `None` for a child whose own walk reached an outcome.
+    pub waiting: Option<ScheduledActivity>,
     /// "The total number of items processed in a child workflow execution": one for
     /// each item of the state's array, and the size of the BATCH for a state that
     /// declares an `ItemBatcher`, whose children are each handed one batch
@@ -1634,6 +1667,37 @@ pub struct StartedChildExecution {
     /// the dates it reports are the ones that attempt recorded. `None` for an execution
     /// THIS attempt started, whose instants are its own offsets into the run.
     pub kept: Option<(SystemTime, SystemTime)>,
+}
+
+/// The `Map` state a walk SUSPENDED at, because a child workflow execution one of its
+/// items runs as is waiting at an activity task of its own.
+///
+/// "Step Functions starts a child workflow execution for each item", and a `Task` state
+/// of such a child whose `Resource` names an ACTIVITY schedules a task a worker polls
+/// for: what happens next is that worker's reply, so the child waits at the task, the
+/// Map Run around it goes on RUNNING, and the `Map` state — with the execution around it
+/// — has no result until its items are done. The states after the `Map` state therefore
+/// run once the Map Run has finished its items and not before
+/// ([`super::map_run_clock`]), which is the shape a parked `Wait` ([`ParkedWait`]) and a
+/// parked job ([`ParkedJob`]) have.
+///
+/// The offset is into the RUN (the total of every `Wait` the walk passed), so the caller
+/// that records this turns it into an instant against the execution's own start — the
+/// walk never sleeps.
+#[derive(Debug, Clone)]
+pub struct ParkedMapRun {
+    /// The `Map` state the walk stopped at, which the continuation enters again once
+    /// the Map Run's items are done.
+    pub state_name: String,
+    /// The RAW input that state was entered with, which the continuation enters it
+    /// with again: the items whose child executions have finished are not run a second
+    /// time ([`super::integration::ResumedMapRun`]), so what the state puts out then is
+    /// built from what they produced.
+    pub raw_input: Value,
+    /// The Map Run whose items the continuation waits for, as the state resolved it.
+    pub map_run_arn: String,
+    /// How far into the run the state suspended.
+    pub at: Duration,
 }
 
 /// What one walk of a definition produced.
@@ -1670,6 +1734,11 @@ pub struct Run {
     /// next is the wait running out, and the states after it run THEN
     /// ([`ParkedWait`]).
     pub parked_wait: Option<ParkedWait>,
+    /// The `Map` state the walk SUSPENDED at, because a child workflow execution one of
+    /// its items runs as is waiting at an activity task of its own. A run that carries
+    /// this reached no terminal status either: what happens next is that Map Run
+    /// finishing its items ([`ParkedMapRun`]).
+    pub parked_map_run: Option<ParkedMapRun>,
     /// The jobs this walk started and then ABANDONED: a job a `Parallel` branch
     /// started that the state around it failed before the job could finish, so no
     /// task is waiting at it any more. The caller STOPS each one through its own
@@ -2923,6 +2992,66 @@ pub fn resume_wait(
     })
 }
 
+/// Walk `definition` on from the `Map` state whose Map Run has FINISHED its items, and
+/// report what happened.
+///
+/// The walk that reached the state suspended there, because a child workflow execution
+/// one of its items runs as was waiting at an activity task of its own
+/// ([`ParkedMapRun`]); this is the walk that carries the execution on. It enters that
+/// same state again, with the raw input it was entered with, so the state reads its item
+/// source again and runs the items its Map Run has NOT finished — the ones whose child
+/// execution already reached an outcome are not run a second time, exactly as a
+/// redriven attempt does not re-run them ([`super::integration::ResumedMapRun`]), and
+/// the Map Run it reports is the one a client is already holding the ARN of. A state
+/// whose items are STILL not all done suspends again, with the children this entry
+/// started waiting at tasks of their own.
+///
+/// `input` is the EXECUTION's own input, which the context object (`$$`) reports; it is
+/// not the document the walk starts from. `elapsed` is how long the execution has
+/// already been running, which a definition-level `TimeoutSeconds` bounds: the span a
+/// Map Run's items took is part of the execution's own run.
+///
+/// `entered_at` is the id of the event the preserved history holds the state's entry at,
+/// which this walk does not record again ([`ContinuedEntry`]).
+///
+/// `None` when the definition declares no such state any more, so there is nothing to
+/// continue from.
+#[allow(clippy::too_many_arguments)]
+pub fn resume_map_run(
+    definition: &str,
+    input: &str,
+    start: SystemTime,
+    context: &Context,
+    from: &RedriveStep,
+    entered_at: Option<i64>,
+    elapsed: Duration,
+    first_event_id: i64,
+    settle: Duration,
+    tasks: &dyn Tasks,
+) -> Option<Run> {
+    let state_input: Value = serde_json::from_str(&from.state_input).ok()?;
+    let declares_it = serde_json::from_str::<Value>(definition)
+        .ok()?
+        .get("States")?
+        .get(&from.state_name)
+        .is_some();
+    declares_it.then(|| {
+        interpret(
+            definition,
+            input,
+            start,
+            context,
+            Entry::At(from.state_name.clone(), state_input, entered_at),
+            elapsed,
+            first_event_id,
+            settle,
+            true,
+            tasks,
+        )
+        .0
+    })
+}
+
 /// Walk `definition` on from the activity task `reply` answers, and report what
 /// happened.
 ///
@@ -3427,6 +3556,9 @@ fn interpret(
         waiting: None,
         parked: None,
         parked_wait: None,
+        // And nothing of this walk's own `Map` states has suspended where it begins.
+        parked_map_run: None,
+        suspended_item: None,
         parks_at_waits,
         elapsed_wait,
         abandoned: Vec::new(),
@@ -3496,6 +3628,7 @@ fn interpret(
     let mut waiting = interpreter.waiting.take();
     let mut parked = interpreter.parked.take();
     let mut parked_wait = interpreter.parked_wait.take();
+    let mut parked_map_run = interpreter.parked_map_run.take();
     let mut aborted_task = interpreter.aborted_task.take();
     let abandoned = std::mem::take(&mut interpreter.abandoned);
     // Whether the walk STOPPED at the definition's own timeout rather than reaching an
@@ -3531,6 +3664,9 @@ fn interpret(
             for child in &mut map_run.children {
                 child.started_at = child.started_at.saturating_sub(resumed.at);
                 child.finished_at = child.finished_at.saturating_sub(resumed.at);
+                if let Some(waiting) = child.waiting.as_mut() {
+                    waiting.at = waiting.at.saturating_sub(resumed.at);
+                }
             }
         }
         if let Some(waiting) = waiting.as_mut() {
@@ -3541,6 +3677,9 @@ fn interpret(
         }
         if let Some(parked_wait) = parked_wait.as_mut() {
             parked_wait.at = parked_wait.at.saturating_sub(resumed.at);
+        }
+        if let Some(parked_map_run) = parked_map_run.as_mut() {
+            parked_map_run.at = parked_map_run.at.saturating_sub(resumed.at);
         }
         if let Some(aborted) = aborted_task.as_mut() {
             aborted.at = aborted.at.saturating_sub(resumed.at);
@@ -3578,6 +3717,17 @@ fn interpret(
                     map_run
                         .children
                         .retain(|child| child.finished_at <= remaining);
+                    // A Map Run whose items were still being worked on ENDED with the
+                    // execution around it: its own allowance ran out, so the run was
+                    // stopped rather than reaching the status its items would have
+                    // produced, and the child that was waiting at an activity task is
+                    // not reported as started — the execution ended before any worker
+                    // could be handed that task.
+                    if map_run.suspended {
+                        map_run.status = super::MAP_RUN_STATUS_ABORTED;
+                        map_run.suspended = false;
+                        map_run.children.retain(|child| child.waiting.is_none());
+                    }
                     map_run
                 })
                 .collect();
@@ -3614,14 +3764,20 @@ fn interpret(
 
     // An execution that SUSPENDED reached no outcome: the walk stopped at an activity
     // task, and what happens next is a worker's reply, it parked at the job a
-    // run-a-job integration started, and what happens next is that job finishing, or it
-    // parked at a `Wait` state, and what happens next is that wait running out. So
-    // the run reports what it is waiting for and no terminal event is written. Two
-    // checks come FIRST, so a run that cannot reach it is not reported as waiting for
-    // it: the definition-level timeout above, which a run's own `Wait` states can
-    // already have spent, and the branch's outcome, which is a FAILURE where the
-    // document the task would carry outgrew what a state may produce.
-    if branch.outcome.is_ok() && (waiting.is_some() || parked.is_some() || parked_wait.is_some()) {
+    // run-a-job integration started, and what happens next is that job finishing, it
+    // parked at a `Wait` state, and what happens next is that wait running out, or it
+    // suspended at a `Map` state whose items are not done, and what happens next is
+    // that Map Run finishing them. So the run reports what it is waiting for and no
+    // terminal event is written. Two checks come FIRST, so a run that cannot reach it is
+    // not reported as waiting for it: the definition-level timeout above, which a run's
+    // own `Wait` states can already have spent, and the branch's outcome, which is a
+    // FAILURE where the document the task would carry outgrew what a state may produce.
+    if branch.outcome.is_ok()
+        && (waiting.is_some()
+            || parked.is_some()
+            || parked_wait.is_some()
+            || parked_map_run.is_some())
+    {
         return (
             Run {
                 status: super::EXECUTION_STATUS_RUNNING,
@@ -3636,19 +3792,33 @@ fn interpret(
                 waiting,
                 parked,
                 parked_wait,
+                parked_map_run,
                 abandoned,
                 // A run still waiting at its task has nothing to report as aborted:
                 // nothing has failed around it.
                 aborted_task: None,
                 map_runs,
                 // A run that is WAITING failed at nothing: what happens next is a
-                // worker's reply, the job finishing or the wait running out.
+                // worker's reply, the job finishing, the wait running out or the Map
+                // Run finishing its items.
                 stopped_at: None,
             },
             applied,
         );
     }
 
+    // A walk that reached an OUTCOME of its own is waiting for no Map Run's items: a
+    // run whose children this walk left waiting at activity tasks ended with the
+    // execution around it, so it is reported as the run that was stopped rather than as
+    // one still working, and no task is queued for a child nothing waits at.
+    let mut map_runs = map_runs;
+    for map_run in &mut map_runs {
+        if map_run.suspended {
+            map_run.status = super::MAP_RUN_STATUS_ABORTED;
+            map_run.suspended = false;
+            map_run.children.retain(|child| child.waiting.is_none());
+        }
+    }
     let mut run = match branch.outcome {
         // A state's input and output is a JSON DOCUMENT: the document the run ended
         // with is reported as [`echoed_payload`] reports every document this module
@@ -3828,6 +3998,7 @@ fn terminal(
         waiting: None,
         parked: None,
         parked_wait: None,
+        parked_map_run: None,
         // Set by `interpret`, which is where the walk's own frame is in scope — as
         // `stopped_at` and the Map Runs are.
         abandoned: Vec::new(),
@@ -4129,6 +4300,21 @@ struct Interpreter<'tasks> {
     /// run then ([`ParkedWait`]). Set at most once, because the walk stops at the state
     /// that set it.
     parked_wait: Option<ParkedWait>,
+    /// The `Map` state whose items are not done, which SUSPENDED the walk: a child
+    /// workflow execution one of them runs as is waiting at an activity task of its own
+    /// ([`ParkedMapRun`]), so the states after the `Map` state run once the Map Run has
+    /// finished its items. Set at most once, because the walk stops at the state that
+    /// set it.
+    parked_map_run: Option<ParkedMapRun>,
+    /// The activity task the `Task` state of ONE child workflow execution scheduled,
+    /// which suspended that CHILD rather than this walk.
+    ///
+    /// An item of a Distributed `Map` runs as a child execution of its own, and a state
+    /// of one that names an activity schedules a task a worker claims: the child waits
+    /// at it, so the item has no outcome yet. Taken by the iteration that suspended
+    /// ([`map_items`]), which records it on the child it belongs to, so this holds at
+    /// most the one task the item being walked just scheduled.
+    suspended_item: Option<ScheduledActivity>,
     /// Whether a `Wait` state whose span is still ahead suspends this walk at all: an
     /// asynchronous run answers while the execution is still running, so it does, while
     /// a synchronous one answers the whole outcome in its own call ([`interpret`]).

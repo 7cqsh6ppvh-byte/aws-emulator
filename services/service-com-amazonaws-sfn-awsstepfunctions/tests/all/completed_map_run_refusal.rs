@@ -12,13 +12,13 @@
 //! MapRun <mapRunArn>` — fixed text plus the `mapRunArn` member the request carried.
 //!
 //! The table spans the class rather than the one request that exposed it: its rows
-//! differ along HOW the Map Run reached a terminal status (every item succeeded,
-//! every item failed, the execution around it was stopped), along the Map Run ARN the
-//! request addresses — the state machine name and the `Map` state's `Label` are both
-//! fields of that ARN, and every row varies both — and along which of the three
-//! settings the update asks to change. The controls are a Map Run that is still
-//! running, which the same request changes, and the record itself, which a refusal
-//! leaves exactly where it was.
+//! differ along HOW the Map Run COMPLETED its items (every item succeeded, every item
+//! failed), along the Map Run ARN the request addresses — the state machine name and the
+//! `Map` state's `Label` are both fields of that ARN, and every row varies both — and
+//! along which of the three settings the update asks to change. The controls are a Map
+//! Run that is still running and one the stop of its execution ABORTED, which completed
+//! none of its items and so takes the same request, and the record itself, which a
+//! refusal leaves exactly where it was.
 //!
 //! The harness (`Emulator`, `create_machine`, `start_execution`, `string`) is the one
 //! `state_machine_lifecycle` builds, `failure` is `error_messages`' own, and the two
@@ -159,9 +159,9 @@ fn rows() -> Vec<Row> {
             update: json!({ "toleratedFailureCount": 99 }),
         },
         Row {
-            case: "the execution was stopped, the tolerated percentage alone",
-            ending: Ending::ExecutionStopped,
-            machine: "completed-refusal-aborted",
+            case: "every item failed, the tolerated percentage alone",
+            ending: Ending::EveryItemFails,
+            machine: "completed-refusal-failed-percentage",
             label: "Batches",
             update: json!({ "toleratedFailurePercentage": 50 }),
         },
@@ -282,6 +282,47 @@ async fn a_running_map_run_takes_the_same_update() {
         Some(1),
         "case {:?}: the update the refused rows sent is applied while the Map Run runs, got \
          {described:?}",
+        row.case
+    );
+}
+
+/// And the second control: a Map Run the stop of its execution ABORTED completed none of
+/// its items — `MapRunStatus` holds that value apart from the two a completed run reaches
+/// — so the SAME request is served there too, and what the stop decided is left alone.
+#[tokio::test]
+async fn an_aborted_map_run_takes_the_same_update() {
+    let emulator = Emulator::new();
+    let row = Row {
+        case: "the execution was stopped",
+        ending: Ending::ExecutionStopped,
+        machine: "completed-refusal-aborted",
+        label: "Batches",
+        update: json!({ "maxConcurrency": 1 }),
+    };
+    let arn = map_run_of(&emulator, &row).await;
+    let stopped = describe(&emulator, &arn).await;
+    assert_eq!(
+        string(&stopped, "status"),
+        row.ending.status(),
+        "case {:?}: expected the stop to have aborted the Map Run, got {stopped:?}",
+        row.case
+    );
+
+    let mut body = row.update.clone();
+    body["mapRunArn"] = json!(&arn);
+    emulator.ok("UpdateMapRun", &body).await;
+
+    let described = describe(&emulator, &arn).await;
+    assert_eq!(
+        described.get("maxConcurrency").and_then(Value::as_i64),
+        Some(1),
+        "case {:?}: expected the limit the request named to be recorded, got {described:?}",
+        row.case
+    );
+    assert_eq!(
+        string(&described, "status"),
+        row.ending.status(),
+        "case {:?}: an accepted update leaves the status the stop left, got {described:?}",
         row.case
     );
 }

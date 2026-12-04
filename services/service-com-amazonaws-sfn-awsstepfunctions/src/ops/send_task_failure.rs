@@ -433,6 +433,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     || machine.definition.clone(),
                     |version| version.definition.clone(),
                 );
+            // A CHILD workflow execution of a Distributed Map's Map Run runs the
+            // `ItemProcessor` that Map state declares, under its own identity: the answer
+            // continues THAT execution, so it is interpreted against the processor and
+            // the context object its own states read ([`crate::state::child_runs`]).
+            let (definition, context) = match store
+                .executions
+                .get(&execution_arn)
+                .and_then(|child| crate::state::child_runs::of(&store, child, machine))
+            {
+                Some(child) => (child.definition, child.context),
+                None => (definition, context),
+            };
             (
                 definition,
                 execution_input,
@@ -534,19 +546,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // held for THIS block alone, because the publication below must not hold the
         // store while it is in flight; the block answers whether the continuation
         // parked at a job of its own.
-        let (watching, parked_wait) = {
+        let (watching, parked_wait, parked_map_run) = {
             let mut store = state.lock();
             store.settle(now);
             let waiting = planned.waiting;
             let parked = planned.parked;
             let parked_wait = planned.parked_wait;
+            let parked_map_run = planned.parked_map_run;
             let task_bytes = waiting
                 .as_ref()
                 .map_or(0, crate::state::PlannedActivityTask::measure)
                 + parked.as_ref().map_or(0, crate::state::PlannedJob::measure)
                 + parked_wait
                     .as_ref()
-                    .map_or(0, crate::state::PlannedWait::measure);
+                    .map_or(0, crate::state::PlannedWait::measure)
+                + parked_map_run
+                    .as_ref()
+                    .map_or(0, crate::state::PlannedMapRunPark::measure);
             let map_runs = planned.map_runs;
             let map_run_bytes = crate::state::planned_map_run_bytes(&map_runs);
             let answered = store.answer_activity_task(
@@ -570,7 +586,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         let region = crate::state::arn_region(&machine_arn);
                         store.park_job(&execution_arn, parked, &region);
                     }
-                    (watching, parked_wait)
+                    (watching, parked_wait, parked_map_run)
                 }
                 Err(crate::state::TaskReplyRejection::Gone) => {
                     return Err(SendTaskFailureErrorModeled::TaskTimedOut(TaskTimedOut {
@@ -611,6 +627,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 parked_wait,
             );
         }
+        // Or it suspended at a DISTRIBUTED `Map` state whose items are not done, which a
+        // task of its own holds exactly as a start's is
+        // (`crate::state::map_run_clock`).
+        crate::state::map_run_clock::watch_parked(
+            &self.engine,
+            ctx.callback(),
+            crate::state::integration::chain_depth(ctx),
+            &execution_arn,
+            parked_map_run,
+        );
         // The continuation may have failed the execution, which is a status change this
         // service publishes onto the account's default event bus, carrying the error
         // and cause the failure reached.

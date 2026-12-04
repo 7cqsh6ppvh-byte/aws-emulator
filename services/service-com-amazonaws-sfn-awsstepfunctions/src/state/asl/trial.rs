@@ -184,6 +184,11 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         // asked, so a `Wait` state under test waits for nothing here: there is no
         // execution for a span to suspend and nothing after the state to run later.
         parked_wait: None,
+        // And a `Map` state under test runs its items here, in the call that asked: there
+        // is no execution for a Map Run's items to be worked on after, and no child of
+        // one for a worker to be handed a task of.
+        parked_map_run: None,
+        suspended_item: None,
         parks_at_waits: false,
         elapsed_wait: None,
         // `TestState` tests one state, so there is no concurrent state around it to

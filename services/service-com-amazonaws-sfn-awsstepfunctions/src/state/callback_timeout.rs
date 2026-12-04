@@ -316,15 +316,19 @@ async fn continue_one<Eng: Send + Sync + 'static>(
     // execution could have been stopped while the walk ran. The lock is held for THIS
     // block alone, because the job a continuation parked at is watched with no store of
     // this service locked.
-    let (parked_a_job, held_at) = {
+    let (parked_a_job, held_at, suspended_at) = {
         let mut store = state.lock();
         let waiting = planned.waiting;
         let parked = planned.parked;
         let parked_wait = planned.parked_wait;
+        let parked_map_run = planned.parked_map_run;
         let map_runs = planned.map_runs;
         let extra_bytes = waiting.as_ref().map_or(0, super::PlannedActivityTask::measure)
             + parked.as_ref().map_or(0, super::PlannedJob::measure)
             + parked_wait.as_ref().map_or(0, super::PlannedWait::measure)
+            + parked_map_run
+                .as_ref()
+                .map_or(0, super::PlannedMapRunPark::measure)
             + super::planned_map_run_bytes(&map_runs);
         if store
             .continue_execution(
@@ -350,7 +354,7 @@ async fn continue_one<Eng: Send + Sync + 'static>(
             store.park_job(&execution_arn, parked, &region);
         }
         store.append_map_runs(&execution_arn, &machine_arn, map_runs);
-        (parked_a_job, parked_wait)
+        (parked_a_job, parked_wait, parked_map_run)
     };
     // A job this continuation parked at is polled until it ends, exactly as the job a
     // request's own walk parks at is.
@@ -373,5 +377,8 @@ async fn continue_one<Eng: Send + Sync + 'static>(
             parked_wait,
         );
     }
+    // And a DISTRIBUTED `Map` state whose items it left being worked on is held by one of
+    // its own ([`super::map_run_clock`]).
+    super::map_run_clock::watch_parked(engine, callback, 0, &execution_arn, suspended_at);
     true
 }

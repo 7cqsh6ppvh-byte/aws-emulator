@@ -4808,6 +4808,9 @@ pub mod activity_resources;
 pub mod asl;
 pub mod callback_timeout;
 pub mod callbacks;
+/// How the CHILD workflow executions of a Distributed Map state are continued: what the
+/// walk resuming one is run against.
+pub mod child_runs;
 pub mod encryption;
 pub mod events;
 pub mod execution_role_session;
@@ -4821,6 +4824,9 @@ mod json_diagnostic;
 pub mod jsonata;
 pub mod logged_execution_data;
 pub mod map_run_identity;
+/// The second half of a Distributed Map state: the Map Run works its items, and the
+/// states after the `Map` state run once it has.
+pub mod map_run_clock;
 pub mod map_runs;
 pub mod observability;
 pub mod payload_size;
@@ -4830,7 +4836,7 @@ pub mod result_writer;
 pub mod run_a_job;
 pub mod store;
 pub use store::{
-    ActivityPoll, AppliedUpdate, CallbackHandoverReply, StateMachineUpdate,
+    ActivityPoll, AppliedUpdate, CallbackHandoverReply, MapRunWrite, StateMachineUpdate,
     StateMachineUpdateRejection, Stopped,
 };
 pub mod task_authorization;
