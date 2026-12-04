@@ -14,8 +14,32 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+pub mod create_data_subscription_types;
+pub mod delete_data_subscription_types;
 pub mod get_buyer_dashboard_types;
+pub mod get_data_subscription_types;
+pub mod list_data_subscriptions_types;
+pub mod list_tags_for_resource_types;
+pub mod shared_types;
+pub mod tag_resource_types;
+pub mod untag_resource_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_data_subscription_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_data_subscription_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_buyer_dashboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_data_subscription_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_data_subscriptions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_tags_for_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use shared_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use tag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use untag_resource_types::*;
 

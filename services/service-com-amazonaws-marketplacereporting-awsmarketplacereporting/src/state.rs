@@ -2,9 +2,10 @@
 
 //! Engine state for the com-amazonaws-marketplacereporting-awsmarketplacereporting service.
 //!
-//! AWS Marketplace Reporting models exactly one operation, `GetBuyerDashboard`,
-//! which "generates an embedding URL for an Amazon QuickSight dashboard". The
-//! records below are what that operation reads and writes:
+//! Two resources are persisted here, one per half of the service's surface.
+//!
+//! The BUYER half is what `GetBuyerDashboard` — which "generates an embedding URL
+//! for an Amazon QuickSight dashboard" — reads and writes:
 //!
 //! * [`Dashboard`] — the dashboards the service publishes, which are reporting
 //!   data AWS Marketplace maintains for an account rather than resources a
@@ -21,6 +22,17 @@
 //!   can write one: a record in [`ComAmazonawsMarketplacereportingAwsmarketplacereportingState::access`]
 //!   is the only seam onto the success path, and a caller with no record is
 //!   refused (see [`CallerAccess::standalone_account`]).
+//!
+//! The SELLER half lives in the `data_subscriptions` submodule, re-exported
+//! here: the [`DataSubscription`] a `CreateDataSubscription` call mints, which
+//! `GetDataSubscription`, `ListDataSubscriptions`, `DeleteDataSubscription` and
+//! the three tagging operations all answer out of, so a create, a read, a
+//! listing, a delete and a tag edit cannot disagree about an ARN, a destination,
+//! a status, a tag or a timestamp.
+
+mod data_subscriptions;
+
+pub use data_subscriptions::*;
 
 use std::collections::hash_map::{Entry, RandomState};
 use std::collections::HashMap;
@@ -59,17 +71,19 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// caller cannot tell from a session whose hour ran out.
 pub const EMBED_SESSION_LIMIT: usize = 1_000;
 
-/// The prefix of every `DashboardIdentifier`, from that shape's `@pattern`
+/// The prefix of every ARN this model's `ReportingData` shapes carry —
+/// `DashboardIdentifier`, `SellerDatasetIdentifier` and
+/// `DataSubscriptionIdentifier` alike — from their `@pattern`
 /// (`^arn:aws:aws-marketplace::[0-9]{12}:AWSMarketplace/ReportingData/…$`).
-const DASHBOARD_ARN_PREFIX: &str = "arn:aws:aws-marketplace::";
+pub(crate) const REPORTING_DATA_ARN_PREFIX: &str = "arn:aws:aws-marketplace::";
 
-/// What separates the account id from the dashboard's dataset path in a
-/// `DashboardIdentifier`, from the same `@pattern`.
-const DASHBOARD_ARN_INFIX: &str = ":AWSMarketplace/ReportingData/";
+/// What separates the account id from the resource path in one of those ARNs,
+/// from the same `@pattern`.
+pub(crate) const REPORTING_DATA_ARN_INFIX: &str = ":AWSMarketplace/ReportingData/";
 
-/// How many digits the account segment of a `DashboardIdentifier` carries
-/// (`[0-9]{12}` in that shape's `@pattern`).
-const ACCOUNT_ID_DIGITS: usize = 12;
+/// How many digits the account segment of one of those ARNs carries
+/// (`[0-9]{12}` in each of those `@pattern`s).
+pub(crate) const ACCOUNT_ID_DIGITS: usize = 12;
 
 /// One of the dashboards AWS Marketplace Reporting publishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,8 +154,8 @@ impl Dashboard {
     /// `@pattern` before any handler runs, so over the wire this answers `None`
     /// only for a value the pattern admits and the catalog does not name.
     pub fn parse(identifier: &str) -> Option<Self> {
-        let rest = identifier.strip_prefix(DASHBOARD_ARN_PREFIX)?;
-        let (account_id, tail) = rest.split_once(DASHBOARD_ARN_INFIX)?;
+        let rest = identifier.strip_prefix(REPORTING_DATA_ARN_PREFIX)?;
+        let (account_id, tail) = rest.split_once(REPORTING_DATA_ARN_INFIX)?;
         if account_id.len() != ACCOUNT_ID_DIGITS
             || !account_id.bytes().all(|byte| byte.is_ascii_digit())
         {
@@ -370,6 +384,10 @@ pub struct ComAmazonawsMarketplacereportingAwsmarketplacereportingState {
     /// The counter embed tokens are minted from, so two calls never mint the
     /// same token.
     pub next_token_seq: u64,
+    /// The seller half of this service: every data subscription this emulator
+    /// holds, the `ClientToken`s that minted them and the secret their listings'
+    /// pagination tokens are authenticated under.
+    pub data_subscriptions: DataSubscriptionStore,
 }
 
 impl ComAmazonawsMarketplacereportingAwsmarketplacereportingState {

@@ -32,6 +32,8 @@ hex = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Picks up every `tests/all/<name>.rs` suite as a module of the one `all` test target.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 

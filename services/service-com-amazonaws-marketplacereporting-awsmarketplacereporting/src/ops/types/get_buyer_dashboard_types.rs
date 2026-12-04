@@ -26,27 +26,3 @@ pub struct GetBuyerDashboardOutput {
     pub embedding_domains: Vec<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacereporting#AccessDeniedException")]
-#[derive(Debug, Clone, Default)]
-pub struct AccessDeniedException {
-    pub message: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacereporting#BadRequestException")]
-#[derive(Debug, Clone, Default)]
-pub struct BadRequestException {
-    pub message: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacereporting#InternalServerException")]
-#[derive(Debug, Clone, Default)]
-pub struct InternalServerException {
-    pub message: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacereporting#UnauthorizedException")]
-#[derive(Debug, Clone, Default)]
-pub struct UnauthorizedException {
-    pub message: Option<String>,
-}
-
