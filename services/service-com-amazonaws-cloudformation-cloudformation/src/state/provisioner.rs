@@ -1330,6 +1330,24 @@ pub(super) enum Provisioner {
     /// new `SettingId`, but you can overwrite the default value" — so nothing of that
     /// identifier is Systems Manager's to mint ([`ssm_service_settings`]).
     SsmServiceSetting,
+    /// `AWS::ARCZonalShift::ZonalAutoshiftConfiguration`: the practice run configuration and
+    /// the zonal autoshift status Amazon Application Recovery Controller holds for ONE managed
+    /// resource, put in place by `CreatePracticeRunConfiguration` and
+    /// `UpdateZonalAutoshiftConfiguration`, changed by `UpdatePracticeRunConfiguration` and
+    /// taken away by `DeletePracticeRunConfiguration`.
+    ///
+    /// The resource the configuration is FOR is the identity: "the identifier is the Amazon
+    /// Resource Name (ARN) for the resource", which every call of that service on one takes,
+    /// so nothing of that identifier is ARC's to mint ([`arc_zonal_shift`]).
+    ArcZonalShiftZonalAutoshiftConfiguration,
+    /// `AWS::ARCZonalShift::AutoshiftObserverNotificationStatus`: the ONE autoshift observer
+    /// notification setting an account and Region hold, which
+    /// `UpdateAutoshiftObserverNotificationStatus` puts in force and whose delete puts the
+    /// un-opted-in value back.
+    ///
+    /// The call takes no identifier at all, so the resource's identity is the account and the
+    /// Region whose setting it is ([`arc_zonal_shift`]).
+    ArcZonalShiftAutoshiftObserverNotificationStatus,
     /// `AWS::SSM::Document`: a document of AWS Systems Manager — a command document, a
     /// runbook, a session document — which `CreateDocument` creates under the name the stack
     /// decided, `UpdateDocument` adds a new version to and `DeleteDocument` removes.
@@ -2301,6 +2319,15 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         ssm_resource_policies::SSM_RESOURCE_POLICY => Some(Provisioner::SsmResourcePolicy),
         ssm_service_settings::SSM_SERVICE_SETTING => Some(Provisioner::SsmServiceSetting),
         ssm_documents::SSM_DOCUMENT => Some(Provisioner::SsmDocument),
+        // The two Amazon Application Recovery Controller ZONAL SHIFT types, each a
+        // configuration ARC holds about something that already exists
+        // ([`arc_zonal_shift`]).
+        arc_zonal_shift::ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION => {
+            Some(Provisioner::ArcZonalShiftZonalAutoshiftConfiguration)
+        }
+        arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS => {
+            Some(Provisioner::ArcZonalShiftAutoshiftObserverNotificationStatus)
+        }
         STEP_FUNCTIONS_ACTIVITY => Some(Provisioner::StepFunctionsActivity),
         SCHEDULER_SCHEDULE_GROUP => Some(Provisioner::SchedulerScheduleGroup),
         SCHEDULER_SCHEDULE => Some(Provisioner::SchedulerSchedule),
@@ -3164,6 +3191,17 @@ impl Provisioner {
             }
             // A document is addressed by its name, which is this resource's physical id.
             Self::SsmDocument => delete_ssm_document(ctx, region, physical_resource_id).await,
+            // Deleting a zonal autoshift configuration withdraws the authorization the stack
+            // granted and takes the practice run configuration it created away, addressed by
+            // the managed resource the declaration named — which only the record carries.
+            Self::ArcZonalShiftZonalAutoshiftConfiguration => {
+                arc_zonal_shift::delete_zonal_autoshift_configuration(ctx, region, resource).await
+            }
+            // Deleting the account's notification setting is putting the un-opted-in value
+            // back: the call takes no identifier, because the account holds one setting.
+            Self::ArcZonalShiftAutoshiftObserverNotificationStatus => {
+                arc_zonal_shift::delete_autoshift_observer_notification_status(ctx, region).await
+            }
             Self::StepFunctionsActivity => {
                 delete_activity(ctx, region, physical_resource_id).await
             }
@@ -4160,6 +4198,11 @@ pub(in crate::state) mod ssm_resource_policies;
 /// The AWS Systems Manager SERVICE SETTING arms, beside the type's own name and the property
 /// its identity is read from, which the naming rules key their entry for the type by.
 pub(in crate::state) mod ssm_service_settings;
+/// The Amazon Application Recovery Controller ZONAL SHIFT arms, beside both types' own names,
+/// the property one of them is identified by and the attributes the other publishes — which
+/// the registry of recognised types, the return-value catalogue and the naming rules each key
+/// their entries by.
+pub(in crate::state) mod arc_zonal_shift;
 /// The AWS Systems Manager DOCUMENT arms: visible to the rest of this service's state because
 /// the type's own NAME lives here, beside the arms that provision it.
 pub(in crate::state) mod ssm_documents;

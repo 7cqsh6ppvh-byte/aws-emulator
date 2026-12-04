@@ -3172,6 +3172,12 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     APPLICATION_SIGNALS_SERVICE_LEVEL_OBJECTIVE,
     APPLICATION_SIGNALS_GROUPING_CONFIGURATION,
     APPLICATION_SIGNALS_INSTRUMENTATION_CONFIG,
+    // The account's own ARC Zonal Shift AUTOSHIFT OBSERVER NOTIFICATION STATUS, publishing the
+    // account and the Region whose setting it is — the two read-only properties its schema
+    // declares as its primary identifier. (The ZONAL AUTOSHIFT CONFIGURATION beside it has no
+    // entry: it publishes no attribute at all, its `Ref` returning the `ResourceIdentifier`
+    // the declaration states.)
+    crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
     // The two AWS AppConfig ROLLOUT types, each publishing the number that service minted for
     // the resource — and a deployment the state it reports the rollout in.
     APPCONFIG_HOSTED_CONFIGURATION_VERSION,

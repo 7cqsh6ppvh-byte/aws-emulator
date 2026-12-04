@@ -292,8 +292,17 @@ fn owning_service_versions(resource_type: &str) -> bool {
 /// the resource therefore establishes nothing about what the deployment would do: it reports
 /// the value in force, which is exactly what the declaration is there to change, and refusing
 /// the operation for it would make the type undeployable.
+///
+/// An `AWS::ARCZonalShift::ZonalAutoshiftConfiguration` is in exactly that position: Amazon
+/// Application Recovery Controller "models no operation that creates a managed resource" — the
+/// service that owns the load balancer or the Auto Scaling group registers it — so the resource
+/// the declaration names exists before the stack, and what the deployment puts in force is the
+/// practice run configuration and the autoshift status ARC holds ABOUT it
+/// ([`super::provisioner::arc_zonal_shift`]).
 fn owning_service_overwrites(resource_type: &str) -> bool {
     resource_type == super::provisioner::ssm_service_settings::SSM_SERVICE_SETTING
+        || resource_type
+            == super::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION
 }
 
 /// Whether a name the owning service already holds a resource under is no obstacle to the

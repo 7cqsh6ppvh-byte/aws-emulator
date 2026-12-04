@@ -149,6 +149,26 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // Each half of a zonal autoshift configuration has a call of that service's that
+            // changes it on the resource ARC already holds, so a changed declaration reaches
+            // ARC as a change to the same configuration rather than replacing it.
+            Self::ArcZonalShiftZonalAutoshiftConfiguration => {
+                arc_zonal_shift::update_zonal_autoshift_configuration(
+                    ctx, region, resource, declared,
+                )
+                .await
+                .map(Some)
+            }
+            // `UpdateAutoshiftObserverNotificationStatus` is the one call that puts a value in
+            // force for the account's setting, so it is this type's update as well as its
+            // create.
+            Self::ArcZonalShiftAutoshiftObserverNotificationStatus => {
+                arc_zonal_shift::update_autoshift_observer_notification_status(
+                    ctx, region, resource, declared,
+                )
+                .await
+                .map(Some)
+            }
             // `UpdateGroup` "updates any of the properties for precedence, IAM role, or
             // description" of a group the pool already holds, so a changed declaration of
             // those reaches Amazon Cognito through it — while the two members that make the

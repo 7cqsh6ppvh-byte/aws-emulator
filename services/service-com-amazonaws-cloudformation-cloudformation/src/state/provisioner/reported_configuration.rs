@@ -555,6 +555,16 @@ impl Provisioner {
                 )
                 .await
             }
+            // ARC's own read of the managed resource the configuration is for, by the
+            // identifier the declaration named — which only the record carries — and of the
+            // account's own setting, which no identifier addresses.
+            Self::ArcZonalShiftZonalAutoshiftConfiguration => {
+                arc_zonal_shift::describe_zonal_autoshift_configuration(ctx, region, resource)
+                    .await
+            }
+            Self::ArcZonalShiftAutoshiftObserverNotificationStatus => {
+                arc_zonal_shift::describe_autoshift_observer_notification_status(ctx, region).await
+            }
             // Systems Manager's own read of the document the stack created, by the name it was
             // created under.
             Self::SsmDocument => {

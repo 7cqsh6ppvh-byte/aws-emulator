@@ -23,6 +23,9 @@ use value_helpers::*;
 mod transit_gateway;
 /// The three Amazon VPC IPAM rows, carried in a file of their own for the same reason.
 mod ipam;
+/// The account's own ARC Zonal Shift notification-status row, carried in a file of its own
+/// for the same reason.
+mod arc_zonal_shift;
 
 use crate::state::provisioner::agentcore_estate_resource_of;
 // The Amazon Bedrock AgentCore GATEWAY TARGET's property and attribute names, which live
@@ -3309,6 +3312,11 @@ pub(crate) fn return_values(
             let registry_id = ::emulator_server::emulator_account_id().to_string();
             attributes.insert(ECR_REGISTRY_ID_ATTRIBUTE.to_string(), registry_id.clone());
             (registry_id, attributes)
+        }
+        // The account's own autoshift observer notification status, whose row lives beside the
+        // others of its service ([`arc_zonal_shift`]) rather than inline here.
+        crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS => {
+            arc_zonal_shift::observer_notification_status_return_values(region, attributes)
         }
         // The grouping configuration an `AWS::ApplicationSignals::GroupingConfiguration`
         // declares. `PutGroupingConfiguration` keeps ONE configuration per account and Region

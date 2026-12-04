@@ -652,6 +652,14 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // The private Amazon ECR registry's own SIGNING CONFIGURATION publishes the registry it
         // belongs to, which these naming rules compute from the account this emulator mints.
         ECR_SIGNING_CONFIGURATION => ECR_SIGNING_CONFIGURATION_ATTRIBUTES,
+        // The account's own AUTOSHIFT OBSERVER NOTIFICATION STATUS publishes the account and
+        // the Region whose setting it is — the two parts of its identity, both values these
+        // naming rules compute. (A ZONAL AUTOSHIFT CONFIGURATION publishes none: the records
+        // ARC holds for the resource are the properties the declaration states, and its
+        // identity is the `ResourceIdentifier` its `Ref` returns.)
+        crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS => {
+            crate::state::provisioner::arc_zonal_shift::AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS_ATTRIBUTES
+        }
         // An Application Signals service level objective publishes the ARN these naming rules
         // compute from its name beside the four read-only values that service decides; a
         // GROUPING CONFIGURATION publishes the one instant its put recorded; and an
@@ -2291,6 +2299,17 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // answered instead ([`instrumentation_config_identity`]).
         APPLICATION_SIGNALS_INSTRUMENTATION_CONFIG => {
             APPLICATION_SIGNALS_INSTRUMENTATION_CONFIG_IDENTITY
+        }
+        // The account's own AUTOSHIFT OBSERVER NOTIFICATION STATUS is in that same position
+        // for the opposite reason: `UpdateAutoshiftObserverNotificationStatus` takes the
+        // status and no identifier at all, so the setting is the singleton of the account and
+        // Region the call was signed for and those two are what name one. Both are read-only
+        // properties of the type, so [`composite_identity`] answers `None` for one (the
+        // declaration carries neither to join) and the identity is computed from the account
+        // this emulator mints and the Region the stack belongs to instead
+        // ([`crate::state::provisioner::arc_zonal_shift`]).
+        crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS => {
+            crate::state::provisioner::arc_zonal_shift::AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS_ATTRIBUTES
         }
         // The three Amazon ECS types whose resource is not a named entity of its own but a
         // BINDING, each identified by the values that service's own API addresses one by: the

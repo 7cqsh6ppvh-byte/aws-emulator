@@ -80,6 +80,10 @@
 
 use super::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE;
 use super::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION;
+use super::provisioner::arc_zonal_shift::{
+    ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
+    ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION,
+};
 use super::provisioner::access_analyzer::{
     ACCESSANALYZER_ANALYZER, ACCESSANALYZER_ARCHIVE_RULE,
 };
@@ -370,6 +374,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::AppSync::Resolver",
     crate::state::template::APPSYNC_SOURCE_API_ASSOCIATION,
     crate::state::template::APPSYNC_TYPE,
+    // Amazon Application Recovery Controller's ZONAL SHIFT plane. Both types this emulator
+    // applies through that service itself (`super::provisioner`): the practice run
+    // configuration and zonal autoshift status it holds for one managed resource, and the one
+    // autoshift observer notification setting an account and Region hold.
+    ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION,
+    ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
     // Amazon Athena
     crate::state::provisioning::athena_resources::ATHENA_CAPACITY_RESERVATION,
     "AWS::Athena::DataCatalog",

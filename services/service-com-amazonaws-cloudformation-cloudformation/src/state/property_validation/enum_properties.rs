@@ -201,6 +201,12 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// sets beside it). The last two are an `AWS::Kinesis::Stream`'s `RecordDistributionStrategy`,
 /// a property of the resource itself, and the `StreamMode` of its `StreamModeDetails`, a member
 /// nested inside that structured property.
+/// nested inside that structured property. The last two are the ARC Zonal Shift pair: the
+/// `Status` of an `AWS::ARCZonalShift::AutoshiftObserverNotificationStatus`, whose schema
+/// states the OPTED-IN value alone ([`ARC_OBSERVER_NOTIFICATION_STATUS_VALUES`]), and the
+/// `ZonalAutoshiftStatus` of an `AWS::ARCZonalShift::ZonalAutoshiftConfiguration`, whose
+/// schema states both ([`ARC_ZONAL_AUTOSHIFT_STATUS_VALUES`]) — each a property of the
+/// resource itself.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     EnumProperty {
         resource_type:
@@ -337,7 +343,67 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         property: &["StreamModeDetails", "StreamMode"],
         values: KINESIS_STREAM_MODE_VALUES,
     },
+    // The two ARC Zonal Shift status properties: the setting an
+    // `AWS::ARCZonalShift::AutoshiftObserverNotificationStatus` puts in force for the account,
+    // and the status an `AWS::ARCZonalShift::ZonalAutoshiftConfiguration` authorises ARC to
+    // shift traffic away for the resource with. A value outside either set is one no handler of
+    // its type could be given, so the schema validation refuses it before anything is asked of
+    // Amazon Application Recovery Controller — which is what rolls the stack back rather than
+    // leaving a setting or a configuration that service would have refused.
+    EnumProperty {
+        resource_type:
+            crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
+        property: &["Status"],
+        values: ARC_OBSERVER_NOTIFICATION_STATUS_VALUES,
+    },
+    EnumProperty {
+        resource_type:
+            crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION,
+        property: &["ZonalAutoshiftStatus"],
+        values: ARC_ZONAL_AUTOSHIFT_STATUS_VALUES,
+    },
 ];
+
+/// The `enum` the registry schema of
+/// `AWS::ARCZonalShift::AutoshiftObserverNotificationStatus` states for the setting a
+/// declaration puts in force: the OPTED-IN value alone.
+///
+/// Narrower than ARC's own `AutoshiftObserverNotificationStatus`, which is
+/// `ENABLED | DISABLED` (`smithy_query(query="shape",
+/// shape="AutoshiftObserverNotificationStatus",
+/// model_path="services/service-com-amazonaws-arczonalshift-percdataplane/smithy-model/\
+/// com-amazonaws-arczonalshift-percdataplane.json")`), because the RESOURCE is the account's
+/// opt-in: a declaration stating the un-opted-in value would describe a resource that leaves
+/// the account exactly as it was, and what takes the account back there is the resource's
+/// DELETION ([`crate::state::provisioner::arc_zonal_shift`]). So the type's schema states one
+/// value, and the schema validation refuses the other before anything is asked of ARC.
+///
+/// Read from the recorded validation result of an
+/// `AWS::ARCZonalShift::AutoshiftObserverNotificationStatus` whose `Status` is the un-opted-in
+/// value (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+/// `arc-zonal-shift__cloudformation.deploy-arc-zonal-shift-autoshift-observer-notification-\
+/// status-invalid-status-rejected`, whose `PROPERTY_VALIDATION` result reads `DISABLED is not
+/// a valid enum value. Supported values: [ENABLED]` at `/Resources/<logical id>/Properties/\
+/// Status`).
+pub const ARC_OBSERVER_NOTIFICATION_STATUS_VALUES: &[&str] = &["ENABLED"];
+
+/// The `enum` the registry schema of `AWS::ARCZonalShift::ZonalAutoshiftConfiguration` states
+/// for the status authorising ARC to shift traffic away for the resource, in the order that
+/// schema states them — which is the order a refusal lists the set back in.
+///
+/// These are the values of ARC's own `ZonalAutoshiftStatus` (`smithy_query(query="shape",
+/// shape="ZonalAutoshiftStatus",
+/// model_path="services/service-com-amazonaws-arczonalshift-percdataplane/smithy-model/\
+/// com-amazonaws-arczonalshift-percdataplane.json")`), in that enum's declaration order: BOTH
+/// of them, unlike the account setting above, because a resource whose practice runs are
+/// configured while autoshift is `DISABLED` is a state ARC holds and this type describes —
+/// "practice runs must be configured for zonal autoshift to be enabled", not the other way
+/// about.
+///
+/// The `Type` of a practice run configuration's control conditions has no row: ARC's own
+/// `ControlConditionType` states one value (`CLOUDWATCH`), and what a declaration states for it
+/// is left to that service, which is the authority on an alarm it cannot read.
+pub const ARC_ZONAL_AUTOSHIFT_STATUS_VALUES: &[&str] = &["ENABLED", "DISABLED"];
 
 /// The `enum`s the registry schema of `AWS::Kinesis::Stream` states for its
 /// `RecordDistributionStrategy` and for the `StreamMode` of its `StreamModeDetails`, each in the

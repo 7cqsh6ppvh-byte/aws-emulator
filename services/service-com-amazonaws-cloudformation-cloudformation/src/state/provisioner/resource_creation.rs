@@ -790,6 +790,20 @@ impl Provisioner {
             Self::SsmServiceSetting => {
                 ssm_service_settings::create_ssm_service_setting(ctx, region, resource).await
             }
+            // Neither `AWS::ARCZonalShift::ZonalAutoshiftConfiguration` nor
+            // `AWS::ARCZonalShift::AutoshiftObserverNotificationStatus` publishes a `Tags`
+            // property: a configuration ARC holds about a resource it did not create and an
+            // account-level setting are no taggable resources of that service, so no tags are
+            // propagated to either.
+            Self::ArcZonalShiftZonalAutoshiftConfiguration => {
+                arc_zonal_shift::create_zonal_autoshift_configuration(ctx, region, resource).await
+            }
+            Self::ArcZonalShiftAutoshiftObserverNotificationStatus => {
+                arc_zonal_shift::create_autoshift_observer_notification_status(
+                    ctx, region, resource,
+                )
+                .await
+            }
             // `AWS::SSM::Document` publishes `Tags` as the `[{Key, Value}]` list most types
             // do, which is the shape `CreateDocument`'s own `Tags` member takes, so a
             // document a stack creates carries the tags CloudFormation gives it beside the

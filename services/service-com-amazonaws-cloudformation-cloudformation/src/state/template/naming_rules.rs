@@ -1244,6 +1244,18 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         crate::state::provisioner::ssm_service_settings::SSM_SERVICE_SETTING => {
             Some(crate::state::provisioner::ssm_service_settings::SETTING_ID_PROPERTY)
         }
+        // Amazon Application Recovery Controller identifies the managed resource a ZONAL
+        // AUTOSHIFT CONFIGURATION is for by its `resourceIdentifier` — "the identifier is the
+        // Amazon Resource Name (ARN) for the resource" — and the type publishes it as its
+        // `ResourceIdentifier` property, where the type's last segment is
+        // `ZonalAutoshiftConfiguration`: neither `ZonalAutoshiftConfigurationName` nor `Name`
+        // finds it. That identifier is the handle every call of that service on the resource
+        // takes, so it is the physical id: a generated `<stack>-<logical id>-<unique id>` would
+        // name no resource ARC manages
+        // ([`crate::state::provisioner::arc_zonal_shift`]).
+        crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION => {
+            Some(crate::state::provisioner::arc_zonal_shift::RESOURCE_IDENTIFIER_PROPERTY)
+        }
         // AWS IoT's `CreateProvisioningTemplate` takes a `templateName` — "Ref returns the
         // provisioning template name" — so the type publishes `TemplateName`; the type's last
         // segment is `ProvisioningTemplate`, so neither `ProvisioningTemplateName` nor `Name`
