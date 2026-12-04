@@ -14,20 +14,22 @@
 //!    `FeatureName` given and omitted, with another cluster stored throughout so no 404 can
 //!    come from an empty store.
 //!
-//! 2. `StartExportTask` decides what the REQUEST itself carries before it resolves anything
-//!    the request NAMES: a `SourceArn` whose ARN names another Region is refused with
-//!    `InvalidParameterValue` and the sentence that names the ARN, and a `KmsKeyId` naming a
-//!    key KMS will not encrypt under is refused with the modelled `KMSKeyNotAccessibleFault`
-//!    (HTTP 400) and its own sentence, whatever the rest of the request names; a request
-//!    whose key IS accessible is then refused by whatever its `SourceArn` names, each with
-//!    that source's own fault. Asserted over a TABLE spanning the forms a `KmsKeyId` takes
-//!    (key ARN, bare key id, alias) and both halves of the fault (a key KMS holds nothing
-//!    under, and a key it holds DISABLED), crossed with every kind of `SourceArn` the
-//!    operation resolves — a DB snapshot, a DB cluster snapshot, a DB cluster, and a value
-//!    that is no Amazon RDS ARN at all — in this Region and in another one. A last suite
-//!    stands a real source up and pins the same rule against the store: an identifier an
-//!    export is already running under is answered AFTER the key, and once the key is one
-//!    KMS will encrypt under it is the identifier that refuses the request.
+//! 2. `StartExportTask` resolves the SOURCE its `SourceArn` names before it probes the
+//!    `KmsKeyId` the export would be encrypted under: a source this Region holds nothing
+//!    under carries its own not-found fault whatever the key is, and only a request whose
+//!    source resolves is judged on its key — the modelled `KMSKeyNotAccessibleFault` (HTTP
+//!    400) and its own sentence. What IS decided from the request alone stays there: a
+//!    `SourceArn` whose ARN names another Region is refused with `InvalidParameterValue` and
+//!    the sentence that names the ARN, whatever the key is. Asserted over a TABLE spanning
+//!    the forms a `KmsKeyId` takes (key ARN, bare key id, alias) and both halves of the key
+//!    fault (a key KMS holds nothing under, and a key it holds DISABLED), crossed with every
+//!    kind of `SourceArn` the operation resolves — a DB snapshot, a DB cluster snapshot, a DB
+//!    cluster, and a value that is no Amazon RDS ARN at all — in this Region and in another
+//!    one. A last suite stands a real source up and pins the key's place against the store:
+//!    an identifier an export is already running under is answered AFTER the key, and once
+//!    the key is one KMS will encrypt under it is the identifier that refuses the request.
+//!    [`crate::export_source_resolution_order`] pins the source's own place over every other
+//!    thing the request can carry.
 //!
 //! Every call goes over the wire as a real awsQuery form POST, and KMS, Amazon S3 and IAM
 //! are mounted beside this service on ONE engine exactly as the assembled router mounts
@@ -213,13 +215,15 @@ struct KeyRow {
     disabled_key: bool,
 }
 
-/// One `SourceArn` this region resolves nothing for: the fault the operation answers it with
-/// once the key is accessible.
+/// One `SourceArn` this region resolves nothing for: the fault the operation answers it with,
+/// whatever the key the request names.
 struct SourceRow {
     case: &'static str,
     source_arn: String,
     status: u16,
     code: &'static str,
+    /// The exact `<Message>` that fault carries, so the table pins the wording too.
+    message: String,
 }
 
 /// Every form of `KmsKeyId` KMS will not encrypt an export under: the three forms the
@@ -262,6 +266,7 @@ fn source_rows() -> Vec<SourceRow> {
             source_arn: format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:emu-absent-snapshot"),
             status: 404,
             code: "DBSnapshotNotFound",
+            message: "DBSnapshot emu-absent-snapshot not found.".to_string(),
         },
         SourceRow {
             case: "a DB cluster snapshot that does not exist",
@@ -270,18 +275,21 @@ fn source_rows() -> Vec<SourceRow> {
             ),
             status: 404,
             code: "DBClusterSnapshotNotFoundFault",
+            message: "DBClusterSnapshot emu-absent-cluster-snap not found.".to_string(),
         },
         SourceRow {
             case: "a DB cluster that does not exist",
             source_arn: format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:emu-absent-export-cluster"),
             status: 404,
             code: "DBClusterNotFoundFault",
+            message: "DB cluster emu-absent-export-cluster was not found.".to_string(),
         },
         SourceRow {
             case: "a value that is no Amazon RDS ARN at all",
             source_arn: "not-an-arn".to_string(),
             status: 400,
             code: "InvalidParameterValue",
+            message: not_an_export_source("not-an-arn"),
         },
     ]
 }
@@ -356,7 +364,7 @@ fn export_request(
 }
 
 #[tokio::test]
-async fn an_inaccessible_export_key_is_refused_before_the_source_is_resolved() {
+async fn the_source_is_resolved_before_an_inaccessible_export_key_is_probed() {
     let fixture = fixture().await;
     for key_row in key_rows() {
         let key_id = match (&key_row.key_id, key_row.disabled_key) {
@@ -366,6 +374,8 @@ async fn an_inaccessible_export_key_is_refused_before_the_source_is_resolved() {
         };
         for source_row in source_rows() {
             let case = format!("{} with {}", key_row.case, source_row.case);
+            // The SOURCE is what is broken about every one of these requests, and the key the
+            // request did supply is never what they are answered with.
             expect_refusal(
                 &case,
                 call(
@@ -379,9 +389,9 @@ async fn an_inaccessible_export_key_is_refused_before_the_source_is_resolved() {
                     ),
                 )
                 .await,
-                400,
-                "KMSKeyNotAccessibleFault",
-                &key_not_accessible(&key_id),
+                source_row.status,
+                source_row.code,
+                &source_row.message,
             );
         }
     }
@@ -404,11 +414,11 @@ async fn an_inaccessible_export_key_is_refused_before_the_source_is_resolved() {
 }
 
 #[tokio::test]
-async fn an_accessible_export_key_leaves_the_source_to_answer() {
+async fn an_accessible_export_key_leaves_the_same_source_answers() {
     let fixture = fixture().await;
     for source_row in source_rows() {
         let case = format!("{} with an accessible key", source_row.case);
-        expect_error(
+        expect_refusal(
             &case,
             call(
                 &fixture.router,
@@ -423,6 +433,7 @@ async fn an_accessible_export_key_leaves_the_source_to_answer() {
             .await,
             source_row.status,
             source_row.code,
+            &source_row.message,
         );
     }
 }
@@ -482,8 +493,8 @@ async fn a_source_in_another_region_is_refused_from_the_request_alone() {
 
     // A value of another Region that names no EXPORTABLE source is not that refusal: the
     // Region of a resource this operation never reads decides nothing, so it stays on the
-    // unexportable-source path — reached, like every other source answer, only once the
-    // key the export would be encrypted with is one KMS will encrypt under.
+    // unexportable-source path — which resolving the source answers, ahead of the key the
+    // export would be encrypted with.
     for (source_case, source_arn) in [
         (
             "a DB INSTANCE of another Region, which no export reads",

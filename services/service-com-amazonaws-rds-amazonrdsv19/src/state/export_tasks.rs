@@ -313,6 +313,45 @@ pub fn invalid_export_source_arn_message(source_arn: &str) -> String {
     )
 }
 
+/// What the not-found fault of an export's SOURCE DB CLUSTER carries: the cluster the export
+/// would have read is not there, naming the IDENTIFIER segment of the `SourceArn` the request
+/// carried rather than the whole ARN.
+///
+/// Recorded behavior for the export path: Amazon RDS answers a DB cluster it holds nothing
+/// under with `DB cluster <identifier> was not found.` — the fixed text is `DB cluster ` and
+/// ` was not found.`, and the identifier is the one the ARN names, in the spelling the request
+/// wrote it in. It is this operation's own wording, which is why it is stated here rather than
+/// through the sentence this front door words a cluster resolved as the source another
+/// resource stands on with ([`super::db_cluster_cannot_be_accessed_message`]).
+#[must_use]
+pub fn export_source_cluster_not_found_message(identifier: &str) -> String {
+    format!("DB cluster {identifier} was not found.")
+}
+
+/// What the not-found fault of an export's SOURCE SNAPSHOT carries: the snapshot the export
+/// would have read is not there, stated in the `<resource type> <identifier> not found.` form
+/// this front door words a call that REPORTS a resource with, and naming the IDENTIFIER
+/// segment of the `SourceArn` the request carried rather than the whole ARN.
+///
+/// Recorded behavior for the export path: Amazon RDS resolves the source before it probes
+/// anything else the request names, and answers a DB cluster snapshot it holds nothing under
+/// with `DBClusterSnapshot <identifier> not found.` — the fixed text is `DBClusterSnapshot `
+/// and ` not found.`, and the identifier is the one the ARN names, in the spelling the request
+/// wrote it in. `resource_type` is the ARN resource type the value named
+/// ([`export_source_of`]), which decides the resource the sentence states, so the DB snapshot
+/// and the DB cluster snapshot each report the kind the caller actually asked for.
+///
+/// The DB CLUSTER source has its own wording ([`export_source_cluster_not_found_message`]).
+#[must_use]
+pub fn export_source_snapshot_not_found_message(resource_type: &str, identifier: &str) -> String {
+    let resource = if resource_type == EXPORT_SOURCE_DB_CLUSTER_SNAPSHOT {
+        "DBClusterSnapshot"
+    } else {
+        "DBSnapshot"
+    };
+    format!("{resource} {identifier} not found.")
+}
+
 /// The ARN resource type of a DB SNAPSHOT, as Amazon RDS spells it in an ARN
 /// (`arn:aws:rds:<region>:<account>:snapshot:<identifier>`).
 pub const EXPORT_SOURCE_DB_SNAPSHOT: &str = "snapshot";

@@ -290,10 +290,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal whatever Region it carries: it stays on the unexportable-source path that
         // resolving the source answers it with.
         //
-        // It sits with the other checks that read the REQUEST only, above the store guard,
-        // because it needs neither this service's state nor another service's answer. The
-        // key check below needs one — KMS's — and an engine this service has no state in
-        // reaches no other service either, so that one stays under the guard.
+        // It sits with the checks that read the REQUEST only, above the store guard, because
+        // it needs neither this service's state nor another service's answer. Everything
+        // below needs one — this service's own state for the source the export reads, and
+        // KMS's, IAM's and the object store's answers for the key, the role and the
+        // destination — and an engine this service has no state in reaches no other service
+        // either, so all of them stay under the guard.
         if crate::state::export_source_of(&input.source_arn).is_some()
             && crate::state::arn_region(&input.source_arn)
                 .is_some_and(|arn_region| !arn_region.is_empty() && arn_region != region)
@@ -303,16 +305,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all; 501 is the honest answer, never an export
+        // nothing started.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+
+        // WHAT would be exported, and the database the export reads — resolved FIRST of
+        // everything the request names. `SourceArn` is "the Amazon Resource Name (ARN) of the
+        // snapshot or cluster to export to Amazon S3", and the one thing an export cannot be
+        // started without is a source to read: a value this Region resolves no such resource
+        // for is refused with the not-found fault of the ARN's own resource type — the
+        // condition the operation models `DBSnapshotNotFoundFault`,
+        // `DBClusterSnapshotNotFoundFault` and `DBClusterNotFoundFault` for — ahead of
+        // anything the encryption key, the destination bucket or the export role would be
+        // reported for, each of which the request DID supply. Reporting one of those instead
+        // would move the refusal into another class and name a resource that is not the
+        // broken one.
+        //
+        // Resolved under the lock, which is then released: the key, the destination and the
+        // role below are other services' answers and cannot be asked while this service's
+        // store is held.
+        let source = {
+            let mut store = state.lock();
+            // The transitions the clock already made due, so the export is judged against
+            // the state the source is really in.
+            store.settle_due_transitions(&region);
+            resolve_export_source(&store, &region, &input.source_arn)?
+        };
+
         // "The name of the Amazon S3 bucket to export the snapshot or cluster data to"
         // (`S3BucketName`): a value outside Amazon S3's published general-purpose bucket
         // naming rules is a name that service holds no bucket under in any account, so it
         // names no destination at all and no call is ever made with it — the modelled
         // `InvalidS3BucketFault`, which is the one fault that reports a destination this
-        // export cannot be run to. It is decided from the REQUEST alone, by the one reading
-        // every service in this workspace judges a caller-supplied bucket name by, so it sits
-        // here with the other request-only checks: whether the object store HOLDS a bucket of
-        // a well-formed name is a question for that service, asked further down, and is
-        // reported as the same fault.
+        // export cannot be run to. It is read off the REQUEST alone, by the one reading every
+        // service in this workspace judges a caller-supplied bucket name by, and answered
+        // here — once the source has resolved, since a destination is only this export's
+        // problem when there is something to export at all. Whether the object store HOLDS a
+        // bucket of a well-formed name is a question for that service, asked further down, and
+        // is reported as the same fault.
         if !::service_common::s3_bucket_name::is_well_formed(&input.s3_bucket_name) {
             return Err(StartExportTaskErrorModeled::InvalidS3BucketFault(
                 InvalidS3BucketFault {
@@ -324,21 +357,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // No store means this service was mounted on an engine it has no state in, so it
-        // cannot serve the operation at all; 501 is the honest answer, never an export
-        // nothing started.
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
-        };
-
         // "The ID of the Amazon Web Services KMS key to use to encrypt the data exported to
         // Amazon S3": a key KMS holds nothing under, or one it holds disabled, cannot
         // encrypt the export — the modelled `KMSKeyNotAccessibleFault`. The condition of THE
-        // KEY ITSELF is decided FIRST, ahead of the role the grant on it would be created
-        // for: the key is a parameter of the REQUEST, so an export that could not be
-        // encrypted under the key it named is reported as that key's own absence rather than
-        // masked by anything the request NAMES — the role it runs as, or the source it would
-        // have read.
+        // KEY ITSELF is decided ahead of the role the grant on it would be created for: an
+        // export that could not be encrypted under the key it named is reported as that key's
+        // own absence rather than as the identity it would have run as. It is asked only of a
+        // request whose SOURCE resolved, so a key is never blamed for an export that had
+        // nothing to read.
         if crate::state::kms_key_is_inaccessible(ctx, &region, &input.kms_key_id).await {
             return Err(StartExportTaskErrorModeled::KMSKeyNotAccessibleFault(
                 KMSKeyNotAccessibleFault {
@@ -355,7 +381,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // following operations ... kms:CreateGrant kms:DescribeKey" (`KmsKeyId`), which the
         // export is authorized for by a GRANT created FOR that role. So the grant is resolved
         // THROUGH the role, which is why a principal that resolves to no role of this account
-        // is decided ahead of everything the request NAMES — there is nothing to create the
+        // is decided ahead of the destination and of what the role may do there — there is
+        // nothing to create the
         // grant for, which the recorded behaviour of this operation answers as the modelled
         // `KMSKeyNotAccessibleFault` in its generic "specified KMS key" wording
         // ([`crate::state::export_key_grant_not_created_message`], which records the answer and
@@ -379,31 +406,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // What is being exported, and the database the export reads: resolved under the
-        // lock, which is then released — the IAM and S3 answers below are other services'
-        // and cannot be asked while this service's store is held.
-        let source = {
-            let mut store = state.lock();
-            // The transitions the clock already made due, so the export is judged against
-            // the state the source is really in.
-            store.settle_due_transitions(&region);
-            // "You can't start an export task that's already running": an identifier the
-            // region already holds a task under is the modelled already-exists fault.
-            if store
-                .resolve_export_task(&region, &input.export_task_identifier)
-                .is_some()
-            {
-                return Err(StartExportTaskErrorModeled::ExportTaskAlreadyExistsFault(
-                    ExportTaskAlreadyExistsFault {
-                        message: Some(crate::state::export_task_already_exists_message(
-                            &input.export_task_identifier,
-                        )),
-                    },
-                )
-                .into());
-            }
-            resolve_export_source(&store, &region, &input.source_arn)?
-        };
+        // "You can't start an export task that's already running": an identifier the region
+        // already holds a task under is the modelled already-exists fault. Asked after the
+        // key, which is a parameter of the REQUEST, and resolved again under the guard that
+        // inserts the record further down, so an export another request started under the
+        // same identifier in between is refused too.
+        let identifier_is_taken = state
+            .lock()
+            .resolve_export_task(&region, &input.export_task_identifier)
+            .is_some();
+        if identifier_is_taken {
+            return Err(StartExportTaskErrorModeled::ExportTaskAlreadyExistsFault(
+                ExportTaskAlreadyExistsFault {
+                    message: Some(crate::state::export_task_already_exists_message(
+                        &input.export_task_identifier,
+                    )),
+                },
+            )
+            .into());
+        }
 
         // Where every object of this export is written, which the calls below are authorized
         // on: "the Amazon S3 bucket prefix to use as the file name and path of the exported
@@ -912,6 +933,12 @@ struct ExportSource {
 /// a DB snapshot, a DB cluster snapshot and a DB cluster. RDS is regional, so a value naming
 /// a resource in another region names none here; a value that is no RDS ARN at all names no
 /// resource either, and is refused as the parameter value it is.
+///
+/// A form this region holds no such resource under is refused with THAT resource type's
+/// not-found fault, each in the sentence Amazon RDS words it with on this operation
+/// ([`crate::state::export_source_snapshot_not_found_message`] and
+/// [`crate::state::export_source_cluster_not_found_message`]), naming the identifier the ARN
+/// carried.
 fn resolve_export_source(
     store: &crate::state::ComAmazonawsRdsAmazonrdsv19State,
     region: &str,
@@ -930,7 +957,10 @@ fn resolve_export_source(
             else {
                 return Err(StartExportTaskErrorModeled::DBSnapshotNotFoundFault(
                     DBSnapshotNotFoundFault {
-                        message: Some(crate::state::db_snapshot_not_found_message(source_arn)),
+                        message: Some(crate::state::export_source_snapshot_not_found_message(
+                            resource_type,
+                            name,
+                        )),
                     },
                 )
                 .into());
@@ -968,9 +998,12 @@ fn resolve_export_source(
                 return Err(
                     StartExportTaskErrorModeled::DBClusterSnapshotNotFoundFault(
                         DBClusterSnapshotNotFoundFault {
-                            message: Some(crate::state::db_cluster_snapshot_not_found_message(
-                                source_arn,
-                            )),
+                            message: Some(
+                                crate::state::export_source_snapshot_not_found_message(
+                                    resource_type,
+                                    name,
+                                ),
+                            ),
                         },
                     )
                     .into(),
@@ -1011,9 +1044,7 @@ fn resolve_export_source(
             else {
                 return Err(StartExportTaskErrorModeled::DBClusterNotFoundFault(
                     DBClusterNotFoundFault {
-                        message: Some(crate::state::db_cluster_cannot_be_accessed_message(
-                            source_arn,
-                        )),
+                        message: Some(crate::state::export_source_cluster_not_found_message(name)),
                     },
                 )
                 .into());
