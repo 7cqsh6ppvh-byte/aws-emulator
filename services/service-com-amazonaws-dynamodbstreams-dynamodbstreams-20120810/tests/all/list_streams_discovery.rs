@@ -16,6 +16,11 @@
 //! another (the registry ranges a table's streams by an ARN prefix, so that is the
 //! case a prefix range can get wrong).
 //!
+//! A page boundary is held to the listing it continues: a listing scoped to a
+//! `TableName` carries that table's streams alone, so an `ExclusiveStartStreamArn`
+//! naming a stream of another table is refused as invalid input, while one naming a
+//! stream of that table pages it whether or not a stream still sits at the boundary.
+//!
 //! Streams get INTO the registry through the publishing seam on this service's
 //! state (`register_stream`), which is what DynamoDB's
 //! `CreateTable`/`UpdateTable` call for a `StreamSpecification` that enables one.
@@ -31,8 +36,8 @@ use service_com_amazonaws_dynamodbstreams_dynamodbstreams_20120810 as streams;
 use smithy_server_runtime::MultiServiceRouter;
 use streams::ops::types::{KeySchemaElement, STREAM_VIEW_TYPE_VALUES};
 use streams::state::{
-    ComAmazonawsDynamodbstreamsDynamodbstreams20120810State as StreamsState, StreamRegistration,
-    StreamViewType, MAX_PAGE_LIMIT, MAX_STREAMS_PER_TABLE,
+    stream_arn_prefix, ComAmazonawsDynamodbstreamsDynamodbstreams20120810State as StreamsState,
+    StreamRegistration, StreamViewType, MAX_PAGE_LIMIT, MAX_STREAMS_PER_TABLE,
 };
 
 /// A SigV4 credential scope naming `dynamodb`, which is how DynamoDB Streams
@@ -644,6 +649,251 @@ async fn following_the_cursor_visits_every_stream_once_and_terminates() {
         assert_eq!(
             seen, all,
             "case {case}: the walk must visit every stream once, in ARN order"
+        );
+    }
+}
+
+/// The wire error code of a refusal, as an SDK client matches it: the local name of
+/// whatever shape id the envelope carries.
+fn error_code(body: &serde_json::Value) -> String {
+    body["__type"]
+        .as_str()
+        .unwrap_or("<no __type>")
+        .rsplit(['#', '/'])
+        .next()
+        .unwrap_or("<no __type>")
+        .to_string()
+}
+
+/// The message a refusal carries, under either of the casings a client reads it by.
+fn error_message(body: &serde_json::Value) -> String {
+    body.get("message")
+        .or_else(|| body.get("Message"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("<no message>")
+        .to_string()
+}
+
+/// The whole sentence a table-scoped listing refuses a page boundary outside its own
+/// table with: fixed text naming the member, whose one variable part is the value the
+/// request carried, echoed verbatim.
+fn boundary_outside_table_refusal(exclusive_start_stream_arn: &str) -> String {
+    format!(
+        "One or more parameter values were invalid: ExclusiveStartStreamArn provided is \
+         invalid: {exclusive_start_stream_arn}"
+    )
+}
+
+/// The ARN a stream of `table_name` labelled `stream_label` is addressed by, built the
+/// way the registry builds one ([`stream_arn_prefix`]), so a boundary this test writes
+/// by hand is spelt exactly like one the service minted.
+fn stream_arn_of(table_name: &str, stream_label: &str) -> String {
+    format!("{}{stream_label}", stream_arn_prefix(REGION, table_name))
+}
+
+/// A page boundary continues the enumeration the request asks for, so it has to name a
+/// position INSIDE it: a listing scoped to a `TableName` carries that table's streams
+/// alone, so an `ExclusiveStartStreamArn` naming a stream of any other table is refused
+/// as invalid input — HTTP 400, `ValidationException`, the sentence
+/// `One or more parameter values were invalid: ExclusiveStartStreamArn provided is
+/// invalid: <the value sent>` — before a page is produced.
+///
+/// The rows span how the boundary's table misses the requested one: another table that
+/// has streams of its own, a table whose name the requested one prefixes and the other
+/// way round, names differing only past a separator the `TableName` pattern admits, a
+/// table that registered nothing, the requested name in another casing, and a request
+/// scoped to a table that holds no stream at all.
+#[tokio::test]
+async fn a_scoped_page_boundary_outside_its_table_is_refused() {
+    let (engine, router) = build();
+    let base = seconds_ago(7_200);
+    // Tables whose names sit close together — one a prefix of the next, one differing
+    // only past a separator the name pattern allows — because that is the shape a
+    // table-scope check can get wrong, plus one name spanning every character class.
+    let mut by_table: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut offset = 0_u64;
+    for (table_name, count) in [
+        ("abc", 2_usize),
+        ("abcd", 1),
+        ("abc.1", 1),
+        ("Ledger_2026.v1-BETA", 1),
+    ] {
+        for _ in 0..count {
+            let stream_arn = register(
+                &engine,
+                table_name,
+                StreamViewType::KeysOnly,
+                base + Duration::from_secs(offset),
+            );
+            by_table.entry(table_name).or_default().push(stream_arn);
+            offset += 1;
+        }
+    }
+    for arns in by_table.values_mut() {
+        arns.sort();
+    }
+    let stream_of = |table_name: &str| -> String {
+        by_table
+            .get(table_name)
+            .and_then(|arns| arns.first())
+            .cloned()
+            .unwrap_or_else(|| panic!("{table_name} registered nothing"))
+    };
+
+    // Each row: the case, the `TableName` the listing is scoped to, and the boundary it
+    // is offered.
+    let rows: [(&str, &str, String); 7] = [
+        (
+            "a stream of another table that has streams of its own",
+            "abc",
+            stream_of("abcd"),
+        ),
+        (
+            "a stream of the table whose name the requested one prefixes",
+            "abcd",
+            stream_of("abc"),
+        ),
+        (
+            "a stream of a table differing only past a separator the name pattern allows",
+            "abc",
+            stream_of("abc.1"),
+        ),
+        (
+            "a stream of a table named over every character class the pattern allows",
+            "abc",
+            stream_of("Ledger_2026.v1-BETA"),
+        ),
+        (
+            "a stream of a table that registered nothing",
+            "abc",
+            stream_arn_of("ghost.table-9", "2026-01-01T00:00:00.000"),
+        ),
+        (
+            "a stream of the requested table's name in another casing",
+            "abc",
+            stream_arn_of("ABC", "2026-01-01T00:00:00.000"),
+        ),
+        (
+            "a listing scoped to a table that holds no stream at all",
+            "ghost.table-9",
+            stream_of("abc"),
+        ),
+    ];
+
+    for (case, table_name, start) in rows {
+        let (status, body) = call(
+            &router,
+            "ListStreams",
+            serde_json::json!({ "TableName": table_name, "ExclusiveStartStreamArn": start }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: a boundary outside {table_name} must be refused with 400, got \
+             {status} and {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case}: expected ValidationException, got {body}"
+        );
+        let expected = boundary_outside_table_refusal(&start);
+        let stated = error_message(&body);
+        assert_eq!(
+            stated, expected,
+            "case {case}: expected {expected:?}, got {stated:?}"
+        );
+        // Refused BEFORE a page is produced: the answer carries no listing at all.
+        assert!(
+            body.get("Streams").is_none(),
+            "case {case}: a refusal must carry no page, got {body}"
+        );
+    }
+}
+
+/// The neighbouring class the rule must not swallow: a boundary that DOES name a stream
+/// of the listing's own table pages it — whether or not a stream sits at the boundary,
+/// since a boundary is a position in the ARN ordering rather than a stream that must
+/// still exist — and an UNSCOPED listing enumerates every stream of the account, which
+/// no stream ARN sits outside of, so any well-formed boundary is honoured there.
+#[tokio::test]
+async fn a_boundary_inside_the_listing_still_pages_it() {
+    let (engine, router) = build();
+    let base = seconds_ago(7_200);
+    let mut abc: Vec<String> = (0..3_u64)
+        .map(|index| {
+            register(
+                &engine,
+                "abc",
+                StreamViewType::NewImage,
+                base + Duration::from_secs(index),
+            )
+        })
+        .collect();
+    abc.sort();
+    let other = register(
+        &engine,
+        "abcd",
+        StreamViewType::NewImage,
+        base + Duration::from_secs(10),
+    );
+
+    // Each row: the case, the boundary sent, the `TableName` the listing is scoped to
+    // (`None` for the whole registry), and the page the rule requires.
+    let mut all: Vec<String> = abc.clone();
+    all.push(other.clone());
+    all.sort();
+    let after_other: Vec<String> = all
+        .iter()
+        .filter(|arn| *arn > &other)
+        .cloned()
+        .collect();
+    let rows: [(&str, String, Option<&str>, Vec<String>); 5] = [
+        (
+            "the table's own first stream",
+            abc[0].clone(),
+            Some("abc"),
+            abc[1..].to_vec(),
+        ),
+        (
+            "the table's own last stream",
+            abc[2].clone(),
+            Some("abc"),
+            Vec::new(),
+        ),
+        (
+            "a boundary of the table that no stream sits at, before all of them",
+            stream_arn_of("abc", "2000-01-01T00:00:00.000"),
+            Some("abc"),
+            abc.clone(),
+        ),
+        (
+            "a boundary of the table that no stream sits at, after all of them",
+            stream_arn_of("abc", "2099-01-01T00:00:00.000"),
+            Some("abc"),
+            Vec::new(),
+        ),
+        (
+            "another table's stream, offered to the unscoped enumeration",
+            other.clone(),
+            None,
+            after_other,
+        ),
+    ];
+
+    for (case, start, table_name, expected) in rows {
+        let mut body = serde_json::json!({ "ExclusiveStartStreamArn": start });
+        if let (Some(target), Some(table_name)) = (body.as_object_mut(), table_name) {
+            target.insert(
+                "TableName".to_string(),
+                serde_json::Value::String(table_name.to_string()),
+            );
+        }
+        let page = list_streams(&router, case, body).await;
+        let arns = page_arns(case, &page);
+        assert_eq!(
+            arns, expected,
+            "case {case}: expected the page {expected:?}, got {arns:?}"
         );
     }
 }

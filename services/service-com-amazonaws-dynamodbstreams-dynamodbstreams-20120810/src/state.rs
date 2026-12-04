@@ -1160,10 +1160,22 @@ const STREAM_RESOURCE_STEP: &str = "/stream/";
 /// the registry and may legitimately be absent.
 #[must_use]
 pub fn is_stream_arn(value: &str) -> bool {
+    stream_arn_table(value).is_some()
+}
+
+/// The TABLE a stream ARN names, and `None` for a value that is not written as the ARN
+/// of a DynamoDB stream.
+///
+/// A stream's ARN carries the table it belongs to in its resource field
+/// ([`table_stream_resource`]), so the table a caller-supplied ARN names is read off the
+/// value itself and needs no lookup — which is what lets an operation hold a stream ARN
+/// to the table its request is scoped to before any state is consulted.
+#[must_use]
+pub fn stream_arn_table(value: &str) -> Option<&str> {
     // `parse_of` is the one reader a service judges its OWN resource ARNs with: a
     // well-formed ARN whose vendor field is this namespace, in one call.
-    ::service_common::arn::parse_of(value, DYNAMODB_ARN_NAMESPACE)
-        .is_some_and(|arn| table_stream_resource(arn.resource).is_some())
+    let arn = ::service_common::arn::parse_of(value, DYNAMODB_ARN_NAMESPACE)?;
+    table_stream_resource(arn.resource).map(|(table_name, _)| table_name)
 }
 
 /// The TABLE and the stream LABEL a stream ARN's RESOURCE FIELD names, and `None` for a

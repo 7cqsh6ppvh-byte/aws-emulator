@@ -9,7 +9,12 @@
 //!
 //! `ExclusiveStartStreamArn` carries the same `StreamArn` shape the stream-addressing
 //! operations take, so a value that is not written as a stream's ARN is refused as
-//! invalid input (`ValidationException`) rather than used as a page boundary.
+//! invalid input (`ValidationException`) rather than used as a page boundary. A
+//! boundary that IS written as one still has to name a position inside the enumeration
+//! it continues: a listing scoped to a `TableName` carries that table's streams alone,
+//! so a boundary naming a stream of another table is refused the same way, while an
+//! unscoped listing admits any stream ARN as a boundary, whether or not a stream sits
+//! at it.
 //!
 //! `Limit`'s documented ceiling of 100 is not modelled, so it is enforced here: a page
 //! wider than the operation serves is refused as invalid input, the way the other
@@ -103,6 +108,20 @@ fn limit_above_ceiling() -> ListStreamsError {
     ))
 }
 
+/// The refusal a page boundary OUTSIDE the listing it is offered to draws.
+///
+/// A listing scoped to a table enumerates that table's streams alone, so a boundary
+/// naming a stream of another table is not a position in it — the request carries a
+/// continuation token from some other listing, and nothing it could resume. The fixed
+/// sentence states which member was wrong and echoes the value submitted, the one
+/// variable part, because that value is what the caller has to find and replace.
+fn start_outside_named_table(exclusive_start_stream_arn: &str) -> ListStreamsError {
+    crate::scaffolded::Scaffolded::validation(format!(
+        "One or more parameter values were invalid: \
+         ExclusiveStartStreamArn provided is invalid: {exclusive_start_stream_arn}"
+    ))
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -190,6 +209,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::INVALID_STREAM_ARN,
             ));
+        }
+        // A page boundary continues the enumeration this request asks for, so it has to
+        // name a position INSIDE it: a request scoped to a table enumerates that table's
+        // streams alone, and a stream's ARN carries the table it belongs to, so a
+        // boundary naming a stream of another table is a continuation token for a
+        // different listing and is refused before a page is produced — the way the
+        // shard walk refuses an `ExclusiveStartShardId` that is no shard of the stream
+        // it is offered to. An unscoped request enumerates every stream of the account,
+        // which no stream ARN sits outside of, so there is nothing to hold it to.
+        if let (Some(start), Some(table_name)) =
+            (&input.exclusive_start_stream_arn, &input.table_name)
+        {
+            if crate::state::stream_arn_table(start) != Some(table_name.as_str()) {
+                return Err(start_outside_named_table(start));
+            }
         }
         // The bound the service enforces on this request's parameters, which the model
         // does not express (`Limit` is declared 1.. with no maximum): a page wider than
