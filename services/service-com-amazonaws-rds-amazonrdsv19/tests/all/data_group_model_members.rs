@@ -5,14 +5,19 @@
 //!
 //! The rules under test:
 //!
-//! * whether a DB cluster can hold a data group and be a member of a DB cluster group is a
-//!   fact about its ENGINE — a data group is "a container for one or more databases in an
-//!   Aurora DB cluster" and a DB cluster group takes one engine for every member cluster,
-//!   out of the two `CreateDBClusterGroup$Engine` admits (`aurora-mysql`,
-//!   `aurora-postgresql`) — so `DBEngineVersion$SupportsDataGroups`,
-//!   `DBEngineVersion$SupportsDBClusterGroup`, `UpgradeTarget$SupportsDataGroups` and
+//! * whether a DB cluster can be a member of a DB CLUSTER GROUP is a fact about its ENGINE —
+//!   a DB cluster group takes one engine for every member cluster, out of the two
+//!   `CreateDBClusterGroup$Engine` admits (`aurora-mysql`, `aurora-postgresql`) — so
+//!   `DBEngineVersion$SupportsDBClusterGroup` and
 //!   `OrderableDBInstanceOption$SupportsDBClusterGroup` are reported true for every version
 //!   and option of an Aurora engine and false for every other engine this front door serves;
+//! * whether a cluster can hold a DATA GROUP is a fact about its engine VERSION, which is
+//!   where the model states it (`UpgradeTarget$SupportsDataGroups` is "whether the target
+//!   engine VERSION supports data groups"), and no version this catalogue publishes offers
+//!   the capability yet — the recorded wire answers an Aurora PostgreSQL version 'false' for
+//!   it — so `DBEngineVersion$SupportsDataGroups` and `UpgradeTarget$SupportsDataGroups` are
+//!   reported false on every version and every upgrade target of every engine, Aurora
+//!   included, and never left out;
 //! * `CustomDataGroupPresent` says whether a resource "contains data groups that you
 //!   created", so a DB cluster that holds none, a snapshot of it and its automated backup
 //!   each report that they contain none;
@@ -65,12 +70,11 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// The Query API error code a request whose members cannot stand as given earns.
 const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
 
-/// One engine of the capability table: whether a DB cluster of it holds data groups and
-/// joins DB cluster groups.
+/// One engine of the capability table: whether a DB cluster of it joins DB cluster groups.
 struct EngineCase {
     case: &'static str,
     engine: &'static str,
-    /// What `SupportsDataGroups` and `SupportsDBClusterGroup` must report for it.
+    /// What `SupportsDBClusterGroup` must report for it.
     holds_data_groups: bool,
 }
 
@@ -153,14 +157,17 @@ async fn every_engine_version_reports_the_data_group_capabilities_of_its_engine(
         let mut targets_seen = 0usize;
         for entry in &entries {
             let case = format!("{} {}", row.case, text(entry, "EngineVersion"));
-            assert_flag(&case, entry, "SupportsDataGroups", row.holds_data_groups);
+            // The DATA GROUP capability is the VERSION's, and no version this catalogue
+            // publishes offers it — so it is reported, and reported false, on every version
+            // of every engine. The DB CLUSTER GROUP capability beside it is the ENGINE's.
+            assert_flag(&case, entry, "SupportsDataGroups", false);
             assert_flag(&case, entry, "SupportsDBClusterGroup", row.holds_data_groups);
             // Every upgrade target reports the capability of the version it would leave the
             // caller running, which is a version of this same engine.
             for target in subtrees(entry, "UpgradeTarget") {
                 targets_seen += 1;
                 let case = format!("{case} upgrading to {}", text(&target, "EngineVersion"));
-                assert_flag(&case, &target, "SupportsDataGroups", row.holds_data_groups);
+                assert_flag(&case, &target, "SupportsDataGroups", false);
             }
         }
         assert!(

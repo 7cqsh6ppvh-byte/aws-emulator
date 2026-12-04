@@ -30,7 +30,7 @@ use service_common::management_events::{
     AuditedResource, ManagementEventLog, RecordedSession, ServedApiCall,
 };
 use service_common::query_decimal_floats::DecimalFloatsOperation;
-use service_common::rds_front_door_catalog_elements::CatalogElementsOperation;
+use crate::service::recorded_response_members::CatalogElementsOperation;
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
 /// The `eventSource` every record of this service carries: this service's endpoint prefix

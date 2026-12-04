@@ -1882,38 +1882,28 @@ fn to_wire(
 /// Whether the DB instance class `name` has LOCAL NVMe SSD storage, which is what RDS and
 /// Aurora Optimized Reads place their temporary objects on.
 ///
-/// The published instance-class naming states it in the ATTRIBUTE letters that follow a
-/// family's generation number: `d` there is local instance storage, which is what
-/// `db.m5d.large`, `db.r6gd.2xlarge` and `db.x2iedn.xlarge` carry and what `db.m6i.large`
-/// and `db.r7g.large` do not. A class without one has nowhere to put the temporary objects,
-/// and the serverless capacity class is not a family-and-size class at all.
+/// Read through the one reading of the published `db.<family>.<size>` naming this front door
+/// has (`service_common::rds_front_door_catalog_elements`, which answers the Optimized Reads
+/// element of an orderable option from the same question), so a class is classified the same
+/// way wherever this door asks about it. A class without local storage has nowhere to put the
+/// temporary objects, and the serverless capacity class is not a family-and-size class at all.
 fn class_has_local_nvme_storage(name: &str) -> bool {
-    class_family(name)
-        // The family is a prefix of letters, the generation number, then the attribute
-        // letters; only the last of the three is read here.
-        .trim_start_matches(|c: char| c.is_ascii_alphabetic())
-        .contains('d')
+    ::service_common::rds_front_door_catalog_elements::instance_class_has_local_nvme_storage(name)
 }
 
 /// The FAMILY part of the DB instance class `name`: the `m6gd` of `db.m6gd.8xlarge`, which
 /// the published `db.<family>.<size>` naming puts between the two dots. Empty for a value
-/// that is not written that way.
+/// that is not written that way. The shared reading, as above.
 fn class_family(name: &str) -> &str {
-    name.strip_prefix("db.")
-        .and_then(|rest| rest.split('.').next())
-        .unwrap_or_default()
+    ::service_common::rds_front_door_catalog_elements::instance_class_family(name)
 }
 
 /// The letters a DB instance class family OPENS with — the `m` of `m6gd`, the `x` of
 /// `x2iedn`, the `t` of `t4g` — which is what the published instance-class naming states the
 /// class's PURPOSE in: `t` burstable performance, `c` compute optimized, `m` general purpose,
-/// and `r`, `x` and `z` memory optimized.
+/// and `r`, `x` and `z` memory optimized. The shared reading, as above.
 fn class_family_purpose(name: &str) -> &str {
-    let family = class_family(name);
-    let letters = family
-        .find(|character: char| !character.is_ascii_alphabetic())
-        .unwrap_or(family.len());
-    &family[..letters]
+    ::service_common::rds_front_door_catalog_elements::instance_class_purpose(name)
 }
 
 /// The family-purpose letters of the classes Amazon RDS publishes a MULTI-AZ DB CLUSTER on:

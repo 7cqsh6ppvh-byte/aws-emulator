@@ -8,20 +8,32 @@
 //! Amazon RDS, Amazon DocumentDB and Amazon Neptune are views of ONE Query front door, and
 //! that door answers `DescribeDBEngineVersions` and `DescribeOrderableDBInstanceOptions`
 //! from its own internal record shape rather than from the published model of the view a
-//! client addressed: the recorded wire of a document-engine catalog read carries
-//! `MinorEngineVersion`, `SupportsRDSProxy` and `SupportsCluster` on an engine-version
-//! record, `MajorEngineVersion`, `MinorEngineVersion` and `SupportsSnapshotUpgrade` on each
-//! of its upgrade targets, and `SupportsOptimizedReads`, `SupportsOptimizedWrites` and
-//! `RequiresCustomProcessorFeatures` on an orderable option — elements
+//! client addressed: the recorded wire of a catalog read carries `MinorEngineVersion`,
+//! `SupportsRDSProxy` and `SupportsCluster` on EVERY engine-version record — and
+//! `SupportsEnhancedBinlog` and `SupportsChangeDataCaptureStreams` beside them on a record of
+//! an engine whose storage a CLUSTER manages — `MajorEngineVersion`, `MinorEngineVersion` and
+//! `SupportsSnapshotUpgrade` on each upgrade target of a document-engine record, and
+//! `SupportsOptimizedReads`, `SupportsOptimizedWrites` and `RequiresCustomProcessorFeatures`
+//! on every orderable option — elements
 //! `smithy_query(query="shape",shape="DBEngineVersion,UpgradeTarget,OrderableDBInstanceOption")`
 //! finds in NONE of the three models. A client that branches on one of them reads absence
 //! where the door answers an explicit value, and cannot tell "this engine does not offer
 //! it" from "the service did not answer".
 //!
-//! Every one of those elements is an engine-fixed fact the engine's own published catalog
-//! already holds ([`crate::docdb_engine_catalog`]) — the capability sets that catalog
-//! publishes are what the projections of both views report the modelled half of — so the
-//! values are READ from that one catalog here rather than restated.
+//! For an engine whose own control plane publishes a capability catalog, every one of those
+//! elements is an engine-fixed fact that catalog already holds
+//! ([`crate::docdb_engine_catalog`]) — the capability sets that catalog publishes are what
+//! the projections of both views report the modelled half of — so the values are READ from
+//! that one catalog here rather than restated. For an engine this door answers from its own
+//! tables, each element is the capability's own PUBLISHED SCOPE, answered for the engine, the
+//! release and the instance class the record itself names ([`offers_rds_proxy`],
+//! [`is_deployed_as_a_cluster`], [`offers_enhanced_binlog`], [`offers_optimized_reads`],
+//! [`offers_optimized_writes`], [`REQUIRES_CUSTOM_PROCESSOR_FEATURES`]) — never from the
+//! request that asked for the record, and never per operation.
+//!
+//! A version comparison is the shared one every version-scoped capability of this front door
+//! is answered with ([`crate::rds_cluster_parameters::engine_version_precedes`]), never a
+//! string comparison: `8.0.9` does not precede `8.0.30` the way its text would.
 //!
 //! A member no model declares has no generated field to carry it, and the models in
 //! `smithy-model/` are the vendored contract, so this closes the gap at the typed
@@ -49,6 +61,14 @@
 //! operation's modelled auth schemes, so no status, code or message is this module's. A
 //! service that reaches its output as a `&dyn SerializableStruct` instead wraps it with
 //! [`CatalogElementsRef`].
+//!
+//! # What is NOT published here
+//!
+//! A member a view's model DOES declare stays with the handler that projects the record, and
+//! the elements the wire renders on the UPGRADE TARGETS of an engine this door answers from
+//! its own tables are not written: no recorded answer for them has been read back for those
+//! engines yet, and the report that carries them is the one that owns the question. The seam
+//! for them is this one, keyed on their own record ([`CatalogRecord::UpgradeTarget`]).
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
@@ -125,6 +145,20 @@ element_schema!(
     ShapeType::Boolean,
     2
 );
+element_schema!(
+    VERSION_ENHANCED_BINLOG,
+    "DBEngineVersion",
+    "SupportsEnhancedBinlog",
+    ShapeType::Boolean,
+    3
+);
+element_schema!(
+    VERSION_CHANGE_DATA_CAPTURE_STREAMS,
+    "DBEngineVersion",
+    "SupportsChangeDataCaptureStreams",
+    ShapeType::Boolean,
+    4
+);
 
 // One upgrade target of such a record.
 element_schema!(
@@ -197,26 +231,43 @@ impl CatalogRecord {
         }
     }
 
-    /// The elements this door publishes on this record, for the engine and version the
-    /// record itself reports ([`RecordIdentity`]).
+    /// The elements this door publishes on this record, for the engine, the release and the
+    /// instance class the record itself reports ([`RecordIdentity`]).
     ///
-    /// EMPTY unless the record is of an engine whose own control plane publishes the
-    /// capability catalog these elements are read from ([`published_catalog`]): a record of
-    /// an engine this door answers from its own tables carries what that door's model
-    /// declares and nothing this module invents for it.
+    /// Two sources, by engine. An engine whose own control plane publishes the capability
+    /// catalog these elements are read from ([`published_catalog`]) is answered from it,
+    /// including the version components of the release, which that view's model declares no
+    /// member for. Every other engine of this door is answered from the published scope of
+    /// each capability ([`front_door_version_elements`],
+    /// [`front_door_option_elements`]), for the engine, release and class the record names.
     ///
-    /// A record that names a RELEASE the catalog publishes no row for gets none of them
-    /// either, rather than the capability flags without the release components: the
-    /// elements of one record are published together or not at all, so a client reading the
-    /// record cannot find half a projection. Every record this door serves for such an
-    /// engine comes from that catalog, so the empty answer is the unreachable case stated
-    /// rather than a silent partial one.
+    /// A record that names no engine, or no release of it, gets none of them: the elements of
+    /// one record are published together or not at all, so a client reading the record cannot
+    /// find half a projection. The same holds for a record of a published catalog that names
+    /// a RELEASE that catalog has no row for.
     fn published_elements(self, identity: &RecordIdentity) -> Vec<PublishedElement> {
-        let Some(catalog) = published_catalog(identity.engine.as_deref().unwrap_or_default())
-        else {
+        let (Some(engine), Some(version)) = (
+            identity.engine.as_deref(),
+            identity.engine_version.as_deref(),
+        ) else {
             return Vec::new();
         };
-        let version = identity.engine_version.as_deref().unwrap_or_default();
+        let Some(catalog) = published_catalog(engine) else {
+            return match self {
+                Self::EngineVersion => front_door_version_elements(
+                    engine,
+                    version,
+                    identity.major_engine_version.as_deref(),
+                ),
+                // An upgrade target of such a record: see this module's header.
+                Self::UpgradeTarget => Vec::new(),
+                Self::OrderableOption => front_door_option_elements(
+                    engine,
+                    version,
+                    identity.db_instance_class.as_deref(),
+                ),
+            };
+        };
         match self {
             Self::EngineVersion => {
                 let Some(release) = (catalog.release)(version) else {
@@ -293,44 +344,368 @@ fn published_catalog(engine: &str) -> Option<PublishedCatalog> {
     None
 }
 
-/// What a record says about ITSELF, read off the members it writes: which engine it is a
-/// record of, and which release of it.
+// =============================================================================
+// The engines this door answers from its own tables
+// =============================================================================
+
+/// The elements an ENGINE-VERSION record of such an engine carries: the release within its
+/// own line, the two capability flags every record of this door carries, and the two
+/// binary-log flags a record of an engine whose storage a CLUSTER manages carries beside
+/// them.
+fn front_door_version_elements(
+    engine: &str,
+    version: &str,
+    major: Option<&str>,
+) -> Vec<PublishedElement> {
+    let mut published = Vec::new();
+    if let Some(minor) = major.and_then(|major| minor_release(version, major)) {
+        published.push(PublishedElement::Text(
+            &VERSION_MINOR,
+            minor.to_string(),
+        ));
+    }
+    published.push(PublishedElement::Flag(
+        &VERSION_RDS_PROXY,
+        offers_rds_proxy(engine),
+    ));
+    published.push(PublishedElement::Flag(
+        &VERSION_CLUSTER,
+        is_deployed_as_a_cluster(engine),
+    ));
+    if publishes_a_binary_log(engine) {
+        published.push(PublishedElement::Flag(
+            &VERSION_ENHANCED_BINLOG,
+            offers_enhanced_binlog(engine, version),
+        ));
+        published.push(PublishedElement::Flag(
+            &VERSION_CHANGE_DATA_CAPTURE_STREAMS,
+            offers_change_data_capture_streams(engine, version),
+        ));
+    }
+    published
+}
+
+/// The elements an ORDERABLE OPTION of such an engine carries: the two optimizations of the
+/// combination, and whether an order of it must supply processor features.
 ///
-/// Both are modelled members of all three records (`Engine`, `EngineVersion`), so the
-/// elements this module adds are answered from the record's own content rather than from
-/// the request that asked for it — one report carries records of several engines, and a
-/// record is projected the same way whichever call reports it.
+/// An option names the class it is an option of, so a record that named none carries none of
+/// them rather than the two optimizations answered for a class nobody asked about.
+fn front_door_option_elements(
+    engine: &str,
+    version: &str,
+    class: Option<&str>,
+) -> Vec<PublishedElement> {
+    let Some(class) = class else {
+        return Vec::new();
+    };
+    vec![
+        PublishedElement::Flag(
+            &OPTION_OPTIMIZED_READS,
+            offers_optimized_reads(engine, class),
+        ),
+        PublishedElement::Flag(
+            &OPTION_OPTIMIZED_WRITES,
+            offers_optimized_writes(engine, version, class),
+        ),
+        PublishedElement::Flag(
+            &OPTION_CUSTOM_PROCESSOR_FEATURES,
+            REQUIRES_CUSTOM_PROCESSOR_FEATURES,
+        ),
+    ]
+}
+
+/// `MinorEngineVersion` of a record whose `EngineVersion` is `version` and whose
+/// `MajorEngineVersion` is `major`: the release WITHIN the line, which is what remains of the
+/// version once its line and the dot after it are removed.
+///
+/// The two members are the two halves of one version string — a `5.7` line's `44-rds.<date>`
+/// release, a `16` line's `4`, a `15.00` line's `4249.2.my_cev1` — so the element is read off
+/// the record rather than restated. `None` where the record's version is not written as its
+/// own line plus a release, in which case no element is written: a record states the release
+/// it IS, never an invented one.
+#[must_use]
+pub fn minor_release<'a>(version: &'a str, major: &str) -> Option<&'a str> {
+    let line = format!("{major}.");
+    let minor = version.strip_prefix(line.as_str())?;
+    (!minor.is_empty()).then_some(minor)
+}
+
+/// The engines of this door that Amazon RDS Proxy publishes support for, as `Engine` spells
+/// them: Aurora MySQL, Aurora PostgreSQL, RDS for MariaDB, RDS for Microsoft SQL Server, RDS
+/// for MySQL and RDS for PostgreSQL ("Amazon RDS Proxy", Amazon RDS User Guide).
+const RDS_PROXY_ENGINES: [&str; 5] = [
+    "mysql",
+    "mariadb",
+    "postgres",
+    "aurora-mysql",
+    "aurora-postgresql",
+];
+
+/// The prefix every Microsoft SQL Server edition's `Engine` value carries (`sqlserver-ee`,
+/// `sqlserver-se`, `sqlserver-ex`, `sqlserver-web`, `sqlserver-dev-ee`), which is how the
+/// whole engine family is named at once. The RDS Custom editions of it are named
+/// `custom-sqlserver-*` and so carry this prefix nowhere.
+const SQL_SERVER_PREFIX: &str = "sqlserver-";
+
+/// Whether an engine version of `engine` reports that an Amazon RDS Proxy can front it
+/// (`SupportsRDSProxy`).
+///
+/// A DB proxy is offered per ENGINE rather than per version ([`RDS_PROXY_ENGINES`]), and no
+/// other engine of this door offers one — not the Oracle engines, not the Db2 engines, not
+/// the RDS Custom engines whose host the customer owns, and not the document or graph engines
+/// of the two sibling control planes, whose own catalogs state the same of their versions.
+#[must_use]
+pub fn offers_rds_proxy(engine: &str) -> bool {
+    RDS_PROXY_ENGINES
+        .iter()
+        .any(|named| engine.eq_ignore_ascii_case(named))
+        || engine.to_ascii_lowercase().starts_with(SQL_SERVER_PREFIX)
+}
+
+/// Whether an engine version of `engine` reports that a DB instance of it is itself deployed
+/// as a DB CLUSTER (`SupportsCluster`).
+///
+/// This is NOT `OrderableDBInstanceOption$SupportsClusters`, a member the Amazon RDS model
+/// DOES declare and which asks whether a DB instance of a CLASS "can be configured as a
+/// Multi-AZ DB cluster": that one is answered per orderable combination — engine, class and
+/// storage type together — by the orderable-option report itself. This element is answered per
+/// engine version, and no engine version this door publishes is deployed as a cluster of its
+/// own: an engine whose DB instance owns its storage is deployed stand-alone or as a Multi-AZ
+/// pair, and an engine whose storage a CLUSTER manages publishes its instance as a MEMBER of
+/// a cluster the cluster operations create — which is what the declared
+/// `SupportsGlobalDatabases` and `SupportsDBClusterGroup` report of that cluster. The
+/// document engine's own catalog states the same of its versions
+/// ([`crate::docdb_engine_catalog::VERSION_CAPABILITIES`]).
+#[must_use]
+pub fn is_deployed_as_a_cluster(engine: &str) -> bool {
+    let _ = engine;
+    false
+}
+
+/// The engine of this door whose cluster keeps a BINARY LOG, as `Engine` spells it: the
+/// binary log is a MySQL mechanism, and the engine whose storage a cluster manages and whose
+/// server is MySQL is Aurora MySQL.
+const BINARY_LOG_ENGINE: &str = "aurora-mysql";
+
+/// The other Aurora edition, whose server keeps no binary log: its records carry the two
+/// binary-log elements too (the door writes them for every Aurora engine version), with both
+/// unsupported.
+const OTHER_CLUSTER_ENGINE: &str = "aurora-postgresql";
+
+/// Whether a record of `engine` carries the two binary-log elements at all: an engine whose
+/// storage a CLUSTER manages, which is where the recorded wire renders them.
+fn publishes_a_binary_log(engine: &str) -> bool {
+    engine.eq_ignore_ascii_case(BINARY_LOG_ENGINE) || engine.eq_ignore_ascii_case(OTHER_CLUSTER_ENGINE)
+}
+
+/// The first Aurora MySQL version that publishes the ENHANCED BINARY LOG ("Setting up Aurora
+/// MySQL enhanced binary log": available in Aurora MySQL version 3.03.1 and higher), written
+/// as this door's catalogue writes an Aurora MySQL version.
+const FIRST_ENHANCED_BINLOG_VERSION: &str = "8.0.mysql_aurora.3.03.1";
+
+/// Whether the engine version `version` of `engine` reports the enhanced binary log
+/// (`SupportsEnhancedBinlog`).
+///
+/// A binary log is a MySQL mechanism, so the capability is Aurora MySQL's alone — an Aurora
+/// PostgreSQL version has no binary log to enhance — and it is the VERSION's: Aurora
+/// publishes it from [`FIRST_ENHANCED_BINLOG_VERSION`], so an earlier build of the same
+/// engine reports it unsupported rather than inheriting it from a later one.
+#[must_use]
+pub fn offers_enhanced_binlog(engine: &str, version: &str) -> bool {
+    engine.eq_ignore_ascii_case(BINARY_LOG_ENGINE)
+        && !crate::rds_cluster_parameters::engine_version_precedes(
+            version,
+            FIRST_ENHANCED_BINLOG_VERSION,
+        )
+}
+
+/// Whether the engine version `version` of `engine` reports change-data-capture streams
+/// (`SupportsChangeDataCaptureStreams`).
+///
+/// A change-data-capture stream is read off the cluster's BINARY LOG, so it is published for
+/// the engine and the releases that publish the enhanced binary log
+/// ([`offers_enhanced_binlog`]) and for no engine that keeps no binary log at all.
+#[must_use]
+pub fn offers_change_data_capture_streams(engine: &str, version: &str) -> bool {
+    offers_enhanced_binlog(engine, version)
+}
+
+/// The engines that publish Amazon RDS OPTIMIZED READS ("Improving query performance for RDS
+/// for MySQL with Amazon RDS Optimized Reads", and the MariaDB and PostgreSQL pages beside
+/// it): the three engines whose DB instance places a query's temporary objects on its own
+/// storage. An Aurora version's temporary objects are the cluster's, and the Oracle, Db2, SQL
+/// Server, RDS Custom, document and graph engines publish no such feature.
+const OPTIMIZED_READS_ENGINES: [&str; 3] = ["mysql", "mariadb", "postgres"];
+
+/// The family-purpose letters of the classes this door reports Amazon RDS Optimized Reads and
+/// Optimized Writes on: GENERAL PURPOSE (`m`) and MEMORY OPTIMIZED (`r`, `x`, `z`).
+///
+/// Both features need a host whose hardware carries them, and the published class lists state
+/// those as whole families of those purposes (`db.m5d`, `db.m6gd`, `db.m6i`, `db.r5d`,
+/// `db.r6gd`, `db.x2iedn`); the recorded wire answers both false on the compute-optimized and
+/// burstable classes of an engine version that otherwise offers them.
+const OPTIMIZED_CLASS_PURPOSES: [&str; 4] = ["m", "r", "x", "z"];
+
+/// Whether an option of `engine` on the DB instance class `class` reports Optimized Reads
+/// (`SupportsOptimizedReads`).
+///
+/// The feature places a query's temporary objects on the class's LOCAL NVMe SSD storage, so
+/// its published scope has two parts and both are read: the ENGINE
+/// ([`OPTIMIZED_READS_ENGINES`]) and the CLASS — a general-purpose or memory-optimized family
+/// that carries local NVMe SSD storage, which is the class list that documentation publishes
+/// and which names no compute-optimized or burstable family.
+#[must_use]
+pub fn offers_optimized_reads(engine: &str, class: &str) -> bool {
+    OPTIMIZED_READS_ENGINES
+        .iter()
+        .any(|named| engine.eq_ignore_ascii_case(named))
+        && instance_class_has_local_nvme_storage(class)
+        && OPTIMIZED_CLASS_PURPOSES.contains(&instance_class_purpose(class))
+}
+
+/// The first RDS for MySQL version that publishes Amazon RDS OPTIMIZED WRITES ("Improving
+/// write performance with Amazon RDS Optimized Writes": RDS for MySQL version 8.0.30 and
+/// higher).
+const FIRST_MYSQL_OPTIMIZED_WRITES_VERSION: &str = "8.0.30";
+
+/// The first RDS for MariaDB version that publishes Optimized Writes (the same
+/// documentation: MariaDB version 10.6 and higher).
+const FIRST_MARIADB_OPTIMIZED_WRITES_VERSION: &str = "10.6";
+
+/// Whether an option of `engine` version `version` on the class `class` reports Optimized
+/// Writes (`SupportsOptimizedWrites`).
+///
+/// The feature writes a page to storage once instead of twice, and its published scope has
+/// three parts, all read here: the ENGINE and its VERSION — RDS for MySQL from
+/// [`FIRST_MYSQL_OPTIMIZED_WRITES_VERSION`] and RDS for MariaDB from
+/// [`FIRST_MARIADB_OPTIMIZED_WRITES_VERSION`], the two engines whose instance owns the
+/// storage a page is written to — and the CLASS, the families whose host carries the feature
+/// ([`OPTIMIZED_CLASS_PURPOSES`]).
+#[must_use]
+pub fn offers_optimized_writes(engine: &str, version: &str, class: &str) -> bool {
+    let published_from = if engine.eq_ignore_ascii_case("mysql") {
+        FIRST_MYSQL_OPTIMIZED_WRITES_VERSION
+    } else if engine.eq_ignore_ascii_case("mariadb") {
+        FIRST_MARIADB_OPTIMIZED_WRITES_VERSION
+    } else {
+        return false;
+    };
+    !crate::rds_cluster_parameters::engine_version_precedes(version, published_from)
+        && OPTIMIZED_CLASS_PURPOSES.contains(&instance_class_purpose(class))
+}
+
+/// Whether an order of a combination this door offers must SUPPLY processor features
+/// (`RequiresCustomProcessorFeatures`).
+///
+/// None does: `CreateDBInstance$ProcessorFeatures` and every other create that takes them
+/// declare the member OPTIONAL rather than `@required`, and an option's own
+/// `AvailableProcessorFeatures` is documented as "a list of the available processor features
+/// for the DB instance class" — what a caller may CHOOSE from, defaulting to the class's own
+/// configuration when it chooses nothing. So every option reports it false, which is a
+/// definite answer rather than the absence a client cannot read.
+pub const REQUIRES_CUSTOM_PROCESSOR_FEATURES: bool = false;
+
+/// The FAMILY part of the DB instance class `name`: the `m6gd` of `db.m6gd.8xlarge`, which the
+/// published `db.<family>.<size>` naming puts between the two dots. Empty for a value that is
+/// not written that way.
+#[must_use]
+pub fn instance_class_family(name: &str) -> &str {
+    name.strip_prefix("db.")
+        .and_then(|rest| rest.split('.').next())
+        .unwrap_or_default()
+}
+
+/// The letters a DB instance class family OPENS with — the `m` of `m6gd`, the `x` of
+/// `x2iedn`, the `t` of `t4g` — which is what the published instance-class naming states the
+/// class's PURPOSE in: `t` burstable performance, `c` compute optimized, `m` general purpose,
+/// and `r`, `x` and `z` memory optimized.
+#[must_use]
+pub fn instance_class_purpose(name: &str) -> &str {
+    let family = instance_class_family(name);
+    let letters = family
+        .find(|character: char| !character.is_ascii_alphabetic())
+        .unwrap_or(family.len());
+    &family[..letters]
+}
+
+/// Whether the DB instance class `name` has LOCAL NVMe SSD storage, which is what Amazon RDS
+/// Optimized Reads places its temporary objects on.
+///
+/// The published instance-class naming states it in the ATTRIBUTE letters that follow a
+/// family's generation number: `d` there is local instance storage, which is what
+/// `db.m5d.large`, `db.r6gd.2xlarge` and `db.x2iedn.xlarge` carry and what `db.m6i.large` and
+/// `db.r7g.large` do not.
+#[must_use]
+pub fn instance_class_has_local_nvme_storage(name: &str) -> bool {
+    instance_class_family(name)
+        // The family is a prefix of letters, the generation number, then the attribute
+        // letters; only the last of the three is read here.
+        .trim_start_matches(|character: char| character.is_ascii_alphabetic())
+        .contains('d')
+}
+
+/// What a record says about ITSELF, read off the members it writes: which engine it is a
+/// record of, which release of it, the line that release belongs to and — for an orderable
+/// option — the DB instance class it is an option of.
+///
+/// Each is a modelled member of the record that carries it (`Engine`, `EngineVersion` on all
+/// three; `MajorEngineVersion` on an engine-version record of the view whose model declares
+/// it; `DBInstanceClass` on an option), so the elements this module adds are answered from
+/// the record's own content rather than from the request that asked for it — one report
+/// carries records of several engines, versions and classes, and a record is projected the
+/// same way whichever call reports it.
 #[derive(Debug, Default)]
 struct RecordIdentity {
     /// `Engine`.
     engine: Option<String>,
     /// `EngineVersion`.
     engine_version: Option<String>,
+    /// `MajorEngineVersion`, the line the release belongs to.
+    major_engine_version: Option<String>,
+    /// `DBInstanceClass`, which only an orderable option carries.
+    db_instance_class: Option<String>,
 }
 
 impl RecordIdentity {
-    /// Note `value` when `schema` is one of the two members this identity is read from.
+    /// Note `value` when `schema` is one of the members this identity is read from.
     fn note(&mut self, schema: &Schema, value: &str) {
         match schema.member_name() {
             Some("Engine") => self.engine = Some(value.to_string()),
             Some("EngineVersion") => self.engine_version = Some(value.to_string()),
+            Some("MajorEngineVersion") => self.major_engine_version = Some(value.to_string()),
+            Some("DBInstanceClass") => self.db_instance_class = Some(value.to_string()),
             _ => {}
         }
     }
 }
 
 /// One output shape, serialized with every catalog record carrying the elements this door
-/// publishes on it.
+/// publishes on it — the output's OWN shape included, when the operation answers with one
+/// record rather than with a report holding them (the three custom engine version operations
+/// answer with a `DBEngineVersion`).
 ///
 /// Built by [`CatalogElementsOperation`]; there is no reason to name this type elsewhere.
-pub struct CatalogElements<T>(pub T);
+pub struct CatalogElements<T> {
+    /// The output as the handler built it.
+    output: T,
+    /// The schema of that output's own shape, which is what says whether the output IS one of
+    /// this door's catalog records.
+    schema: &'static Schema,
+}
 
 impl<T: SerializableStruct> SerializableStruct for CatalogElements<T> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        self.0.serialize_members(&mut CatalogSerializer {
-            inner: s,
-            noting: None,
-        })
+        match CatalogRecord::of(self.schema) {
+            Some(record) => PublishedCatalogRecord {
+                record,
+                inner: &self.output,
+            }
+            .serialize_members(s),
+            None => self.output.serialize_members(&mut CatalogSerializer {
+                inner: s,
+                noting: None,
+            }),
+        }
     }
 }
 
@@ -467,8 +842,8 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
         self.inner.write_big_decimal(schema, value)
     }
 
-    /// The one read this serializer takes beside forwarding: a record's own `Engine` and
-    /// `EngineVersion`, which decide the elements written after its members.
+    /// The one read this serializer takes beside forwarding: the members a record names
+    /// itself by ([`RecordIdentity`]), which decide the elements written after its members.
     fn write_string(&mut self, schema: &Schema, value: &str) -> Result<(), SerdeError> {
         if let Some(identity) = self.noting.as_deref_mut() {
             identity.note(schema, value);
@@ -530,7 +905,13 @@ impl<O: Operation> Operation for CatalogElementsOperation<O> {
         ctx: &OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The handler's own answer, untouched: only how it is RENDERED changes.
-        self.operation.handle(input, ctx).await.map(CatalogElements)
+        self.operation
+            .handle(input, ctx)
+            .await
+            .map(|output| CatalogElements {
+                output,
+                schema: O::OUTPUT_SCHEMA,
+            })
     }
 }
 
@@ -556,5 +937,313 @@ where
         // The wrapped operation's modelled schemes: wrapping must not change which
         // credentials sign a call.
         self.operation.auth_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        instance_class_family, instance_class_has_local_nvme_storage, instance_class_purpose,
+        is_deployed_as_a_cluster, minor_release, offers_change_data_capture_streams,
+        offers_enhanced_binlog, offers_optimized_reads, offers_optimized_writes,
+        offers_rds_proxy,
+    };
+
+    /// `MinorEngineVersion` is the release the record's own version names within its line,
+    /// whichever form that engine writes a version in — and nothing at all for a version that
+    /// is not written as its line plus a release.
+    #[test]
+    fn the_minor_release_is_the_part_of_a_version_after_its_own_line() {
+        // Rows differ along what the rule generalises over: a two-component line, a
+        // one-component line, a release carrying its own dots, a release that is not numeric,
+        // and the two forms that name no release of the line at all.
+        for (case, version, major, expected) in [
+            ("a three-component version", "8.0.39", "8.0", Some("39")),
+            ("a one-component line", "16.4", "16", Some("4")),
+            (
+                "a dated extended-support build",
+                "5.7.44-rds.20250213",
+                "5.7",
+                Some("44-rds.20250213"),
+            ),
+            (
+                "an Aurora release train",
+                "8.0.mysql_aurora.3.10.3",
+                "8.0",
+                Some("mysql_aurora.3.10.3"),
+            ),
+            (
+                "a custom engine version's name",
+                "15.00.4249.2.my_cev1",
+                "15.00",
+                Some("4249.2.my_cev1"),
+            ),
+            ("a document-engine release", "3.6.0", "3.6", Some("0")),
+            ("a version that IS its line", "19", "19", None),
+            ("a version of another line", "16.4", "15", None),
+        ] {
+            let read = minor_release(version, major);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?} for {version} of line {major}, got \
+                 {read:?}"
+            );
+        }
+    }
+
+    /// A DB proxy is the ENGINE's capability, and no engine version is deployed as a cluster
+    /// of its own.
+    #[test]
+    fn the_proxy_and_cluster_elements_answer_the_engine_they_are_asked_about() {
+        for (case, engine, proxy) in [
+            ("RDS for MySQL", "mysql", true),
+            ("RDS for MariaDB", "mariadb", true),
+            ("RDS for PostgreSQL", "postgres", true),
+            ("a Microsoft SQL Server edition", "sqlserver-se", true),
+            ("another SQL Server edition", "sqlserver-dev-ee", true),
+            ("Aurora MySQL", "aurora-mysql", true),
+            ("Aurora PostgreSQL", "aurora-postgresql", true),
+            ("RDS for Oracle", "oracle-se2", false),
+            ("RDS for Db2", "db2-se", false),
+            ("RDS Custom for Oracle", "custom-oracle-ee", false),
+            ("RDS Custom for SQL Server", "custom-sqlserver-ee", false),
+            ("the document engine", "docdb", false),
+            ("the graph engine", "neptune", false),
+        ] {
+            assert_eq!(
+                offers_rds_proxy(engine),
+                proxy,
+                "case {case:?}: expected SupportsRDSProxy {proxy} for {engine}"
+            );
+            assert!(
+                !is_deployed_as_a_cluster(engine),
+                "case {case:?}: no version of {engine} is deployed as a cluster of its own"
+            );
+        }
+    }
+
+    /// The binary-log capabilities are Aurora MySQL's, from the release that publishes the
+    /// enhanced binary log.
+    #[test]
+    fn the_binary_log_elements_answer_the_release_they_are_asked_about() {
+        for (case, engine, version, expected) in [
+            (
+                "a current Aurora MySQL 3 release",
+                "aurora-mysql",
+                "8.0.mysql_aurora.3.10.3",
+                true,
+            ),
+            (
+                "the first release that publishes it",
+                "aurora-mysql",
+                "8.0.mysql_aurora.3.03.1",
+                true,
+            ),
+            (
+                "an earlier release of the same line",
+                "aurora-mysql",
+                "8.0.mysql_aurora.3.02.3",
+                false,
+            ),
+            (
+                "an Aurora MySQL 5.7 release",
+                "aurora-mysql",
+                "5.7.mysql_aurora.2.11.6",
+                false,
+            ),
+            (
+                "an Aurora PostgreSQL release, which keeps no binary log",
+                "aurora-postgresql",
+                "16.4",
+                false,
+            ),
+            (
+                "an engine whose DB instance owns its storage",
+                "mysql",
+                "8.0.39",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                offers_enhanced_binlog(engine, version),
+                expected,
+                "case {case:?}: expected SupportsEnhancedBinlog {expected} for {engine} \
+                 {version}"
+            );
+            assert_eq!(
+                offers_change_data_capture_streams(engine, version),
+                expected,
+                "case {case:?}: a change-data-capture stream is read off that same log"
+            );
+        }
+    }
+
+    /// The two optimizations answer the engine, the release and the class of the combination.
+    #[test]
+    fn the_optimization_elements_answer_the_combination_they_are_asked_about() {
+        for (case, engine, version, class, reads, writes) in [
+            (
+                "a memory-optimized local-NVMe class of an engine that publishes both",
+                "mysql",
+                "8.0.39",
+                "db.r5d.8xlarge",
+                true,
+                true,
+            ),
+            (
+                "a general-purpose local-NVMe class",
+                "mysql",
+                "8.0.39",
+                "db.m5d.4xlarge",
+                true,
+                true,
+            ),
+            (
+                "the same class one release below the published write floor",
+                "mysql",
+                "8.0.28",
+                "db.r5d.8xlarge",
+                true,
+                false,
+            ),
+            (
+                "the published write floor",
+                "mysql",
+                "8.0.30",
+                "db.r5d.8xlarge",
+                true,
+                true,
+            ),
+            (
+                "the published MariaDB write floor",
+                "mariadb",
+                "10.6.20",
+                "db.r5d.8xlarge",
+                true,
+                true,
+            ),
+            (
+                "one release below the MariaDB write floor",
+                "mariadb",
+                "10.5.28",
+                "db.r5d.8xlarge",
+                true,
+                false,
+            ),
+            (
+                "a compute-optimized local-NVMe class",
+                "mysql",
+                "8.0.39",
+                "db.c6gd.12xlarge",
+                false,
+                false,
+            ),
+            (
+                "a burstable class",
+                "mysql",
+                "8.0.39",
+                "db.t4g.large",
+                false,
+                false,
+            ),
+            (
+                "a memory-optimized class without local NVMe storage",
+                "mysql",
+                "8.0.39",
+                "db.r6i.large",
+                false,
+                true,
+            ),
+            (
+                "an engine that publishes Optimized Reads and not Optimized Writes",
+                "postgres",
+                "16.4",
+                "db.m5d.4xlarge",
+                true,
+                false,
+            ),
+            (
+                "an engine that publishes neither",
+                "oracle-se2",
+                "19.0.0.0.ru-2024-10.rur-2024-10.r1",
+                "db.r5d.8xlarge",
+                false,
+                false,
+            ),
+            (
+                "the serverless capacity class of a cluster engine",
+                "aurora-postgresql",
+                "16.6",
+                "db.serverless",
+                false,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                offers_optimized_reads(engine, class),
+                reads,
+                "case {case:?}: expected SupportsOptimizedReads {reads} for {engine} {class}"
+            );
+            assert_eq!(
+                offers_optimized_writes(engine, version, class),
+                writes,
+                "case {case:?}: expected SupportsOptimizedWrites {writes} for {engine} \
+                 {version} {class}"
+            );
+        }
+    }
+
+    /// The published `db.<family>.<size>` naming, read once for this whole front door.
+    #[test]
+    fn a_class_name_is_read_as_the_published_naming_writes_it() {
+        for (case, class, family, purpose, nvme) in [
+            ("an Intel general-purpose class", "db.m5.large", "m5", "m", false),
+            (
+                "its local-NVMe sibling",
+                "db.m5d.large",
+                "m5d",
+                "m",
+                true,
+            ),
+            (
+                "a Graviton compute class with local NVMe",
+                "db.c6gd.12xlarge",
+                "c6gd",
+                "c",
+                true,
+            ),
+            (
+                "a memory-optimized line of its own, with local NVMe storage",
+                "db.x2iedn.xlarge",
+                "x2iedn",
+                "x",
+                true,
+            ),
+            ("a burstable Graviton class", "db.t4g.micro", "t4g", "t", false),
+            (
+                "the serverless capacity class",
+                "db.serverless",
+                "serverless",
+                "serverless",
+                false,
+            ),
+            ("a value not written that way", "m5.large", "", "", false),
+        ] {
+            assert_eq!(
+                instance_class_family(class),
+                family,
+                "case {case:?}: expected family {family:?} of {class}"
+            );
+            assert_eq!(
+                instance_class_purpose(class),
+                purpose,
+                "case {case:?}: expected purpose {purpose:?} of {class}"
+            );
+            assert_eq!(
+                instance_class_has_local_nvme_storage(class),
+                nvme,
+                "case {case:?}: expected local NVMe storage {nvme} for {class}"
+            );
+        }
     }
 }

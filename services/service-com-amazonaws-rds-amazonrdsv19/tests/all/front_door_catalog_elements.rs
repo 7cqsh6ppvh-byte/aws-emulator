@@ -25,7 +25,10 @@
 //!   it can be ordered with;
 //! * and, as the control, the engines of this door's own control plane — a DB instance
 //!   engine and an Aurora cluster engine — plus the graph engine of the other sibling
-//!   control plane, which publishes no such catalog.
+//!   control plane, which publish no such catalog: a record of one of them is answered from
+//!   the capability's own published scope instead (`front_door_capability_elements.rs` holds
+//!   that half), and carries none of the elements the door publishes on the UPGRADE TARGETS
+//!   of a record of this catalog.
 //!
 //! Every call goes over the wire through the router the production emulator mounts
 //! (`crate::db_instances::emulator`).
@@ -265,8 +268,16 @@ async fn an_orderable_option_publishes_the_engines_own_capability_flags() {
     }
 }
 
+/// An engine this door answers from its OWN tables carries none of the elements that are a
+/// document-engine record's: its upgrade targets carry no version components and no snapshot
+/// upgrade, because the capability catalog those are read from is not its engine's.
+///
+/// The elements such a record DOES carry — the capability's own published scope, answered for
+/// its engine, release and class — are the subject of `front_door_capability_elements.rs`;
+/// what is asserted here is that each of them is answered at all, so a record of one catalog
+/// is never served the other's projection.
 #[tokio::test]
-async fn an_engine_of_another_catalog_publishes_none_of_those_elements() {
+async fn an_engine_of_another_catalog_carries_no_upgrade_target_elements() {
     let router = emulator();
 
     for (engine, class) in OTHER_ENGINES {
@@ -274,28 +285,37 @@ async fn an_engine_of_another_catalog_publishes_none_of_those_elements() {
             let case = format!("{engine} {class}");
             for (member, _) in OPTION_FLAGS {
                 let reported = optional_text(&option, member);
-                assert_eq!(
-                    reported, None,
-                    "case {case:?}: expected no {member} on an option of another catalog, got \
+                assert!(
+                    matches!(reported.as_deref(), Some("true" | "false")),
+                    "case {case:?}: expected {member} answered for this combination, got \
                      {reported:?} in {option}"
                 );
             }
         }
         // The engine-version records of this door's own engines, and of the graph engine of
-        // the other sibling control plane: none of them publishes a capability the document
-        // engine's catalog answers, because none of them is a record of that engine.
+        // the other sibling control plane: each answers the version elements for itself, and
+        // none of their upgrade targets carries an element read from the document engine's
+        // capability catalog.
         for record in engine_versions(&router, engine, engine).await {
             let case = format!("{engine} {}", text(&record, "EngineVersion"));
             for (member, _) in VERSION_FLAGS {
                 let reported = optional_text(&record, member);
-                assert_eq!(
-                    reported, None,
-                    "case {case:?}: expected no {member} on a record of another catalog, got \
+                assert!(
+                    matches!(reported.as_deref(), Some("true" | "false")),
+                    "case {case:?}: expected {member} answered for this engine, got \
                      {reported:?} in {record}"
                 );
             }
             for target in subtrees(&record, "UpgradeTarget") {
                 for (member, _) in TARGET_FLAGS {
+                    let reported = optional_text(&target, member);
+                    assert_eq!(
+                        reported, None,
+                        "case {case:?}: expected no {member} on an upgrade target of another \
+                         catalog, got {reported:?} in {target}"
+                    );
+                }
+                for member in ["MajorEngineVersion", "MinorEngineVersion"] {
                     let reported = optional_text(&target, member);
                     assert_eq!(
                         reported, None,

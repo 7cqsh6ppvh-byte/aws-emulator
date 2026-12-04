@@ -89,6 +89,7 @@ pub mod authorization;
 pub mod management_events;
 pub mod missing_parameter;
 pub mod query_error_envelope;
+pub mod recorded_response_members;
 pub mod unresolved_reference;
 pub mod validator_enforced_members;
 

@@ -484,6 +484,19 @@ pub(crate) struct VersionProfile {
     pub(crate) supports_local_write_forwarding: bool,
     /// `SupportsIntegrations` — a zero-ETL integration with Amazon Redshift.
     pub(crate) supports_integrations: bool,
+    /// `SupportsDataGroups` — "whether the DB engine version supports data groups".
+    ///
+    /// A data group is "a container for one or more databases in an Aurora DB cluster that
+    /// you manage as a single unit" (`DataGroup`), and the model states the capability of
+    /// the VERSION rather than of the engine — `UpgradeTarget$SupportsDataGroups` is
+    /// "whether the TARGET ENGINE VERSION supports data groups" — so it is a fact of this
+    /// profile, like every other capability here, and a version published before the
+    /// capability reports it unsupported rather than inheriting it from its engine. No
+    /// version this catalogue publishes offers data groups yet, so no profile claims it;
+    /// whether a cluster may JOIN a DB cluster group is a different, ENGINE-level question,
+    /// which the model states as the closed value list of `CreateDBClusterGroup$Engine` and
+    /// which [`holds_data_groups`] answers.
+    pub(crate) supports_data_groups: bool,
     /// `SupportsCertificateRotationWithoutRestart`.
     pub(crate) supports_certificate_rotation_without_restart: bool,
 }
@@ -506,6 +519,7 @@ impl VersionProfile {
             supports_limitless_database: false,
             supports_local_write_forwarding: false,
             supports_integrations: false,
+            supports_data_groups: false,
             supports_certificate_rotation_without_restart: false,
         }
     }
@@ -594,20 +608,22 @@ impl VersionProfile {
     }
 }
 
-/// Whether a DB cluster running `engine` can hold a data group and be a member of a DB
-/// cluster group — what `DBEngineVersion$SupportsDataGroups`,
-/// `DBEngineVersion$SupportsDBClusterGroup`, `UpgradeTarget$SupportsDataGroups` and
+/// Whether a DB cluster running `engine` can be a member of a DB CLUSTER GROUP — what
+/// `DBEngineVersion$SupportsDBClusterGroup` and
 /// `OrderableDBInstanceOption$SupportsDBClusterGroup` each report.
 ///
-/// All of them are facts about the ENGINE rather than about one of its versions or classes,
-/// and the model states them there: a data group is "a container for one or more databases in
-/// an Aurora DB cluster" (`DataGroup`), and a DB cluster group takes one engine for every
-/// member cluster, out of the two `CreateDBClusterGroup$Engine` admits — "`aurora-mysql` -
-/// Aurora MySQL-Compatible Edition" and "`aurora-postgresql` - Aurora PostgreSQL-Compatible
-/// Edition". So the Aurora engines report both supported and every other engine of this
-/// front door reports neither, read through the one predicate this service decides
+/// Both are facts about the ENGINE rather than about one of its versions or classes, and the
+/// model states them there: a DB cluster group takes one engine for every member cluster, out
+/// of the two `CreateDBClusterGroup$Engine` admits — "`aurora-mysql` - Aurora
+/// MySQL-Compatible Edition" and "`aurora-postgresql` - Aurora PostgreSQL-Compatible
+/// Edition". So the Aurora engines report it supported and every other engine of this front
+/// door reports it unsupported, read through the one predicate this service decides
 /// Aurora-only behaviour with ([`crate::state::is_aurora`]) — and the engine-version report
 /// and the orderable-option report cannot disagree, because both read this.
+///
+/// Whether a cluster of that engine can hold a DATA GROUP is a different question, which the
+/// model states of the engine VERSION rather than of the engine
+/// ([`VersionProfile::supports_data_groups`]).
 pub(crate) fn holds_data_groups(engine: &str) -> bool {
     crate::state::is_aurora(engine)
 }
@@ -3678,7 +3694,7 @@ fn valid_upgrade_targets(
                     target.profile.supports_local_write_forwarding,
                 ),
                 supports_integrations: Some(target.profile.supports_integrations),
-                supports_data_groups: Some(holds_data_groups(target.engine)),
+                supports_data_groups: Some(target.profile.supports_data_groups),
             }
         })
         .collect()
@@ -4002,7 +4018,7 @@ fn to_wire(
         supports_limitless_database: Some(profile.supports_limitless_database),
         supports_local_write_forwarding: Some(profile.supports_local_write_forwarding),
         supports_integrations: Some(profile.supports_integrations),
-        supports_data_groups: Some(holds_data_groups(entry.engine)),
+        supports_data_groups: Some(profile.supports_data_groups),
         supports_db_cluster_group: Some(holds_data_groups(entry.engine)),
         supports_certificate_rotation_without_restart: Some(
             profile.supports_certificate_rotation_without_restart,
@@ -4218,7 +4234,7 @@ pub(crate) fn custom_version_to_wire(
         supports_limitless_database: Some(profile.supports_limitless_database),
         supports_local_write_forwarding: Some(profile.supports_local_write_forwarding),
         supports_integrations: Some(profile.supports_integrations),
-        supports_data_groups: Some(holds_data_groups(&record.engine)),
+        supports_data_groups: Some(profile.supports_data_groups),
         supports_db_cluster_group: Some(holds_data_groups(&record.engine)),
         supports_certificate_rotation_without_restart: Some(
             profile.supports_certificate_rotation_without_restart,

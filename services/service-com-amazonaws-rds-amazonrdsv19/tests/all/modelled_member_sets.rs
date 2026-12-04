@@ -9,13 +9,14 @@
 //!
 //! The second half of that sentence is the one qualification. Three of the shapes below are
 //! records of this door's published CATALOGS rather than projections of a stored resource,
-//! and the recorded wire of a catalog read carries, on every record of an engine whose own
-//! control plane publishes a capability catalog, elements no model of this door declares a
-//! member for (`service_common::rds_front_door_catalog_elements`, pinned by
-//! `front_door_catalog_elements.rs`). Those names are therefore asserted in BOTH directions
-//! here: present on a record of that engine, and absent on a record of every other, whose
-//! capabilities this door's own models do carry members for. A name no projection publishes
-//! at all stays absent everywhere.
+//! and the recorded wire of a catalog read carries, on every record, elements no model of
+//! this door declares a member for (`service_common::rds_front_door_catalog_elements`,
+//! pinned by `front_door_catalog_elements.rs` and `front_door_capability_elements.rs`).
+//! Those names are therefore asserted in BOTH directions here: present on a record the door
+//! publishes them on, and absent on a record it does not — the two binary-log elements on an
+//! engine whose storage a CLUSTER manages and on no other, and the upgrade-target elements on
+//! a record of the engine whose own control plane publishes the capability catalog they are
+//! read from. A name no projection publishes at all stays absent everywhere.
 //!
 //! The table spans what that rule generalises over: the six shapes whose declared member
 //! set this service projects from its own state or from its reference catalogue
@@ -40,7 +41,8 @@ struct MemberSet {
     case: &'static str,
     /// Members the shape DECLARES, so the envelope must name each of them.
     declared: &'static [&'static str],
-    /// Names the shape does NOT declare, so the envelope must name none of them.
+    /// Names neither the model declares nor the front door publishes on this shape, so the
+    /// envelope must name none of them.
     undeclared: &'static [&'static str],
 }
 
@@ -48,10 +50,20 @@ struct MemberSet {
 /// elements below are read from, as its `Engine` member spells it.
 const DOCUMENT_ENGINE: &str = "docdb";
 
-/// The elements the FRONT DOOR publishes on an engine-version record of that engine though
-/// `DBEngineVersion` declares no member for them; see this module's header.
+/// The engines of this door whose storage a CLUSTER manages, which is where the two
+/// binary-log elements are published.
+const CLUSTER_ENGINES: [&str; 2] = ["aurora-mysql", "aurora-postgresql"];
+
+/// The elements the FRONT DOOR publishes on an engine-version record of EVERY engine it
+/// serves though `DBEngineVersion` declares no member for them; see this module's header.
 const FRONT_DOOR_VERSION_ELEMENTS: &[&str] =
     &["MinorEngineVersion", "SupportsRDSProxy", "SupportsCluster"];
+
+/// The elements it publishes on an engine-version record of an engine whose storage a CLUSTER
+/// manages, and on no other: a binary log is a MySQL mechanism and a change-data-capture
+/// stream is read off one.
+const FRONT_DOOR_CLUSTER_VERSION_ELEMENTS: &[&str] =
+    &["SupportsEnhancedBinlog", "SupportsChangeDataCaptureStreams"];
 
 /// The same, on each upgrade target of such a record.
 const FRONT_DOOR_TARGET_ELEMENTS: &[&str] = &[
@@ -60,7 +72,7 @@ const FRONT_DOOR_TARGET_ELEMENTS: &[&str] = &[
     "SupportsSnapshotUpgrade",
 ];
 
-/// The same, on an orderable option of that engine.
+/// The same, on an orderable option of every engine it serves.
 const FRONT_DOOR_OPTION_ELEMENTS: &[&str] = &[
     "SupportsOptimizedReads",
     "SupportsOptimizedWrites",
@@ -70,7 +82,9 @@ const FRONT_DOOR_OPTION_ELEMENTS: &[&str] = &[
 /// `DBEngineVersion`: the identity and family of a version, and the capability flags a
 /// client gates on. The undeclared names are the ones no projection of this service
 /// publishes at all, so no entry of the catalogue and no custom engine version may report
-/// them.
+/// them — the elements the front door itself publishes are asserted separately, in both
+/// directions ([`FRONT_DOOR_VERSION_ELEMENTS`],
+/// [`FRONT_DOOR_CLUSTER_VERSION_ELEMENTS`]).
 ///
 /// Source: `smithy_query(query="shape", shape="DBEngineVersion")`.
 const ENGINE_VERSION: MemberSet = MemberSet {
@@ -91,7 +105,9 @@ const ENGINE_VERSION: MemberSet = MemberSet {
         "SupportsDataGroups",
         "SupportsDBClusterGroup",
     ],
-    undeclared: &["SupportsEnhancedBinlog", "SupportsChangeDataCaptureStreams"],
+    // Every name this shape's own records are checked against is either declared by the
+    // model or published by the door, so there is none left to assert absent here.
+    undeclared: &[],
 };
 
 /// `UpgradeTarget`: what a version can be upgraded to, how that upgrade is classified, and
@@ -205,24 +221,23 @@ fn assert_member_set(case: &str, set: &MemberSet, envelope: &str) {
         let found = texts(envelope, member);
         assert!(
             found.is_empty(),
-            "case {case:?}: the model declares no {member}, so nothing may report it, got \
-             {found:?} in {envelope}"
+            "case {case:?}: neither the model nor the front door names {member} on this \
+             shape, so nothing may report it, got {found:?} in {envelope}"
         );
     }
 }
 
 /// Assert one envelope carries each of the front door's own `elements` exactly when
-/// `publishes` — whether this envelope is a record of the engine whose control plane
-/// publishes the catalog they are read from; see this module's header.
+/// `publishes` — whether this envelope is a record the door publishes them on; see this
+/// module's header.
 fn assert_front_door_elements(case: &str, elements: &[&str], publishes: bool, envelope: &str) {
     for element in elements {
         let found = texts(envelope, element);
         assert_eq!(
             !found.is_empty(),
             publishes,
-            "case {case:?}: the front door publishes {element} on a record of \
-             {DOCUMENT_ENGINE} and on no other, so it must be {} here, got {found:?} in \
-             {envelope}",
+            "case {case:?}: the front door publishes {element} on the records this rule \
+             names and on no other, so it must be {} here, got {found:?} in {envelope}",
             match publishes {
                 true => "reported",
                 false => "absent",
@@ -249,10 +264,11 @@ async fn engine_versions(router: &MultiServiceRouter, case: &str, engine: &str) 
     subtrees(&body, "DBEngineVersion")
 }
 
-/// An engine-version entry names only the members `DBEngineVersion` declares, and so does
-/// every upgrade target nested in it.
+/// An engine-version entry names every member `DBEngineVersion` declares and every element
+/// the front door publishes on it, and nothing else — and so does every upgrade target
+/// nested in it.
 #[tokio::test]
-async fn an_engine_version_entry_names_only_the_members_the_model_declares() {
+async fn an_engine_version_entry_names_the_members_the_model_and_the_door_carry() {
     let router = emulator();
 
     // Engines whose DB instance owns its storage beside engines whose cluster manages it,
@@ -273,13 +289,17 @@ async fn an_engine_version_entry_names_only_the_members_the_model_declares() {
             !entries.is_empty(),
             "case {case:?}: this service publishes versions for this engine, got none"
         );
+        // The binary-log elements are published on a version of an engine whose storage a
+        // CLUSTER manages, so which of the two front-door element sets a record carries is
+        // the engine's.
         for entry in &entries {
             let case = format!("{engine} {}", text(entry, "EngineVersion"));
             assert_member_set(&case, &ENGINE_VERSION, entry);
+            assert_front_door_elements(&case, FRONT_DOOR_VERSION_ELEMENTS, true, entry);
             assert_front_door_elements(
                 &case,
-                FRONT_DOOR_VERSION_ELEMENTS,
-                engine == DOCUMENT_ENGINE,
+                FRONT_DOOR_CLUSTER_VERSION_ELEMENTS,
+                CLUSTER_ENGINES.contains(&engine),
                 entry,
             );
             for target in subtrees(entry, "UpgradeTarget") {
@@ -301,10 +321,10 @@ async fn an_engine_version_entry_names_only_the_members_the_model_declares() {
     );
 }
 
-/// An orderable DB instance option names only the members `OrderableDBInstanceOption`
-/// declares.
+/// An orderable DB instance option names every member `OrderableDBInstanceOption` declares
+/// and every element the front door publishes on it, and nothing else.
 #[tokio::test]
-async fn an_orderable_option_names_only_the_members_the_model_declares() {
+async fn an_orderable_option_names_the_members_the_model_and_the_door_carry() {
     let router = emulator();
 
     // A class with local NVMe storage and one without, on an engine whose instance owns its
@@ -338,12 +358,7 @@ async fn an_orderable_option_names_only_the_members_the_model_declares() {
         );
         for option in &options {
             assert_member_set(&case, &ORDERABLE_OPTION, option);
-            assert_front_door_elements(
-                &case,
-                FRONT_DOOR_OPTION_ELEMENTS,
-                engine == DOCUMENT_ENGINE,
-                option,
-            );
+            assert_front_door_elements(&case, FRONT_DOOR_OPTION_ELEMENTS, true, option);
         }
     }
 }
