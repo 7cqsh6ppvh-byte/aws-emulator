@@ -28,7 +28,9 @@
 
 use ::serde_json::{Map as JsonMap, Value as Json};
 
-use crate::service::graphql_api::mapping_template::utilities::dynamodb::attribute_value;
+use crate::service::graphql_api::mapping_template::utilities::dynamodb::{
+    attribute_value, BINARY_SET, LIST, MAP, NUMBER, NUMBER_SET, STRING_SET,
+};
 use crate::service::graphql_api::mapping_template::weigh;
 
 use super::versioned::VERSION_ATTRIBUTE;
@@ -36,11 +38,15 @@ use super::{
     ATTRIBUTE_VALUES_MEMBER, A_COUNT_IS_A_NUMBER, A_FLAG_IS_A_BOOLEAN, A_MEMBER_IS_A_MAP,
     BASE_PARTITION_KEY_MEMBER, CONDITION_MEMBER, CONSISTENT_READ_MEMBER,
     CUSTOM_PARTITION_KEY_MEMBER, DELTA_INDEX_NAME_MEMBER, FILTER_MEMBER, INDEX_MEMBER,
-    KEY_MEMBER, LIMIT_MEMBER, NEXT_TOKEN_MEMBER, OPERATION_MEMBER, POPULATE_INDEX_FIELDS_MEMBER,
-    PROJECTION_MEMBER, QUERY_MEMBER, SCAN_INDEX_FORWARD_MEMBER, SEGMENT_MEMBER, SELECT_MEMBER,
-    TOTAL_SEGMENTS_MEMBER, UPDATE_MEMBER,
+    KEYS_MEMBER, KEY_MEMBER, LIMIT_MEMBER, NEXT_TOKEN_MEMBER, OPERATION_MEMBER,
+    POPULATE_INDEX_FIELDS_MEMBER, PROJECTION_MEMBER, QUERY_MEMBER, SCAN_INDEX_FORWARD_MEMBER,
+    SEGMENT_MEMBER, SELECT_MEMBER, TABLES_MEMBER, TOTAL_SEGMENTS_MEMBER, UPDATE_MEMBER,
 };
+use super::transact::{TABLE_MEMBER, TRANSACT_ITEMS_MEMBER};
 
+use expressions::Minting;
+
+mod batches;
 mod expressions;
 
 /// What one helper of the module built, or `None` when `helper` names no helper of it — which
@@ -55,6 +61,13 @@ pub fn call(helper: &str, args: &[Json]) -> Result<Option<Json>, String> {
         QUERY_HELPER => query(payload)?,
         SCAN_HELPER => scan(payload)?,
         SYNC_HELPER => sync(payload)?,
+        BATCH_GET_HELPER => batches::batch_get(payload)?,
+        BATCH_PUT_HELPER | BATCH_DELETE_HELPER => batches::batch_written(helper, payload)?,
+        TRANSACT_GET_HELPER => batches::transact_get(payload)?,
+        TRANSACT_WRITE_HELPER => batches::transact_write(payload)?,
+        TO_STRING_SET_HELPER | TO_NUMBER_SET_HELPER | TO_BINARY_SET_HELPER => {
+            typed_value(helper, args)?
+        }
         _ => return Ok(None),
     };
     Ok(Some(built))
@@ -63,15 +76,23 @@ pub fn call(helper: &str, args: &[Json]) -> Result<Option<Json>, String> {
 /// `get` — the `GetItem` request for the key the payload addresses, read consistently where it
 /// asks for that and projected onto the attributes it names where it names any.
 fn get(payload: &Json) -> Result<Json, String> {
+    let mut minting = Minting::default();
     let mut request = addressing(GET_ITEM, payload)?;
     carry_flag(&mut request, payload, CONSISTENT_READ_MEMBER)?;
-    carry_expression(&mut request, payload, PROJECTION_MEMBER, expressions::projection)?;
+    carry_expression(
+        &mut request,
+        payload,
+        PROJECTION_MEMBER,
+        expressions::minted_projection,
+        &mut minting,
+    )?;
     Ok(Json::Object(request))
 }
 
 /// `put` — the `PutItem` request writing the item the payload carries at the key it addresses,
 /// held to the condition it states.
 fn put(payload: &Json) -> Result<Json, String> {
+    let mut minting = Minting::default();
     let mut request = addressing(PUT_ITEM, payload)?;
     let item = match stated(payload, ITEM_MEMBER) {
         None => JsonMap::new(),
@@ -79,7 +100,13 @@ fn put(payload: &Json) -> Result<Json, String> {
         Some(_) => return Err(format!("{A_MEMBER_IS_A_MAP} {ITEM_MEMBER}.")),
     };
     request.insert(ATTRIBUTE_VALUES_MEMBER.to_string(), marshalled(&item)?);
-    carry_expression(&mut request, payload, CONDITION_MEMBER, expressions::predicate)?;
+    carry_expression(
+        &mut request,
+        payload,
+        CONDITION_MEMBER,
+        expressions::minted_predicate,
+        &mut minting,
+    )?;
     carry_write_members(&mut request, payload)?;
     Ok(Json::Object(request))
 }
@@ -87,8 +114,15 @@ fn put(payload: &Json) -> Result<Json, String> {
 /// `remove` — the `DeleteItem` request removing the item at the key the payload addresses, held
 /// to the condition it states.
 fn remove(payload: &Json) -> Result<Json, String> {
+    let mut minting = Minting::default();
     let mut request = addressing(DELETE_ITEM, payload)?;
-    carry_expression(&mut request, payload, CONDITION_MEMBER, expressions::predicate)?;
+    carry_expression(
+        &mut request,
+        payload,
+        CONDITION_MEMBER,
+        expressions::minted_predicate,
+        &mut minting,
+    )?;
     carry_write_members(&mut request, payload)?;
     Ok(Json::Object(request))
 }
@@ -96,15 +130,22 @@ fn remove(payload: &Json) -> Result<Json, String> {
 /// `update` — the `UpdateItem` request making the changes the payload's `update` states to the
 /// item at the key it addresses, held to the condition it states.
 fn update(payload: &Json) -> Result<Json, String> {
+    let mut minting = Minting::default();
     let mut request = addressing(UPDATE_ITEM, payload)?;
     let Some(stated_update) = stated(payload, UPDATE_MEMBER) else {
         return Err(format!("{AN_UPDATE_STATES} {UPDATE_MEMBER}."));
     };
     request.insert(
         UPDATE_MEMBER.to_string(),
-        expressions::update(stated_update, UPDATE_MEMBER)?,
+        expressions::minted_update(stated_update, UPDATE_MEMBER, &mut minting)?,
     );
-    carry_expression(&mut request, payload, CONDITION_MEMBER, expressions::predicate)?;
+    carry_expression(
+        &mut request,
+        payload,
+        CONDITION_MEMBER,
+        expressions::minted_predicate,
+        &mut minting,
+    )?;
     carry_write_members(&mut request, payload)?;
     Ok(Json::Object(request))
 }
@@ -112,40 +153,69 @@ fn update(payload: &Json) -> Result<Json, String> {
 /// `query` — the `Query` request selecting by the key condition the payload states, over the
 /// page it asks for.
 fn query(payload: &Json) -> Result<Json, String> {
+    let mut minting = Minting::default();
     let mut request = request_of(QUERY);
     let Some(stated_query) = stated(payload, QUERY_MEMBER) else {
         return Err(format!("{A_QUERY_STATES} {QUERY_MEMBER}."));
     };
     request.insert(
         QUERY_MEMBER.to_string(),
-        expressions::predicate(stated_query, QUERY_MEMBER)?,
+        expressions::minted_predicate(stated_query, QUERY_MEMBER, &mut minting)?,
     );
     carry_flag(&mut request, payload, SCAN_INDEX_FORWARD_MEMBER)?;
-    carry_selection(&mut request, payload)?;
+    carry_selection(&mut request, payload, &mut minting)?;
     Ok(Json::Object(request))
 }
 
 /// `scan` — the `Scan` request reading the page the payload asks for, of the segment it names
 /// where it names one.
 fn scan(payload: &Json) -> Result<Json, String> {
+    let mut minting = Minting::default();
     let mut request = request_of(SCAN);
     carry_count(&mut request, payload, SEGMENT_MEMBER)?;
     carry_count(&mut request, payload, TOTAL_SEGMENTS_MEMBER)?;
-    carry_selection(&mut request, payload)?;
+    carry_selection(&mut request, payload, &mut minting)?;
     Ok(Json::Object(request))
 }
 
 /// `sync` — the `Sync` request reading what changed since the point in time the payload states,
 /// which is the call a resolver over a data source configured for delta sync makes.
 fn sync(payload: &Json) -> Result<Json, String> {
+    let mut minting = Minting::default();
     let mut request = request_of(SYNC);
     carry_text(&mut request, payload, BASE_PARTITION_KEY_MEMBER)?;
     carry_text(&mut request, payload, DELTA_INDEX_NAME_MEMBER)?;
     carry_count(&mut request, payload, LIMIT_MEMBER)?;
     carry_count(&mut request, payload, LAST_SYNC_MEMBER)?;
     carry_text(&mut request, payload, NEXT_TOKEN_MEMBER)?;
-    carry_expression(&mut request, payload, FILTER_MEMBER, expressions::predicate)?;
+    carry_expression(
+        &mut request,
+        payload,
+        FILTER_MEMBER,
+        expressions::minted_predicate,
+        &mut minting,
+    )?;
     Ok(Json::Object(request))
+}
+
+/// `toStringSet`, `toNumberSet` and `toBinarySet` — ONE value rather than a request object: the
+/// SET DynamoDB holds the elements of a list as, which is the typed value a resolver writes an
+/// item's set-valued attribute with.
+///
+/// The conversion is the service's one reading of it — the `$util.dynamodb` helper of the same
+/// name (`crate::service::graphql_api::mapping_template::utilities::dynamodb`) — so a set
+/// written through this module and the same set written in a Velocity template are one
+/// attribute value. What the helper answers is MARKED as a value already marshalled
+/// ([`VALUE_MARKER`]), because the payload it is carried in is marshalled as a whole: a value
+/// marked that way travels as the set it is rather than as the map its representation looks
+/// like ([`attribute_of`]).
+fn typed_value(helper: &str, args: &[Json]) -> Result<Json, String> {
+    let marshalled =
+        crate::service::graphql_api::mapping_template::utilities::dynamodb::call(helper, args)?
+            .ok_or_else(|| format!("{NO_SUCH_TYPED_VALUE} {helper}."))?;
+    let mut marked = JsonMap::new();
+    marked.insert(VALUE_MARKER.to_string(), marshalled);
+    Ok(Json::Object(marked))
 }
 
 /// The filter expression a filter stated as an OBJECT comes to — `{expression,
@@ -183,14 +253,30 @@ pub fn published_condition_expression(stated: &Json) -> Result<Json, String> {
 /// The members every SELECTION of a page states: what it filters by, which index it reads, how
 /// many values, whether the read is consistent, what it selects, which attributes it projects
 /// and where the previous page left off.
-fn carry_selection(request: &mut JsonMap<String, Json>, payload: &Json) -> Result<(), String> {
-    carry_expression(request, payload, FILTER_MEMBER, expressions::predicate)?;
+fn carry_selection(
+    request: &mut JsonMap<String, Json>,
+    payload: &Json,
+    minting: &mut Minting,
+) -> Result<(), String> {
+    carry_expression(
+        request,
+        payload,
+        FILTER_MEMBER,
+        expressions::minted_predicate,
+        minting,
+    )?;
     carry_text(request, payload, INDEX_MEMBER)?;
     carry_count(request, payload, LIMIT_MEMBER)?;
     carry_flag(request, payload, CONSISTENT_READ_MEMBER)?;
     carry_text(request, payload, SELECT_MEMBER)?;
     carry_text(request, payload, NEXT_TOKEN_MEMBER)?;
-    carry_expression(request, payload, PROJECTION_MEMBER, expressions::projection)
+    carry_expression(
+        request,
+        payload,
+        PROJECTION_MEMBER,
+        expressions::minted_projection,
+        minting,
+    )
 }
 
 /// The members a WRITE states beside the change it makes: the version it expects of the item it
@@ -244,22 +330,106 @@ fn marshalled(values: &JsonMap<String, Json>) -> Result<Json, String> {
         // The marshalled copy nests as deeply as its source and holds more than it, so a value
         // past either memory bound of a run is refused here rather than converted.
         weigh(value, 0)?;
-        marshalled.insert(name.clone(), attribute_value(value));
+        marshalled.insert(name.clone(), attribute_of(value));
     }
     Ok(Json::Object(marshalled))
 }
 
+/// `value` as the attribute value DynamoDB holds it as, with a value one of this module's own
+/// TYPED helpers already built carried as that value rather than converted again
+/// ([`typed_value`]).
+///
+/// The general conversion picks the attribute type from the value's own JSON type
+/// (`crate::service::graphql_api::mapping_template::utilities::dynamodb::attribute_value`),
+/// which is what a resolver handing a plain value asks for; a set has no JSON type of its own,
+/// so a resolver states one by calling the helper for it, and what that helper answered travels
+/// as the attribute value it is — wherever it sits, because a marked value may stand anywhere a
+/// plain one may: an attribute of the item, an element of a list, a member of a nested map.
+pub fn attribute_of(value: &Json) -> Json {
+    if let Some(marked) = marked_value(value) {
+        return marked.clone();
+    }
+    match value {
+        Json::Array(elements) => {
+            let mut list = JsonMap::new();
+            list.insert(
+                LIST.to_string(),
+                Json::Array(elements.iter().map(attribute_of).collect()),
+            );
+            Json::Object(list)
+        }
+        Json::Object(members) => {
+            let mut map = JsonMap::new();
+            map.insert(
+                MAP.to_string(),
+                Json::Object(
+                    members
+                        .iter()
+                        .map(|(name, member)| (name.clone(), attribute_of(member)))
+                        .collect(),
+                ),
+            );
+            Json::Object(map)
+        }
+        other => attribute_value(other),
+    }
+}
+
+/// The attribute value `value` carries where it is one a typed helper of this module built, and
+/// `None` for every other value — including a map of the resolver's own that happens to carry
+/// one member.
+fn marked_value(value: &Json) -> Option<&Json> {
+    let members = value.as_object()?;
+    match members.len() {
+        1 => members.get(VALUE_MARKER),
+        _ => None,
+    }
+}
+
+/// Which attribute type a value one of this module's typed helpers built holds, or `None` for a
+/// value no such helper built.
+///
+/// What reads it is the rule an update's `ADD` is defined over
+/// ([`expressions`]): an operand's own attribute type says whether that action applies to it.
+fn marked_type(value: &Json) -> Option<&str> {
+    let marked = marked_value(value)?.as_object()?;
+    marked.keys().next().map(String::as_str)
+}
+
+/// Whether DynamoDB's `ADD` is defined over `operand`: a number, or a set of numbers, strings
+/// or binary values — "the ADD action supports only number and set data types".
+///
+/// The operand is what the operation was CALLED with, so it is a plain value — a number states
+/// a number — unless it is a typed value one of this module's own helpers built, in which case
+/// its attribute type says what it is ([`marked_type`]), or the caller marshalled it itself.
+pub fn adds_to_an_attribute(operand: &Json) -> bool {
+    if operand.is_number() {
+        return true;
+    }
+    let is_a_set = |kind: &str| matches!(kind, NUMBER | NUMBER_SET | STRING_SET | BINARY_SET);
+    if let Some(kind) = marked_type(operand) {
+        return is_a_set(kind);
+    }
+    operand.as_object().is_some_and(|members| {
+        members.len() == 1 && members.keys().any(|kind| is_a_set(kind))
+    })
+}
+
 /// Carry the expression `member` of the payload states, built by `build`, where it states one.
+///
+/// `minting` is what the OTHER expressions of this request object have already minted, so the
+/// placeholders of the one built here are its own ([`Minting`]).
 fn carry_expression(
     request: &mut JsonMap<String, Json>,
     payload: &Json,
     member: &str,
-    build: fn(&Json, &str) -> Result<Json, String>,
+    build: fn(&Json, &str, &mut Minting) -> Result<Json, String>,
+    minting: &mut Minting,
 ) -> Result<(), String> {
     let Some(stated) = stated(payload, member) else {
         return Ok(());
     };
-    request.insert(member.to_string(), build(stated, member)?);
+    request.insert(member.to_string(), build(stated, member, minting)?);
     Ok(())
 }
 
@@ -353,6 +523,14 @@ pub const HELPERS: &[&str] = &[
     QUERY_HELPER,
     SCAN_HELPER,
     SYNC_HELPER,
+    BATCH_GET_HELPER,
+    BATCH_PUT_HELPER,
+    BATCH_DELETE_HELPER,
+    TRANSACT_GET_HELPER,
+    TRANSACT_WRITE_HELPER,
+    TO_STRING_SET_HELPER,
+    TO_NUMBER_SET_HELPER,
+    TO_BINARY_SET_HELPER,
 ];
 
 const GET_HELPER: &str = "get";
@@ -362,6 +540,24 @@ const UPDATE_HELPER: &str = "update";
 const QUERY_HELPER: &str = "query";
 const SCAN_HELPER: &str = "scan";
 const SYNC_HELPER: &str = "sync";
+/// The helpers that address MANY items at once: the two batches over the tables a payload
+/// names, and the two transactions over the entries it states.
+pub(super) const BATCH_GET_HELPER: &str = "batchGet";
+pub(super) const BATCH_PUT_HELPER: &str = "batchPut";
+pub(super) const BATCH_DELETE_HELPER: &str = "batchDelete";
+const TRANSACT_GET_HELPER: &str = "transactGet";
+const TRANSACT_WRITE_HELPER: &str = "transactWrite";
+/// The helpers that answer ONE typed value rather than a request object: the three SETS, which
+/// a plain JSON value cannot state ([`typed_value`]).
+const TO_STRING_SET_HELPER: &str = "toStringSet";
+const TO_NUMBER_SET_HELPER: &str = "toNumberSet";
+const TO_BINARY_SET_HELPER: &str = "toBinarySet";
+
+/// The member a value one of this module's TYPED helpers built carries its attribute value
+/// under, which is how the payload it is carried in tells it from a map of the resolver's own
+/// ([`attribute_of`]). Written by this module alone, and read back out of the payload here:
+/// nothing of it reaches the call the request object makes.
+pub const VALUE_MARKER: &str = "__appsyncDdbValue";
 
 /// The `operation` each helper's request object names, which is what the data source serves the
 /// call as ([`super::Call`]).
@@ -372,6 +568,13 @@ const DELETE_ITEM: &str = "DeleteItem";
 const QUERY: &str = "Query";
 const SCAN: &str = "Scan";
 const SYNC: &str = "Sync";
+/// See [`GET_ITEM`]: the calls that address many items — the two write batches, the read batch
+/// and the two transactions.
+pub(super) const BATCH_GET_ITEM: &str = "BatchGetItem";
+pub(super) const BATCH_PUT_ITEM: &str = "BatchPutItem";
+pub(super) const BATCH_DELETE_ITEM: &str = "BatchDeleteItem";
+pub(super) const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
+pub(super) const TRANSACT_WRITE_ITEMS: &str = "TransactWriteItems";
 
 /// The members of a payload that are not members of the request object the data source already
 /// reads under the same name: the item a write carries, and the moment a delta-sync request
@@ -380,7 +583,6 @@ const SYNC: &str = "Sync";
 /// a request and the one that reads it cannot disagree about a name.
 const ITEM_MEMBER: &str = "item";
 const LAST_SYNC_MEMBER: &str = "lastSync";
-
 /// The sentences a payload no request can be built from is refused with, written as every other
 /// refusal of this data source is: each names the rule the payload broke and ends in the member
 /// a client has to correct.
@@ -390,6 +592,11 @@ const AN_UPDATE_STATES: &str = "The update helper states the changes it makes in
 const A_QUERY_STATES: &str = "The query helper states the key condition it selects by in";
 const A_MEMBER_IS_TEXT: &str =
     "This member of a DynamoDB helper's payload is text, which is not what is carried at";
+/// The sentence a typed-value helper this module publishes but the conversion library does not
+/// is refused with — which is a disagreement between the two lists rather than anything a
+/// client sent, and is held to by this module's own test.
+const NO_SUCH_TYPED_VALUE: &str =
+    "This DynamoDB helper states no typed value of its own, so nothing is converted by";
 
 #[cfg(test)]
 mod tests {

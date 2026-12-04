@@ -582,7 +582,7 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
     // the LIMITS its configuration puts on one request ([`operation_limits`]). All of them
     // read off ONE guard of the store, so one request is answered against one configuration
     // of the API.
-    let Some((root_type, query_root, introspects, limits)) = context
+    let Some((root_type, query_root, introspects, limits, env)) = context
         .state
         .lock()
         .graphql_apis
@@ -598,6 +598,9 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
                 api.query_root_type(),
                 super::introspection::serves_introspection(api),
                 OperationLimits::of_api(api),
+                // The API's own environment variables, which every definition it runs reads as
+                // `ctx.env` ([`FieldContext::env`]).
+                json!(api.environment_variables.clone()),
             )
         })
     else {
@@ -692,6 +695,7 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
         withheld: BTreeMap::new(),
         limits,
         limits_met: Vec::new(),
+        env,
     };
     let data = execution
         .resolve_fields(&root_type, &Json::Null, &fields, Vec::new(), 0)
@@ -984,6 +988,10 @@ struct Execution<'a> {
     /// The classes of limit this request has already been reported as falling out of: a limit
     /// is about the OPERATION, so it is reported once however many selections met it.
     limits_met: Vec<&'static str>,
+    /// The API's environment variables, as the control plane holds them, read ONCE before the
+    /// first field is dispatched so every definition of one request reads one map
+    /// ([`FieldContext::env`]).
+    env: Json,
 }
 
 impl Execution<'_> {
@@ -1276,7 +1284,9 @@ impl Execution<'_> {
         let stated = self.extensions.len();
         let resolved: Result<Json, Failure> = match ready {
             // A resolution this field's own siblings performed WITH it: the value is already
-            // what the resolver came to, so nothing of it is run again.
+            // what the resolver came to, so nothing of it is run again — and the whole group it
+            // belonged to was charged against what this request may run where that one
+            // invocation was made ([`Self::batched_results`]).
             Some(ready) => ready,
             None => match held {
                 Some(held) => Ok(held),
@@ -2017,30 +2027,20 @@ impl Execution<'_> {
         }
         self.record_request(recorded, &requested.value);
         // A data source that was CALLED and did not answer is handed to the step's own
-        // `ctx.error`, over which the response half still runs; a step no data source was
-        // called for is reported to the caller ([`Self::run_templates`] states the rule).
-        let (result, error, unhandled) =
-            match self.data_source_outcome(step, base, &requested.value).await {
-            DataSourceOutcome::Result(result) => (result, Json::Null, None),
+        // `ctx.error`, over which the response half still runs and WHOSE answer decides the
+        // field; a step no data source was called for is reported to the caller
+        // ([`Self::run_templates`] states the rule).
+        let (result, error) = match self.data_source_outcome(step, base, &requested.value).await {
+            DataSourceOutcome::Result(result) => (result, Json::Null),
             DataSourceOutcome::Answered(failure) => {
-                (failure.reported_value(), failure.reported(), Some(failure))
+                (failure.reported_value(), failure.reported())
             }
             DataSourceOutcome::NotCalled(failure) => return Err(failure),
         };
         let context = step_context(base, stash, &result, previous, &error);
-        // How many errors THIS step's half appended ([`Self::run_templates`] states why the
-        // count is taken per step rather than over the field's whole list).
-        let appended_before = self.appended.len();
         let answered = self
             .evaluated(code, RESPONSE_FUNCTION, &context, stash)
             .await?;
-        // A half that handles the failure in NEITHER way a definition can does not make the
-        // call succeed ([`Self::run_templates`] states the rule), so the field reports it.
-        if let Some(failure) = unhandled {
-            if self.appended.len() == appended_before {
-                return Err(failure);
-            }
-        }
         self.record_response(recorded, &answered.value);
         Ok(Evaluated::plain(answered.value))
     }
@@ -2173,13 +2173,11 @@ impl Execution<'_> {
     /// hands what went wrong to the step's own `$ctx.error` and evaluates the RESPONSE half
     /// over it, so a definition that states what to do about a failure decides the field —
     /// which is what `$util.error($ctx.error.message, $ctx.error.type)` is written for. A half
-    /// that handles it in NEITHER way a definition can — raising its own error, or appending
-    /// one beside a value it still answers — leaves the failure unhandled, and the field
-    /// reports it: a call that failed produced no value, so a half that ignores the failure
-    /// cannot turn it into one. Whether it handled it is counted over THIS step's own appended
-    /// errors, because the field's list spans every step of a pipeline. A step with no
-    /// response half to run reports the failure itself, and so does one whose data source was
-    /// never called at all ([`DataSourceOutcome`]).
+    /// that RAISES is the field's error, and a half that returns a value instead has HANDLED
+    /// the failure: the value it returned is the field's and the result reports no error of
+    /// that call, which is how a conditional or transactional failure is turned into
+    /// application data. A step with no response half to run reports the failure itself, and so
+    /// does one whose data source was never called at all ([`DataSourceOutcome`]).
     async fn run_templates(
         &mut self,
         step: &PipelineStep,
@@ -2214,13 +2212,11 @@ impl Execution<'_> {
         };
         self.record_request(recorded, &requested);
         // What the data source answered, and — for a call that FAILED over a step with a
-        // response half — the failure that half runs over, kept because a half that handles
-        // it in neither of the two ways a definition can does not make the call succeed.
-        let (result, error, unhandled) = match self.data_source_outcome(step, base, &requested).await
-        {
-            DataSourceOutcome::Result(result) => (result, Json::Null, None),
+        // response half — the failure that half runs over, which it decides the field about.
+        let (result, error) = match self.data_source_outcome(step, base, &requested).await {
+            DataSourceOutcome::Result(result) => (result, Json::Null),
             DataSourceOutcome::Answered(failure) if templates.response.is_some() => {
-                (failure.reported_value(), failure.reported(), Some(failure))
+                (failure.reported_value(), failure.reported())
             }
             DataSourceOutcome::Answered(failure) | DataSourceOutcome::NotCalled(failure) => {
                 return Err(failure)
@@ -2228,19 +2224,9 @@ impl Execution<'_> {
         };
         let answered = match &templates.response {
             Some(template) => {
-                // How many errors THIS step's half appended is what says whether it handled
-                // the failure: the field's list is not cleared between the steps of a
-                // pipeline, so what an earlier step appended says nothing about this one.
-                let appended_before = self.appended.len();
                 let context = step_context(base, stash, &result, previous, &error);
                 let rendered = self.rendered(template, &context, stash).await?;
-                let answered = rendered.value()?;
-                if let Some(failure) = unhandled {
-                    if self.appended.len() == appended_before {
-                        return Err(failure);
-                    }
-                }
-                answered
+                rendered.value()?
             }
             None => result,
         };
@@ -2524,11 +2510,17 @@ impl Execution<'_> {
                 Ok(result) => DataSourceOutcome::Result(result),
                 // Carried as a RAISED failure, so the step's own `ctx.error` states the type
                 // the refusal is of and an error of the field reports it as its `errorType`.
-                Err(refused) => DataSourceOutcome::Answered(Failure::Raised(Box::new(Raised {
-                    message: refused.message,
-                    error_type: Some(refused.error_type),
-                    ..Raised::default()
-                }))),
+                Err(refused) => {
+                    let error_type = refused.error_type;
+                    requested_outcome(
+                        &error_type,
+                        Failure::Raised(Box::new(Raised {
+                            message: refused.message,
+                            error_type: Some(error_type.clone()),
+                            ..Raised::default()
+                        })),
+                    )
+                }
             },
             DYNAMODB_DATA_SOURCE => match super::dynamodb::answered(
                 self.context,
@@ -2586,23 +2578,28 @@ impl Execution<'_> {
                 // ([`super::data_source_role::REQUEST_FAULT_ERROR_TYPE`]). A refusal the
                 // called service ANSWERED is neither, and is reported as that service worded
                 // it whichever half asked for it.
-                Err(refused) => DataSourceOutcome::Answered(Failure::Raised(Box::new(Raised {
-                    message: refused.message,
-                    error_type: Some(
-                        if refused.error_type == super::data_source_role::REQUEST_FAULT_ERROR_TYPE
-                            && step
-                                .templates
-                                .as_ref()
-                                .is_some_and(|templates| templates.request.is_some())
-                        {
-                            MAPPING_TEMPLATE_ERROR_TYPE.to_string()
-                        } else {
-                            refused.error_type
-                        },
-                    ),
-                    data: refused.data.map(|carried| *carried),
-                    ..Raised::default()
-                }))),
+                Err(refused) => {
+                    let reported = if refused.error_type
+                        == super::data_source_role::REQUEST_FAULT_ERROR_TYPE
+                        && step
+                            .templates
+                            .as_ref()
+                            .is_some_and(|templates| templates.request.is_some())
+                    {
+                        MAPPING_TEMPLATE_ERROR_TYPE.to_string()
+                    } else {
+                        refused.error_type.clone()
+                    };
+                    requested_outcome(
+                        &refused.error_type,
+                        Failure::Raised(Box::new(Raised {
+                            message: refused.message,
+                            error_type: Some(reported),
+                            data: refused.data.map(|carried| *carried),
+                            ..Raised::default()
+                        })),
+                    )
+                }
             },
             // The endpoint a `type=HTTP` data source names is ADDRESSING for the emulator's own
             // in-process transport and never a host this process connects to: the request is
@@ -2626,11 +2623,17 @@ impl Execution<'_> {
                 Ok(result) => DataSourceOutcome::Result(result),
                 // Carried as a RAISED failure, so the step's own `ctx.error` states the type
                 // the refusal is of and an error of the field reports it as its `errorType`.
-                Err(refused) => DataSourceOutcome::Answered(Failure::Raised(Box::new(Raised {
-                    message: refused.message,
-                    error_type: Some(refused.error_type),
-                    ..Raised::default()
-                }))),
+                Err(refused) => {
+                    let error_type = refused.error_type;
+                    requested_outcome(
+                        &error_type,
+                        Failure::Raised(Box::new(Raised {
+                            message: refused.message,
+                            error_type: Some(error_type.clone()),
+                            ..Raised::default()
+                        })),
+                    )
+                }
             },
             // The statements a `RELATIONAL_DATABASE` data source's request half returned are
             // RUN against the database the data source was configured with, through the
@@ -2655,11 +2658,17 @@ impl Execution<'_> {
                 Ok(result) => DataSourceOutcome::Result(result),
                 // Carried as a RAISED failure, so the step's own `ctx.error` states the type
                 // the refusal is of and an error of the field reports it as its `errorType`.
-                Err(refused) => DataSourceOutcome::Answered(Failure::Raised(Box::new(Raised {
-                    message: refused.message,
-                    error_type: Some(refused.error_type),
-                    ..Raised::default()
-                }))),
+                Err(refused) => {
+                    let error_type = refused.error_type;
+                    requested_outcome(
+                        &error_type,
+                        Failure::Raised(Box::new(Raised {
+                            message: refused.message,
+                            error_type: Some(error_type.clone()),
+                            ..Raised::default()
+                        })),
+                    )
+                }
             },
             other => DataSourceOutcome::NotCalled(
                 format!(
@@ -2797,8 +2806,11 @@ impl Execution<'_> {
     /// parents at a level is what a resolver's own answer came to rather than anything this
     /// crate fixes: a resolution is a RUN, so no more of them are gathered than this request may
     /// still run ([`MAX_RESOLVER_RUNS`]), and a resolution past that is left to be resolved on
-    /// its own and to report the bound it met. Each selection's group key is derived ONCE and the
-    /// group still open for it is looked up by that key, so no gathered group is ever rescanned.
+    /// its own and to report the bound it met — which is what the invocation of a gathered group
+    /// is charged against ([`Self::batched_results`] charges the whole group), so what one
+    /// request may gather shrinks as it gathers. Each selection's group key is derived ONCE and
+    /// the group still open for it is looked up by that key, so no gathered group is ever
+    /// rescanned.
     fn batch_groups(
         &self,
         type_name: &str,
@@ -3170,6 +3182,7 @@ impl Execution<'_> {
             arguments: Json::Object(field.arguments.clone()),
             source: source.clone(),
             identity: self.request.identity.clone(),
+            env: self.env.clone(),
             request: json!({"headers": Json::Object(self.request.headers.clone())}),
             info: json!({
                 "fieldName": field.name,
@@ -3191,8 +3204,10 @@ impl Execution<'_> {
 /// The three cases are not one: a data source that was CALLED and did not answer is a failure
 /// AppSync hands to the step's own `ctx.error`, over which the response half still runs, so a
 /// definition that states what to do about it decides the field. A step whose data source was
-/// never called — the API holds none under the name the step names, or its type names a
-/// resource of a service this endpoint does not call — produced no such answer: there is
+/// never called — the API holds none under the name the step names, its type names a
+/// resource of a service this endpoint does not call, or the request object the step's own
+/// definition produced is not one that data source can act on ([`requested_outcome`]) —
+/// produced no such answer: there is
 /// nothing for a definition to handle, and reporting it as one would answer a client who asked
 /// for work this endpoint did not do with whatever value a response half happened to render.
 /// Such a step is reported to the CALLER as a field that did not resolve.
@@ -3203,6 +3218,19 @@ enum DataSourceOutcome {
     Answered(Failure),
     /// No data source was called at all.
     NotCalled(Failure),
+}
+
+/// Which of the two FAILING outcomes a refusal of the class `error_type` is: a request object
+/// the data source cannot act on is a fault of the step's own definition rather than anything a
+/// call came to ([`super::data_source_role::REQUEST_FAULT_ERROR_TYPE`]), so no call was made and
+/// the field reports it; everything else is what the CALL came to — the permissions it was
+/// weighed against, and what the called service answered — which the step's response half runs
+/// over and decides.
+fn requested_outcome(error_type: &str, failure: Failure) -> DataSourceOutcome {
+    match error_type == super::data_source_role::REQUEST_FAULT_ERROR_TYPE {
+        true => DataSourceOutcome::NotCalled(failure),
+        false => DataSourceOutcome::Answered(failure),
+    }
 }
 
 /// What resolves one field: the code, the data source and the pipeline the stored resolver
@@ -3848,6 +3876,12 @@ struct FieldContext {
     request: Json,
     info: Json,
     identity: Json,
+    /// The API's own environment variables, as the control plane holds them
+    /// (`PutGraphqlApiEnvironmentVariables` stores the map and
+    /// `GetGraphqlApiEnvironmentVariables` answers it): every definition of the API reads that
+    /// map as `env`, so a resolver addresses a table by the name an operator configured rather
+    /// than by one written into its code.
+    env: Json,
 }
 
 /// The CONTEXT a verbose field log carries for one field: the arguments the selection carries
@@ -4005,8 +4039,9 @@ const REQUEST_MEMBER: &str = "request";
 ///
 /// The member names are the ones APPSYNC_JS code reads them under: `arguments` (with `args`
 /// as its documented alias), `source`, `identity`, `request`, `info`, `stash`, `result`,
-/// `prev` and `error` — the last of which carries the `message` and the `type` of a data
-/// source that did not answer, and is `null` for a step whose data source did.
+/// `prev`, `error` — the last of which carries the `message` and the `type` of a data
+/// source that did not answer, and is `null` for a step whose data source did — and `env`,
+/// the API's own environment variables ([`FieldContext::env`]).
 fn step_context(
     base: &FieldContext,
     stash: &Json,
@@ -4028,6 +4063,7 @@ fn step_context(
         "result": result,
         "prev": json!({"result": previous.cloned().unwrap_or(Json::Null)}),
         "error": error,
+        "env": base.env,
     })
 }
 

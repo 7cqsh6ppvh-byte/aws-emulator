@@ -23,9 +23,7 @@ use ::std::collections::BTreeMap;
 
 use ::serde_json::{Map as JsonMap, Value as Json};
 
-use crate::service::graphql_api::mapping_template::utilities::dynamodb::{
-    attribute_value, BINARY_SET, LIST, NUMBER, NUMBER_SET, STRING_SET,
-};
+use crate::service::graphql_api::mapping_template::utilities::dynamodb::{LIST, NUMBER};
 use crate::service::graphql_api::mapping_template::weigh;
 
 use super::super::{EXPRESSION_MEMBER, EXPRESSION_NAMES_MEMBER, EXPRESSION_VALUES_MEMBER};
@@ -41,7 +39,17 @@ const MAX_CONDITION_DEPTH: usize = 16;
 ///
 /// `member` is the member of the payload the predicate was stated in, which a refusal names.
 pub(super) fn predicate(stated: &Json, member: &str) -> Result<Json, String> {
-    written_predicate(stated, member, Dialect::Indexed)
+    written_predicate(stated, member, Dialect::Indexed, &mut Minting::default())
+}
+
+/// The same predicate, minted into the placeholders ONE request object has left free
+/// ([`Minting`]), so two expressions of one request cannot name one placeholder.
+pub(super) fn minted_predicate(
+    stated: &Json,
+    member: &str,
+    minting: &mut Minting,
+) -> Result<Json, String> {
+    written_predicate(stated, member, Dialect::Indexed, minting)
 }
 
 /// The same predicate, written in the dialect the `$util.transform` helper AppSync publishes
@@ -50,33 +58,69 @@ pub(super) fn predicate(stated: &Json, member: &str) -> Result<Json, String> {
 /// The one place that helper's answer is built, so the filter language has ONE reading here
 /// whichever of the two forms it is written out in.
 pub(super) fn published_predicate(stated: &Json, member: &str) -> Result<Json, String> {
-    written_predicate(stated, member, Dialect::Published)
+    written_predicate(stated, member, Dialect::Published, &mut Minting::default())
+}
+
+/// How many placeholders of each kind the expressions of ONE request object have already
+/// minted.
+///
+/// A call carries ONE `expressionNames` map and ONE `expressionValues` map, however many
+/// expressions of the request object contribute to them
+/// (`crate::service::graphql_api::dynamodb::Expression::carry` merges them): a key condition
+/// and the filter beside it, an update and the condition it is held to, a selection and its
+/// projection. So the placeholders are numbered ACROSS the expressions of one request rather
+/// than from zero in each — two expressions that both minted `#n0` would otherwise travel as
+/// one entry of that map, and whichever of them was merged last would decide what every `#n0`
+/// of the call names.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Minting {
+    /// How many name placeholders are already taken.
+    names: usize,
+    /// How many value placeholders are already taken.
+    values: usize,
 }
 
 /// See [`predicate`] and [`published_predicate`]: one walk of the language, over the dialect
-/// the caller's own answer is written in.
-fn written_predicate(stated: &Json, member: &str, dialect: Dialect) -> Result<Json, String> {
+/// the caller's own answer is written in, numbered from the placeholders `minting` reports free
+/// and reporting back what this expression took.
+fn written_predicate(
+    stated: &Json,
+    member: &str,
+    dialect: Dialect,
+    minting: &mut Minting,
+) -> Result<Json, String> {
     let mut parameters = Parameters {
         dialect,
+        minted_before: *minting,
         ..Parameters::default()
     };
     let expression = conjunction(&mut parameters, stated, member, 0)?;
     if expression.is_empty() {
         return Err(format!("{A_PREDICATE_STATES} {member}."));
     }
+    *minting = parameters.minted_after();
     Ok(built(expression, parameters))
 }
 
 /// The expression object the attributes `stated` lists are PROJECTED by: each of them under a
-/// placeholder of its own, which is how a read asks for a subset of an item's attributes.
-pub(super) fn projection(stated: &Json, member: &str) -> Result<Json, String> {
+/// placeholder of its own, which is how a read asks for a subset of an item's attributes —
+/// minted into the placeholders the other expressions of the same request object have left free
+/// ([`Minting`]).
+pub(super) fn minted_projection(
+    stated: &Json,
+    member: &str,
+    minting: &mut Minting,
+) -> Result<Json, String> {
     let Some(attributes) = stated.as_array() else {
         return Err(format!("{A_PROJECTION_IS_A_LIST} {member}."));
     };
     if attributes.is_empty() {
         return Err(format!("{A_PROJECTION_NAMES_AN_ATTRIBUTE} {member}."));
     }
-    let mut parameters = Parameters::default();
+    let mut parameters = Parameters {
+        minted_before: *minting,
+        ..Parameters::default()
+    };
     let mut written = Vec::with_capacity(attributes.len());
     for attribute in attributes {
         let Some(path) = attribute.as_str() else {
@@ -84,6 +128,7 @@ pub(super) fn projection(stated: &Json, member: &str) -> Result<Json, String> {
         };
         written.push(parameters.path(path, member)?);
     }
+    *minting = parameters.minted_after();
     Ok(built(written.join(", "), parameters))
 }
 
@@ -94,14 +139,25 @@ pub(super) fn projection(stated: &Json, member: &str) -> Result<Json, String> {
 /// An attribute the update assigns a plain value to is SET to that value; one it assigns an
 /// operation of the module's own ([`super::OPERATION_MARKER`]) is written as the clause that
 /// operation performs, in the section that clause belongs to.
-pub(super) fn update(stated: &Json, member: &str) -> Result<Json, String> {
+///
+/// Minted into the placeholders one request object has left free ([`Minting`]) — an
+/// `UpdateItem` carries the condition it is held to beside it, and the two expressions share
+/// one map of each kind.
+pub(super) fn minted_update(
+    stated: &Json,
+    member: &str,
+    minting: &mut Minting,
+) -> Result<Json, String> {
     let Some(assignments) = stated.as_object() else {
         return Err(format!("{AN_UPDATE_IS_A_MAP} {member}."));
     };
     if assignments.is_empty() {
         return Err(format!("{AN_UPDATE_STATES_AN_ATTRIBUTE} {member}."));
     }
-    let mut parameters = Parameters::default();
+    let mut parameters = Parameters {
+        minted_before: *minting,
+        ..Parameters::default()
+    };
     let mut sections: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (attribute, assigned) in assignments {
         let path = parameters.path(attribute, member)?;
@@ -118,6 +174,7 @@ pub(super) fn update(stated: &Json, member: &str) -> Result<Json, String> {
         })
         .collect::<Vec<String>>()
         .join(" ");
+    *minting = parameters.minted_after();
     Ok(built(expression, parameters))
 }
 
@@ -201,7 +258,7 @@ fn clause_of(
         "add" => {
             let added = operand(0);
             let value = parameters.value(&added)?;
-            if added_to(&added) {
+            if super::adds_to_an_attribute(&added) {
                 ("ADD", format!("{path} {value}"))
             } else {
                 ("SET", format!("{path} = {value}"))
@@ -211,24 +268,6 @@ fn clause_of(
         other => return Err(format!("{NO_SUCH_OPERATION}{other}")),
     };
     Ok(clause)
-}
-
-/// Whether DynamoDB's `ADD` is defined over this operand: a number, or a set of numbers,
-/// strings or binary values — "the ADD action supports only number and set data types".
-///
-/// The operand is what the operation was CALLED with, so it is a plain value — a number
-/// states a number — unless the caller marshalled it itself, in which case its own attribute
-/// type says what it is.
-fn added_to(operand: &Json) -> bool {
-    if operand.is_number() {
-        return true;
-    }
-    operand.as_object().is_some_and(|members| {
-        members.len() == 1
-            && members
-                .keys()
-                .any(|kind| matches!(kind.as_str(), NUMBER | NUMBER_SET | STRING_SET | BINARY_SET))
-    })
 }
 
 /// The number an increment and a decrement count from where the item carries no such attribute,
@@ -489,9 +528,20 @@ struct Parameters {
     /// under: what the published dialect names an operand's placeholder after.
     subject: Option<String>,
     operator: Option<String>,
+    /// The placeholders the OTHER expressions of the same request object have already taken,
+    /// which this one numbers from ([`Minting`]).
+    minted_before: Minting,
 }
 
 impl Parameters {
+    /// What the request object has taken once THIS expression is written: what it had taken
+    /// before plus the placeholders minted here ([`Minting`]).
+    fn minted_after(&self) -> Minting {
+        Minting {
+            names: self.minted_before.names.saturating_add(self.names.len()),
+            values: self.minted_before.values.saturating_add(self.values.len()),
+        }
+    }
     /// The text `path` is written as in an expression: every NAME of it under a placeholder of
     /// its own, with the positions it addresses written as they stand.
     ///
@@ -520,7 +570,12 @@ impl Parameters {
             return bound.clone();
         }
         let placeholder = match self.dialect {
-            Dialect::Indexed => format!("#{NAME_PLACEHOLDER_PREFIX}{}", self.placeholders.len()),
+            Dialect::Indexed => format!(
+                "#{NAME_PLACEHOLDER_PREFIX}{}",
+                self.minted_before
+                    .names
+                    .saturating_add(self.placeholders.len())
+            ),
             // The published dialect names a placeholder after the attribute itself
             // (`#title`), so a name carrying a character a placeholder cannot is written with
             // that character replaced, and a name that would collide with another's takes the
@@ -548,14 +603,17 @@ impl Parameters {
         // past either memory bound of a run is refused here rather than converted — the one
         // weighing every value of this runtime is held to.
         weigh(value, 0)?;
-        Ok(self.marshalled(attribute_value(value)))
+        Ok(self.marshalled(super::attribute_of(value)))
     }
 
     /// Bind an operand that is ALREADY an attribute value — one this module wrote itself, such
     /// as the zero an increment counts from — and answer its placeholder.
     fn marshalled(&mut self, value: Json) -> String {
         let placeholder = match self.dialect {
-            Dialect::Indexed => format!(":{VALUE_PLACEHOLDER_PREFIX}{}", self.values.len()),
+            Dialect::Indexed => format!(
+                ":{VALUE_PLACEHOLDER_PREFIX}{}",
+                self.minted_before.values.saturating_add(self.values.len())
+            ),
             // The published dialect names an operand's placeholder after the attribute and the
             // operator it is compared under (`:title_contains`).
             Dialect::Published => {
@@ -949,9 +1007,10 @@ mod tests {
             ),
         ];
         for (case, stated, expected) in rows {
-            let built = update(stated, "update").unwrap_or_else(|refusal| {
-                panic!("case {case:?}: the update must be built, got {refusal:?}")
-            });
+            let built = minted_update(stated, "update", &mut Minting::default())
+                .unwrap_or_else(|refusal| {
+                    panic!("case {case:?}: the update must be built, got {refusal:?}")
+                });
             let actual = built.get(EXPRESSION_MEMBER).and_then(Json::as_str);
             assert_eq!(
                 actual,
@@ -964,7 +1023,7 @@ mod tests {
     /// RULE: a projection names every attribute it reads under a placeholder of its own.
     #[test]
     fn a_projection_names_each_attribute_it_reads() {
-        let built = projection(&json!(["id", "meta.owner"]), "projection")
+        let built = minted_projection(&json!(["id", "meta.owner"]), "projection", &mut Minting::default())
             .unwrap_or_else(|refusal| panic!("the projection must be built, got {refusal:?}"));
         assert_eq!(
             built,
@@ -979,11 +1038,57 @@ mod tests {
             ("a projection naming no attribute", json!([])),
             ("a projection naming something that is not text", json!([3])),
         ] {
-            let actual = projection(&stated, "projection");
+            let actual = minted_projection(&stated, "projection", &mut Minting::default());
             assert!(
                 actual.is_err(),
                 "case {case:?}: expected the projection to be refused, got {actual:?}"
             );
         }
+    }
+
+    /// RULE: the expressions of ONE request object are minted into placeholders of their own,
+    /// because the call carries ONE map of names and ONE of values however many of its
+    /// expressions contribute to them ([`Minting`]).
+    #[test]
+    fn the_expressions_of_one_request_object_mint_placeholders_of_their_own() {
+        let mut minting = Minting::default();
+        // The rows are the expressions one request object carries, built in turn over the same
+        // minting: a key condition, the filter beside it, and the projection beside both.
+        let condition = minted_predicate(
+            &json!({"board": {"eq": "ideas"}, "id": {"beginsWith": "N-"}}),
+            "query",
+            &mut minting,
+        )
+        .unwrap_or_else(|refusal| panic!("the key condition must be built, got {refusal:?}"));
+        assert_eq!(
+            condition,
+            json!({
+                "expression": "#n0 = :v0 AND begins_with(#n1, :v1)",
+                "expressionNames": {"#n0": "board", "#n1": "id"},
+                "expressionValues": {":v0": {"S": "ideas"}, ":v1": {"S": "N-"}},
+            }),
+            "case the key condition of the request object: got {condition}"
+        );
+        let filter = minted_predicate(&json!({"votes": {"gt": 2}}), "filter", &mut minting)
+            .unwrap_or_else(|refusal| panic!("the filter must be built, got {refusal:?}"));
+        assert_eq!(
+            filter,
+            json!({
+                "expression": "#n2 > :v2",
+                "expressionNames": {"#n2": "votes"},
+                "expressionValues": {":v2": {"N": 2}},
+            }),
+            "case the filter beside it: got {filter}"
+        );
+        let projected = minted_projection(&json!(["id", "board"]), "projection", &mut minting)
+            .unwrap_or_else(|refusal| panic!("the projection must be built, got {refusal:?}"));
+        assert_eq!(
+            projected,
+            json!({
+                "expression": "#n3, #n4",
+                "expressionNames": {"#n3": "id", "#n4": "board"},
+            }),
+            "case the projection beside both: got {projected}"
+        );
     }
 }

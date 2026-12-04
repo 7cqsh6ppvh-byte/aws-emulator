@@ -11,11 +11,12 @@
 //! > beside its single-item, selection and batch calls: every entry of the request object's
 //! > `transactItems` is carried out against the table that entry names, in ONE DynamoDB
 //! > transaction, so either all of them are applied or none is. A read answers one slot per
-//! > entry in the request's own order — `null` where the table held no item for that entry's
-//! > key — and a write answers the `keys` its entries addressed; a transaction DynamoDB
+//! > entry in the request's own order — the EMPTY item where the table held none for that
+//! > entry's key — and a write answers the `keys` its entries addressed; a transaction DynamoDB
 //! > CANCELLED is reported as that service's own `TransactionCanceledException`, whose
-//! > sentence lists one reason code per entry in that order and whose reasons carry the item
-//! > each was weighed against, with nothing written. An entry missing what its action takes is
+//! > sentence lists one reason code per entry in that order and whose reasons carry, per entry,
+//! > the code it was cancelled under and the item it was weighed against, with nothing written.
+//! > An entry missing what its action takes is
 //! > refused BEFORE the call in AppSync's own wording for that fault, classified as a failure
 //! > of the mapping template where the request object was rendered by one and as a failure of
 //! > the resolver's own code otherwise.
@@ -125,7 +126,7 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
     );
 
     // A read transaction answers one slot per entry, in the request's own order, with the
-    // slot of a key the table holds no item for left `null` — so a hole keeps its position.
+    // slot of a key the table holds no item for left EMPTY — so a hole keeps its position.
     let read = answered(
         "a read transaction whose middle key holds no item",
         &api,
@@ -147,7 +148,7 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
         read["items"],
         json!([
             {KEY_ATTRIBUTE: "T-1", "qty": 4},
-            Value::Null,
+            {},
             {KEY_ATTRIBUTE: "T-1", "other": "blue"},
         ]),
         "case \"a read transaction whose middle key holds no item\": expected one slot per \
@@ -208,7 +209,7 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
     assert_eq!(
         cancelled.2["cancellationReasons"],
         json!([
-            {},
+            {"type": "None", "message": "None", "item": Value::Null},
             {
                 "type": "ConditionalCheckFailed",
                 "message": "The conditional request failed",

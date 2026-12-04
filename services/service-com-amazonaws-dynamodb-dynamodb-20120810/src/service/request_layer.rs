@@ -121,7 +121,7 @@ use aws_smithy_types::{BigDecimal, BigInteger, Blob, DateTime, Document};
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess};
 use serde_json::{json, Value};
 use service_common::json_wire_values::{
-    ARRAY_VALUE, BOOLEAN_VALUE, NULL_VALUE, NUMBER_VALUE, OBJECT_VALUE,
+    ARRAY_VALUE, BOOLEAN_VALUE, NULL_VALUE, NUMBER_VALUE, OBJECT_VALUE, STRING_VALUE,
 };
 use smithy_server_runtime::{DeserializableStruct, Operation, ServerHttpProtocol, Service};
 
@@ -2028,15 +2028,25 @@ fn as_literal(document: &Value, unreadable: Unreadable) -> Unreadable {
 /// literal the member can be read from in no form at all, which is the value a refusal is
 /// then about.
 ///
-/// Two conversions, both of them the PROTOCOL's rather than rules of the model, so each is
+/// Three conversions, all of them the PROTOCOL's rather than rules of the model, so each is
 /// applied wherever the model declares that type: a quoted literal spelling a flag is read as
-/// the flag it spells, and a number carrying a fraction standing where a whole number is
+/// the flag it spells, a number carrying a fraction standing where a whole number is
 /// modelled is read as the whole number it truncates to — the codec itself already reads one
-/// whose fraction is zero, so what this adds is the truncation. A literal needing neither
-/// conversion never reaches here: the codec read it.
+/// whose fraction is zero, so what this adds is the truncation — and base64 text carrying
+/// characters the alphabet does not is read as the encoding those characters are formatting of.
+/// A literal needing none of them never reaches here: the codec read it.
 fn readable(target: ShapeType, carried: &Value) -> Option<Value> {
     match (target, carried) {
         (ShapeType::Boolean, Value::String(text)) => boolean_text(text).map(Value::Bool),
+        // Base64 text carrying characters outside the alphabet is read as the encoding those
+        // characters are formatting of ([`note_base64`]): the significant characters, which is
+        // the text the bytes are decoded from. Text already made of nothing else is no such
+        // reading — whatever refused it, it was not its formatting.
+        (ShapeType::Blob, Value::String(text)) => {
+            let significant = base64_alphabet_only(text);
+            (significant.chars().count() != text.chars().count())
+                .then(|| Value::String(significant))
+        }
         (
             ShapeType::Byte | ShapeType::Short | ShapeType::Integer | ShapeType::Long,
             Value::Number(number),
@@ -2308,24 +2318,70 @@ fn wire_name(member: &Schema) -> &str {
         .unwrap_or_default()
 }
 
-/// Record `text` — standing where a blob is modelled, and undecodable — as the defect of its
-/// LENGTH, when that is what makes it undecodable.
+/// Record what is wrong with `text` — standing where a blob is modelled, and undecodable.
 ///
-/// Base64 carries every three bytes as a group of four characters, so text that is not a
-/// whole number of those groups encodes no bytes at all, whatever characters it holds. Text
-/// of a legal length that still does not decode is left unrecorded: this service states no
-/// sentence for that defect, so inventing one here would answer a caller with prose nothing
-/// grounds, and the codec's own refusal of it stands.
-fn note_base64(found: &RefCell<Option<Unreadable>>, text: &str) {
+/// Two defects, asked in this order:
+///
+/// * text carrying characters OUTSIDE the base64 alphabet is text the protocol reads after
+///   all: those characters carry none of the bytes ([`base64_alphabet_only`]), so the value is
+///   recorded as one standing where a blob is modelled and the layer above carries it in the
+///   form the protocol reads it in ([`readable`]) — which is why one payload encoded cleanly
+///   and the same payload encoded with line breaks, spaces or any other such character woven
+///   through it are ONE value, equal wherever this service compares blobs (a member of a
+///   binary set among them);
+/// * text made of the alphabet alone that is not a whole number of GROUPS encodes no bytes at
+///   all: base64 carries every three bytes as a group of four characters, and the sentence for
+///   it names the one fact that makes it undecodable, the length found.
+///
+/// Text of a legal length, made of the alphabet alone, that still does not decode is left
+/// unrecorded: this service states no sentence for that defect, so inventing one here would
+/// answer a caller with prose nothing grounds, and the codec's own refusal of it stands.
+fn note_base64(found: &RefCell<Option<Unreadable>>, at: &Trail, slot: Slot, text: &str) {
     let characters = text.chars().count();
-    if characters.is_multiple_of(BASE64_GROUP) {
+    let significant = base64_alphabet_only(text);
+    let mut held = found.borrow_mut();
+    if held.is_some() {
         return;
     }
-    let mut held = found.borrow_mut();
-    if held.is_none() {
+    if significant.chars().count() != characters {
+        *held = Some(Unreadable::Class {
+            target: ShapeType::Blob,
+            class: STRING_VALUE,
+            slot,
+            at: at.borrow().clone(),
+        });
+        return;
+    }
+    if !characters.is_multiple_of(BASE64_GROUP) {
         *held = Some(Unreadable::Base64Length { characters });
     }
 }
+
+/// `text` with every character OUTSIDE the base64 alphabet left out, which is the text a blob
+/// is decoded from.
+///
+/// A base64 encoding is made of the 64 characters of the alphabet and the padding character,
+/// and nothing else carries any of the bytes: the line breaks a wrapped encoding is split on,
+/// the spaces and tabs a pretty-printed one is laid out with and any other character standing
+/// between the groups are formatting of the text rather than content of the value. So they are
+/// skipped and the bytes of the remaining characters are the value — which is why one payload
+/// encoded cleanly and the same payload encoded with such characters woven through it are ONE
+/// value, equal wherever this service compares blobs (a member of a binary set among them).
+fn base64_alphabet_only(text: &str) -> String {
+    text.chars().filter(|held| is_base64_character(*held)).collect()
+}
+
+/// Whether one character is part of a base64 encoding: a character of the alphabet
+/// (`A-Z a-z 0-9 + /`) or the padding that completes the last group.
+fn is_base64_character(character: char) -> bool {
+    character.is_ascii_alphanumeric()
+        || character == '+'
+        || character == '/'
+        || character == BASE64_PADDING
+}
+
+/// The character a base64 encoding pads its last group out with.
+const BASE64_PADDING: char = '=';
 
 /// The CLASS of JSON value a codec refusal is about, or `None` when the refusal is not about
 /// a value's type.
@@ -2513,7 +2569,9 @@ impl ShapeDeserializer for Probe<'_, '_> {
     /// can be decoded from names no JSON class, so nothing above it could otherwise tell that
     /// failure from a value that was read and then broke a rule ([`note_base64`]). The
     /// decoder asked is the one the codec itself decodes a blob with, so this read admits
-    /// exactly the texts the read it stands in for admits.
+    /// exactly the texts the read it stands in for admits — and the text a body carries where
+    /// that decoder admits none is recorded so the layer above can ask whether the protocol
+    /// READS it after all ([`readable`]).
     fn read_blob(&mut self, schema: &Schema) -> Result<Blob, SerdeError> {
         let found = self.found;
         let at = self.at;
@@ -2525,7 +2583,7 @@ impl ShapeDeserializer for Probe<'_, '_> {
         match ::aws_smithy_types::base64::decode(&text) {
             Ok(bytes) => Ok(Blob::new(bytes)),
             Err(undecodable) => {
-                note_base64(found, &text);
+                note_base64(found, at, slot, &text);
                 Err(SerdeError::custom(format!("invalid base64: {undecodable}")))
             }
         }

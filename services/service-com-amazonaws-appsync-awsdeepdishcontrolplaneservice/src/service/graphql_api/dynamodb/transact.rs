@@ -109,7 +109,13 @@ pub(super) fn write_request(requested: &Json) -> Result<Json, Refused> {
 }
 
 /// The result a `TransactGetItems` answers: one slot per entry of the request, in that order,
-/// `null` where the table held no item for the entry's key.
+/// and the EMPTY item where the table held none for the entry's key.
+///
+/// A transactional read answers one `ItemResponse` per entry and "if the requested item could
+/// not be retrieved, the ItemResponse object is empty" (`ItemResponse$Item`), so the slot of an
+/// entry whose key stood at no item is the empty item that response carries rather than no value
+/// at all: every slot of the list is an item, which is what lets a resolver read
+/// `items[i]` for the entry at `i` without first asking whether anything stood there.
 pub(super) fn get_result(answered: &Json) -> Json {
     let items: Vec<Json> = answered
         .get(RESPONSES_OUTPUT)
@@ -117,7 +123,10 @@ pub(super) fn get_result(answered: &Json) -> Json {
         .map(|responses| {
             responses
                 .iter()
-                .map(|response| plain_member(response, ITEM_OUTPUT))
+                .map(|response| match plain_member(response, ITEM_OUTPUT) {
+                    Json::Null => Json::Object(JsonMap::new()),
+                    held => held,
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -162,10 +171,20 @@ pub(super) fn cancelled(call: Call, document: &Json) -> Option<Json> {
 /// The reasons the called service answered, or `None` for a refusal that named none — which is
 /// every refusal that is not a cancellation.
 ///
-/// Each reason carries the members that reason HAS and no others: an entry nothing was wrong
-/// with carries its code alone ("if no error occurred for the associated item an error with a
-/// Null code and Null message will be present"), while the one that stopped the transaction
-/// carries its sentence and — where its action asked for it — the item it was weighed against.
+/// EVERY entry of the transaction has a reason and every reason carries the same three members,
+/// because what a response half does with them is walk the list and compare each entry's own:
+///
+/// * `type` — the `Code` the entry was cancelled under;
+/// * `message` — the sentence stating it;
+/// * `item` — the item the entry's condition was weighed against, where its action asked for
+///   that item ("use `ReturnValuesOnConditionCheckFailure` to get the item attributes if the
+///   condition fails"), and `null` where it did not.
+///
+/// An entry nothing was wrong with is answered no sentence of its own and the code that says
+/// exactly that — "if no error occurred for the associated item an error with a Null code and
+/// Null message will be present" — so BOTH of its first two members state that code
+/// ([`NO_CANCELLATION_REASON`]): a slot stating nothing at all could not be told from one no
+/// reason was reported for.
 fn reasons(document: &Json) -> Option<Json> {
     let answered = document
         .get(CANCELLATION_REASONS_OUTPUT)
@@ -173,27 +192,26 @@ fn reasons(document: &Json) -> Option<Json> {
     let read: Vec<Json> = answered
         .iter()
         .map(|reason| {
+            let stated = |member: &str| {
+                reason
+                    .get(member)
+                    .filter(|held| !held.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| Json::String(NO_CANCELLATION_REASON.to_string()))
+            };
             let mut carried = JsonMap::new();
-            // An entry nothing was wrong with is answered the code that says exactly that —
-            // "if no error occurred for the associated item an error with a Null code and Null
-            // message will be present" — so its slot carries no reason of its own.
-            if let Some(code) = reason
-                .get(CANCELLATION_CODE_OUTPUT)
-                .filter(|code| !code.is_null())
-                .filter(|code| code.as_str() != Some(NO_CANCELLATION_CODE))
-            {
-                carried.insert(CANCELLATION_TYPE_MEMBER.to_string(), code.clone());
-            }
-            if let Some(stated) = reason
-                .get(CANCELLATION_MESSAGE_OUTPUT)
-                .filter(|stated| !stated.is_null())
-            {
-                carried.insert(CANCELLATION_MESSAGE_MEMBER.to_string(), stated.clone());
-            }
-            let item = plain_member(reason, ITEM_OUTPUT);
-            if !item.is_null() {
-                carried.insert(CANCELLATION_ITEM_MEMBER.to_string(), item);
-            }
+            carried.insert(
+                CANCELLATION_TYPE_MEMBER.to_string(),
+                stated(CANCELLATION_CODE_OUTPUT),
+            );
+            carried.insert(
+                CANCELLATION_MESSAGE_MEMBER.to_string(),
+                stated(CANCELLATION_MESSAGE_OUTPUT),
+            );
+            carried.insert(
+                CANCELLATION_ITEM_MEMBER.to_string(),
+                plain_member(reason, ITEM_OUTPUT),
+            );
             Json::Object(carried)
         })
         .collect();
@@ -415,7 +433,7 @@ const GET_ENTRY_KIND: &str = "transact get item";
 /// The member a transactional request object states its actions in, and the members one entry
 /// of it carries.
 pub(super) const TRANSACT_ITEMS_MEMBER: &str = "transactItems";
-const TABLE_MEMBER: &str = "table";
+pub(super) const TABLE_MEMBER: &str = "table";
 const RETURN_VALUES_ON_CONDITION_CHECK_FAILURE_MEMBER: &str =
     "returnValuesOnConditionCheckFailure";
 
@@ -449,10 +467,10 @@ const CANCELLATION_REASONS_OUTPUT: &str = "CancellationReasons";
 const CANCELLATION_CODE_OUTPUT: &str = "Code";
 const CANCELLATION_MESSAGE_OUTPUT: &str = "Message";
 
-/// The `CancellationReason$Code` an entry nothing was wrong with carries: "if no error occurred
-/// for the associated item an error with a Null code and Null message will be present", so such
-/// an entry's slot states no reason of its own.
-const NO_CANCELLATION_CODE: &str = "None";
+/// The value BOTH the code and the sentence of an entry nothing was wrong with state: "if no
+/// error occurred for the associated item an error with a Null code and Null message will be
+/// present", and that is how such an entry's reason names itself ([`reasons`]).
+const NO_CANCELLATION_REASON: &str = "None";
 
 /// The value `ReturnValuesOnConditionCheckFailure` takes for an action that asks for NO item:
 /// "the valid values are: NONE and ALL_OLD".
@@ -535,8 +553,8 @@ mod tests {
     }
 
     /// RULE: a read transaction carries one `Get` per entry and answers one slot per entry in
-    /// the request's own order — `null` where the table held no item for that entry's key, so
-    /// a hole keeps its position.
+    /// the request's own order — the EMPTY item where the table held none for that entry's key,
+    /// so a hole keeps its position and every slot is still an item.
     #[test]
     fn a_read_transaction_answers_one_slot_per_entry_in_request_order() {
         let requested = json!({
@@ -570,7 +588,7 @@ mod tests {
         assert_eq!(
             read,
             json!({
-                "items": [{"id": "A-1", "n": 2}, Json::Null, {"id": "A-2"}],
+                "items": [{"id": "A-1", "n": 2}, {}, {"id": "A-2"}],
                 "cancellationReasons": Json::Null,
             }),
             "case \"a missing middle item\": got {read}"
@@ -658,7 +676,7 @@ mod tests {
             json!({
                 "keys": Json::Null,
                 "cancellationReasons": [
-                    {},
+                    {"type": "None", "message": "None", "item": Json::Null},
                     {
                         "type": "ConditionalCheckFailed",
                         "message": "The conditional request failed",

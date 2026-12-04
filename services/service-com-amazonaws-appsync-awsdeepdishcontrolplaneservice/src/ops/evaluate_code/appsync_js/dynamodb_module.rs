@@ -18,6 +18,13 @@
 //!   from a payload stating the key it addresses, the item it writes, the changes it makes and
 //!   the condition, filter or projection it holds over, with every plain value MARSHALLED as
 //!   the attribute value DynamoDB holds it as;
+//! * `batchGet`, `batchPut`, `batchDelete`, `transactGet` and `transactWrite` — the same, for
+//!   the calls that address MANY items at once: the tables a batch names, and the entries a
+//!   transaction states;
+//! * `toStringSet`, `toNumberSet` and `toBinarySet` — ONE typed value rather than a request
+//!   object, which is how a resolver states a SET: a JSON list has no type of its own, so the
+//!   helper says which set DynamoDB holds its elements as, and the payload it is written into
+//!   carries that set;
 //! * `operations` — what an update does to ONE attribute (add to it, append to or prepend to
 //!   the list it holds, count it up or down, replace it, write one element of it, drop it),
 //!   each a value the `update` helper reads back out of the update it is handed. They are the
@@ -58,12 +65,28 @@ export const update = builder("update");
 export const query = builder("query");
 export const scan = builder("scan");
 export const sync = builder("sync");
+export const batchGet = builder("batchGet");
+export const batchPut = builder("batchPut");
+export const batchDelete = builder("batchDelete");
+export const transactGet = builder("transactGet");
+export const transactWrite = builder("transactWrite");
+// The SETS: each is handed the list its members are, rather than a payload a request object is
+// built from, and answers the one typed value that list stands for — which the payload it is
+// written into carries as that set.
+export const toStringSet = builder("toStringSet");
+export const toNumberSet = builder("toNumberSet");
+export const toBinarySet = builder("toBinarySet");
 // Each `operations.*` value STATES what an update does to one attribute, so it is a value the
 // update it sits in carries rather than a call of its own. They are the `util` library's own
 // ([`super::UTILS_MODULE_SOURCE`]), re-exported here under the name a resolver imports them by:
 // one definition of each change, whichever of the two a resolver reaches for.
 export const operations = util.dynamodb.operations;
-export default { get, put, remove, update, query, scan, sync, operations };
+export default {
+    get, put, remove, update, query, scan, sync,
+    batchGet, batchPut, batchDelete, transactGet, transactWrite,
+    toStringSet, toNumberSet, toBinarySet,
+    operations,
+};
 "#;
 
 #[cfg(test)]

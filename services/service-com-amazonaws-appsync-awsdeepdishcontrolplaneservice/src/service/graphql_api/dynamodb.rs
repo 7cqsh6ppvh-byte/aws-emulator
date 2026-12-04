@@ -190,7 +190,9 @@ pub async fn answered(
             return Err(Refused {
                 message: refusal,
                 error_type: answered_error_type(ACCESS_DENIED_EXCEPTION),
-                data: None,
+                // A BATCH that was refused as a whole carried none of the items it addressed
+                // out, which is what it REPORTS per table ([`batch_refusal_result`]).
+                data: batch_refusal_result(call, &body).map(Box::new),
                 document: None,
             });
         }
@@ -251,6 +253,15 @@ pub async fn answered(
                         ..refusal
                     });
                 }
+            }
+            // And a BATCH the called service refused as a whole carried none of the items it
+            // addressed out, which it reports per table in the same way
+            // ([`batch_refusal_result`]).
+            if let Some(carried) = batch_refusal_result(call, &body) {
+                return Err(Refused {
+                    data: Some(Box::new(carried)),
+                    ..refusal
+                });
             }
             return Err(refusal);
         }
@@ -942,6 +953,69 @@ fn answered_for(read: &[Json], key: &Json) -> Json {
                 .all(|(attribute, value)| item.get(attribute) == Some(value))
         })
         .map_or(Json::Null, plain_value)
+}
+
+/// What a BATCH call REFUSED AS A WHOLE reports, which is the step's own `ctx.result` while its
+/// response half runs over the failure: one slot per item it addressed, per table, and every one
+/// of those items reported as one the call did NOT carry out — or `None` for a call that is no
+/// batch, which reports no such value.
+///
+/// A batch that was refused before any of its tables was read or written got to NONE of the
+/// items it named, and that is exactly what `unprocessedKeys` and `unprocessedItems` state: the
+/// keys and the items left for the caller to retry. So a resolver reads such a refusal the same
+/// way it reads a call that got to only some of them — one entry per table it asked about, with
+/// the slots of `data` empty — rather than having to tell a refused call from a partial one.
+///
+/// Read off the CALL that was built ([`Call::wire_request`]), because that is where every table
+/// the request named carries the keys and the items it addressed.
+fn batch_refusal_result(call: Call, body: &Json) -> Option<Json> {
+    if !call.is_batch() {
+        return None;
+    }
+    let addressed = |entry: &Json| match call {
+        Call::BatchDeleteItem => entry
+            .get(DELETE_REQUEST_INPUT)
+            .and_then(|delete| delete.get(KEY_INPUT))
+            .map(plain_value),
+        Call::BatchPutItem => entry
+            .get(PUT_REQUEST_INPUT)
+            .and_then(|put| put.get(ITEM_INPUT))
+            .map(plain_value),
+        _ => Some(plain_value(entry)),
+    };
+    let mut data = JsonMap::new();
+    let mut left = JsonMap::new();
+    for (name, stated) in body
+        .get(REQUEST_ITEMS_INPUT)
+        .and_then(Json::as_object)
+        .into_iter()
+        .flatten()
+    {
+        // A read batch states the keys of one table under that table's own `Keys`; a write
+        // batch states the writes themselves as the table's list.
+        let entries = match call {
+            Call::BatchGetItem => stated.get(KEYS_INPUT).and_then(Json::as_array),
+            _ => stated.as_array(),
+        };
+        let addressed: Vec<Json> = entries
+            .into_iter()
+            .flatten()
+            .filter_map(addressed)
+            .collect();
+        data.insert(
+            name.clone(),
+            Json::Array(addressed.iter().map(|_| Json::Null).collect()),
+        );
+        left.insert(name.clone(), Json::Array(addressed));
+    }
+    let unprocessed = match call {
+        Call::BatchPutItem => UNPROCESSED_ITEMS_MEMBER,
+        _ => UNPROCESSED_KEYS_MEMBER,
+    };
+    Some(json!({
+        DATA_MEMBER: Json::Object(data),
+        unprocessed: Json::Object(left),
+    }))
 }
 
 /// The result of one WRITE batch: what it carried per table, read back out of the call it

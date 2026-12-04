@@ -513,7 +513,10 @@ async fn a_call_this_data_source_cannot_make_is_reported_to_the_caller() {
                 "code": "export function request(ctx) {\n\
                          return {statements: ['SELECT * FROM no_such_table']};\n\
                          }\n\
-                         export function response(ctx) { return ctx.result; }",
+                         export function response(ctx) {\n\
+                         if (ctx.error) { util.error(ctx.error.message, ctx.error.type); }\n\
+                         return ctx.result;\n\
+                         }",
                 "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
             }),
             "no_such_table",

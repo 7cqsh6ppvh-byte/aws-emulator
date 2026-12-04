@@ -82,8 +82,14 @@ const PUT_REQUEST: &str = r#"{
   "attributeValues": $util.dynamodb.toMapValuesJson({"note": "written"})
 }"#;
 
-/// The response half: the item the call answered, as the field's value.
-const PUT_RESPONSE: &str = "$util.toJson($ctx.result)";
+/// The response half: the item the call answered, as the field's value — and the refusal a call
+/// the permissions in force did not admit is reported as the field's own error, which a response
+/// half has to RAISE for the client to see it (a half that answers a value of its own instead has
+/// handled the failure).
+const PUT_RESPONSE: &str = "#if($ctx.error)\n\
+                            $util.error($ctx.error.message, $ctx.error.type)\n\
+                            #end\n\
+                            $util.toJson($ctx.result)";
 
 /// The note every served write stores, which is what proves the call was made with the request
 /// the template rendered.

@@ -212,7 +212,14 @@ $util.qr($entries.add($util.dynamodb.toMapValues({"id": $id, "category": $ctx.ar
 
 /// The response templates: the result as it stands, the items of a selection, the written
 /// entries of one table of a batch, and what the previous step of a pipeline came to.
-const RESULT_RESPONSE: &str = "$util.toJson($ctx.result)";
+///
+/// The first RAISES what went wrong with the call before it reports the result, because a
+/// response half that answers a value of its own instead has HANDLED the failure: the refusal a
+/// client sees is the one its definition raised.
+const RESULT_RESPONSE: &str = "#if($ctx.error)\n\
+                               $util.error($ctx.error.message, $ctx.error.type)\n\
+                               #end\n\
+                               $util.toJson($ctx.result)";
 const ITEMS_RESPONSE: &str = "$util.toJson($ctx.result.items)";
 const BATCH_RESPONSE: &str = "$util.toJson($ctx.result.data.<table>)";
 const PREVIOUS_RESPONSE: &str = "$util.toJson($ctx.prev.result)";

@@ -651,8 +651,12 @@ async fn a_data_source_this_endpoint_does_not_call_is_reported_to_the_caller() {
     }
 }
 
+/// RULE: a data-source call that FAILED is handed to the step's response half, and what that
+/// half answers decides the field: a half that returns a value has HANDLED the failure, so the
+/// field carries that value and the result reports no error of the call. Only a half that
+/// RAISES reports it (which the suite's own resolver does).
 #[tokio::test]
-async fn a_call_that_failed_is_reported_even_where_the_response_half_ignores_the_error() {
+async fn a_response_half_that_handles_the_error_decides_the_field() {
     let router = emulator();
     let bus = given_bus(&router, "unhandled").await;
     // A role whose documents do NOT allow the publication, so the call the data source makes
@@ -666,13 +670,13 @@ async fn a_call_that_failed_is_reported_even_where_the_response_half_ignores_the
     .await;
     let api = create_api(&router, "unhandled", &bus, &role).await;
 
-    // Two further resolvers on the SAME data source, neither of whose response halves reads
-    // `ctx.error`: one written in code, one in mapping templates. A half that neither raises
-    // an error of its own nor appends one leaves the failure unhandled, so the field reports
-    // it rather than the value a call that failed never produced.
+    // Two further resolvers on the SAME data source, each of whose response halves READS
+    // `ctx.error` and answers a value of its own instead of raising it: one written in code,
+    // one in mapping templates. The value each returned is the field's, and the result carries
+    // no error at all.
     let definitions: &[(&str, &str, Value)] = &[
         (
-            "a response half written in code that returns the result",
+            "a response half written in code that answers its own value",
             "publishCoded",
             json!({
                 "fieldName": "publishCoded",
@@ -681,12 +685,14 @@ async fn a_call_that_failed_is_reported_even_where_the_response_half_ignores_the
                 "code": "export function request(ctx) {\n\
                          return {operation: 'PutEvents', events: JSON.parse(ctx.args.events)};\n\
                          }\n\
-                         export function response(ctx) { return ctx.result; }",
+                         export function response(ctx) {\n\
+                         return ctx.error ? {failedCount: 1, eventIds: []} : ctx.result;\n\
+                         }",
                 "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
             }),
         ),
         (
-            "a response half written in templates that renders the result",
+            "a response half written in templates that renders its own value",
             "publishTemplated",
             json!({
                 "fieldName": "publishTemplated",
@@ -695,7 +701,12 @@ async fn a_call_that_failed_is_reported_even_where_the_response_half_ignores_the
                 "requestMappingTemplate":
                     "{\"version\": \"2018-05-29\", \"operation\": \"PutEvents\", \
                       \"events\": $ctx.args.events}",
-                "responseMappingTemplate": "$util.toJson($ctx.result)",
+                "responseMappingTemplate":
+                    "#if($ctx.error)\n\
+                     {\"failedCount\": 1, \"eventIds\": []}\n\
+                     #else\n\
+                     $util.toJson($ctx.result)\n\
+                     #end\n",
             }),
         ),
     ];
@@ -716,15 +727,14 @@ async fn a_call_that_failed_is_reported_even_where_the_response_half_ignores_the
         })];
         let answered = published_through(case, &api, field, &events).await;
         assert_eq!(
-            answered["errors"][0]["errorType"].as_str(),
-            Some(ACCESS_DENIED_ERROR_TYPE),
-            "case {case:?}: expected the refused call to be reported to the caller, got \
-             {answered}"
+            answered.get("errors"),
+            None,
+            "case {case:?}: a handled failure reports no error of the call, got {answered}"
         );
         assert_eq!(
             answered["data"][field],
-            Value::Null,
-            "case {case:?}: a field whose call failed carries no value, got {answered}"
+            json!({"failedCount": 1, "eventIds": []}),
+            "case {case:?}: expected the value the response half answered, got {answered}"
         );
     }
 }
