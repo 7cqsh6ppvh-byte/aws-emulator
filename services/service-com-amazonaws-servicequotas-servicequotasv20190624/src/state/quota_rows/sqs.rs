@@ -45,13 +45,15 @@ use super::*;
 /// published `Description` no source available here states carries none, rather than a
 /// sentence this emulator words itself.
 ///
-/// THE CODE NO SOURCE BINDS. `L-6A03DCE9` is a code this catalog publishes whose own quota
-/// no source available here names, so it carries the plane one of the bindings above
-/// displaced — the visibility timeout of a consumed message — as the module header says
-/// such a row does. That is not a claim that AWS publishes that plane under that code. The
-/// message group ID length, the redrive-policy receive count, the receive request's wait
-/// time and the message deduplication-ID length are left with no code of their own and are
-/// therefore published under no row.
+/// The recorded listing also states the quota published under `L-6A03DCE9` (`Conditions per
+/// Queue Policy`, 10, NOT adjustable, as a bare count), which is the CONDITION plane of a
+/// queue policy beside the action, statement and principal planes of the same document.
+///
+/// The visibility timeout of a consumed message, which this catalog used to key on
+/// `L-6A03DCE9`, is the plane that binding displaced: the message group ID length, the
+/// redrive-policy receive count, the receive request's wait time, the message
+/// deduplication-ID length and it are left with no code of their own and are therefore
+/// published under no row.
 pub(in crate::state) fn sqs_quotas() -> Vec<QuotaRow> {
     vec![
         // The retention of ONE message. The quota is published in seconds, at the four
@@ -81,16 +83,12 @@ pub(in crate::state) fn sqs_quotas() -> Vec<QuotaRow> {
             .code("L-4FF3DAAF")
             .fixed()
             .describe("The length of a batched message ID."),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the `L-49DA5CEC` binding displaced (see the header).
-        quota("Visibility Timeout", 43_200.0)
+        // The CONDITION plane of a queue policy, which the recorded listing publishes
+        // under this code as a bare count with the sentence of the policy-document class.
+        quota("Conditions per Queue Policy", 10.0)
             .code("L-6A03DCE9")
-            .unit("Seconds")
             .fixed()
-            .describe(
-                "The time, in seconds, that a received message is hidden from the other \
-                 consumers of the queue.",
-            ),
+            .describe("The number of conditions in a queue policy."),
         quota("Actions per Queue Policy", 7.0)
             .code("L-79B6240C")
             .fixed()

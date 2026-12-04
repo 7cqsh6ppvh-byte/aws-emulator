@@ -213,7 +213,7 @@ const BOUND: &[Bound] = &[
         service_code: "sns",
         quota_code: "L-856966E8",
         quota_name: "OptInPhoneNumber Transactions per Second",
-        value: 30.0,
+        value: 20.0,
         unit: "None",
         adjustable: false,
         description: "The maximum number of times the OptInPhoneNumber action can be called \
@@ -428,9 +428,12 @@ const BOUND: &[Bound] = &[
         description: "The maximum number of IPv4 CIDR blocks per VPC. The primary CIDR \
                       block and all secondary CIDR blocks count toward this quota. This \
                       quota can be increased up to a maximum of 50.",
-        period: None,
-        metric: Metric::None,
-        resource_plane: None,
+        period: Some((5, "MINUTE")),
+        metric: Metric::Resources {
+            usage_service: "EC2",
+            resource: "IPv4CidrBlocksPerVPC",
+        },
+        resource_plane: Some(("AWS::EC2::VPC", "ACCOUNT")),
     },
     // The service-network catalog: the Region's service-network plane and one service
     // network's endpoint plane, each with the clause that states the quota is raised by
@@ -494,13 +497,11 @@ const BOUND: &[Bound] = &[
     Bound {
         service_code: "wafv2",
         quota_code: "L-C5E4D334",
-        quota_name: "Maximum number of Application Load Balancer associations per web ACL \
-                     in WAF for regional",
+        quota_name: "Maximum number of ALB associations per web ACL in WAF for regional",
         value: 100.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of Application Load Balancer associations per web \
-                      ACL for regional.",
+        description: "The maximum number of ALB associations per web ACL for regional.",
         period: None,
         metric: Metric::None,
         resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
@@ -512,7 +513,8 @@ const BOUND: &[Bound] = &[
         value: 100.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of IP sets per account for regional.",
+        description: "The maximum number of IP sets you can create in your account for \
+                      regional.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "AWS WAF",

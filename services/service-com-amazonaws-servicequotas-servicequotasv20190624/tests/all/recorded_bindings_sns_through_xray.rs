@@ -515,8 +515,9 @@ const BOUND: &[Bound] = &[
         value: 500.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of resource configurations per service network. For \
-                      additional capacity and limit increases, contact AWS Support.",
+        description: "The maximum number of resource configurations associated with a \
+                      service network. For additional capacity and limit increases, contact \
+                      AWS Support.",
         period: None,
         metric: Metric::None,
         resource_plane: None,
@@ -528,8 +529,8 @@ const BOUND: &[Bound] = &[
         value: 5.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of security groups per VPC and service network \
-                      association.",
+        description: "The maximum number of security groups that you can add to an \
+                      association between a VPC and a service network.",
         period: None,
         metric: Metric::None,
         resource_plane: None,

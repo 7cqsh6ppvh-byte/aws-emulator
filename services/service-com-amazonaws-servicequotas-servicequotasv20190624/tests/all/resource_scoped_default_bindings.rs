@@ -112,16 +112,21 @@ const ROWS: &[Row] = &[
         ),
         resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_ALL)),
     },
-    // The plane the `L-71C2E81B` binding displaced, under the code it is carried by: a
-    // FIXED row managed for the account, so it publishes no context and takes no increase.
+    // The CHARACTERS one regex pattern of the account may hold, under the code the
+    // recorded listing publishes it under: a FIXED row managed for the account, so it
+    // publishes no context and takes no increase.
     Row {
         service_code: "wafv2",
         quota_code: "L-0224FEE0",
-        quota_name: "Statement nesting depth per rule",
-        value: 10.0,
+        quota_name: "Maximum number of characters allowed in a regex pattern per account in \
+                     WAF for regional",
+        value: 200.0,
         unit: "None",
         adjustable: false,
-        description: Some("The maximum nesting depth of the statements of one rule."),
+        description: Some(
+            "The maximum number of characters allowed in a regex pattern in your account for \
+             regional.",
+        ),
         resource_plane: None,
     },
     // Another service's per-resource planes, published at the ACCOUNT level: the value is

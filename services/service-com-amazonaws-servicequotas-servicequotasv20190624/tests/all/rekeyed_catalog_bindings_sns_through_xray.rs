@@ -370,7 +370,8 @@ const BOUND: &[Bound] = &[
         value: 8.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of private IP addresses per private NAT gateway.",
+        description: "The maximum number of private IP addresses that can be assigned to a \
+                      single NAT Gateway of connectivity type private.",
         period: None,
         metric: Metric::None,
     },
@@ -408,7 +409,9 @@ const BOUND: &[Bound] = &[
         value: 5.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of domain verifications per account.",
+        description: "The maximum number of domain verifications that can be created per \
+                      account. For additional capacity and limit increases, contact AWS \
+                      Support.",
         period: None,
         metric: Metric::None,
     },
@@ -421,7 +424,8 @@ const BOUND: &[Bound] = &[
         value: 10.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of regex pattern sets per account for regional.",
+        description: "The maximum number of regex pattern sets you can create in your \
+                      account for regional.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "AWS WAF",

@@ -155,24 +155,28 @@ const BOUND: &[Bound] = &[
             "ApproximateNumberOfPendingSubscriptions",
         )),
     },
-    // Two planes published over no window and with no usage metric at all: a counted one,
-    // and the shape of one message — measured in `Bytes` and published as fixed.
+    // The account's TOPIC plane, which the listing publishes under its own code: a counted
+    // plane metered by the service's resource count over the five-minute window those
+    // counts are published on, described as a plane counted across all regions.
     Bound {
-        quota_code: "L-F514C636",
+        quota_code: "L-61103206",
         quota_name: "Topics per Account",
         value: 100_000.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of topics in this account in the current Region.",
-        period: None,
-        metric: None,
+        description: "The maximum number of Amazon SNS topics that an AWS account can create \
+                      across all regions.",
+        period: Some((5, "MINUTE")),
+        metric: Some(("ResourceCount", "Maximum", "ApproximateNumberOfTopics")),
     },
+    // A plane published over no window and with no usage metric at all: the shape of one
+    // message, measured in `Bytes`.
     Bound {
         quota_code: "L-A228E0EB",
         quota_name: "Message Size",
         value: 262_144.0,
         unit: "Bytes",
-        adjustable: false,
+        adjustable: true,
         description: "The size, in bytes, of a published message.",
         period: None,
         metric: None,

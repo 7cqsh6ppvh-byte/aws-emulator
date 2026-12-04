@@ -241,7 +241,7 @@ const ROWS: &[Row] = &[
         quota_name: "Message Size",
         value: 262_144.0,
         unit: "Bytes",
-        adjustable: false,
+        adjustable: true,
         description: "The size, in bytes, of a published message.",
         period: None,
         metric: Metric::None,
@@ -340,7 +340,7 @@ const ROWS: &[Row] = &[
         quota_name: "Memory store retention",
         value: 8766.0,
         unit: "Hours",
-        adjustable: true,
+        adjustable: false,
         description: "The maximum time, in hours, that a table retains data in its memory store.",
         period: None,
         metric: Metric::None,
@@ -423,7 +423,8 @@ const ROWS: &[Row] = &[
         value: 100.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of IP sets per account for regional.",
+        description: "The maximum number of IP sets you can create in your account for \
+                      regional.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "AWS WAF",

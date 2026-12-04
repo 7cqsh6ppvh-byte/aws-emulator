@@ -39,7 +39,13 @@ fn timestream_request_rate(code: &str, api_name: &str, per_second: f64) -> Quota
 /// second), under `L-8DFD99E7` (`UpdateAccountSettings`, 1 per second), under `L-AE604CE2`
 /// (`ListTables`, 5 per second), under `L-00158752` (`ListScheduledQueries`), under
 /// `L-7565C2A8` (`CreateTable`, 1 per second) and under `L-6044E01C`
-/// (`DescribeBatchLoadTask`, 5 per second), beside the
+/// (`DescribeBatchLoadTask`, 5 per second), under `L-8892F7F6` (`CreateDatabase`, 1 per
+/// second), under `L-6C25862A` (`DescribeScheduledQuery`, 5 per second) and under
+/// `L-F98EACE7` (`DescribeDatabase`, 5 per second) and under `L-0C6E4BCB`
+/// (`ListDatabases`, whose published figure no source available here states, so the row
+/// carries the figure of this service's LIST-rate class — the 5 per second its recorded
+/// `ListTables`, `ListScheduledQueries` and `ListBatchLoadTasks` rows are published at),
+/// beside the
 /// wording and the adjustability of the whole rate class ([`timestream_request_rate`]). It
 /// also states the quota published under `L-1222731D` (the TABLES of an account, 50000,
 /// NOT adjustable, metered by the `AWS/Usage` resource count of the service's `Table`
@@ -61,21 +67,27 @@ fn timestream_request_rate(code: &str, api_name: &str, per_second: f64) -> Quota
 /// no source available here states AWS's code for them, so they are left to the
 /// default-quota-set gap rather than served under another quota's code.
 ///
-/// THE CODES NO SOURCE BINDS. `L-0C6E4BCB`, `L-16B72159`, `L-89E3B36D` and `L-279D7B08`
+/// THE CODES NO SOURCE BINDS. `L-16B72159`, `L-89E3B36D` and `L-279D7B08`
 /// are codes this catalog publishes whose own quota no source available here names, so each
-/// carries a plane one of the bindings above displaced — the `CreateDatabase` rate, the
+/// carries a plane one of the bindings above displaced — the
 /// account's concurrent queries, the `Query` rate and the `DeleteDatabase` rate — as the
 /// module header says such a row does. That is not a claim that AWS publishes those quotas
-/// under those codes. The `DescribeTable` rate and the query-string length are left with no
+/// under those codes. The `DescribeTable` rate, the query-string length and the per-database
+/// table plane are left with no
 /// code of their own and are therefore published under no row.
+///
+/// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
+/// plane, so every row below carries the adjustability recorded for ITS code rather than
+/// one its plane would imply.
 pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
     let rate = timestream_request_rate;
     vec![
         rate("L-00158752", "ListScheduledQueries", 5.0),
         rate("L-05CF2F29", "CancelQuery", 10.0),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the `L-1222731D` binding displaced (see the header).
-        rate("L-0C6E4BCB", "CreateDatabase", 1.0),
+        // The `ListDatabases` rate, which the recorded listing publishes under this code.
+        // Its published figure is not among the data available here, so the row carries the
+        // figure of this service's LIST-rate class (see the header).
+        rate("L-0C6E4BCB", "ListDatabases", 5.0),
         // The TABLES of the account: a counted plane rather than a rate, so the listing
         // publishes it metered by the `AWS/Usage` resource count of the service's table
         // series, over the window those counts are published over, and as NOT adjustable.
@@ -95,6 +107,7 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         // plane the `L-00158752` binding displaced (see the header).
         quota("Active queries per account", 1000.0)
             .code("L-16B72159")
+            .fixed()
             .describe(
                 "The maximum number of queries running at once in this account in the \
                  current Region.",
@@ -104,12 +117,13 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         rate("L-279D7B08", "DeleteDatabase", 1.0),
         quota("Databases per account", 500.0)
             .code("L-3F031494")
+            .fixed()
             .describe(
                 "The maximum number of databases in this account in the current Region.",
             ),
         rate("L-6044E01C", "DescribeBatchLoadTask", 5.0),
         rate("L-6B1915C6", "DeleteTable", 1.0),
-        rate("L-6C25862A", "DescribeDatabase", 10.0),
+        rate("L-6C25862A", "DescribeScheduledQuery", 5.0),
         rate("L-71D80F70", "DescribeEndpoints", 10.0),
         rate("L-7565C2A8", "CreateTable", 1.0),
         // The scheduled-query and batch-load rates the recorded listing names, each under
@@ -121,7 +135,7 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
             .code("L-7C9FE50E")
             .fixed()
             .describe("The maximum number of dimensions of one time series."),
-        rate("L-8892F7F6", "ListDatabases", 10.0),
+        rate("L-8892F7F6", "CreateDatabase", 1.0),
         // A code whose own published quota no source available here states, carrying the
         // plane the `L-AE604CE2` binding displaced (see the header).
         rate("L-89E3B36D", "Query", 10.0),
@@ -139,6 +153,7 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         quota("Memory store retention", 8766.0)
             .code("L-A83B13DB")
             .unit("Hours")
+            .fixed()
             .describe(
                 "The maximum time, in hours, that a table retains data in its memory store.",
             ),
@@ -161,13 +176,12 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         rate("L-F07A9AB4", "ListBatchLoadTasks", 5.0),
         quota("Scheduled queries per account", 10_000.0)
             .code("L-F1AC16A2")
+            .fixed()
             .describe(
                 "The maximum number of scheduled queries in this account in the current \
                  Region.",
             ),
-        quota("Tables per database", 50_000.0)
-            .code("L-F98EACE7")
-            .describe("The maximum number of tables in one database."),
+        rate("L-F98EACE7", "DescribeDatabase", 5.0),
         quota("Unique measure names per table", 1024.0)
             .code("L-FA296006")
             .fixed()
@@ -175,6 +189,7 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         rate("L-FD5A0C1A", "UpdateTable", 1.0),
         quota("Batch load tasks per account", 100.0)
             .code("L-FEB34FC6")
+            .fixed()
             .describe(
                 "The maximum number of batch load tasks in this account in the current \
                  Region.",

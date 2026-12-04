@@ -24,16 +24,23 @@ use super::*;
 /// The recorded listing states the quota published under `L-40A36AF9`
 /// (`Graphics.g6.4xlarge WorkSpaces`), under `L-BD784BE1` (`Graphics.g6.16xlarge
 /// WorkSpaces`), under `L-63F14199` (`Graphics.g7.2xlarge WorkSpaces`), under
-/// `L-F64A92CF` (`Graphics.g7.4xlarge WorkSpaces`), under `L-8C70C791` (the General
+/// `L-F64A92CF` (`Graphics.g7.4xlarge WorkSpaces`), under `L-6E205E73`
+/// (`Graphics.g6f.2xlarge WorkSpaces`), under `L-EF6817EC` (`Graphics.gr6.4xlarge
+/// WorkSpaces`), under `L-8C70C791` (the General
 /// Purpose Value streaming instances of the account's WorkSpaces Pools, 50) and under
 /// `L-9A67B5CB` (the account's `Standby WorkSpaces`, 5), every one of them metered by that
 /// plane's resource count and described by that plane's own sentence. The connection-alias
 /// association count, the `DescribeAccount` and `CreateTags` rates, the per-directory
-/// certificate count and the `StartWorkspaces` rate this catalog used to key on those
+/// certificate count, the `StartWorkspaces`, `AssociateIpGroups` and `RebootWorkspaces`
+/// rates this catalog used to key on those
 /// codes are NOT published here: no source available here states AWS's code for them, so
 /// they are left to the default-quota-set gap rather than served under another quota's
 /// code. A row whose published `Description` no source available here states carries none,
 /// rather than a sentence this emulator words itself.
+///
+/// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
+/// plane, so every row below carries the adjustability recorded for ITS code rather than
+/// one its plane would imply.
 ///
 /// THE CODE NO SOURCE BINDS. `L-158CE743` is a code this catalog publishes whose own quota
 /// no source available here names: the recording fixes its limit (0) and its adjustability
@@ -60,6 +67,7 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             ),
         quota("Graphics WorkSpaces", 0.0)
             .code("L-0798A2C9")
+            .fixed()
             .describe(
                 "The maximum number of Graphics WorkSpaces in this account in the current \
                  Region.",
@@ -78,6 +86,7 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             ),
         quota("GraphicsPro.g4dn WorkSpaces", 0.0)
             .code("L-0E312A12")
+            .fixed()
             .describe(
                 "The maximum number of GraphicsPro.g4dn WorkSpaces in this account in the \
                  current Region.",
@@ -109,7 +118,6 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             ),
         quota("Image copy requests in progress", 5.0)
             .code("L-2F7BEDD3")
-            .fixed()
             .describe("The maximum number of image copy requests running at once."),
         quota("IP access control groups per Region", 100.0)
             .code("L-337DA39D")
@@ -119,11 +127,9 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             ),
         quota("Rules per IP access control group", 10.0)
             .code("L-34278094")
-            .fixed()
             .describe("The maximum number of rules in one IP access control group."),
         quota("IP access control groups per directory", 25.0)
             .code("L-34D55C89")
-            .fixed()
             .describe(
                 "The maximum number of IP access control groups associated with one \
                  directory.",
@@ -149,9 +155,15 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
         // the series its count is published under follows the one the recorded
         // `Graphics.g6.4xlarge` and `Graphics.g6.16xlarge` rows carry.
         graphics_bundle("L-63F14199", "Graphics.g7.2xlarge", "GraphicsG72xlargeWorkSpace"),
-        rate("L-6E205E73", "AssociateIpGroups", 5.0),
+        // The Graphics.g6f.2xlarge bundle plane, which the recorded listing publishes
+        // under this code like the other bundle rows.
+        graphics_bundle(
+            "L-6E205E73",
+            "Graphics.g6f.2xlarge",
+            "GraphicsG6f2xlargeWorkSpace",
+        ),
         rate("L-70A02F17", "AuthorizeIpRules", 5.0),
-        rate("L-843E43DA", "CreateIpGroup", 5.0),
+        rate("L-843E43DA", "CreateIpGroup", 5.0).fixed(),
         // The streaming-instance plane of the account's WorkSpaces Pools, metered by that
         // plane's own resource count rather than by a call count. The sentence the service
         // describes it with names the instances as ones that CAN BE USED FOR its pools,
@@ -189,9 +201,15 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
         rate("L-D34D6523", "DescribeWorkspaceDirectories", 10.0),
         rate("L-D6CFBE96", "DescribeWorkspaces", 10.0),
         rate("L-E2CD2905", "DescribeWorkspacesConnectionStatus", 10.0),
-        rate("L-EEB759DE", "ModifyWorkspaceProperties", 5.0),
-        rate("L-EF6817EC", "RebootWorkspaces", 5.0),
-        rate("L-F61D0B79", "RebuildWorkspaces", 5.0),
+        rate("L-EEB759DE", "ModifyWorkspaceProperties", 5.0).fixed(),
+        // The Graphics.gr6.4xlarge bundle plane, which the recorded listing publishes
+        // under this code like the other bundle rows.
+        graphics_bundle(
+            "L-EF6817EC",
+            "Graphics.gr6.4xlarge",
+            "GraphicsGr64xlargeWorkSpace",
+        ),
+        rate("L-F61D0B79", "RebuildWorkspaces", 5.0).fixed(),
         graphics_bundle("L-F64A92CF", "Graphics.g7.4xlarge", "GraphicsG74xlargeWorkSpace"),
         rate("L-F7854FE2", "StopWorkspaces", 5.0),
     ]

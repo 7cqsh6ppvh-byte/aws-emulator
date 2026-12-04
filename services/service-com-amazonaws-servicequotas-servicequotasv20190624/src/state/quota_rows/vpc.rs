@@ -11,10 +11,11 @@ use super::*;
 /// the "Amazon VPC quotas" page of the Amazon VPC User Guide), and the `QuotaCode`s that
 /// catalog is keyed on.
 ///
-/// Two rows are published as quotas OF A RESOURCE as well as of the account — the rules
-/// of one security group and the routes of one route table — so each names the resource
+/// Three rows are published as quotas OF A RESOURCE as well as of the account — the rules
+/// of one security group, the routes of one route table and the IPv4 CIDR blocks of one
+/// VPC — so each names the resource
 /// type that plane applies to and the level AWS publishes the quota as adjustable at
-/// ([`QuotaRow::adjustable_at`]), which for both of them is the ACCOUNT: the value is
+/// ([`QuotaRow::adjustable_at`]), which for all three of them is the ACCOUNT: the value is
 /// applied to each resource, but an increase is asked for at the account level. Each also
 /// reports the RESOURCE scope on every record of it, because the plane the quota is
 /// counted on is the resource whichever record is read
@@ -30,14 +31,18 @@ use super::*;
 /// peering connection request, NOT adjustable, published as `VPC peering connection
 /// expiry hours` with the hours in the quota's own text rather than in `Unit`), under
 /// `L-A272D574` (the VPCs one security group may be associated with, 100), under
-/// `L-DFA99DE7` (the private IP addresses of one PRIVATE NAT gateway, 8) and under
+/// `L-DFA99DE7` (the private IP addresses of one PRIVATE NAT gateway, 8), under
+/// `L-12E49864` (the REGIONAL NAT gateways of one VPC, with the sentence that names the
+/// gateway states counting toward it) and under
 /// `L-44499CD2` (the subnets that may be shared with one AWS account, 100, ADJUSTABLE). It
 /// also
 /// states the sentence the service publishes for the gateway-endpoint plane of a Region,
 /// the Network Address Usage of one VPC, the security groups of a Region, the network
 /// interfaces of an Availability Zone, the active peering connections of one VPC (whose
 /// sentence names the maximum the quota may be raised to), the IPv4 CIDR blocks of one VPC
-/// (whose sentence names what counts toward the quota and the maximum it may be raised to)
+/// (whose sentence names what counts toward the quota and the maximum it may be raised to,
+/// and which it publishes as a quota OF the VPC — counted on the VPC, raised at the ACCOUNT
+/// level, and metered by the `AWS/Usage` resource count of that plane's own series)
 /// and the NAT gateways of an Availability Zone (whose sentence names the gateway states
 /// that count toward it). The prefix-list entry count, the
 /// prefix-list count, the peered Network Address Usage, the prefix-list reference count and
@@ -51,7 +56,13 @@ use super::*;
 /// publishes whose own quota no source available here names, so each carries a plane one of
 /// the bindings above displaced — the Gateway Load Balancer endpoints of one VPC and the
 /// versions of one customer-managed prefix list — as the module header says such a row
-/// does. That is not a claim that AWS publishes those planes under those codes.
+/// does. That is not a claim that AWS publishes those planes under those codes. The
+/// account's outstanding peering-connection requests are left with no code of their own and
+/// are therefore published under no row.
+///
+/// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
+/// plane, so every row below carries the adjustability recorded for ITS code rather than
+/// one its plane would imply.
 pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
     vec![
         // AWS publishes the IPv6 block plane of a VPC as adjustable, like the IPv4 one,
@@ -81,11 +92,16 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
                  quota counts the inbound rules and the outbound rules of a security group \
                  separately.",
             ),
-        quota("Outstanding VPC peering connection requests", 25.0)
+        // The REGIONAL NAT gateways of ONE VPC, which the recorded listing publishes under
+        // this code with the sentence that names the gateway states counting toward the
+        // quota. Its published figure is not among the data available here, so the row
+        // carries the one this service publishes for its other NAT gateway plane
+        // (`L-FE5A380F`), marked here rather than cited.
+        quota("Regional NAT gateways per VPC", 5.0)
             .code("L-12E49864")
             .describe(
-                "The maximum number of outstanding VPC peering connection requests in this \
-                 account in the current Region.",
+                "The maximum number of regional NAT gateways per VPC. This includes \
+                 regional NAT gateways in the pending, active, or deleting state.",
             ),
         // A code whose own published quota no source available here states, carrying the
         // plane the `L-A272D574` binding displaced (see the header).
@@ -121,12 +137,13 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
             .describe("The maximum number of security groups per network interface."),
         quota("Participant accounts per VPC", 100.0)
             .code("L-3248932A")
+            .fixed()
             .describe("The maximum number of accounts one VPC's subnets are shared with."),
         // A code whose own published quota no source available here states, carrying the
-        // plane the `L-44499CD2` binding displaced (see the header).
+        // plane the `L-44499CD2` binding displaced (see the header), at this code's own
+        // recorded adjustability.
         quota("Versions per customer-managed prefix list", 1000.0)
             .code("L-3B4E38D2")
-            .fixed()
             .describe(
                 "The maximum number of versions of one customer-managed prefix list.",
             ),
@@ -137,8 +154,8 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
             .code("L-42B9C2CA")
             .fixed()
             .describe(
-                "The maximum number of VPC Block Public Access exclusions per account per \
-                 Region.",
+                "The maximum number of VPC Block Public Access exclusions that an account \
+                 can have in a single Region at a time.",
             ),
         // The subnets that may be SHARED with one AWS account, which the recorded listing
         // publishes under this code as adjustable.
@@ -163,7 +180,8 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
         quota("Elastic IP address quota per NAT gateway", 2.0)
             .code("L-5F53652F")
             .describe(
-                "The maximum number of Elastic IP addresses per public NAT gateway.",
+                "The maximum number of Elastic IP addresses that can be associated with a \
+                 single NAT Gateway of connectivity type public.",
             ),
         // The active peering connections of ONE VPC, whose published sentence names the
         // maximum an increase may take the quota to as well as the plane it counts.
@@ -182,9 +200,21 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
             ),
         // The IPv4 block plane of ONE VPC, whose published sentence names what counts
         // toward the quota — the primary block and every secondary one — and the maximum
-        // an increase may take it to.
+        // an increase may take it to. The recorded listing publishes it as a quota OF the
+        // VPC: the value is applied to each VPC, an increase is asked for at the account
+        // level, and CloudWatch publishes the count it is measured against.
         quota("IPv4 CIDR blocks per VPC", 5.0)
             .code("L-83CA0A9D")
+            .adjustable_at(LEVEL_ACCOUNT, "AWS::EC2::VPC")
+            .counted_per_resource()
+            .metric(usage_metric(
+                VPC_USAGE_SERVICE,
+                &[
+                    ("Class", "None"),
+                    ("Resource", "IPv4CidrBlocksPerVPC"),
+                    ("Type", "Resource"),
+                ],
+            ))
             .describe(
                 "The maximum number of IPv4 CIDR blocks per VPC. The primary CIDR block \
                  and all secondary CIDR blocks count toward this quota. This quota can be \
@@ -229,7 +259,8 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
         quota("VPC endpoints of type 'resource' per VPC", 500.0)
             .code("L-CA6CC422")
             .describe(
-                "The maximum number of VPC endpoints of type 'resource' per VPC.",
+                "The maximum number of single resource endpoints in a VPC. For additional \
+                 capacity and limit increases, contact AWS Support.",
             ),
         quota("Traffic mirror sessions per Region", 10_000.0)
             .code("L-CD17FD4B")
@@ -252,7 +283,8 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
         quota("Private IP address quota per NAT gateway", 8.0)
             .code("L-DFA99DE7")
             .describe(
-                "The maximum number of private IP addresses per private NAT gateway.",
+                "The maximum number of private IP addresses that can be assigned to a \
+                 single NAT Gateway of connectivity type private.",
             ),
         quota("VPC security groups per Region", 2500.0)
             .code("L-E79EC296")
