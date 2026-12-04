@@ -1854,6 +1854,12 @@ pub fn page_token(key: &EnvironmentKey, collection: PagedCollection, cursor: u64
 /// well-formed token carrying anything outside that span — above `issued`, or
 /// below the first cursor ever minted — names no page, exactly as a token of the
 /// wrong shape, the wrong app environment or another collection does.
+///
+/// Issued means issued character for character: the token honoured for a
+/// position is the one [`page_token`] renders for it, so a token that merely
+/// decodes to the same scope and cursor while being spelled differently — in
+/// upper-case hex, say, which the `{:x}` the minter renders with never emits —
+/// is a token this service never handed out and names no page either.
 pub fn parse_page_token(
     token: &str,
     key: &EnvironmentKey,
@@ -1875,7 +1881,14 @@ pub fn parse_page_token(
         return None;
     }
     let cursor = u64::from_str_radix(cursor, 16).ok()?;
-    (FIRST_CURSOR..=issued).contains(&cursor).then_some(cursor)
+    if !(FIRST_CURSOR..=issued).contains(&cursor) {
+        return None;
+    }
+    // The decoded position is honoured only when the presented token is the one
+    // this service would have minted for it, which is what makes "a token this
+    // service issued" a property of the token's spelling and not just of the
+    // numbers it happens to decode to.
+    (page_token(key, collection, cursor) == token).then_some(cursor)
 }
 
 /// A record one of this service's paginated operations pages over: one held in
