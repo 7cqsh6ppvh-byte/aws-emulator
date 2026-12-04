@@ -61,11 +61,11 @@ const DOWNTOWN: [[f64; 2]; 3] = [
     [-122.3433, 47.6120],
 ];
 
-/// Whether `coordinate` is the coordinate a road of the network runs at
-/// (`crate::road_graph_metrics::on_a_road_line`, which this target keeps the network's
+/// Whether `coordinate` is a coordinate of a carriageway of the network
+/// (`crate::road_graph_metrics::on_a_carriageway_line`, which this target keeps the network's
 /// parameters in).
 fn on_a_road_line(coordinate: f64) -> bool {
-    crate::road_graph_metrics::on_a_road_line(coordinate)
+    crate::road_graph_metrics::on_a_carriageway_line(coordinate)
 }
 
 // ---------------------------------------------------------------------------
@@ -1260,9 +1260,12 @@ async fn waypoint_service_time_is_part_of_the_optimized_duration() {
 #[tokio::test]
 async fn clustering_groups_the_waypoints_the_algorithm_puts_together() {
     let router = routes_service();
-    // Two stops ~150 m apart, and one ~7 km away from them.
-    let close_a = [-123.1001, 49.28];
-    let close_b = [-123.1002, 49.28];
+    // Two stops ~7 m apart along one stretch of the parallel carriageway nearest 49.28, and
+    // one ~7 km away from them. The pair's latitude is that carriageway's own grid line, so
+    // the road nearest either of them is unambiguously that one rather than a meridian road
+    // ten metres off.
+    let close_a = [-123.1001, crate::road_graph_metrics::on_a_road(49.28)];
+    let close_b = [-123.1002, crate::road_graph_metrics::on_a_road(49.28)];
     let far = [-123.0, 49.28];
 
     // name, the `Clustering` member, whether the two close waypoints must share a cluster,

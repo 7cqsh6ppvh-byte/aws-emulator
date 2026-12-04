@@ -27,7 +27,8 @@
 use serde_json::{json, Value};
 
 use crate::road_graph_metrics::{
-    between_roads, on_a_road, on_a_road_line, POSITION_PRECISION, ROAD_SPACING_DEG,
+    between_roads, on_a_carriageway_line, on_a_road, on_a_road_line, runs_along_one_road, POSITION_PRECISION,
+    ROAD_SPACING_DEG,
 };
 use crate::routing::{
     great_circle_m, int, position, post, routes_service, MATRIX, OPTIMIZE, ROUTES, SNAP,
@@ -382,7 +383,7 @@ async fn a_position_of_the_network_is_reported_at_the_apis_position_precision() 
                  {matched:?}"
             );
             assert!(
-                matched.iter().copied().any(on_a_road_line),
+                matched.iter().copied().any(on_a_carriageway_line),
                 "case {case:?}: a matched position lies on a road of the network, got {matched:?}"
             );
         }
@@ -410,7 +411,7 @@ async fn a_position_of_the_network_is_reported_at_the_apis_position_precision() 
                  API's position precision, got {reported:?}"
             );
             assert!(
-                reported.iter().copied().any(on_a_road_line),
+                reported.iter().copied().any(on_a_carriageway_line),
                 "case {case:?}: Position lies on a road of the network, got {reported:?}"
             );
         }
@@ -442,7 +443,7 @@ async fn a_position_of_the_network_is_reported_at_the_apis_position_precision() 
                  carries this API's position precision, got {matched:?}"
             );
             assert!(
-                matched.iter().copied().any(on_a_road_line),
+                matched.iter().copied().any(on_a_carriageway_line),
                 "case {case:?}: {reported_member} lies on a road of the network, got {matched:?}"
             );
             let offset_m = great_circle_m(submitted, matched);
@@ -451,11 +452,17 @@ async fn a_position_of_the_network_is_reported_at_the_apis_position_precision() 
                 "case {case:?}: the anchor is matched onto a road near it, so the match moved it \
                  at most {MAX_MATCH_OFFSET_M} m, got {offset_m} m to {matched:?}"
             );
-            if submitted.iter().copied().any(on_a_road_line) {
+            // A carriageway is pinned to its grid line where a crossing road meets it, so a
+            // position submitted at a JUNCTION of the network — both coordinates on a grid
+            // line — is already on the carriageway and is used as it was sent. Anywhere else
+            // the carriageway has bowed off the line, so the point used for the calculation
+            // is a point of the road and not the submitted one.
+            if submitted.iter().copied().all(on_a_road_line) {
                 assert_eq!(
                     matched, submitted,
-                    "case {case:?}: the submitted position is already on a road, so the point \
-                     used for calculations is that position, got {matched:?}"
+                    "case {case:?}: the submitted position is a junction of the network, where \
+                     the carriageways sit on their grid lines, so the point used for \
+                     calculations is that position, got {matched:?}"
                 );
             } else {
                 assert_ne!(
@@ -585,9 +592,9 @@ async fn a_matched_position_is_a_coordinate_of_the_network_and_not_the_submitted
         for (member, matched) in matched_positions(&router, submitted, case).await {
             let case = &format!("{case} / {member}");
             assert!(
-                matched.iter().copied().any(on_a_road_line),
+                matched.iter().copied().any(on_a_carriageway_line),
                 "case {case:?}: the position used for the calculation is a point of the road \
-                 network, so one of its coordinates is the one a road of the network runs at, \
+                 network, so one of its coordinates is a coordinate of a carriageway of it, \
                  got {matched:?}"
             );
             let moved = great_circle_m(submitted, matched);
@@ -639,7 +646,7 @@ async fn a_position_read_off_the_network_is_matched_to_itself() {
                  moves it nothing at all, got {again:?}"
             );
             assert!(
-                matched.iter().copied().any(on_a_road_line),
+                matched.iter().copied().any(on_a_carriageway_line),
                 "case {case:?}: the point reported is a coordinate of the network, got {matched:?}"
             );
         }
@@ -890,18 +897,16 @@ async fn the_snapped_geometry_runs_along_the_roads_the_trace_matched() {
         );
         for vertex in &line {
             assert!(
-                vertex.iter().copied().any(on_a_road_line),
+                vertex.iter().copied().any(on_a_carriageway_line),
                 "case {case:?}: every vertex of the line is on a road of the network, got {vertex:?}"
             );
         }
         // One road of this network runs at a constant longitude or at a constant latitude,
-        // so a segment that follows one road moves in exactly one coordinate.
+        // give or take the bow its carriageway runs with between its junctions, so a segment
+        // that follows one road holds one coordinate and moves the other.
         for pair in line.windows(2) {
-            let moved: Vec<usize> = (0..2)
-                .filter(|axis| (pair[0][*axis] - pair[1][*axis]).abs() > 1e-9)
-                .collect();
-            assert_eq!(
-                moved.len(), 1,
+            assert!(
+                runs_along_one_road(pair[0], pair[1]),
                 "case {case:?}: every segment of the line follows one road, so it moves in one \
                  coordinate only, got {pair:?}"
             );

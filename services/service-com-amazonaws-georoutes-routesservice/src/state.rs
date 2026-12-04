@@ -112,6 +112,11 @@ const ROAD_SPACING_DEG: f64 = 0.0005;
 /// written to four or five decimals lies on a road of this network, and a position matched
 /// onto one is moved onto the carriageway by the distance to it — which is what tells a
 /// client whether its own position was on a road at all.
+///
+/// The offset is where the carriageway's grid LINE runs; the carriageway itself bows off
+/// that line between the junctions that pin it down ([`CARRIAGEWAY_BOW_M`]), so a road of
+/// this network runs at an angle to the meridians and parallels everywhere but at its
+/// junctions.
 const CARRIAGEWAY_OFFSET_DEG: f64 = 0.000_164;
 
 /// Side, in degrees, of the grid cell materialised into
@@ -575,8 +580,9 @@ pub struct Junction {
     pub crossing_angle_deg: f64,
 }
 
-/// One segment of the synthetic road network: a straight run of one grid road across one
-/// materialised cell.
+/// One segment of the synthetic road network: the run of one grid road across one
+/// materialised cell, along the alignment its own survey gave it
+/// ([`carriageway_polyline`]).
 #[derive(Debug, Clone)]
 pub struct RoadSegment {
     /// Stable identifier, derived from the road's grid index and the cell.
@@ -972,6 +978,11 @@ pub struct CachedRoute {
 pub struct SnappedPosition {
     /// The point on the road nearest the submitted position, at the coordinate precision
     /// this API expresses a position in ([`at_api_precision`]).
+    ///
+    /// It is a point of the CARRIAGEWAY ([`carriageway_polyline`]), which runs at an angle to
+    /// the meridians and parallels between the junctions that pin it down, so it generally
+    /// differs from the submitted position in both coordinates: the projection moves the
+    /// position along the road as well as across onto it.
     pub position: Position,
     /// Distance from the submitted position to [`SnappedPosition::position`], in metres:
     /// the residual of the match. A position on the road was observed where the road is,
@@ -1118,12 +1129,11 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
         let first = road_index_at(lon_min).floor() as i64;
         let last = road_index_at(lon_max).ceil() as i64;
         for i in first..=last {
-            let lon = road_coordinate(RoadOrientation::Meridian, i);
             let road = road_at(RoadOrientation::Meridian, i);
             indices.push(self.road_network.len());
             self.road_network.push(RoadSegment {
                 id: format!("m{i}@{},{}", cell.0, cell.1),
-                polyline: vec![[lon, lat_min], [lon, lat_max]],
+                polyline: carriageway_polyline(RoadOrientation::Meridian, i, lat_min, lat_max),
                 speed_kph: road.speed_kph,
                 road_label: road.label,
                 allows: allows_of(road.class),
@@ -1137,12 +1147,11 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
         let first = road_index_at(lat_min).floor() as i64;
         let last = road_index_at(lat_max).ceil() as i64;
         for j in first..=last {
-            let lat = road_coordinate(RoadOrientation::Parallel, j);
             let road = road_at(RoadOrientation::Parallel, j);
             indices.push(self.road_network.len());
             self.road_network.push(RoadSegment {
                 id: format!("p{j}@{},{}", cell.0, cell.1),
-                polyline: vec![[lon_min, lat], [lon_max, lat]],
+                polyline: carriageway_polyline(RoadOrientation::Parallel, j, lon_min, lon_max),
                 speed_kph: road.speed_kph,
                 road_label: road.label,
                 allows: allows_of(road.class),
@@ -1157,6 +1166,11 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
 
     /// Snap `pos` onto the nearest road of the network that `mode` may travel on, with the
     /// nearest OTHER road the match was chosen over beside it.
+    ///
+    /// The match is the projection of `pos` onto the nearest CARRIAGEWAY
+    /// ([`carriageway_polyline`]) and not onto that road's bare grid line, so it is a point
+    /// of the road: both of its coordinates are read off the network rather than one of them
+    /// being the submitted coordinate re-emitted.
     ///
     /// `None` where the network holds no road `mode` may use near `pos`: the position lies
     /// outside every mapped territory, so there is no road network there at all. A caller
@@ -1628,15 +1642,18 @@ fn hemisphere(meridian: bool, index: i64) -> &'static str {
     }
 }
 
-/// The coordinate the road of `orientation` at grid index `index` runs at, in degrees: its
-/// longitude where it runs north-south, its latitude where it runs east-west.
+/// The coordinate the GRID LINE of the road of `orientation` at grid index `index` runs at,
+/// in degrees: its longitude where it runs north-south, its latitude where it runs
+/// east-west.
 ///
 /// It is the grid index's multiple of [`ROAD_SPACING_DEG`] plus [`CARRIAGEWAY_OFFSET_DEG`],
 /// so the carriageway does not coincide with the decimal grid a caller writes a coordinate
-/// on: this is the one place the network says where a road IS, so a position matched onto a
-/// road, the junction two roads meet in and the geometry of travel along one all report the
-/// same carriageway. A road at the edge of the WGS 84 domain is held inside it, because no
-/// position of this API lies outside it.
+/// on: this is the one place the network says where a road's line IS, so the junction two
+/// roads meet in and the geometry of travel along one report the same carriageway. The
+/// carriageway itself is pinned to this line at every junction and bows off it in between
+/// ([`carriageway_at`]), so a position MATCHED onto the road lands on the line only where a
+/// junction holds it there. A road at the edge of the WGS 84 domain is held inside it,
+/// because no position of this API lies outside it.
 pub fn road_coordinate(orientation: RoadOrientation, index: i64) -> f64 {
     let bounds = match orientation {
         RoadOrientation::Meridian => LONGITUDE_BOUNDS,
@@ -1649,6 +1666,143 @@ pub fn road_coordinate(orientation: RoadOrientation, index: i64) -> f64 {
 /// arithmetic behind [`road_coordinate`], used where a run of consecutive roads is walked.
 fn road_line_at(index: f64) -> f64 {
     index * ROAD_SPACING_DEG + CARRIAGEWAY_OFFSET_DEG
+}
+
+/// How far the carriageway of a road of this network BOWS off its own grid line, in metres,
+/// between two of the junctions that pin it down.
+///
+/// A carriageway is a surveyed curve and not the chord between the crossings along it: it
+/// leaves one junction, bends away from the line its grid index names and comes back to the
+/// next junction. The bend is a lane's width at its widest — far inside the ~55 m between
+/// neighbouring roads, so it never carries a position onto another road, and far outside the
+/// centimetre this API expresses a position to ([`POSITION_PRECISION`]), so it is the
+/// difference between a position matched onto a ROAD and one moved onto a line of the grid's
+/// own arithmetic.
+///
+/// It is also why a matched position differs from the submitted one in BOTH coordinates: a
+/// stretch of carriageway between two junctions runs at an angle to the meridians and
+/// parallels, so projecting a position onto it moves the position ALONG the road as well as
+/// across onto it. A grid line alone would move it across only, leaving the other coordinate
+/// the submitted one and the moved one on a lattice of the grid's own spacing — which is the
+/// position the caller sent and the grid's arithmetic, not a point of a road.
+const CARRIAGEWAY_BOW_M: f64 = 1.5;
+
+/// Vertices the network holds a carriageway's alignment by per BLOCK of it: the road is the
+/// line through them, so this is the resolution its own curve is expressed at — the junction
+/// at each end of the block, the widest point of the bend either side of the block's middle,
+/// and the middle itself, ~14 m apart on the ground.
+const CARRIAGEWAY_VERTICES_PER_BLOCK: i64 = 4;
+
+/// How far the carriageway of the road of `orientation` at grid `index` has bowed off its
+/// grid line, in degrees ACROSS the road, at the point of it `along` grid lines along.
+///
+/// The bend is nothing at every junction — an integer `along`, where a crossing road pins
+/// the carriageway onto its grid line — and widest between two of them, and which way it
+/// bends is this road's own ([`carriageway_swing`]). So two roads meet exactly where
+/// [`TravelledRoad::junction_with`] puts them, and the stretch between two junctions runs at
+/// an angle to the grid.
+fn carriageway_bow_deg(orientation: RoadOrientation, index: i64, along: f64) -> f64 {
+    let latitude = match orientation {
+        // The bow of a road running north-south is in LONGITUDE, which is a shorter distance
+        // on the ground the further from the equator it is measured, so it is measured where
+        // the bend is rather than at the road's own coordinate — a road running north-south
+        // has no one latitude.
+        RoadOrientation::Meridian => road_line_at(along),
+        RoadOrientation::Parallel => road_line_at(index as f64),
+    };
+    let (per_lon, per_lat) = metres_per_degree(latitude);
+    let per_degree = match orientation {
+        RoadOrientation::Meridian => per_lon,
+        RoadOrientation::Parallel => per_lat,
+    };
+    CARRIAGEWAY_BOW_M / per_degree.max(f64::MIN_POSITIVE)
+        * carriageway_swing(orientation, index)
+        * (std::f64::consts::TAU * along).sin()
+}
+
+/// Which way, and how much of [`CARRIAGEWAY_BOW_M`], the carriageway of the road of
+/// `orientation` at grid `index` bends between its junctions: a value in `[-1, -0.5]` or
+/// `[0.5, 1]`, this road's own.
+///
+/// Every road was surveyed on its own, so neighbouring roads do not bend alike: the value
+/// turns with the grid index by an irrational part of a turn, which lands no two roads near
+/// each other on the same bend, and the two orientations are half a turn apart so a road and
+/// the roads crossing it do not share one either. No road of the network is left running
+/// perfectly straight between its junctions, which is the case its bare grid line already
+/// covers.
+fn carriageway_swing(orientation: RoadOrientation, index: i64) -> f64 {
+    /// The golden ratio's fractional part: successive multiples of it spread over the turn
+    /// instead of repeating on a short cycle, so a run of neighbouring roads bends every
+    /// which way.
+    const TURN_PER_ROAD: f64 = 0.618_033_988_749_895;
+    let phase = match orientation {
+        RoadOrientation::Meridian => 0.0,
+        RoadOrientation::Parallel => 0.5,
+    };
+    let turn = (index as f64 * TURN_PER_ROAD + phase).rem_euclid(1.0);
+    // Half the bow at the narrowest, bending to one side of the grid line through the first
+    // half of the turn and to the other through the second.
+    if turn < 0.5 {
+        0.5 + turn
+    } else {
+        -turn
+    }
+}
+
+/// Where the carriageway of the road of `orientation` at grid `index` RUNS, in degrees, at
+/// the point of it `along` grid lines along: its grid line ([`road_coordinate`]) plus the
+/// bow its own survey put on it ([`carriageway_bow_deg`]).
+fn carriageway_at(orientation: RoadOrientation, index: i64, along: f64) -> f64 {
+    let bounds = axis_bounds(orientation.crossing().axis());
+    (road_line_at(index as f64) + carriageway_bow_deg(orientation, index, along))
+        .clamp(bounds.0, bounds.1)
+}
+
+/// A VERTEX of the carriageway of the road of `orientation` at grid `index`, `along` grid
+/// lines along it, at the precision the network's geometry carries
+/// ([`round_to_network_precision`]).
+fn carriageway_position(orientation: RoadOrientation, index: i64, along: f64) -> Position {
+    let axis = orientation.axis();
+    let bounds = axis_bounds(axis);
+    let mut position = [0.0; 2];
+    position[axis] = road_line_at(along).clamp(bounds.0, bounds.1);
+    position[orientation.crossing().axis()] = carriageway_at(orientation, index, along);
+    round_to_network_precision(position)
+}
+
+/// The carriageway of the road of `orientation` at grid `index`, from `from` to `to` on the
+/// axis the road runs along, as the line through the vertices the network holds it by
+/// ([`CARRIAGEWAY_VERTICES_PER_BLOCK`]).
+///
+/// The vertices sit on the same lattice whichever stretch of the road is asked for, so the
+/// pieces of one road materialised for neighbouring cells are pieces of ONE line, and each
+/// stretch reaches at least as far as it was asked for.
+fn carriageway_polyline(orientation: RoadOrientation, index: i64, from: f64, to: f64) -> Vec<Position> {
+    let per_block = CARRIAGEWAY_VERTICES_PER_BLOCK as f64;
+    let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+    let first = (road_index_at(lo) * per_block).floor();
+    let last = (road_index_at(hi) * per_block).ceil();
+    // A stretch is asked for one materialised cell at a time, so the vertices of one are
+    // bounded by the network's own rule rather than by anything a request states.
+    let most = (CELL_DEG / ROAD_SPACING_DEG * per_block).ceil() as i64 + 1;
+    let steps = if (last - first).is_finite() {
+        ((last - first) as i64).clamp(1, most)
+    } else {
+        1
+    };
+    (0..=steps)
+        .map(|step| carriageway_position(orientation, index, (first + step as f64) / per_block))
+        .collect()
+}
+
+/// The inclusive bounds of the coordinate at `axis` of a position: [`LONGITUDE_BOUNDS`] for
+/// a longitude, [`LATITUDE_BOUNDS`] for a latitude.
+fn axis_bounds(axis: usize) -> (f64, f64) {
+    if axis == 0 {
+        LONGITUDE_BOUNDS
+    } else {
+        LATITUDE_BOUNDS
+    }
 }
 
 /// `coordinate` expressed in grid lines: the inverse of [`road_line_at`]. Its whole part
@@ -1838,14 +1992,21 @@ pub fn road_path_between(from: &SnappedPosition, to: &SnappedPosition) -> Vec<Po
                 // crossing road sits every grid spacing, so the one nearest the far end
                 // connects them with no detour past it.
                 let axis = from.road.orientation.axis();
+                let across = from.road.orientation.crossing().axis();
                 let crossing = road_coordinate(
                     from.road.orientation.crossing(),
                     road_index_at(end[axis]).round() as i64,
                 );
+                // Travel leaves the one road and joins the other in the JUNCTIONS that
+                // crossing road makes with them, where both carriageways sit on their own
+                // grid lines ([`carriageway_bow_deg`]) — not off them, where the two matched
+                // ends of the path lie.
                 let mut leave = start;
                 leave[axis] = crossing;
+                leave[across] = road_coordinate(from.road.orientation, from.road.grid_index);
                 let mut join = end;
                 join[axis] = crossing;
+                join[across] = road_coordinate(to.road.orientation, to.road.grid_index);
                 travel(
                     &mut path,
                     from.road.orientation,
@@ -1900,15 +2061,21 @@ pub fn road_shape_points(orientation: RoadOrientation, from: Position, to: Posit
         return Vec::new();
     }
     let stride = ((last - first + 1.0) / MAX_SHAPE_POINTS as f64).ceil().max(1.0);
+    let across = orientation.crossing().axis();
+    // Which road of the grid the stretch runs on. Its two ends lie on that road's
+    // carriageway, which bows off its grid line by far less than half the spacing between
+    // roads ([`CARRIAGEWAY_BOW_M`]), so the road nearest either end is this one.
+    let carriageway = road_coordinate(orientation, road_index_at(from[across]).round() as i64);
     let mut points = Vec::new();
     let mut index = if span > 0.0 { first } else { last };
     while points.len() < MAX_SHAPE_POINTS && index >= first && index <= last {
         let fraction = (road_line_at(index) - start) / span;
-        points.push(round_to_network_precision(interpolate(
-            from,
-            to,
-            fraction.clamp(0.0, 1.0),
-        )));
+        let mut point = interpolate(from, to, fraction.clamp(0.0, 1.0));
+        // A shape point is the place a crossing road PINS this carriageway down, so it is
+        // read off the road rather than interpolated between the stretch's two ends: those
+        // lie wherever the bow put them, and the line between them is not the road.
+        point[across] = carriageway;
+        points.push(round_to_network_precision(point));
         index += if span > 0.0 { stride } else { -stride };
     }
     points

@@ -441,15 +441,13 @@ async fn a_leg_geometry_follows_the_roads_it_travels_through_their_crossings() {
 
         // Every vertex between the two ends is a point ON a road — a place travel joined or
         // left one, or a crossing it passed — and one road of this grid runs at a constant
-        // longitude or a constant latitude, so a step between two of them moves in exactly
-        // one coordinate. The first and last step are the hops between a submitted position
+        // longitude or a constant latitude, give or take the bow its carriageway runs with
+        // between its junctions, so a step between two of them holds one coordinate and
+        // moves the other. The first and last step are the hops between a submitted position
         // and the road it matched onto, which follow no road.
         for pair in line[1..line.len() - 1].windows(2) {
-            let moved: Vec<usize> = (0..2)
-                .filter(|axis| (pair[0][*axis] - pair[1][*axis]).abs() > 1e-7)
-                .collect();
-            assert_eq!(
-                moved.len(), 1,
+            assert!(
+                crate::road_graph_metrics::runs_along_one_road(pair[0], pair[1]),
                 "case {case:?}: a step along one road moves in one coordinate only, got {pair:?}"
             );
         }

@@ -49,8 +49,9 @@ use serde_json::{json, Value};
 // `all/road_graph_metrics.rs` keeps of `src/state.rs`, read from there rather than kept a
 // second time here.
 use crate::road_graph_metrics::{
-    between_roads, on_a_road, on_a_road_line, KPH_TO_MPS, POSITION_PRECISION, ROAD_SPACING_DEG,
-    STREET_SPEED_KPH,
+    at_the_networks_precision, between_roads, on_a_carriageway_line, on_a_road, on_a_road_line,
+    runs_along_one_road, CARRIAGEWAY_BOW_M, KPH_TO_MPS, METRES_PER_DEGREE_LAT, POSITION_PRECISION,
+    ROAD_SPACING_DEG, STREET_SPEED_KPH,
 };
 use crate::routing::{
     decode_flexible_polyline, great_circle_m, int, position, post, routes_service, ISOLINES, MATRIX,
@@ -476,9 +477,9 @@ fn assert_matched_onto_a_road(case: &str, submitted: [f64; 2], matched: [f64; 2]
          written in, so the matched point is not the submitted one"
     );
     assert!(
-        on_a_road_line(matched[0]) || on_a_road_line(matched[1]),
+        on_a_carriageway_line(matched[0]) || on_a_carriageway_line(matched[1]),
         "case {case:?}: the matched point lies ON a road of the network, so one of its \
-         coordinates is a road's own, got {matched:?}"
+         coordinates is a coordinate of that road's carriageway, got {matched:?}"
     );
     // Half the grid spacing in each axis is the farthest a match ever moves a position; the
     // diagonal of that cell quarter bounds the distance, with a tenth of a metre of slack
@@ -645,17 +646,18 @@ async fn within_one_trace_the_point_nearer_its_road_is_the_more_certain_match() 
 /// its own road happens to come out the same, however the roads around it lie.
 ///
 /// Each row's trace holds one point per rival distance, all at ONE residual from the same
-/// carriageway: the confidences must therefore fall as the rival road closes in, and must
-/// span a range within the single answer rather than repeating one value. Rows span the
-/// place — three cities of two hemispheres, where the grid's blocks are of different sizes —
-/// and the travel mode.
+/// carriageway — give or take the bow that carriageway runs with between its junctions,
+/// which is a fraction of the residual here: the confidences must therefore fall as the
+/// rival road closes in, and must span a range within the single answer rather than
+/// repeating one value. Rows span the place — three cities of two hemispheres, where the
+/// grid's blocks are of different sizes — and the travel mode.
 #[tokio::test]
 async fn of_two_matches_at_one_residual_the_one_with_a_nearer_rival_road_is_less_certain() {
     let router = routes_service();
     // name, a seed longitude and a seed latitude. The point of each row sits at this
-    // latitude's carriageway plus a fixed fraction of the grid spacing — the residual, the
-    // same in every row of the trace — and at a longitude a chosen distance from the
-    // meridian carriageway nearest the seed.
+    // latitude's carriageway grid line plus a fixed fraction of the grid spacing — the
+    // residual, the same in every row of the trace — and at a longitude a chosen distance
+    // from the meridian carriageway nearest the seed.
     let places: [(&str, f64, f64); 3] = [
         ("Seattle", -122.332_25, 47.606),
         ("Vancouver", -123.101_75, 49.2825),
@@ -708,17 +710,21 @@ async fn of_two_matches_at_one_residual_the_one_with_a_nearer_rival_road_is_less
             for (index, point) in points.iter().enumerate() {
                 let case = &format!("{case} / rival at {} of the spacing", rival_steps[index]);
                 let snapped = position(&point["SnappedPosition"], case);
-                // The row matched the PARALLEL carriageway, which is what makes its
-                // residual the same as every other row's: the longitude is the one
-                // submitted and the latitude is the carriageway's.
+                // The row matched the PARALLEL carriageway, which is what keeps its residual
+                // the residual of every other row: the match slid along that carriageway by
+                // less than the residual it crossed, and the latitude is the carriageway's
+                // own.
+                let slid_m = great_circle_m([snapped[0], trace[index][1]], trace[index]);
                 assert!(
-                    (snapped[0] - trace[index][0]).abs() < 1e-6,
+                    slid_m <= residual_steps * ROAD_SPACING_DEG * 111_320.0,
                     "case {case:?}: the match ran across the parallel carriageway, so the \
-                     longitude is the submitted one {:?}, got {snapped:?}",
+                     longitude stays beside the submitted {:?} — the carriageway slopes off its \
+                     grid line by less than it runs along it — got {snapped:?} {slid_m:.2} m \
+                     along",
                     trace[index][0]
                 );
                 assert!(
-                    on_a_road_line(snapped[1]),
+                    on_a_carriageway_line(snapped[1]),
                     "case {case:?}: the matched latitude is a carriageway of the network, got \
                      {snapped:?}"
                 );
@@ -742,9 +748,9 @@ async fn of_two_matches_at_one_residual_the_one_with_a_nearer_rival_road_is_less
             let residuals: Vec<f64> = scored.iter().map(|(_, residual, _)| *residual).collect();
             for residual in &residuals {
                 assert!(
-                    (residual - residuals[0]).abs() < 0.05,
-                    "case {case:?}: every row is one residual from the same carriageway, got \
-                     {residuals:?}"
+                    (residual - residuals[0]).abs() <= 2.0 * CARRIAGEWAY_BOW_M,
+                    "case {case:?}: every row is one residual from the same carriageway, give or \
+                     take the bow it runs with between its junctions, got {residuals:?}"
                 );
             }
             for pair in scored.windows(2) {
@@ -880,19 +886,19 @@ async fn the_snapped_geometry_runs_along_the_roads_between_the_snapped_points() 
 
         for (index, vertex) in vertices.iter().enumerate() {
             assert!(
-                on_a_road_line(vertex[0]) || on_a_road_line(vertex[1]),
+                on_a_carriageway_line(vertex[0]) || on_a_carriageway_line(vertex[1]),
                 "case {case:?}: vertex {index} lies on a road of the network, so one of its \
-                 coordinates is a road's own, got {vertex:?}"
+                 coordinates is a coordinate of that road's carriageway, got {vertex:?}"
             );
         }
         // Each step of the line runs ALONG one road, and the roads of this network run
-        // north-south or east-west: a step that changed both coordinates would cut across the
-        // block between two of them.
+        // north-south or east-west — give or take the bow a carriageway runs with between its
+        // junctions: a step that changed both coordinates would cut across the block between
+        // two of them.
         for (index, step) in vertices.windows(2).enumerate() {
             let (from, to) = (step[0], step[1]);
-            let along_one_axis = (from[0] - to[0]).abs() < 1e-6 || (from[1] - to[1]).abs() < 1e-6;
             assert!(
-                along_one_axis,
+                runs_along_one_road(from, to),
                 "case {case:?}: step {index} of the geometry runs along one road, so it holds one \
                  coordinate, got {from:?} -> {to:?}"
             );
@@ -1100,20 +1106,20 @@ fn at_the_apis_precision(value: f64) -> f64 {
     (value * scale).round() / scale
 }
 
-/// A match is a projection ALONG a carriageway: it moves the coordinate ACROSS the road it
-/// matched onto and leaves the one that runs along that road where the caller put it. So the
-/// point the service resolves is reported at the precision this API expresses a position in
-/// — a ten-millionth of a degree, which is what a `Position` member of `Double`s carries —
-/// and never quantized onto the coarser grid the polyline FORMAT encodes a geometry VERTEX
-/// at: a step onto that grid moves the resolved point a tenth of a metre ALONG its road,
-/// away from where the caller said it was, and reports digits of the request's own
-/// coordinate that the answer then disagrees with its echo about.
+/// A match is a projection onto a CARRIAGEWAY, which runs at an angle to the meridians and
+/// parallels between the junctions that pin it down: it moves the point across onto the road
+/// AND along the road, so neither coordinate of the point the service resolves is the
+/// submitted one. Both are reported at the precision this API expresses a position in — a
+/// ten-millionth of a degree, which is what a `Position` member of `Double`s carries — and
+/// never quantized onto the coarser grid the polyline FORMAT encodes a geometry VERTEX at,
+/// nor onto the decimals the caller wrote: a step onto either moves the resolved point off
+/// the carriageway it was resolved on, which is the one thing the member reports.
 ///
 /// Rows span how many decimals the caller wrote (four, as a GPS trace is written; six; the
 /// seven this API expresses; and more than it can carry), which axis the match moves the
-/// point along, the place, and the hemisphere. Every coordinate of every row carries a
-/// non-zero seventh decimal where the row is written to seven or more, so whichever axis the
-/// match leaves alone is one the coarser grid would have truncated.
+/// point across, the place, and the hemisphere. Every coordinate of every row carries a
+/// non-zero seventh decimal where the row is written to seven or more, so a resolved point
+/// that merely echoed the request would be caught by the coarser grid truncating it.
 #[tokio::test]
 async fn a_resolved_position_keeps_the_digits_of_the_coordinate_the_match_did_not_move() {
     let router = routes_service();
@@ -1172,23 +1178,27 @@ async fn a_resolved_position_keeps_the_digits_of_the_coordinate_the_match_did_no
                 "case {case:?}: no carriageway of this network runs at the decimals the row is \
                  written in, so the match moved the point, got {moved_m:.3} m to {resolved:?}"
             );
-            // One axis runs ALONG the matched road and is left where the caller put it, down
-            // to the last digit this API carries; the other is the carriageway's own.
-            let kept: Vec<usize> = (0..2)
-                .filter(|&axis| resolved[axis] == at_the_apis_precision(submitted[axis]))
-                .collect();
-            assert_eq!(
-                kept.len(),
-                1,
-                "case {case:?}: a match moves the point ACROSS one road, so exactly one \
-                 coordinate is the submitted one at this API's precision, got {resolved:?} for \
-                 {submitted:?}"
-            );
-            let across = 1 - kept[0];
+            // One axis runs ACROSS the matched road and lands on its carriageway; the other
+            // runs along the road, and the carriageway's own slope moves the point along it
+            // too — so neither axis is the submitted coordinate re-emitted, at this API's
+            // precision or at the coarser one the geometry is encoded at.
+            for axis in 0..2 {
+                for (grid, quantized) in [
+                    ("this API's", at_the_apis_precision(submitted[axis])),
+                    ("the network's geometry", at_the_networks_precision(submitted[axis])),
+                ] {
+                    assert_ne!(
+                        resolved[axis], quantized,
+                        "case {case:?}: a match lands the point on the carriageway, which runs \
+                         at an angle to the grid, so the coordinate at axis {axis} is not the \
+                         submitted one at {grid} precision, got {resolved:?} for {submitted:?}"
+                    );
+                }
+            }
             assert!(
-                on_a_road_line(resolved[across]),
-                "case {case:?}: the coordinate the match moved is the one the matched road runs \
-                 at, got {resolved:?}"
+                resolved.iter().copied().any(on_a_carriageway_line),
+                "case {case:?}: the point lies on a road of the network, so one of its \
+                 coordinates is a coordinate of that road's carriageway, got {resolved:?}"
             );
         }
     }
@@ -1367,4 +1377,208 @@ async fn snap_point(
         "case {case:?}: one snapped point per trace point, got {points:?}"
     );
     points[index].clone()
+}
+
+// ---------------------------------------------------------------------------
+// A match lands on the carriageway, not on the grid's lattice
+// ---------------------------------------------------------------------------
+
+/// Positions written off the carriageways of the network, each of which must come back
+/// MOVED ONTO one: four decimals the way a GPS trace is written, a position beside a road
+/// running north-south, five, six and seven decimals, and more decimals than this API
+/// carries — in four places of two hemispheres and both signs of longitude.
+fn off_the_carriageways() -> [(&'static str, [f64; 2]); 6] {
+    [
+        ("four decimals, the way a GPS trace is written", [-122.3421, 47.6097]),
+        (
+            // Midway between the roads running north-south and a fifth of the spacing off
+            // the one running east-west: the road nearest it is that one.
+            "beside a road running east-west",
+            [between_roads(-122.3321), on_a_road(47.606) + 0.000_1],
+        ),
+        (
+            // A fifth of the spacing off the road running north-south and midway between
+            // the ones running east-west: the match runs across longitude.
+            "beside a road running north-south",
+            [on_a_road(-122.3405) + 0.000_1, between_roads(47.6082)],
+        ),
+        ("seven decimals, Vancouver", [-123.101_301_7, 49.282_101_9]),
+        ("six decimals, southern hemisphere", [151.209_93, -33.869_43]),
+        ("five decimals, east of the prime meridian", [2.294_93, 48.858_43]),
+    ]
+}
+
+/// A position this service RESOLVED for a caller is a point of the CARRIAGEWAY it was
+/// matched onto, and a carriageway runs at an angle to the meridians and parallels
+/// everywhere but at the junctions that pin it down (`carriageway_at` in `src/state.rs`).
+/// Three things follow for every member that reports such a point — a trace point's
+/// `SnappedPosition`, a leg's `Place.Position`, an isoline's `SnappedOrigin`:
+///
+/// * NEITHER coordinate is the submitted one. A projection onto a sloping line moves the
+///   point along the road as well as across onto it, so a member that returned the request's
+///   own coordinate in either axis did not resolve anything;
+/// * neither coordinate lies on the grid's own LATTICE — the lines
+///   `i * ROAD_SPACING_DEG + CARRIAGEWAY_OFFSET_DEG` the network indexes its roads by. A
+///   coordinate stepped onto that lattice is the grid's arithmetic rather than a place on a
+///   road, and it stays put while the caller's position moves inside one step of it;
+/// * one coordinate is nonetheless a coordinate of a carriageway — within the bow a road
+///   runs with off its grid line — because the point does lie on a road.
+///
+/// It is also a point the service will take back: submitted again, it is already on the
+/// carriageway and is matched to itself, which is what a client does when it anchors a
+/// follow-up call on it.
+///
+/// Rows span how many decimals the caller wrote, which orientation of road the point is
+/// matched onto, the place and the hemisphere; every operation that reports a resolved
+/// position answers each of them.
+#[tokio::test]
+async fn a_resolved_position_lies_on_a_carriageway_and_on_no_lattice_of_the_grid() {
+    let router = routes_service();
+
+    for (case, submitted) in off_the_carriageways() {
+        for coordinate in submitted {
+            assert!(
+                !on_a_road_line(coordinate),
+                "case {case:?}: the row is written off the grid lines of the network, so the \
+                 match has somewhere to move it, got {submitted:?}"
+            );
+        }
+        let resolved = resolved_positions(&router, submitted, case).await;
+        let first = resolved
+            .first()
+            .map(|(_, position)| *position)
+            .unwrap_or_else(|| panic!("case {case:?}: a resolved position is reported"));
+        for (member, resolved) in &resolved {
+            let case = &format!("{case} / {member}");
+            let resolved = *resolved;
+            for axis in 0..2 {
+                let moved_deg = (resolved[axis] - submitted[axis]).abs();
+                assert!(
+                    moved_deg > 1e-7,
+                    "case {case:?}: the match lands on a carriageway, which runs at an angle to \
+                     the grid, so the coordinate at axis {axis} is not the submitted one, got \
+                     {resolved:?} for {submitted:?}"
+                );
+                assert!(
+                    !on_a_road_line(resolved[axis]),
+                    "case {case:?}: the coordinate at axis {axis} is read off the carriageway \
+                     and not stepped onto the lattice the grid indexes its roads by, got \
+                     {resolved:?}"
+                );
+            }
+            assert!(
+                resolved.iter().copied().any(on_a_carriageway_line),
+                "case {case:?}: the point lies on a road of the network, so one of its \
+                 coordinates is a coordinate of that road's carriageway, got {resolved:?}"
+            );
+            // Every operation resolved the position against the one network, so every member
+            // reports the same point, down to the last digit this API carries.
+            for axis in 0..2 {
+                assert!(
+                    (resolved[axis] - first[axis]).abs() <= 1e-7,
+                    "case {case:?}: every member reports the point this one network resolved, \
+                     {first:?}, got {resolved:?}"
+                );
+            }
+        }
+
+        // Submitted back, the resolved point is already on the carriageway: the match reports
+        // it where it is.
+        for (member, again) in resolved_positions(&router, first, case).await {
+            let case = &format!("{case} / {member} re-submitted");
+            for axis in 0..2 {
+                assert!(
+                    (again[axis] - first[axis]).abs() <= 1e-7,
+                    "case {case:?}: {first:?} is a point of a carriageway, so submitting it is \
+                     submitting a position already on a road and the match leaves it there, got \
+                     {again:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A move of the submitted position SMALLER than the grid's own spacing moves the point the
+/// service resolves — in both coordinates.
+///
+/// The match is the projection onto a carriageway, and a carriageway slopes away from its
+/// grid line between the junctions that pin it down, so sliding the submitted position along
+/// the road slides the match along it and carries it across the road as well. A match that
+/// stepped the position onto the grid's lattice instead would report ONE latitude for every
+/// position of a block — hiding a difference in the request behind the grid's arithmetic —
+/// and a client could not tell whether its own position was on the road.
+///
+/// The probes of a row are sub-grid steps along one road: each is a fraction of the spacing
+/// from the next, every one of them stays inside the half-step where that road is the
+/// nearest, and none stands on a junction.
+#[tokio::test]
+async fn a_sub_grid_move_of_the_submitted_position_moves_the_point_the_service_resolves() {
+    let router = routes_service();
+    // The anchor of each row: midway between the roads running north-south, and a twelfth of
+    // the spacing off the road running east-west, so every probe of the row is matched onto
+    // that one road.
+    let places: [(&str, [f64; 2]); 3] = [
+        ("Seattle", [between_roads(-122.3321), on_a_road(47.606) + 0.000_04]),
+        ("Vancouver", [between_roads(-123.1017), on_a_road(49.2823) + 0.000_04]),
+        ("Sydney", [between_roads(151.2093), on_a_road(-33.8688) + 0.000_04]),
+    ];
+    // How far along the road each probe sits from the anchor, as a fraction of the grid
+    // spacing: a few metres apart, all of them well inside the half-step the anchor's road
+    // stays the nearest one in.
+    let steps = [-0.19_f64, -0.13, -0.07, -0.02, 0.03, 0.09, 0.14, 0.2];
+
+    for (place, anchor) in places {
+        // (the probe, the point the isoline was measured from).
+        let mut probes: Vec<([f64; 2], [f64; 2])> = Vec::new();
+        for step in steps {
+            let probe = [anchor[0] + step * ROAD_SPACING_DEG, anchor[1]];
+            let case = &format!("{place}, {step} of a grid step along the road");
+            let (status, answer, _) = post(
+                &router,
+                ISOLINES,
+                &json!({ "Origin": probe, "Thresholds": { "Distance": [500] } }),
+            )
+            .await;
+            assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+            let matched = position(&answer["SnappedOrigin"], case);
+            assert!(
+                on_a_carriageway_line(matched[1]) && !on_a_road_line(matched[1]),
+                "case {case:?}: the probe is matched onto the carriageway of the road running \
+                 east-west, which has bowed off its grid line here, got {matched:?}"
+            );
+            assert!(
+                (matched[0] - probe[0]).abs() > 1e-7,
+                "case {case:?}: the carriageway slopes, so the match moves the probe along the \
+                 road as well as across onto it, got {matched:?} for {probe:?}"
+            );
+            probes.push((probe, matched));
+        }
+
+        // No two probes of the row resolve to one point: a sub-grid move of the request is a
+        // move of the answer.
+        for (index, (probe, matched)) in probes.iter().enumerate() {
+            for (other_index, (other_probe, other)) in probes.iter().enumerate().skip(index + 1) {
+                assert!(
+                    (0..2).any(|axis| (matched[axis] - other[axis]).abs() > 1e-7),
+                    "case {place:?}: probes {index} and {other_index} ({probe:?} and \
+                     {other_probe:?}) are different positions, so they resolve to different \
+                     points of the carriageway, got {matched:?} and {other:?}"
+                );
+            }
+        }
+
+        // The coordinate ACROSS the road tracks the carriageway's own alignment rather than
+        // sitting on one lattice value for the whole block.
+        let latitudes: Vec<f64> = probes.iter().map(|(_, matched)| matched[1]).collect();
+        let (lowest, highest) = latitudes.iter().fold((f64::MAX, f64::MIN), |(low, high), latitude| {
+            (low.min(*latitude), high.max(*latitude))
+        });
+        let spread_m = (highest - lowest) * METRES_PER_DEGREE_LAT;
+        assert!(
+            spread_m > 0.5,
+            "case {place:?}: the matched coordinate across the road follows the carriageway's \
+             alignment along the block, so it spans more than half a metre over the probes, got \
+             {latitudes:?} spanning {spread_m:.3} m"
+        );
+    }
 }

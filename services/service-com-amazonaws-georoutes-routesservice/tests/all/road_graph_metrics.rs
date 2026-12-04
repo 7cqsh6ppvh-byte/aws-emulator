@@ -85,12 +85,46 @@ pub(crate) fn between_roads(coordinate: f64) -> f64 {
     at_the_networks_precision(on_a_road(coordinate) + ROAD_SPACING_DEG / 2.0)
 }
 
-/// Whether `coordinate` is the coordinate a road of the network runs at, within the
-/// `POSITION_EPSILON` of `src/state.rs` below which two positions are the same place. A
-/// position READ OFF the network lies on a road, so one of its two coordinates is one of
-/// these.
+/// Whether `coordinate` is the coordinate the GRID LINE of a road of the network runs at,
+/// within the `POSITION_EPSILON` of `src/state.rs` below which two positions are the same
+/// place.
+///
+/// A carriageway is pinned to that line at the junctions along it and bows off it in
+/// between ([`CARRIAGEWAY_BOW_DEG`]), so this is the question to ask of a coordinate a
+/// CALLER wrote; a coordinate READ OFF a carriageway is answered by
+/// [`on_a_carriageway_line`].
 pub(crate) fn on_a_road_line(coordinate: f64) -> bool {
     (coordinate - on_a_road(coordinate)).abs() <= 1e-7
+}
+
+/// How far off its grid line a carriageway of this network runs, in degrees, as
+/// `src/state.rs` holds it (`CARRIAGEWAY_BOW_M`, a lane's width): a road is a surveyed curve
+/// pinned to its grid line at every junction and bowing off it in between, so a coordinate
+/// read off a carriageway lies within this of the line rather than exactly on it. In degrees
+/// the bow is widest in longitude at the highest latitude these suites use (~49.5°, where a
+/// degree of longitude is ~72 km), with the network's own precision on top.
+pub(crate) const CARRIAGEWAY_BOW_DEG: f64 = 1.5 / 72_000.0 + 1e-6;
+
+/// How far off its grid line a carriageway of this network runs, in metres, as
+/// `src/state.rs` holds it (`CARRIAGEWAY_BOW_M`): the widest a point read off a carriageway
+/// lies from the road's grid line, and so the widest a match can move a position that was
+/// written on that line.
+pub(crate) const CARRIAGEWAY_BOW_M: f64 = 1.5;
+
+/// Whether `coordinate` is a coordinate of a CARRIAGEWAY of the network: the grid line of a
+/// road of the network, give or take the bow that road runs with ([`CARRIAGEWAY_BOW_DEG`]).
+/// A position READ OFF the network lies on a carriageway, so one of its two coordinates is
+/// one of these.
+pub(crate) fn on_a_carriageway_line(coordinate: f64) -> bool {
+    (coordinate - on_a_road(coordinate)).abs() <= CARRIAGEWAY_BOW_DEG
+}
+
+/// Whether the step from `from` to `to` runs ALONG one road of the network: one of the two
+/// coordinates holds to within the bow the carriageway runs with ([`CARRIAGEWAY_BOW_DEG`]),
+/// while the other moves as far as the step travels. A step that cut across the block
+/// between two roads would move both by the grid's own spacing.
+pub(crate) fn runs_along_one_road(from: [f64; 2], to: [f64; 2]) -> bool {
+    (0..2).any(|axis| (from[axis] - to[axis]).abs() <= CARRIAGEWAY_BOW_DEG)
 }
 
 /// Posted speeds of the classes of road the network carries, in km/h, as `src/state.rs`

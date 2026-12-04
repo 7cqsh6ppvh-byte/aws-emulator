@@ -25,7 +25,7 @@
 
 use serde_json::{json, Value};
 
-use crate::road_graph_metrics::{between_roads, on_a_road, on_a_road_line};
+use crate::road_graph_metrics::{between_roads, on_a_carriageway_line, on_a_road};
 use crate::routing::{great_circle_m, int, position, post, routes_service, ROUTES, SNAP};
 
 /// Tolerance, in degrees, for reading a coordinate as sitting on a road of the network — the
@@ -33,10 +33,10 @@ use crate::routing::{great_circle_m, int, position, post, routes_service, ROUTES
 const GRID_EPSILON_DEG: f64 = 1e-7;
 
 /// Whether `position` lies on a road of the network: a meridian road fixes its longitude and
-/// a parallel road its latitude, so one of its two coordinates is the coordinate a road of
-/// the network runs at (`road_coordinate` in `src/state.rs`).
+/// a parallel road its latitude, so one of its two coordinates is a coordinate of that
+/// road's carriageway (`road_coordinate` and `carriageway_at` in `src/state.rs`).
 fn lies_on_the_grid(position: [f64; 2]) -> bool {
-    position.iter().copied().any(on_a_road_line)
+    position.iter().copied().any(on_a_carriageway_line)
 }
 
 /// The leg details of whichever leg type `leg` is.

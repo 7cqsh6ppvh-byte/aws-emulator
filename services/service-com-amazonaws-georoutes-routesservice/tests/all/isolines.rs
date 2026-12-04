@@ -32,8 +32,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // `all/road_graph_metrics.rs` keeps of `src/state.rs`, read from there rather than kept a
 // second time here.
 use crate::road_graph_metrics::{
-    on_a_road_line, road_index, road_line, FOOTPATH_EVERY, POLYLINE_PRECISION, ROAD_SPACING_DEG,
-    TRUNK_EVERY,
+    on_a_carriageway_line, road_index, road_line, CARRIAGEWAY_BOW_M, FOOTPATH_EVERY, POLYLINE_PRECISION,
+    ROAD_SPACING_DEG, TRUNK_EVERY,
 };
 use crate::routing::{great_circle_m, int, position, post, routes_service, ROUTES};
 
@@ -1172,9 +1172,13 @@ fn road_coordinate(orientation: Orientation, coordinate: f64, mode: &str) -> f64
     road_line(usable_index(orientation, coordinate, mode))
 }
 
-/// The point of the network a position matched onto the road of `orientation` nearest it
-/// lands on: the ROAD's own coordinate across it, the SUBMITTED coordinate along it, both at
-/// the precision the network's geometry is carried to.
+/// The point of the road of `orientation` nearest a position that the position's own
+/// carriageway runs NEAR: the ROAD's grid line across it, the submitted coordinate along it,
+/// both at the precision the network's geometry is carried to.
+///
+/// The carriageway is pinned to that grid line at the junctions along it and bows off it in
+/// between (`carriageway_at` in `src/state.rs`), and its slope moves the match along the
+/// road as well, so the match lands within the bow of this point rather than on it.
 fn expected_match(anchor: [f64; 2], orientation: Orientation, mode: &str) -> [f64; 2] {
     let mut matched = anchor;
     matched[orientation.across()] = road_coordinate(orientation, anchor[orientation.across()], mode);
@@ -1232,23 +1236,24 @@ type AnchorCase = (
 /// `SnappedOrigin` / `SnappedDestination` is "the actual point on the road network used for
 /// calculations, which may differ from the requested origin if Origin was not directly on a
 /// road" (`smithy_query(query="operation",operation="CalculateIsolines")`), so the point
-/// reported is a point of THE NETWORK: the matched road's own coordinate across the road and
-/// the submitted coordinate along it, carried at the precision the network's geometry is
-/// measured to rather than quantized to the coarser grid a caller writes a coordinate on.
+/// reported is a point of THE NETWORK: it lies on the carriageway of the road nearest the
+/// anchor — within the bow that carriageway runs with off its grid line — and is carried at
+/// the precision the network's geometry is measured to rather than quantized to the coarser
+/// grid a caller writes a coordinate on.
 ///
 /// Rows differ along what the rule generalises over: which orientation of road the point
-/// matches onto, how far across it it sits (standing on the carriageway, a couple of metres
-/// off it, a quarter of a block off it), the travel mode — which decides which roads are
-/// candidates at all — the city and the hemisphere, and whether the anchor was submitted as
-/// an origin or as a destination.
+/// matches onto, how far across it it sits (standing on its grid line, a couple of metres
+/// off it, a quarter of a block off it), whether it stands on a junction of the network, the
+/// travel mode — which decides which roads are candidates at all — the city and the
+/// hemisphere, and whether the anchor was submitted as an origin or as a destination.
 #[tokio::test]
 async fn the_snapped_anchor_is_the_point_of_the_road_network_nearest_the_anchor() {
     let router = routes_service();
     // The across offset is the smaller of the two in metres in every row, so the road named
     // is the nearest one; the along offset carries digits finer than a caller's grid, which
     // is what the reported coordinate must keep.
-    let cases: [AnchorCase; 8] = [
-        ("a car just off a meridian street", GOOD, Orientation::Meridian, "Car", "Origin", 0.0603, 0.4601),
+    let cases: [AnchorCase; 9] = [
+        ("a car a few metres off a meridian street", GOOD, Orientation::Meridian, "Car", "Origin", 0.1603, 0.4601),
         ("a truck just off a parallel street", SEATTLE, Orientation::Parallel, "Truck", "Origin", -0.0807, 0.4603),
         (
             "a scooter a quarter of a block off a meridian street",
@@ -1296,6 +1301,18 @@ async fn the_snapped_anchor_is_the_point_of_the_road_network_nearest_the_anchor(
             0.0,
             0.4409,
         ),
+        // Standing ON a junction of the network, where the crossing road pins the
+        // carriageway onto its grid line: the one position this network holds a road at that
+        // a caller can write.
+        (
+            "a car on a junction of the network",
+            GOOD,
+            Orientation::Meridian,
+            "Car",
+            "Origin",
+            0.0,
+            0.0,
+        ),
     ];
 
     for (case, city, orientation, mode, member, across, along) in cases {
@@ -1303,59 +1320,89 @@ async fn the_snapped_anchor_is_the_point_of_the_road_network_nearest_the_anchor(
         let matched = snapped_anchor(&router, case, member, anchor, mode).await;
         let expected = expected_match(anchor, orientation, mode);
 
+        // The match lands on the carriageway, which bows off the road's grid line between
+        // the junctions that pin it down, so it lands within that bow of the grid line's own
+        // point — never a block away on another road.
+        let off_the_line = great_circle_m(matched, expected);
         assert!(
-            (matched[0] - expected[0]).abs() < 1e-6 && (matched[1] - expected[1]).abs() < 1e-6,
-            "case {case:?}: the anchor {anchor:?} is matched onto the network at {expected:?}, \
-             got {matched:?}"
+            off_the_line <= CARRIAGEWAY_BOW_M + 0.2,
+            "case {case:?}: the anchor {anchor:?} is matched onto the carriageway of the road \
+             whose grid line runs through {expected:?}, got {matched:?} {off_the_line:.2} m off \
+             that line"
         );
-        // The reported point lies ON a road: its coordinate across the road it matched onto
-        // is the coordinate that road runs at, which the caller's own coordinate is not.
+        // The reported point lies ON that carriageway: its coordinate across the road is the
+        // carriageway's, which the caller's own coordinate is not.
         let across_coordinate = matched[orientation.across()];
         assert!(
-            on_a_road_line(across_coordinate),
+            on_a_carriageway_line(across_coordinate),
             "case {case:?}: a matched point is a point of the network, so its {orientation:?} \
-             coordinate is the one a road of the network runs at, got {matched:?}"
+             coordinate is a coordinate of the carriageway it lies on, got {matched:?}"
         );
-        // Along the road there was nothing to match, so the caller's own coordinate is kept
-        // — at the precision the network's geometry carries, never quantized to the
-        // ten-thousandth of a degree a caller writes a coordinate in.
+        // Along the road the carriageway's own slope moves the point too: it bows a lane's
+        // width over a quarter of a block, so its slope is below 1 and the match slides along
+        // the road by less than it moved across onto it.
+        let to_the_line = great_circle_m(anchor, expected);
         let submitted = anchor[orientation.along()];
         let reported = matched[orientation.along()];
+        let slid = great_circle_m(anchor, {
+            let mut at = anchor;
+            at[orientation.along()] = reported;
+            at
+        });
         assert!(
-            (reported - round_to(submitted, POLYLINE_PRECISION)).abs() < 1e-6,
-            "case {case:?}: the coordinate along the matched road is the submitted \
-             {submitted} at the network's own precision, got {reported}"
+            slid <= to_the_line + CARRIAGEWAY_BOW_M + 0.2,
+            "case {case:?}: the coordinate along the matched road stays beside the submitted \
+             {submitted}, within the {to_the_line:.2} m the match moved across the road and the \
+             bow the carriageway runs with, got {reported} {slid:.2} m along"
         );
-        let quantized = round_to(submitted, 4);
-        assert!(
-            (reported - quantized).abs() > 1e-6,
-            "case {case:?}: the coordinate along the matched road keeps the precision of the \
-             computed point, so it is not the submitted coordinate quantized to {quantized}, \
-             got {reported}"
-        );
-        // What the match MOVED the point by: the distance to the road it matched onto, and
-        // nothing at all for a point already on the carriageway.
+        // The point is resolved against the network, so it is not the submitted position
+        // re-emitted at some precision — which is what a handler that echoed the request's
+        // own coordinate and rounded it would report. A position standing ON a junction is
+        // the one exception: it is already a point of the network, so it is used as it was
+        // sent.
+        let on_a_junction = across.abs() < 0.01 && along.abs() < 0.01;
+        if on_a_junction {
+            assert_eq!(
+                matched, anchor,
+                "case {case:?}: the anchor stands on a junction of the network, where the \
+                 carriageways sit on their grid lines, so it is used as it was sent"
+            );
+        } else {
+            for digits in 3..=7 {
+                let quantized = [round_to(anchor[0], digits), round_to(anchor[1], digits)];
+                assert_ne!(
+                    matched, quantized,
+                    "case {case:?}: the point is read off the carriageway, so it is not the \
+                     submitted anchor at {digits} decimals, got {matched:?}"
+                );
+            }
+        }
+        // What the match MOVED the point by: the distance to the carriageway, which is the
+        // distance to the road's grid line give or take the bow — and nothing at all for a
+        // point standing on a junction, where the carriageway meets that line.
         let moved = great_circle_m(anchor, matched);
-        let to_the_road = great_circle_m(anchor, expected);
         assert!(
-            (moved - to_the_road).abs() < 0.2,
-            "case {case:?}: the match moved the point onto its road, {to_the_road:.2} m away, \
-             got {moved:.2} m"
+            moved <= to_the_line + CARRIAGEWAY_BOW_M + 0.2,
+            "case {case:?}: the match moved the point onto its carriageway, no further than the \
+             {to_the_line:.2} m to its grid line and the bow it runs with, got {moved:.2} m"
         );
         assert_eq!(
-            moved > 0.5,
+            moved > CARRIAGEWAY_BOW_M + 0.2,
             across.abs() > 0.01,
-            "case {case:?}: a point off the carriageway is moved onto it and one already on it \
-             is not, got {moved:.2} m for a point {across} grid steps across its road"
+            "case {case:?}: a point a step across its road is moved onto the carriageway and one \
+             written on the road's own line is at most the bow off it, got {moved:.2} m for a \
+             point {across} grid steps across its road"
         );
     }
 }
 
-/// A match is onto the ROAD, so moving the submitted anchor ACROSS its road reports THE SAME
-/// point of the network and only moves it further: the reported position is read off the
-/// network's geometry rather than being a rendering of the coordinate the caller submitted
-/// across the road, which is the whole of what tells a client whether its own position was
-/// on a road.
+/// A match is onto the ROAD, so moving the submitted anchor ACROSS its road reports a point
+/// of the SAME stretch of carriageway and only moves it further: the reported position is
+/// read off the network's geometry rather than being a rendering of the coordinate the caller
+/// submitted across the road, which is the whole of what tells a client whether its own
+/// position was on a road. The carriageway runs at an angle to the grid between the junctions
+/// that pin it down, so the match slides along it as the point moves across — by less than
+/// the width of the bow, never onto another road.
 ///
 /// Rows differ along the orientation of the road matched onto, the travel mode, the city and
 /// hemisphere, and which anchor member the point was submitted under; the probes within a row
@@ -1378,28 +1425,37 @@ async fn a_point_moved_across_its_road_matches_the_same_point_of_the_network() {
         ),
         ("across a parallel street by scooter", GOOD, Orientation::Parallel, "Scooter", "Destination"),
     ];
-    // Fractions of a grid step across the road: standing on it, a couple of metres off it,
-    // and a tenth of a block off it.
-    let offsets = [0.0_f64, 0.05, 0.12];
+    // Fractions of a grid step across the road: standing on its grid line, a tenth of a
+    // block off it, and a fifth of one — every step of them wider than the bow the
+    // carriageway runs with, so each probe lies further off the road than the one before it.
+    let offsets = [0.0_f64, 0.1, 0.2];
 
     for (case, city, orientation, mode, member) in cases {
-        let mut probes: Vec<(f64, [f64; 2], f64)> = Vec::new();
+        // (the offset across the road in grid steps, the anchor, the match, how far the match
+        // moved it).
+        let mut probes: Vec<(f64, [f64; 2], [f64; 2], f64)> = Vec::new();
         for across in offsets {
             let anchor = anchor_near(city, orientation, mode, across, 0.4603);
             let matched = snapped_anchor(&router, case, member, anchor, mode).await;
-            probes.push((across, matched, great_circle_m(anchor, matched)));
+            probes.push((across, anchor, matched, great_circle_m(anchor, matched)));
         }
 
-        let (_, first, _) = probes[0];
-        for (across, matched, moved) in &probes {
+        let (_, first_anchor, first, _) = probes[0];
+        for (across, anchor, matched, moved) in &probes {
+            // The carriageway bows a lane's width over a quarter of a block, so its slope is
+            // below 1: moving the point across the road slides the match along the road by
+            // less than the point moved.
+            let apart = great_circle_m(*matched, first);
+            let moved_across = great_circle_m(*anchor, first_anchor);
             assert!(
-                (matched[0] - first[0]).abs() < 1e-6 && (matched[1] - first[1]).abs() < 1e-6,
-                "case {case:?}: a point {across} grid steps across the road matches the same \
-                 point of it, {first:?}, got {matched:?} {moved:.2} m away"
+                apart <= moved_across + CARRIAGEWAY_BOW_M + 0.2,
+                "case {case:?}: a point {across} grid steps across the road matches a point of \
+                 the same stretch of it, {first:?}, got {matched:?} {apart:.2} m along it for a \
+                 point moved {moved_across:.2} m across ({moved:.2} m from the point submitted)"
             );
         }
         for pair in probes.windows(2) {
-            let ((nearer, _, moved_less), (further, _, moved_more)) = (pair[0], pair[1]);
+            let ((nearer, _, _, moved_less), (further, _, _, moved_more)) = (pair[0], pair[1]);
             assert!(
                 moved_more > moved_less + 0.5,
                 "case {case:?}: a point {further} grid steps across its road is further from it \
