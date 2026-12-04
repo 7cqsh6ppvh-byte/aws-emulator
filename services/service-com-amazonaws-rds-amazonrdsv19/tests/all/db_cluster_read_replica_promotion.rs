@@ -341,9 +341,31 @@ async fn a_promotion_of_a_cluster_it_cannot_be_performed_on_is_refused() {
     )
     .await;
 
+    // A replica is provisioned FROM the cluster it replicates, so the span it owes the clock
+    // runs from the instant that source became ready: a replica of a source that is itself
+    // still coming up is still coming up too, which is the state no promotion can be
+    // performed in.
     expect_ok(
         "a replica that is still coming up",
-        create_replica(&router, "emu-promote-creating", "aurora-mysql", "emu-promote-src").await,
+        call(
+            &router,
+            "CreateDBCluster",
+            &[
+                ("DBClusterIdentifier", "emu-promote-coming-src"),
+                ("Engine", "aurora-mysql"),
+            ],
+        )
+        .await,
+    );
+    expect_ok(
+        "a replica that is still coming up",
+        create_replica(
+            &router,
+            "emu-promote-creating",
+            "aurora-mysql",
+            "emu-promote-coming-src",
+        )
+        .await,
     );
     expect_status_refusal(
         &router,

@@ -768,7 +768,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // produced, decided under the store's guard — which is then released, because
         // minting the managed master user secret below is a call to another service of
         // this emulator and cannot be made while the guard is held.
-        let (mint, global_cluster_identifier, replication_source_arn) = {
+        let (mint, global_cluster_identifier, replication_source_arn, source_ready_at) = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);
 
@@ -912,22 +912,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Stored as the ARN of the record it resolves to, so the reference cannot name
             // something this service does not hold; a value that resolves to neither is
             // the modelled `DBClusterNotFoundFault`.
-            let replication_source_arn = match &input.replication_source_identifier {
+            //
+            // The instant that source became READY is resolved with it: a cluster created as
+            // a read replica is provisioned FROM that record, so the span it owes the clock
+            // runs from the instant the source was ready rather than from this call — one
+            // span per dependency level, the same reading a cluster MEMBER, a custom
+            // endpoint, a snapshot copy and every restore of this service already follow
+            // ([`crate::state::provisioning_to`]).
+            let replication_source = match &input.replication_source_identifier {
                 None => None,
                 Some(named) => {
                     let source = store
                         .resolve_db_cluster(&region, named)
-                        .map(crate::state::DbClusterRecord::arn)
+                        .map(|cluster| (cluster.arn(), cluster.ready_at))
                         .or_else(|| {
                             let instance = crate::state::db_cluster_identifier_of(named)
                                 .to_ascii_lowercase();
                             store
                                 .db_instances
                                 .get(&(region.clone(), instance))
-                                .map(crate::state::DbInstanceRecord::arn)
+                                .map(|instance| (instance.arn(), instance.ready_at))
                         });
                     match source {
-                        Some(arn) => Some(arn),
+                        Some(resolved) => Some(resolved),
                         None => {
                             return Err(CreateDBClusterErrorModeled::DBClusterNotFoundFault(
                                 DBClusterNotFoundFault {
@@ -940,6 +947,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         }
                     }
                 }
+            };
+            let (replication_source_arn, source_ready_at) = match replication_source {
+                Some((arn, ready_at)) => (Some(arn), Some(ready_at)),
+                None => (None, None),
             };
             // `DBClusterParameterGroupName`: "Must match the name of an existing DB cluster
             // parameter group." A name that matches none is the modelled not-found fault —
@@ -1027,6 +1038,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 store.next_mint(),
                 global_cluster_identifier,
                 replication_source_arn,
+                source_ready_at,
             )
         };
         // `KmsKeyId`: "the Amazon Web Services KMS key identifier for an encrypted DB
@@ -1181,10 +1193,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => input.engine_version.clone(),
         };
         // A new DB cluster is provisioned from nothing — a restore is what provisions one
-        // from a snapshot — so the span it owes runs from this call
-        // (`crate::state::provisioning_to`).
+        // from a snapshot — so the span it owes runs from this call; a cluster created as a
+        // READ REPLICA is provisioned from the DB cluster or DB instance it replicates, which
+        // is already there, so its span runs from the instant THAT record became ready
+        // (`crate::state::provisioning_to`). The create still answers `creating`, and a
+        // replica created back to back with its source is still reported in that status for
+        // the rest of the span — what it does not do is cost a client that has already polled
+        // the source to `available` a whole poll interval of its own.
         let (provisioning, ready_at) =
-            crate::state::provisioning_to(crate::state::DB_CLUSTER_STATUS_AVAILABLE, None);
+            crate::state::provisioning_to(crate::state::DB_CLUSTER_STATUS_AVAILABLE, source_ready_at);
         let mut record = crate::state::DbClusterRecord {
             identifier: identifier.clone(),
             region: region.clone(),

@@ -99,24 +99,29 @@ pub fn drive_instance_metrics<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) {
     );
 }
 
-/// When this publisher next owes a datapoint, as the emulator's clock stands at `now`, or `None`
-/// when the store holds no DB instance at all and its clock may stand down.
-fn next_instance_metric_due_at(store: &RdsState, now: Instant) -> Option<Instant> {
+/// When this publisher next owes a datapoint, or `None` when the store holds no DB instance that
+/// is going to publish one and its clock may stand down.
+///
+/// `_now` is the instant the emulator's clock read when the wake-up started, which every due
+/// instant answered here is already measured against: what is owed is read off the schedule and
+/// off the transitions this service owes, so no comparison with it is made.
+fn next_instance_metric_due_at(store: &RdsState, _now: Instant) -> Option<Instant> {
     let due = store
         .instance_metrics
         .series
         .values()
         .map(SeriesClock::next_due_at)
         .min();
-    // An instance still being brought up publishes nothing yet, and its first datapoint is owed
-    // the moment it becomes available — which the instant the store holds for it already fixes.
-    // Only an instant still AHEAD of the clock is one: an instance that is not publishing and
-    // whose bring-up is long past is one no transition is going to make available, so it owes
-    // nothing and must not hold the clock at its shortest wait.
+    // An instance that is not running a database publishes nothing yet, and its first datapoint
+    // is owed the moment it is running again — which is the instant the status transition this
+    // service already owes it comes due, whatever stage of its life that is: a bring-up, the span
+    // a modification applies in, a reboot, a start ([`metric_publisher::resumes_at`]). An
+    // instance that is owed nothing at all owes no datapoint, so it must not hold the clock at
+    // its shortest wait.
     let coming_up = instance_connections(store)
         .into_iter()
-        .filter(|instance| !instance.publishing && instance.ready_at > now)
-        .map(|instance| instance.ready_at)
+        .filter(|instance| !instance.publishing)
+        .filter_map(|instance| instance.resumes_at)
         .min();
     [due, coming_up].into_iter().flatten().min()
 }
@@ -132,8 +137,9 @@ struct InstanceConnections {
     identifier: String,
     /// Whether this instance is running a database, and so publishing a series at all.
     publishing: bool,
-    /// When the instance becomes available, for one that is not publishing yet.
-    ready_at: Instant,
+    /// When the instance runs a database again, for one that is not publishing now
+    /// ([`metric_publisher::resumes_at`]).
+    resumes_at: Option<Instant>,
     /// How many client sessions it is serving.
     connections: f64,
 }
@@ -154,7 +160,7 @@ fn instance_connections(store: &RdsState) -> Vec<InstanceConnections> {
                 key: (region.clone(), instance.dbi_resource_id.clone()),
                 identifier: instance.identifier.clone(),
                 publishing: instance.status == super::DB_INSTANCE_STATUS_AVAILABLE,
-                ready_at: instance.ready_at,
+                resumes_at: metric_publisher::resumes_at(instance.pending_status.as_ref()),
                 #[allow(clippy::cast_precision_loss)]
                 connections: open as f64,
             });

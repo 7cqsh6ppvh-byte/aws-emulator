@@ -369,11 +369,17 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
             404,
             NOT_FOUND,
         );
+        // The refusal names the `DbClusterResourceId` the request carried, in whichever of the
+        // two spellings this row named the backup by.
+        let expected = format!(
+            "The DB cluster automated backups weren't found for the following DB cluster \
+             resource id: {named}."
+        );
         assert_eq!(
             text(&refused, "Message"),
-            "No automated backup for this DB cluster was found.",
-            "case {:?}: the repeat delete is refused the sentence the model states for this \
-             error class: {refused}",
+            expected,
+            "case {:?}: the repeat delete is refused the sentence Amazon RDS words for this \
+             call: {refused}",
             row.case
         );
     }
@@ -420,16 +426,28 @@ async fn the_backup_of_a_cluster_that_is_still_here_is_not_this_deletes_to_take(
     );
 
     // An id no cluster of this region ever had names no backup at all, which is the
-    // not-found refusal rather than the state one.
-    expect_error(
+    // not-found refusal rather than the state one — and its sentence names the id the request
+    // carried, which is the only place that value can come from.
+    const NEVER_ALLOCATED: &str = "cluster-NOTHINGHEREATALL00000000";
+    let refused = expect_error(
         row.case,
         call(
             &router,
             "DeleteDBClusterAutomatedBackup",
-            &[("DbClusterResourceId", "cluster-NOTHINGHEREATALL00000000")],
+            &[("DbClusterResourceId", NEVER_ALLOCATED)],
         )
         .await,
         404,
         NOT_FOUND,
+    );
+    let expected = format!(
+        "The DB cluster automated backups weren't found for the following DB cluster resource \
+         id: {NEVER_ALLOCATED}."
+    );
+    assert_eq!(
+        text(&refused, "Message"),
+        expected,
+        "case {:?}: the refusal names the resource id it could not resolve: {refused}",
+        row.case
     );
 }

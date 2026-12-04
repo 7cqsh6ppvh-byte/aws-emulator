@@ -206,6 +206,25 @@ pub fn observation(stamp: SystemTime, value: f64, unit: Option<String>) -> cloud
     }
 }
 
+/// When a resource that is NOT publishing now publishes again: the due instant of the status
+/// transition this service already owes it, or `None` for one that is owed nothing — settled in
+/// a status that publishes nothing — or whose own REMOVAL is what it is owed, since a resource on
+/// its way out of the service never publishes again.
+///
+/// What every publisher here reads to decide whether its clock may stand down. It is the OWED
+/// TRANSITION rather than the instant the resource first became ready, because a resource that
+/// has been up for an hour and is momentarily out of service — applying a modification, rebooting,
+/// starting again — has that first instant long in the past: standing down on it would leave the
+/// series or the documents of a resource that is about to run again stopped until some unrelated
+/// write happened to start a clock again.
+pub(super) fn resumes_at(pending: Option<&super::PendingStatus>) -> Option<Instant> {
+    let pending = pending?;
+    match pending.change {
+        super::PendingChange::Status(_) => Some(pending.due_at),
+        super::PendingChange::Removal => None,
+    }
+}
+
 /// The single in-process clock of ONE publisher: which claim is running, and the task that holds
 /// it.
 #[derive(Debug, Default)]

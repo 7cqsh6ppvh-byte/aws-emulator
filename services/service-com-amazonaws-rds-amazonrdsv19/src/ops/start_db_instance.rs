@@ -364,6 +364,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // moment it is available, so an alarm over its connection load has a series to evaluate
         // ([`crate::state::instance_metrics`]).
         crate::state::drive_instance_metrics(&self.engine);
+        // And a monitored instance collects OS metrics again from the moment it is back in
+        // service, so this write leaves a clock waiting for the document that instant owes
+        // ([`crate::state::enhanced_monitoring`]).
+        crate::state::drive_enhanced_monitoring(&self.engine, ctx.callback());
         Ok(StartDBInstanceOutput {
             db_instance: Some(db_instance),
         })

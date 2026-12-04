@@ -939,18 +939,23 @@ pub fn delete_automated_backup_not_found_message(named: &str) -> String {
     format!("Automated backups could not be found for: {named}")
 }
 
-/// How `DeleteDBClusterAutomatedBackup` words `DBClusterAutomatedBackupNotFoundFault`: the
-/// statement the model itself states for that error class —
-/// `DBClusterAutomatedBackupNotFoundFault`: "No automated backup for this DB cluster was
-/// found." — which is entirely FIXED text and names no value of the request.
+/// How `DeleteDBClusterAutomatedBackup` words `DBClusterAutomatedBackupNotFoundFault`: a
+/// statement about the automated backups of ONE source DB cluster, naming the value the
+/// request's `DbClusterResourceId` carried and could not be resolved to a backup.
 ///
-/// The model carries no message TEMPLATE for the fault, so what it states for the error class
-/// is the requirement rather than a sentence of this service's own. Worded apart from the
-/// REPORT's sentence below for the reason
-/// [`describe_automated_backup_not_found_message`] gives: two operations answer this one fault
-/// and each is worded as that operation answers it.
-pub fn delete_cluster_automated_backup_not_found_message() -> String {
-    "No automated backup for this DB cluster was found.".to_string()
+/// The model carries no message TEMPLATE for the fault — its shape documentation is the
+/// error-class statement alone — so the sentence Amazon RDS answers THIS call with is the
+/// requirement: the fixed text around the one variable part, which is the member as the
+/// REQUEST wrote it, in either of the two spellings the operation accepts ("the
+/// DbClusterResourceId value of the source DB cluster or the Amazon Resource Name (ARN) of the
+/// automated backups"), never the form the lookup folded it to. Worded apart from the REPORT's
+/// sentence below for the reason [`describe_automated_backup_not_found_message`] gives: two
+/// operations answer this one fault and each is worded as that operation answers it.
+pub fn delete_cluster_automated_backup_not_found_message(named: &str) -> String {
+    format!(
+        "The DB cluster automated backups weren't found for the following DB cluster resource \
+         id: {named}."
+    )
 }
 
 /// How `DescribeDBClusterAutomatedBackups` words the same fault: a statement about the

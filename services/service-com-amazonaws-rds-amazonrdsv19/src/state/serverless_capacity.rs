@@ -168,24 +168,28 @@ pub fn drive_serverless_capacity<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) 
     );
 }
 
-/// When this publisher next owes a datapoint, as the emulator's clock stands at `now`, or `None`
-/// when the store holds no Serverless v2 cluster at all and its clock may stand down.
-fn next_capacity_due_at(store: &RdsState, now: Instant) -> Option<Instant> {
+/// When this publisher next owes a datapoint, or `None` when the store holds no Serverless v2
+/// cluster that is going to publish one and its clock may stand down.
+///
+/// `_now` is the instant the emulator's clock read when the wake-up started, which every due
+/// instant answered here is already measured against: what is owed is read off the schedule and
+/// off the transitions this service owes, so no comparison with it is made.
+fn next_capacity_due_at(store: &RdsState, _now: Instant) -> Option<Instant> {
     let due = store
         .serverless_capacity
         .series
         .values()
         .map(SeriesClock::next_due_at)
         .min();
-    // A cluster still being brought up publishes nothing yet, and its first datapoint is owed the
-    // moment it becomes available — which the instant the store holds for it already fixes. Only
-    // an instant still AHEAD of the clock is one: a cluster that is not publishing and whose
-    // bring-up is long past is one no transition is going to make available, so it owes nothing
-    // and must not hold the clock at its shortest wait.
+    // A cluster that is not running publishes nothing yet, and its first datapoint is owed the
+    // moment it is running again — which is the instant the status transition this service
+    // already owes it comes due, whatever stage of its life that is: a bring-up, a modification,
+    // a start again ([`metric_publisher::resumes_at`]). A cluster that is owed nothing at all
+    // owes no datapoint, so it must not hold the clock at its shortest wait.
     let coming_up = serverless_clusters(store)
         .into_iter()
-        .filter(|cluster| !cluster.publishing && cluster.ready_at > now)
-        .map(|cluster| cluster.ready_at)
+        .filter(|cluster| !cluster.publishing)
+        .filter_map(|cluster| cluster.resumes_at)
         .min();
     [due, coming_up].into_iter().flatten().min()
 }
@@ -198,8 +202,9 @@ struct ClusterCapacity {
     key: RegionalKey,
     /// Whether this cluster is far enough along to publish a series at all.
     publishing: bool,
-    /// When the cluster becomes available, for one that is not publishing yet.
-    ready_at: Instant,
+    /// When the cluster runs again, for one that is not publishing now
+    /// ([`metric_publisher::resumes_at`]).
+    resumes_at: Option<Instant>,
     /// `MinCapacity`, the capacity the cluster holds while it runs.
     min_capacity: f64,
     /// `SecondsUntilAutoPause`, the idle period that pauses a cluster whose minimum is 0.
@@ -237,7 +242,7 @@ fn serverless_clusters(store: &RdsState) -> Vec<ClusterCapacity> {
             let connected = super::instance_connections::cluster_open_sessions(store, cluster) > 0;
             clusters.push(ClusterCapacity {
                 publishing: cluster.status == super::DB_CLUSTER_STATUS_AVAILABLE,
-                ready_at: cluster.ready_at,
+                resumes_at: metric_publisher::resumes_at(cluster.pending_status.as_ref()),
                 min_capacity,
                 seconds_until_auto_pause: Duration::from_secs(
                     u64::try_from(

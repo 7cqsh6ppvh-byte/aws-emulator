@@ -591,6 +591,11 @@ async fn a_point_in_time_restore_returns_the_data_of_the_instant_it_names() {
         .query("INSERT INTO ledger VALUES (2, 'after the instant')")
         .await
         .expect("the later write runs");
+    // The instant the LATEST commit is at, for the `UseLatestRestorableTime` leg below: that
+    // leg restores from the point the source PUBLISHES, which advances in whole steps of its
+    // own, so the data of this commit is inside the restorable window only once the published
+    // point has passed it.
+    let after_the_latest_write = ::aws_smithy_types::DateTime::from(std::time::SystemTime::now());
 
     // An instance with automated backups OFF has no window to restore in at all, which is
     // what `PointInTimeRestoreNotEnabledFault` reports.
@@ -827,7 +832,15 @@ async fn a_point_in_time_restore_returns_the_data_of_the_instant_it_names() {
     );
 
     // And `UseLatestRestorableTime` restores the LATEST instant instead, which is the data
-    // the source holds now — both rows.
+    // the source holds now — both rows. The instant that leg reads is the point the source
+    // publishes, so what is waited for first is that point COVERING the latest commit: the
+    // condition the leg depends on, read again until it holds, never a fixed span.
+    poll_until_restorable(
+        &router,
+        "the recovery point covering the latest commit",
+        after_the_latest_write,
+    )
+    .await;
     expect_ok(
         "the latest restorable time",
         call(

@@ -284,6 +284,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own handler, and a target of a matching rule may call back into this service.
         drop(store);
         crate::state::drive_due_lifecycle_events(&self.engine, ctx.callback(), &region);
+        // A monitored instance collects no OS metrics while its engine is restarting and
+        // collects them again from the moment it is back in service, so this write leaves a
+        // clock waiting for the document that instant owes
+        // ([`crate::state::enhanced_monitoring`]).
+        crate::state::drive_enhanced_monitoring(&self.engine, ctx.callback());
         Ok(RebootDBInstanceOutput {
             db_instance: Some(db_instance),
         })

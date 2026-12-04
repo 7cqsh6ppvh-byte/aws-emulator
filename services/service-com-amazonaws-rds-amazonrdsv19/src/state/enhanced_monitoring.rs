@@ -204,15 +204,20 @@ fn next_document_due_at(store: &RdsState, now: Instant) -> Option<Instant> {
             instance.publishing && !store.enhanced_monitoring.due_at.contains_key(&instance.key)
         })
         .then_some(now);
-    // An instance still being brought up collects nothing yet, and its first document is owed
-    // the moment it becomes available — which the instant the store holds for it already
-    // fixes. Only an instant still AHEAD of the clock is one: an instance whose bring-up is
-    // long past is one no transition is going to make available, so it owes nothing and must
-    // not hold the clock at its shortest wait.
+    // An instance that is not running a database yet collects nothing, and its first
+    // document is owed the moment it is running again — which is the instant the status
+    // transition this service ALREADY OWES it comes due, whatever stage of its life that is:
+    // the bring-up of a new instance, the span a modification applies in, a reboot, a start.
+    // Reading the owed transition rather than the instant the instance was FIRST ready is
+    // what keeps a clock claimed by such a write alive until it can publish: an instance that
+    // has been up for an hour and is applying a modification has its first-ready instant long
+    // in the past, and standing down on that would leave its documents stopped for good. An
+    // instance that is owed nothing at all — settled in a status that collects no metrics, or
+    // on its way out — owes no document, so it must not hold the clock at its shortest wait.
     let coming_up = monitored
         .iter()
-        .filter(|instance| !instance.publishing && instance.ready_at > now)
-        .map(|instance| instance.ready_at)
+        .filter(|instance| !instance.publishing)
+        .filter_map(|instance| instance.available_at)
         .min();
     [due, opening, coming_up].into_iter().flatten().min()
 }
@@ -229,8 +234,10 @@ struct MonitoredInstance {
     /// Whether the instance is running a database to collect OS metrics from, and so
     /// publishing at all.
     publishing: bool,
-    /// When the instance becomes available, for one that is not publishing yet.
-    ready_at: Instant,
+    /// When the instance runs a database again, for one that is not publishing now: the due
+    /// instant of the status transition this service owes it
+    /// ([`metric_publisher::resumes_at`]).
+    available_at: Option<Instant>,
     /// How far apart its documents are collected: the `MonitoringInterval` it carries.
     interval: Duration,
 }
@@ -255,7 +262,7 @@ fn monitored_instances(store: &RdsState) -> Vec<MonitoredInstance> {
                 key: (region.clone(), instance.dbi_resource_id.clone()),
                 identifier: instance.identifier.clone(),
                 publishing: instance.status == super::DB_INSTANCE_STATUS_AVAILABLE,
-                ready_at: instance.ready_at,
+                available_at: metric_publisher::resumes_at(instance.pending_status.as_ref()),
                 interval: Duration::from_secs(seconds),
             });
         }
@@ -333,6 +340,25 @@ fn due_collections(
             return published;
         }
         if !instance.publishing {
+            // An instance that is not running a database collects nothing: the collection it
+            // would have owed while it is out of service is not taken at all, and its next one
+            // is owed the moment it is running again, which is the instant the transition this
+            // service owes it comes due. Writing that instant into the schedule is what keeps
+            // a clock from waking at its shortest wait over and over for a due instant already
+            // past that the pass can do nothing with; an instance that is owed no transition
+            // at all keeps no place in the schedule, so the clock may stand down until a write
+            // puts the instance back into service.
+            match instance.available_at {
+                Some(resumes_at) => {
+                    store
+                        .enhanced_monitoring
+                        .due_at
+                        .insert(instance.key.clone(), resumes_at);
+                }
+                None => {
+                    store.enhanced_monitoring.due_at.remove(&instance.key);
+                }
+            }
             continue;
         }
         // An instance that has just become monitored owes its first document AT ONCE, so the

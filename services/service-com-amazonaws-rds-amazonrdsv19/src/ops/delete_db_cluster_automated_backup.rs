@@ -195,8 +195,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The retained backup is REMOVED and reported back as it was: "an automated backup of
         // a DB cluster ... the database cluster properties that existed at the time you
         // deleted the source cluster", which is what the caller is told it deleted. A value
-        // that resolves to no backup at all is the modelled not-found fault, worded as the
-        // model states that error class — fixed text, naming no value
+        // that resolves to no backup at all is the modelled not-found fault, worded as Amazon
+        // RDS words it for THIS call: the sentence names the `DbClusterResourceId` the request
+        // carried — as the request wrote it, which is the value a caller matching the refusal
+        // against what it sent reads back
         // ([`crate::state::delete_cluster_automated_backup_not_found_message`]); the REPORT
         // words the same fault about the cluster it was narrowed to.
         let Some(removed) = store.remove_retained_cluster_backup(&region, &requested) else {
@@ -204,7 +206,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DeleteDBClusterAutomatedBackupErrorModeled::DBClusterAutomatedBackupNotFoundFault(
                     DBClusterAutomatedBackupNotFoundFault {
                         message: Some(
-                            crate::state::delete_cluster_automated_backup_not_found_message(),
+                            crate::state::delete_cluster_automated_backup_not_found_message(
+                                &input.db_cluster_resource_id,
+                            ),
                         ),
                     },
                 )
