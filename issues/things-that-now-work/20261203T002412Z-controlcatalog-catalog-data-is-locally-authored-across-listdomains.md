@@ -170,3 +170,30 @@ The substituted identifiers are 25-hex-character strings minted by this project,
 4. Cause 2: replay fixture controlcatalog-catalog-list-objectives, step task#1 (POST /objectives). Compare Objectives[].Arn and Objectives[].Description: published objective ARNs such as .../b25jm3r1yz5pci8y4xkc95aeu and .../dn3wq6cvz5qfa1wjmjmtq6daq are missing, locally minted ARNs are served, and .../ckq1iu6726fp2eyp3zhbctae4 and .../14qj3s9axkdma059lhktc14dx carry rewritten descriptions.
 5. Cause 3: replay fixture controlcatalog-catalog-list-common-controls, step task#44 (POST /common-controls with a CommonControlFilter narrowing to the data-classification-and-handling objective). The four published common controls (.../32yq7wk3um50mmjw839j9hcbj, .../6tf0qav5855yz3g2lqn9dajnp, .../epec2gl08tc9h34eje10vywyo, .../k4b8tmnadiv915jzngfb56ck) are absent and two locally minted ARNs are returned instead.
 6. All three steps must pass before this issue is closed.
+
+## Resolution
+
+Every published record this report, and this service's earlier reports, quote is now served
+from the catalog's seed table (`src/state/published_ontology.rs`):
+
+- `domain/996b3qixyfm57kat9vwwu8hy1` and `domain/bn9ck1b74fp4b4wdysq0fanpc` carry the
+  published paragraph this report quotes in full instead of the one-line gloss.
+- `objective/ckq1iu6726fp2eyp3zhbctae4` carries its published paragraph.
+- `objective/b25jm3r1yz5pci8y4xkc95aeu` ("Data integrity") and
+  `objective/dn3wq6cvz5qfa1wjmjmtq6daq` ("Data retention and disposal") are served under
+  their published identifiers and names, under the data protection domain.
+- the data-classification objective's page is exactly the four published common controls
+  `32yq7wk3um50mmjw839j9hcbj`, `6tf0qav5855yz3g2lqn9dajnp`, `epec2gl08tc9h34eje10vywyo`
+  and `k4b8tmnadiv915jzngfb56ck`, and carries no identifier this project minted; the first
+  two carry the names this report quotes.
+
+NOT fixed by this resolution, because it is Amazon Web Services-published content that no
+part of this repository quotes and that cannot be written without inventing it (the same
+remainder `20261123T194433Z-controlcatalog-listdomains-and-listobjectives-serve-an-emulator-minted.md`
+recorded, and a successor report states what a fix needs): the published paragraphs of
+`domain/70qzkmyi2s3oxheokg6jqqiy7`, `domain/eyrstdrz8kmo28x5j8vgal6au` and
+`objective/14qj3s9axkdma059lhktc14dx`, which this report quotes only as a clipped fragment;
+the name and paragraph behind the published domain ARNs `22ctir35fm1yojdh1sr4iucq7` and
+`bqimrxnye01kph8z4lvy0ndp8`; the roughly eighty published objective ARNs the cluster key
+lists without a name or a paragraph; and the published paragraphs of the four common
+controls above.

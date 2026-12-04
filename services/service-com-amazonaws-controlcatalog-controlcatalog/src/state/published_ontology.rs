@@ -446,9 +446,15 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+            // The library publishes retaining data for its period and disposing of it
+            // afterwards as "Data retention and disposal", under the identifier recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below: that is the name a recorded
+            // `ListObjectives` page carries for this objective of the data protection
+            // domain. The slug stays as it is — it never appears on the wire. The paragraph
+            // is this table's own voice.
             (
                 "data-lifecycle-management",
-                "Data lifecycle management",
+                "Data retention and disposal",
                 "Keep data only as long as it is needed, and delete it so that it cannot be recovered.",
                 &[
                     (
@@ -480,23 +486,55 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+            // The library publishes the integrity of data as "Data integrity", under the
+            // identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below: that is the name a
+            // recorded `ListObjectives` page carries for this objective of the data
+            // protection domain. Its paragraph, and the wording of the common controls that
+            // meet it, are this table's own voice.
+            (
+                "data-integrity",
+                "Data integrity",
+                "Keep stored and transmitted data complete and unaltered, and notice when it is not.",
+                &[
+                    (
+                        "data-integrity-monitoring",
+                        "Data integrity monitoring",
+                        "Detect unauthorized or unintended modification of stored data, and raise it to someone who can act.",
+                    ),
+                    (
+                        "data-input-validation",
+                        "Data input validation",
+                        "Validate data as it is accepted, so that malformed or corrupted records are not stored.",
+                    ),
+                ],
+            ),
             // The library publishes the classification of data and the handling that
             // follows from it as "Data classification and handling", under the identifier
-            // recorded in PUBLISHED_CATALOG_IDENTIFIERS below: that is the name a recorded
-            // `ListObjectives` page carries for this objective of the data protection
-            // domain. It is met by the common controls this table already held for
-            // labeling data and for approving how it is shared, which are published under
-            // this objective rather than under a lifecycle or loss-prevention one. The
-            // paragraph is this table's own voice.
+            // recorded in PUBLISHED_CATALOG_IDENTIFIERS below, and its paragraph in full: a
+            // recorded `ListObjectives` page quotes both. The four common controls it is met
+            // by are the four the library publishes under it, each under the identifier
+            // recorded below — two under the name the library publishes for them, and two in
+            // this table's own voice, which is all an entry whose published name this crate
+            // does not have can be served with.
             (
                 "data-classification-and-handling",
                 "Data classification and handling",
-                "Classify data by its sensitivity, and handle each class by the rules its classification carries.",
+                "This control objective focuses on the classification of data based on its sensitivity and implementation of appropriate controls for handling and protecting data based on its classification. This includes data handling procedures, access controls, and data loss prevention (DLP) solutions to minimize the risk of data loss, corruption, or compromise.",
                 &[
                     (
                         "data-classification-labeling",
-                        "Data classification labeling",
+                        "Data classification",
                         "Label data with its classification, so that handling rules can be applied to it.",
+                    ),
+                    (
+                        "monitoring-for-sensitive-data",
+                        "Monitoring for sensitive data",
+                        "Monitor where sensitive data is held and how it is handled, and report handling that departs from its classification.",
+                    ),
+                    (
+                        "data-access-control",
+                        "Data access control",
+                        "Limit access to data to the parties authorized for the classification it carries.",
                     ),
                     (
                         "data-sharing-approval",
@@ -628,12 +666,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         // recorded in PUBLISHED_CATALOG_IDENTIFIERS below: that is the name a recorded
         // `ListDomains` page carries for this domain. The slug stays as it is — it never
         // appears on the wire, and it is the hash input for the entries this table
-        // records no published identifier for. The paragraph is this table's own voice,
-        // which is all an entry whose published wording this crate does not have can
-        // carry.
+        // records no published identifier for. The paragraph below is the library's own,
+        // in full: a recorded `ListDomains` page quotes it to its closing sentence, and
+        // nothing of this table's own wording is appended to it.
         "logging-and-monitoring",
         "Log monitoring and accountability",
-        "Controls that record and observe activity across Amazon Web Services accounts.",
+        "This control domain focuses on the organization's ability to maintain complete and accurate audit and security log records to reduce the risk of fraud, unauthorized access and modification of data, and data loss, theft, or misuse. This involves establishing logging criteria and thresholds, maintaining logs in accordance with data backup and retention policies and procedures, integrating monitoring processes with the organization's incident response function, and securely purging audit and log records at the end of their lifecycle.",
         &[
             (
                 "manage-logs",
@@ -773,11 +811,11 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
     ),
     (
         // The library publishes this domain under this name and under the identifier
-        // recorded in PUBLISHED_CATALOG_IDENTIFIERS below; the paragraph is this table's
-        // own voice.
+        // recorded in PUBLISHED_CATALOG_IDENTIFIERS below; the paragraph below is the
+        // library's own, as a recorded `ListDomains` page quotes it.
         "physical-security",
         "Physical security",
-        "Controls that protect facilities, the equipment inside them, and the media they hold.",
+        "This control domain focuses on physical security measures and practices used to protect physical assets, such as buildings and equipment, from unauthorized access, theft, damage, or interference.",
         &[
             (
                 "physical-access-control",
@@ -1430,12 +1468,19 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "ags5wgkyvwriix77zegtwhyo9",
     ),
     (OBJECTIVE, "change-management", "14qj3s9axkdma059lhktc14dx"),
-    // The objective the library publishes under the data protection domain for the
-    // classification of data and the handling that follows from it.
+    // The objectives the library publishes under the data protection domain: the
+    // classification of data and the handling that follows from it, the integrity of the
+    // data itself, and its retention and disposal.
     (
         OBJECTIVE,
         "data-classification-and-handling",
         "ckq1iu6726fp2eyp3zhbctae4",
+    ),
+    (OBJECTIVE, "data-integrity", "b25jm3r1yz5pci8y4xkc95aeu"),
+    (
+        OBJECTIVE,
+        "data-lifecycle-management",
+        "dn3wq6cvz5qfa1wjmjmtq6daq",
     ),
     // The objectives the library publishes under the business continuity and recovery
     // domain.
@@ -1557,6 +1602,32 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         COMMON_CONTROL,
         "change-management-processes",
         "bgzs5hpn3gsbmtvdzi7vuu7nb",
+    ),
+    // The four common controls the library publishes under the
+    // `data-classification-and-handling` objective. The first two carry the names the
+    // library publishes for them; the other two are served under the remaining identifiers
+    // the library publishes for this objective while their NAME and DESCRIPTION are this
+    // table's own voice, as the module header allows for an entry whose published wording
+    // this crate does not have: the identifier is what a client joins on.
+    (
+        COMMON_CONTROL,
+        "data-classification-labeling",
+        "32yq7wk3um50mmjw839j9hcbj",
+    ),
+    (
+        COMMON_CONTROL,
+        "monitoring-for-sensitive-data",
+        "6tf0qav5855yz3g2lqn9dajnp",
+    ),
+    (
+        COMMON_CONTROL,
+        "data-access-control",
+        "epec2gl08tc9h34eje10vywyo",
+    ),
+    (
+        COMMON_CONTROL,
+        "data-sharing-approval",
+        "k4b8tmnadiv915jzngfb56ck",
     ),
     // Published under the `code-review-and-testing` objective, whose whole set this crate
     // does not record: the catalog publishes "Development testing" under this identifier, so

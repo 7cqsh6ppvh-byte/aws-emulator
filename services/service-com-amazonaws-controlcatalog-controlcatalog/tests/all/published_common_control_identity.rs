@@ -18,9 +18,10 @@
 //!
 //! Each test is a TABLE rather than one entry picked by hand. The rows span the
 //! objectives whose published sets the catalog records, and differ in the SIZE of that
-//! set (two, three, four, five and seven common controls) and in the domain that owns it;
-//! the per-entry rows additionally cover an entry published under an objective whose whole
-//! set is not recorded, and every page size the set is walked with.
+//! set (two, three, four, five and seven common controls) and in the domain that owns it
+//! (asset management, secure development lifecycle and change management, data
+//! protection); the per-entry rows additionally cover an entry published under an objective
+//! whose whole set is not recorded, and every page size the set is walked with.
 
 use std::collections::BTreeSet;
 
@@ -56,9 +57,13 @@ struct PublishedObjective {
 const ASSET_MANAGEMENT: &str = "Asset management";
 /// The published identifier of that domain.
 const ASSET_MANAGEMENT_ID: &str = "d4msesd9vvmzmmuvlv06m92uq";
+/// The name of the domain the data-classification objective below belongs to.
+const DATA_PROTECTION: &str = "Data protection";
+/// The published identifier of that domain.
+const DATA_PROTECTION_ID: &str = "884eyhr622uy73h6i1mjb9lfb";
 
 /// The objectives whose whole published common-control set the catalog records, spanning
-/// set sizes from two to seven and two different owning domains.
+/// set sizes from two to seven and three different owning domains.
 ///
 /// The ARN SET of each row is the rule under test, and every identifier below is the
 /// catalog's own. A row's `Name` values are the names the catalog publishes where this
@@ -70,11 +75,12 @@ const ASSET_MANAGEMENT_ID: &str = "d4msesd9vvmzmmuvlv06m92uq";
 /// classification and categorization", "Asset labeling", "Inventory of authorized assets
 /// and automated discovery", "Asset inventory reconciliation and audit", "Unauthorized
 /// asset management", "Asset tracking", "Asset loss prevention, recovery, and response",
-/// "Asset damage prevention and response" and "Asset security incident response" — and
-/// otherwise the entry's subject written in the library's voice (as
-/// `src/state/published_ontology.rs`'s header records); for the latter the name assertion
-/// pins the catalog against its own table rather than against the publication, which is why
-/// the set, paging and filtered-versus-unfiltered assertions are what carry this suite.
+/// "Asset damage prevention and response", "Asset security incident response", "Data
+/// classification" and "Monitoring for sensitive data" — and otherwise the entry's subject
+/// written in the library's voice (as `src/state/published_ontology.rs`'s header records);
+/// for the latter the name assertion pins the catalog against its own table rather than
+/// against the publication, which is why the set, paging and filtered-versus-unfiltered
+/// assertions are what carry this suite.
 const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
     PublishedObjective {
         identifier: "5ve4jodybrg8wnky75fp50sbf",
@@ -178,6 +184,23 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
                 "Asset decommissioning and inventory removal",
             ),
             ("eg1hxxu2e77a7w2wv79quwaxl", "Software inventory management"),
+        ],
+    },
+    // The objective the catalog publishes under the data protection domain for the
+    // classification of data and the handling that follows from it, with the four common
+    // controls published under it: the first two under the names the catalog publishes for
+    // them, the other two under the remaining identifiers it publishes for this objective
+    // and with names in the library's voice.
+    PublishedObjective {
+        identifier: "ckq1iu6726fp2eyp3zhbctae4",
+        name: "Data classification and handling",
+        domain_identifier: DATA_PROTECTION_ID,
+        domain_name: DATA_PROTECTION,
+        common_controls: &[
+            ("32yq7wk3um50mmjw839j9hcbj", "Data classification"),
+            ("6tf0qav5855yz3g2lqn9dajnp", "Monitoring for sensitive data"),
+            ("epec2gl08tc9h34eje10vywyo", "Data access control"),
+            ("k4b8tmnadiv915jzngfb56ck", "Data sharing approval"),
         ],
     },
 ];

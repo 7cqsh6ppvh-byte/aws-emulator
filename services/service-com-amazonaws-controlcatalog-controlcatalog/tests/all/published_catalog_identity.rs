@@ -27,7 +27,8 @@
 //!    the library.
 //! 4. A published identifier is usable as the key it exists to be: a domain ARN harvested
 //!    from `ListDomains` narrows `ListObjectives` to the objectives published under that
-//!    domain.
+//!    domain, and each of those objective ARNs narrows `ListCommonControls` to the common
+//!    controls published under it, so the whole walk resolves on published ARNs alone.
 //! 5. The taxonomy listings carry ONE row per published entry, each describing itself: no
 //!    two rows of the taxonomy share a name or a paragraph.
 //!
@@ -103,7 +104,7 @@ const DATA_PROTECTION: &str = "Data protection";
 /// different domain. The domain and objective rows span entries whose published paragraph a
 /// recorded listing response quotes as well as entries the catalog identifies and names
 /// without this project holding their paragraph. The common-control rows additionally span
-/// five objectives, published descriptions of one, two, three and five sentences, and
+/// six objectives, published descriptions of one, two, three and five sentences, and
 /// records whose published paragraph is not recorded at all.
 ///
 /// `pub(crate)`: read by the sibling common-control suite, which cross-checks the
@@ -198,9 +199,9 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              network resources.",
         ),
     },
-    // Three domains the catalog names by the identifier recorded here and publishes under
-    // the name recorded here, and whose published paragraph this crate does not have (the
-    // tests below still require a description to be served).
+    // One domain the catalog names by the identifier recorded here and publishes under the
+    // name recorded here, and whose published paragraph this crate does not have (the tests
+    // below still require a description to be served).
     PublishedEntry {
         kind: DOMAIN,
         identifier: "70qzkmyi2s3oxheokg6jqqiy7",
@@ -208,19 +209,35 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         domain: None,
         description: None,
     },
+    // Two further domains whose published paragraph a recorded `ListDomains` response
+    // quotes in full: the one about the records activity leaves, and the one about the
+    // premises and equipment that hold it.
     PublishedEntry {
         kind: DOMAIN,
         identifier: "996b3qixyfm57kat9vwwu8hy1",
         name: "Log monitoring and accountability",
         domain: None,
-        description: None,
+        description: Some(
+            "This control domain focuses on the organization's ability to maintain \
+             complete and accurate audit and security log records to reduce the risk of \
+             fraud, unauthorized access and modification of data, and data loss, theft, \
+             or misuse. This involves establishing logging criteria and thresholds, \
+             maintaining logs in accordance with data backup and retention policies and \
+             procedures, integrating monitoring processes with the organization's \
+             incident response function, and securely purging audit and log records at \
+             the end of their lifecycle.",
+        ),
     },
     PublishedEntry {
         kind: DOMAIN,
         identifier: "bn9ck1b74fp4b4wdysq0fanpc",
         name: "Physical security",
         domain: None,
-        description: None,
+        description: Some(
+            "This control domain focuses on physical security measures and practices used \
+             to protect physical assets, such as buildings and equipment, from \
+             unauthorized access, theft, damage, or interference.",
+        ),
     },
     PublishedEntry {
         kind: OBJECTIVE,
@@ -285,13 +302,34 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         domain: Some(SECURE_DEVELOPMENT_LIFECYCLE),
         description: None,
     },
-    // The objective the catalog publishes under the data protection domain for the
-    // classification of data and the handling that follows from it: named and identified
-    // by a recorded `ListObjectives` response, which does not quote its paragraph.
+    // The objectives the catalog publishes under the data protection domain: the
+    // classification of data and the handling that follows from it, whose paragraph a
+    // recorded `ListObjectives` response quotes in full, and two more that response names
+    // and identifies without quoting their paragraph.
     PublishedEntry {
         kind: OBJECTIVE,
         identifier: "ckq1iu6726fp2eyp3zhbctae4",
         name: "Data classification and handling",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "This control objective focuses on the classification of data based on its \
+             sensitivity and implementation of appropriate controls for handling and \
+             protecting data based on its classification. This includes data handling \
+             procedures, access controls, and data loss prevention (DLP) solutions to \
+             minimize the risk of data loss, corruption, or compromise.",
+        ),
+    },
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "b25jm3r1yz5pci8y4xkc95aeu",
+        name: "Data integrity",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "dn3wq6cvz5qfa1wjmjmtq6daq",
+        name: "Data retention and disposal",
         domain: Some(DATA_PROTECTION),
         description: None,
     },
@@ -332,6 +370,22 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              and procedures to mitigate the effects of and recover from a crisis or \
              emergency, and ensure that critical business functions can continue.",
         ),
+    },
+    // Two of the four common controls the catalog publishes under the data-classification
+    // objective, under the names it publishes for them.
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "32yq7wk3um50mmjw839j9hcbj",
+        name: "Data classification",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "6tf0qav5855yz3g2lqn9dajnp",
+        name: "Monitoring for sensitive data",
+        domain: Some(DATA_PROTECTION),
+        description: None,
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
@@ -1342,4 +1396,153 @@ async fn one_of(
         .into_iter()
         .find(|item| at_path(item, &["Arn"]) == Some(arn))
         .unwrap_or_else(|| panic!("case {case}: the filtered listing must serve {arn}"))
+}
+
+/// One published parent-to-child link of the library: the published identifier of a
+/// domain, of an objective the catalog publishes under it, and of the common controls it
+/// publishes under that objective.
+///
+/// Source: the Control Catalog's own published ontology — the same identifiers
+/// `src/state/published_ontology.rs` records, whose header carries their provenance.
+/// `common_controls` lists the entries the catalog publishes under the objective, and is
+/// empty for an objective whose published common-control identifiers this project does not
+/// record (the walk still has to reach that objective from its domain).
+struct PublishedParentage {
+    domain: &'static str,
+    objective: &'static str,
+    common_controls: &'static [&'static str],
+}
+
+/// Published links a client walks downward, spanning four domains, objectives with and
+/// without a recorded common-control set, and child counts from none recorded to four.
+const PUBLISHED_PARENTAGE: &[PublishedParentage] = &[
+    PublishedParentage {
+        domain: "d4msesd9vvmzmmuvlv06m92uq",
+        objective: "ad11p1961s8erra9m185wa1nn",
+        common_controls: &["1ukpmkewk4i92tjmhsvewi4y7", "5u2qgwuw3z1y0lrof60yf6264"],
+    },
+    PublishedParentage {
+        domain: "d4msesd9vvmzmmuvlv06m92uq",
+        objective: "5ve4jodybrg8wnky75fp50sbf",
+        common_controls: &["aaaq1vhzpslfrk1o4hvgk3ti4", "bme9uq29isv0jdrdy4yj2c702"],
+    },
+    PublishedParentage {
+        domain: "33mjpzadrlwo1by3c1012ai5i",
+        objective: "9l3arklghxiyc6ehiknf70gti",
+        common_controls: &[],
+    },
+    PublishedParentage {
+        domain: "eyrstdrz8kmo28x5j8vgal6au",
+        objective: "14qj3s9axkdma059lhktc14dx",
+        common_controls: &["1nxqoydhsjdyboc4frsrrmev", "bgzs5hpn3gsbmtvdzi7vuu7nb"],
+    },
+    // The data protection domain and the three objectives the catalog publishes under it,
+    // one of them with the four common controls published under that objective.
+    PublishedParentage {
+        domain: "884eyhr622uy73h6i1mjb9lfb",
+        objective: "ckq1iu6726fp2eyp3zhbctae4",
+        common_controls: &[
+            "32yq7wk3um50mmjw839j9hcbj",
+            "6tf0qav5855yz3g2lqn9dajnp",
+            "epec2gl08tc9h34eje10vywyo",
+            "k4b8tmnadiv915jzngfb56ck",
+        ],
+    },
+    PublishedParentage {
+        domain: "884eyhr622uy73h6i1mjb9lfb",
+        objective: "b25jm3r1yz5pci8y4xkc95aeu",
+        common_controls: &[],
+    },
+    PublishedParentage {
+        domain: "884eyhr622uy73h6i1mjb9lfb",
+        objective: "dn3wq6cvz5qfa1wjmjmtq6daq",
+        common_controls: &[],
+    },
+];
+
+/// A published ARN walks DOWN the library: a domain ARN harvested from `ListDomains`
+/// narrows `ListObjectives` to a page that carries the objectives the catalog publishes
+/// under it, and each of those objective ARNs narrows `ListCommonControls` to a page that
+/// carries the common controls published under it — every child reporting the published
+/// ARNs of the parents the client walked through.
+///
+/// This is the join the published identifiers exist for, and the half of the rule a
+/// per-entry assertion cannot cover: an entry served under an identifier of the emulator's
+/// own making is absent from the page the client reaches with the published one, however
+/// well-formed its row is. Walked at the listing's own page size and one item per page, so
+/// a resumed filtered walk carries the same parentage.
+#[tokio::test]
+async fn a_published_arn_walks_down_to_the_children_published_under_it() {
+    let emulator = Emulator::new();
+
+    for page_size in [None, Some(1u32)] {
+        for row in PUBLISHED_PARENTAGE {
+            let domain_arn = catalog_kind_arn(DOMAIN, row.domain);
+            let objective_arn = catalog_kind_arn(OBJECTIVE, row.objective);
+            let case = format!(
+                "domain {} -> objective {} maxResults={page_size:?}",
+                row.domain, row.objective
+            );
+
+            let body = format!(r#"{{"ObjectiveFilter":{{"Domains":[{{"Arn":"{domain_arn}"}}]}}}}"#);
+            let objectives = drain(&emulator, "/objectives", "Objectives", page_size, &body).await;
+            let objective = objectives
+                .iter()
+                .find(|item| at_path(item, &["Arn"]) == Some(objective_arn.as_str()))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: the domain's page must carry {objective_arn}, got {:?}",
+                        objectives
+                            .iter()
+                            .filter_map(|item| at_path(item, &["Arn"]))
+                            .collect::<Vec<_>>()
+                    )
+                });
+            assert_eq!(
+                at_path(objective, &["Domain", "Arn"]),
+                Some(domain_arn.as_str()),
+                "case {case}: the objective must report the domain walked through, got {:?}",
+                objective["Domain"]
+            );
+
+            let body = format!(
+                r#"{{"CommonControlFilter":{{"Objectives":[{{"Arn":"{objective_arn}"}}]}}}}"#
+            );
+            let common_controls =
+                drain(&emulator, "/common-controls", "CommonControls", page_size, &body).await;
+            assert!(
+                !common_controls.is_empty(),
+                "case {case}: a published objective carries the common controls that meet it"
+            );
+            for identifier in row.common_controls {
+                let arn = catalog_kind_arn(COMMON_CONTROL, identifier);
+                let common_control = common_controls
+                    .iter()
+                    .find(|item| at_path(item, &["Arn"]) == Some(arn.as_str()))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case}: the objective's page must carry {arn}, got {:?}",
+                            common_controls
+                                .iter()
+                                .filter_map(|item| at_path(item, &["Arn"]))
+                                .collect::<Vec<_>>()
+                        )
+                    });
+                assert_eq!(
+                    at_path(common_control, &["Objective", "Arn"]),
+                    Some(objective_arn.as_str()),
+                    "case {case} {identifier}: the common control must report the objective \
+                     walked through, got {:?}",
+                    common_control["Objective"]
+                );
+                assert_eq!(
+                    at_path(common_control, &["Domain", "Arn"]),
+                    Some(domain_arn.as_str()),
+                    "case {case} {identifier}: the common control must report the domain \
+                     walked through, got {:?}",
+                    common_control["Domain"]
+                );
+            }
+        }
+    }
 }
