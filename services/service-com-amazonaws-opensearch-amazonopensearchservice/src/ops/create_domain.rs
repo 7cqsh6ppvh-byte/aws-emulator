@@ -524,10 +524,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             crate::state::warm_storage_refusal(input.cluster_config.as_ref()),
             // ... and the data nodes of a cluster placed in multiple Availability Zones
-            // are spread across them, so a cluster asking for zone awareness with fewer
-            // data nodes than the service places zones is refused rather than provisioned
-            // ([`crate::state::zone_awareness_refusal`]), and so is one asking for a
-            // master quorum the service does not configure
+            // are spread across them as whole nodes per zone, so a cluster asking for zone
+            // awareness with a data-node count those zones cannot spread is refused rather
+            // than provisioned ([`crate::state::zone_awareness_refusal`]), and so is one
+            // asking for a master quorum the service does not configure
             // ([`crate::state::dedicated_master_count_refusal`]) — both by the same rules
             // the update path applies.
             crate::state::data_node_count_refusal(input.cluster_config.as_ref()),

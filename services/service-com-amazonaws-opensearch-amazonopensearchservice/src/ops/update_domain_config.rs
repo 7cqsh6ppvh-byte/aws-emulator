@@ -831,12 +831,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = [
             crate::state::warm_storage_refusal(Some(&merged.cluster_config)),
             // ... and the data nodes of a cluster placed in multiple Availability Zones
-            // are spread across them, so a change that would leave the domain asking for
-            // zone awareness with fewer data nodes than the service places zones is
-            // refused for the same reason the create path refuses it — judged on the
-            // MERGED record, so a change that only raises the zone count is checked
-            // against the node count the domain keeps. A master quorum the service does
-            // not configure is refused the same way.
+            // are spread across them as whole nodes per zone, so a change that would leave
+            // the domain asking for zone awareness with a data-node count those zones
+            // cannot spread is refused for the same reason the create path refuses it —
+            // judged on the MERGED record, so a change that only raises the zone count is
+            // checked against the node count the domain keeps. A master quorum the service
+            // does not configure is refused the same way.
             crate::state::data_node_count_refusal(Some(&merged.cluster_config)),
             crate::state::zone_count_refusal(Some(&merged.cluster_config)),
             crate::state::zone_awareness_refusal(Some(&merged.cluster_config)),
