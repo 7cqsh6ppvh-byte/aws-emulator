@@ -651,21 +651,42 @@ impl ComAmazonawsLicensemanagerlinuxsubscriptionsLicensemanagerlinuxsubscription
         }
     }
 
-    /// Record what a pass found WITHOUT deciding what a Region holds: `found` is merged in,
-    /// and a record this pass did not reach is left alone.
+    /// Record what a pass found WITHOUT deciding what the whole of `region` holds:
+    /// everything that pass ESTABLISHED about the part of the inventory it read is written —
+    /// `found` is merged in, and the record of an instance it reached and found `gone` is
+    /// taken out — and only a record it did not reach is left alone.
     ///
     /// What a pass that stopped before the end of a Region's inventory records: it did not
     /// establish that the instances it did not reach are gone, so an earlier pass's records
     /// for them stay the best evidence there is — the same treatment a Region EC2 could not
-    /// be asked about at all gets.
+    /// be asked about at all gets. An instance it DID reach is a different question: the
+    /// part of the inventory a pass read establishes just as much as a whole one read of the
+    /// same pages would, which is why an instance it found gone stops being reported here
+    /// exactly as [`Self::record_discovery_pass`] stops reporting one.
     ///
     /// A record of a Region this account does not discover at this instant is dropped rather
     /// than merged, for the same reason [`Self::record_discovery_pass`] writes nothing for
     /// one: the one set of discovered Regions ([`Self::discovered_regions`]), read off the
-    /// settings under the lock this write holds, decides it for every record at once.
-    pub fn merge_discovery_pass(&mut self, found: Vec<DiscoveredInstanceRecord>, now: SystemTime) {
+    /// settings under the lock this write holds, decides it for every record at once — and
+    /// nothing at all, neither a record nor a removal, is written for a Region the account
+    /// stopped discovering while the pass was reading it.
+    pub fn merge_discovery_pass(
+        &mut self,
+        region: &str,
+        found: Vec<DiscoveredInstanceRecord>,
+        gone: &BTreeSet<String>,
+        now: SystemTime,
+    ) {
         let discovered = self.discovered_regions();
-        for record in self.timestamped(found, now) {
+        if !discovered.contains(region) {
+            return;
+        }
+        let timestamped = self.timestamped(found, now);
+        // An instance is gone from the Region this pass read it in, so a record of another
+        // Region — which that Region's own pass reports — is not what this establishes.
+        self.discovered_instances
+            .retain(|instance_id, record| record.region != region || !gone.contains(instance_id));
+        for record in timestamped {
             if !discovered.contains(&record.region) {
                 continue;
             }

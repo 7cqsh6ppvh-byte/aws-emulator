@@ -363,7 +363,12 @@ impl Fleet {
     }
 
     /// Terminate `instance_id` through EC2 itself and wait until it reports it terminated.
-    async fn terminate(&self, region: &str, instance_id: &str) {
+    ///
+    /// `pub` so the suite whose rule is about what a pass that read only PART of a Region's
+    /// inventory establishes about the instances on the pages it did read
+    /// (`tests/all/discovery_reaching_a_gone_instance.rs`) takes an instance away through
+    /// this one seam rather than through a second copy of it.
+    pub async fn terminate(&self, region: &str, instance_id: &str) {
         self.ec2(region)
             .terminate_instances()
             .instance_ids(instance_id)

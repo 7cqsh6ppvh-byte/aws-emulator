@@ -92,7 +92,9 @@ const PRODUCT_CODE_TYPE_MARKETPLACE: &str = "marketplace";
 
 /// The `InstanceState$Name` of an instance that is GONE. EC2 keeps reporting a terminated
 /// instance for a while after it is gone and it runs no subscription, so a pass does not
-/// record one — the same rule the other service that resolves instances against EC2 holds.
+/// record one — the same rule the other service that resolves instances against EC2 holds —
+/// and a pass that reaches one takes the record an earlier pass left for it OUT of the
+/// store, because reaching it is what establishes that there is nothing there to report.
 const INSTANCE_STATE_TERMINATED: &str = "terminated";
 
 /// The EC2 `Filters` name that selects AMIs BY ID (`DescribeImagesRequest$Filters`:
@@ -115,7 +117,11 @@ const IMAGE_IDS_PER_HOP: usize = 64;
 /// records what it read and leaves the rest to the next one — which the next one then
 /// reads, because the point this one stopped at is recorded
 /// ([`crate::state::DiscoveryResume`]) and its plan begins there.
-const MAX_INVENTORY_PAGES: usize = 8;
+///
+/// `pub` for the same reason [`MAX_DISCOVERED_INSTANCES`] is: a suite whose rule is about
+/// what a pass that spent this budget establishes sizes its fleet by this number rather
+/// than by a copy of it.
+pub const MAX_INVENTORY_PAGES: usize = 8;
 
 /// The most instances of the account's inventory ONE refresh reads, over all of its
 /// Regions.
@@ -290,9 +296,13 @@ pub async fn materialize_for_report<Eng: Send + Sync + 'static>(
                 state.lock().record_discovery_pass(region, found, now);
             }
             // Only part of it was read, so the rest of what an earlier pass found there is
-            // still the best evidence about it and is kept.
-            RegionPass::Truncated(found) => {
-                state.lock().merge_discovery_pass(found, now);
+            // still the best evidence about it and is kept — but everything this read DID
+            // establish is recorded, the instances it found gone as much as the ones it
+            // found running.
+            RegionPass::Truncated { found, gone } => {
+                state
+                    .lock()
+                    .merge_discovery_pass(region, found, &gone, now);
             }
         }
         // A Region whose inventory this read stopped INSIDE holds unread work, whether the
@@ -350,7 +360,15 @@ enum RegionPass {
     /// ran out, or it resumed one an earlier pass had stopped inside — so these records are
     /// only part of it: what an earlier pass found there is still evidence, and is merged
     /// with rather than replaced by them.
-    Truncated(Vec<DiscoveredInstanceRecord>),
+    Truncated {
+        /// The discovered instances the part it read holds.
+        found: Vec<DiscoveredInstanceRecord>,
+        /// The instances that part established are GONE, by id: a read that reached an
+        /// instance EC2 reports terminated established that fact as surely as a complete
+        /// read of the same page would have, so a stored record of one is stale rather than
+        /// unreached evidence.
+        gone: BTreeSet<String>,
+    },
 }
 
 /// What one Region's read left behind: the records it found, and where a later pass picks
@@ -368,7 +386,10 @@ struct RegionRead {
 /// of the inventory: what the answered pages held was established, so it is reported as
 /// [`RegionPass::Truncated`] — merged with what an earlier pass found rather than replacing
 /// it — and the unread remainder begins at the page the failed hop asked for, which is
-/// where a later pass resumes this Region.
+/// where a later pass resumes this Region. A partial read establishes BOTH halves of what
+/// it covered: the instances it found there, and the ones it found gone
+/// ([`RegionPass::Truncated::gone`]); only the inventory it never reached is left to the
+/// records of an earlier pass.
 ///
 /// `from` is the owner's inventory cursor to begin at — `None` being the beginning of that
 /// inventory, and `Some` the point an earlier pass stopped inside it, so the remainder it
@@ -385,6 +406,9 @@ async fn discovered_in_region(
 ) -> Option<RegionRead> {
     let client = ec2(ctx, region);
     let mut inventory: Vec<InventoryInstance> = Vec::new();
+    // The instances this read reached and found GONE, which it establishes exactly as it
+    // establishes the ones it found: a record of one is no longer evidence of anything.
+    let mut gone: BTreeSet<String> = BTreeSet::new();
     // Where the inventory this read has NOT covered begins: the cursor the next page is
     // asked for, which starts at the point an earlier pass stopped at.
     let mut cursor: Option<String> = from.clone();
@@ -458,9 +482,17 @@ async fn discovered_in_region(
                     whole_page = false;
                     break 'page;
                 }
-                if let Some(held) = inventory_instance(instance, &account_id, region) {
-                    budget.records -= 1;
-                    inventory.push(held);
+                match inventory_instance(instance, &account_id, region) {
+                    InventoryFact::Held(held) => {
+                        budget.records -= 1;
+                        inventory.push(held);
+                    }
+                    // A removal costs no record budget: it takes a record out of the store
+                    // rather than putting one in.
+                    InventoryFact::Gone(instance_id) => {
+                        gone.insert(instance_id);
+                    }
+                    InventoryFact::Nothing => {}
                 }
             }
         }
@@ -533,7 +565,7 @@ async fn discovered_in_region(
         pass: if complete {
             RegionPass::Complete(found)
         } else {
-            RegionPass::Truncated(found)
+            RegionPass::Truncated { found, gone }
         },
         // A Region whose inventory ran out is behind the plan; one this read stopped inside
         // is where the next pass resumes, at the cursor the unread remainder begins at.
@@ -556,22 +588,57 @@ struct InventoryInstance {
     region: String,
 }
 
-/// The inventory facts of one instance EC2 reported, or `None` when it is not an instance
-/// of `region` this pass can place a subscription on: a terminated one (gone), one EC2
-/// reports no id, AMI or Availability Zone for (nothing to discover a subscription from),
-/// and one running in another Region (whose own pass reports it).
+/// What one instance EC2 reported establishes about the account's discovered data.
+#[derive(Debug)]
+enum InventoryFact {
+    /// The inventory facts of an instance of `region` this pass can place a subscription
+    /// on.
+    Held(InventoryInstance),
+    /// The instance, by id, is GONE: EC2 reports it terminated, so it runs no subscription
+    /// and no record of it belongs in the store.
+    Gone(String),
+    /// Nothing at all: EC2 reports no id, state, AMI, owner, type or Availability Zone for
+    /// it (nothing to discover a subscription from), or it runs in another Region, whose
+    /// own pass reports it.
+    Nothing,
+}
+
+/// What the EC2 inventory row of one instance establishes ([`InventoryFact`]).
 fn inventory_instance(
     instance: &::aws_sdk_ec2::types::Instance,
     account_id: &str,
     region: &str,
-) -> Option<InventoryInstance> {
-    let status = instance
+) -> InventoryFact {
+    let Some(status) = instance
         .state()
         .and_then(::aws_sdk_ec2::types::InstanceState::name)
-        .map(|name| name.as_str().to_string())?;
+        .map(|name| name.as_str().to_string())
+    else {
+        return InventoryFact::Nothing;
+    };
     if status == INSTANCE_STATE_TERMINATED {
-        return None;
+        // A terminated instance is gone wherever EC2 reports it from, so this needs none of
+        // the facts below — only the id the stale record is stored under.
+        return match instance.instance_id() {
+            Some(instance_id) => InventoryFact::Gone(instance_id.to_string()),
+            None => InventoryFact::Nothing,
+        };
     }
+    match held_instance(instance, status, account_id, region) {
+        Some(held) => InventoryFact::Held(held),
+        None => InventoryFact::Nothing,
+    }
+}
+
+/// The inventory facts of one instance EC2 reported in `status`, or `None` when it is not
+/// an instance of `region` this pass can place a subscription on: one EC2 reports no id,
+/// AMI or Availability Zone for, and one running in another Region.
+fn held_instance(
+    instance: &::aws_sdk_ec2::types::Instance,
+    status: String,
+    account_id: &str,
+    region: &str,
+) -> Option<InventoryInstance> {
     let zone = instance
         .placement()
         .and_then(::aws_sdk_ec2::types::Placement::availability_zone)?;

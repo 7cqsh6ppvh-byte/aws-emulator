@@ -110,6 +110,14 @@ impl InventoryHops {
         self.armed.store(true, Ordering::SeqCst);
     }
 
+    /// Stop counting them: what a row that changes the fleet BETWEEN two passes brackets
+    /// its own inventory reads with, so waiting for the state EC2's clock owes a change is
+    /// neither counted as a hop of the walk nor answered with the refusal one hop of it is
+    /// given.
+    pub fn disarm(&self) {
+        self.armed.store(false, Ordering::SeqCst);
+    }
+
     /// Whether the reads arriving now are the pass's hops.
     fn armed(&self) -> bool {
         self.armed.load(Ordering::SeqCst)
