@@ -28,7 +28,12 @@ mod journal;
 /// What a bundle an asset's content arrives as says about the asset itself.
 mod bundle;
 
+/// The goals one agent space holds: what a goal is, and the goal a space is
+/// created with.
+mod goals;
+
 pub use bundle::*;
+pub use goals::*;
 pub use journal::*;
 
 /// The most AgentSpaces this emulator stores for the account before
@@ -1055,6 +1060,13 @@ pub struct AgentSpaceRecord {
     /// fixed-width monotonic sequence, so their order IS creation order, which is
     /// what a page cursor names a position in.
     pub chats: BTreeMap<String, ChatRecord>,
+    /// The goals this AgentSpace holds, keyed by `goalId`. A space is created
+    /// holding the service's own on-call report goal and no operation of this
+    /// service creates a further one, so this map is bounded by what the service
+    /// itself puts in it. Held in a `BTreeMap` because the identifiers ARE the
+    /// order a listing reports the goals in, which is what a page cursor names a
+    /// position in.
+    pub goals: BTreeMap<String, GoalRecord>,
     /// The Operator App configured for this AgentSpace, absent until an
     /// authentication flow is enabled for it.
     pub operator_app: Option<OperatorAppRecord>,
@@ -1098,6 +1110,17 @@ impl AgentSpaceRecord {
         let mut ordered: Vec<&TriggerRecord> = self.triggers.values().collect();
         ordered.sort_by(|a, b| a.trigger_id.cmp(&b.trigger_id));
         ordered
+    }
+
+    /// The goals of this AgentSpace in a stable order: by `goalId`.
+    ///
+    /// A goal identifier is opaque (a UUID body), so this order is not creation
+    /// order — the model promises none for `ListGoals` — but it IS a total order
+    /// over the goals the space holds that nothing later reshuffles, which is what
+    /// lets an opaque pagination token resume at a position in it by naming the
+    /// identifier it stopped after.
+    pub fn goals_ordered(&self) -> Vec<&GoalRecord> {
+        self.goals.values().collect()
     }
 
     /// Record that this AgentSpace changed at `now`.
@@ -2173,6 +2196,9 @@ const ASSET_IDENTIFIER_CONTEXT: &str = "devopsagent/asset-identifier";
 /// [`ASSET_IDENTIFIER_CONTEXT`].
 const AGENT_SPACE_IDENTIFIER_CONTEXT: &str = "devopsagent/agent-space-identifier";
 
+/// What a goal identifier's digest is taken over; see [`ASSET_IDENTIFIER_CONTEXT`].
+const GOAL_IDENTIFIER_CONTEXT: &str = "devopsagent/goal-identifier";
+
 /// The bytes an opaque identifier is rendered from: a UUID's own width.
 const OPAQUE_ID_BYTES: usize = 16;
 
@@ -2250,6 +2276,20 @@ impl ComAmazonawsDevopsagentDevopsagentState {
     /// renders exactly that and hands no value out twice.
     pub fn mint_agent_space_id(&mut self) -> String {
         self.identifiers.next(AGENT_SPACE_IDENTIFIER_CONTEXT)
+    }
+
+    /// Mint a fresh goal identifier: [`GOAL_ID_PREFIX`] and an opaque UUID body, so
+    /// it satisfies [`is_goal_id`] by construction.
+    ///
+    /// Drawn from this store's [`OpaqueIdentifierMint`] under the goal plane's own
+    /// context, for the reason that mint states: what names one goal must not carry
+    /// how many resources the store holds, and a draw for a goal cannot coincide
+    /// with a draw for anything else.
+    pub fn mint_goal_id(&mut self) -> String {
+        format!(
+            "{GOAL_ID_PREFIX}{}",
+            self.identifiers.next(GOAL_IDENTIFIER_CONTEXT)
+        )
     }
 
     /// Mint a fresh Trigger identifier.
@@ -2461,9 +2501,7 @@ fn decode_minted_token(token: &str, kind: &str) -> Option<String> {
 /// is a goal identifier ([`is_goal_id`]), so a token that decodes to anything else
 /// is rejected rather than read as a resume point past every stored Trigger.
 pub fn decode_trigger_token(token: &str) -> Option<String> {
-    let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
-    let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
-    is_goal_id(&cursor).then_some(cursor)
+    decode_goal_token(token)
 }
 
 /// The agent space a pagination token this service issued over the account's

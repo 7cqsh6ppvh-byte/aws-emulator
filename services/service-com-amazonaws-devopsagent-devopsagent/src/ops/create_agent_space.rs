@@ -225,6 +225,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let agent_space_id = store.mint_agent_space_id();
+        // An AgentSpace is created holding the service's own on-call report goal:
+        // no operation of this service creates a goal, so the goals a space holds
+        // are the ones the service put there (see `crate::state::GoalRecord`).
+        let oncall_goal = crate::state::GoalRecord::oncall_report(store.mint_goal_id(), now);
         let record = crate::state::AgentSpaceRecord {
             agent_space_id: agent_space_id.clone(),
             name: input.name,
@@ -237,6 +241,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_at: now,
             tasks: ::std::collections::HashMap::new(),
             triggers: ::std::collections::HashMap::new(),
+            goals: ::std::collections::BTreeMap::from([(
+                oncall_goal.goal_id.clone(),
+                oncall_goal,
+            )]),
             assets: ::std::collections::HashMap::new(),
             recommendations: ::std::collections::HashMap::new(),
             chats: ::std::collections::BTreeMap::new(),
