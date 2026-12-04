@@ -21,6 +21,11 @@
 //! ([`ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState::referenced_by_voice_connector_group`]),
 //! so neither direction of the reference is judged twice.
 //!
+//! The VOICE TONE ANALYSIS TASK is the third resource, and it too references the first: a
+//! task analyses a call of the Voice Connector it is started under. Its records, its clock
+//! and its refusals live in one module beside this one ([`voice_tone_analysis`]), reached
+//! through the maps that module's own methods read and write.
+//!
 //! One thing this service reads is NOT in the struct below, because the other Chime
 //! services read and write it too and the engine keys state by type: the family's
 //! ARN-keyed TAG directory ([`chime_tags`]), which holds the tags of every Voice
@@ -47,6 +52,16 @@ pub use outbound_host::{announced_outbound_host, is_outbound_host};
 mod termination;
 
 pub use termination::TerminationRecord;
+
+/// The VOICE TONE ANALYSIS TASK — the asynchronous request started under a connector's own
+/// path, and the clock that moves it out of the queue.
+mod voice_tone_analysis;
+
+pub use voice_tone_analysis::{
+    voice_tone_analysis_task_limit_reached, voice_tone_analysis_task_not_found,
+    VoiceToneAnalysisTaskRecord, MAX_VOICE_TONE_ANALYSIS_TASKS, QUEUED_TO_IN_PROGRESS,
+    TASK_STATUS_IN_PROGRESS, TASK_STATUS_IN_QUEUE,
+};
 
 /// The Region a Voice Connector is created in when the request names none.
 ///
@@ -543,6 +558,19 @@ pub struct ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState {
     /// Counter the minted group ids are derived from, the counterpart of
     /// [`Self::next_connector_seq`] for [`Self::mint_voice_connector_group_id`].
     pub next_group_seq: u64,
+    /// Every started voice tone analysis task, keyed by its minted
+    /// `VoiceToneAnalysisTaskId`. Beside the connectors rather than inside them, for the
+    /// reason [`voice_tone_analysis`] gives: a task is a resource of its own, addressed by
+    /// its own id under the connector it runs on.
+    pub voice_tone_analysis_tasks: HashMap<String, VoiceToneAnalysisTaskRecord>,
+    /// `ClientRequestToken` -> `VoiceToneAnalysisTaskId`, keyed by the connector the start
+    /// addressed beside the token, so a replayed start answers with the task the first one
+    /// minted instead of starting a second. Bounded by `voice_tone_analysis_tasks`, and so by
+    /// [`MAX_VOICE_TONE_ANALYSIS_TASKS`]: an entry is written only beside the task it minted.
+    pub voice_tone_analysis_task_tokens: HashMap<String, String>,
+    /// Counter the minted task ids are derived from, the counterpart of
+    /// [`Self::next_connector_seq`] for [`Self::mint_voice_tone_analysis_task_id`].
+    pub next_voice_tone_analysis_task_seq: u64,
 }
 
 impl ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState {
@@ -675,7 +703,16 @@ fn voice_connector_group_id_for(seq: u64) -> String {
 
 /// The wall-clock instant to stamp on a record being created or updated.
 pub fn current_timestamp() -> DateTime {
-    let since_epoch = ::std::time::SystemTime::now()
+    timestamp(::std::time::SystemTime::now())
+}
+
+/// One instant as the modelled `Iso8601Timestamp` every record of this service stamps.
+///
+/// The ONE rendering of an instant this store has: [`current_timestamp`] is this applied to
+/// now, and a transition the clock OWED is this applied to the instant it fell due — so a
+/// value a caller was told and a value materialised later cannot be rendered differently.
+pub fn timestamp(at: ::std::time::SystemTime) -> DateTime {
+    let since_epoch = at
         .duration_since(::std::time::UNIX_EPOCH)
         .unwrap_or_default();
     DateTime::from_secs_f64(since_epoch.as_secs_f64())

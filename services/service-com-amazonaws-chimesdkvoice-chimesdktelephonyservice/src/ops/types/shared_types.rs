@@ -193,8 +193,8 @@ pub struct SipRule {
     pub updated_timestamp: Option<::aws_smithy_types::DateTime>,
 }
 
-// `VoiceConnector` is the ONE shape in this module whose schema is written out by hand
-// rather than produced by `#[smithy_macros::smithy(shape = ...)]`, and the reason is a
+// `VoiceConnector` is one of the two shapes in this module whose schema is written out by
+// hand rather than produced by `#[smithy_macros::smithy(shape = ...)]`, and the reason is a
 // single trait the macro does not read: `@timestampFormat`.
 //
 // The model targets `CreatedTimestamp`/`UpdatedTimestamp` at `Iso8601Timestamp`, which
@@ -217,8 +217,8 @@ pub struct SipRule {
 // fix belongs there, not here, because every `@timestampFormat` member of every service
 // has the same defect and `vendor/` is outside what a fix may change. Once
 // `vendor/smithy-macros` emits `with_timestamp_format` (grep it: the only call sites in
-// the tree are the two below), delete the hand-written schema, the two impls and this
-// comment, and put `#[smithy_macros::smithy(shape =
+// the tree are the ones in this module), delete the hand-written schema, the two impls and
+// this comment, and put `#[smithy_macros::smithy(shape =
 // "com.amazonaws.chimesdkvoice#VoiceConnector")]` back on the struct — the tests in
 // `tests/all/probe_scratch.rs` pin the format, so they fail if the attribute does not
 // carry it.
@@ -685,7 +685,20 @@ pub struct Termination {
     pub disabled: Option<bool>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask")]
+// `VoiceToneAnalysisTask`'s schema is written out by hand for the same single reason
+// `VoiceConnector`'s is (see the note above it): the model targets its three timestamp
+// members at `Iso8601Timestamp`, which carries `@timestampFormat("date-time")`
+// (`smithy_query(query="shape", shape="VoiceToneAnalysisTask")` reports
+// `"timestampFormat": "date-time"` on `CreatedTimestamp`, `UpdatedTimestamp` and
+// `StartedTimestamp`), and the vendored codegen never emits `with_timestamp_format`, so a
+// macro-built member schema would send an epoch NUMBER where every AWS SDK's generated
+// deserializer for a `date-time` member requires an ISO-8601 string. The member schemas
+// below differ from the macro's output in exactly that one chain call.
+//
+// REMOVE THIS BLOCK with the one above, under the same condition: once
+// `vendor/smithy-macros` emits `with_timestamp_format`, delete the hand-written schema and
+// the two impls and put `#[smithy_macros::smithy(shape =
+// "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask")]` back on the struct.
 #[derive(Debug, Clone, Default)]
 pub struct VoiceToneAnalysisTask {
     pub voice_tone_analysis_task_id: Option<String>,
@@ -695,6 +708,186 @@ pub struct VoiceToneAnalysisTask {
     pub updated_timestamp: Option<::aws_smithy_types::DateTime>,
     pub started_timestamp: Option<::aws_smithy_types::DateTime>,
     pub status_message: Option<String>,
+}
+
+#[allow(non_upper_case_globals)]
+impl VoiceToneAnalysisTask {
+    const SHAPE_ID: &'static str = "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask";
+    const NAMESPACE: &'static str = "com.amazonaws.chimesdkvoice";
+
+    pub const M_VOICE_TONE_ANALYSIS_TASK_ID: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask$VoiceToneAnalysisTaskId",
+                Self::NAMESPACE,
+                "VoiceToneAnalysisTaskId",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "VoiceToneAnalysisTaskId",
+            0,
+        );
+    pub const M_VOICE_TONE_ANALYSIS_TASK_STATUS: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask$VoiceToneAnalysisTaskStatus",
+                Self::NAMESPACE,
+                "VoiceToneAnalysisTaskStatus",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "VoiceToneAnalysisTaskStatus",
+            1,
+        );
+    pub const M_CALL_DETAILS: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask$CallDetails",
+                Self::NAMESPACE,
+                "CallDetails",
+            ),
+            ::aws_smithy_schema::ShapeType::Structure,
+            "CallDetails",
+            2,
+        );
+    /// `@timestampFormat("date-time")` from `Iso8601Timestamp` — the chain the macro
+    /// cannot emit.
+    pub const M_CREATED_TIMESTAMP: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask$CreatedTimestamp",
+                Self::NAMESPACE,
+                "CreatedTimestamp",
+            ),
+            ::aws_smithy_schema::ShapeType::Timestamp,
+            "CreatedTimestamp",
+            3,
+        )
+        .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+    /// `@timestampFormat("date-time")`, as for `CreatedTimestamp`.
+    pub const M_UPDATED_TIMESTAMP: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask$UpdatedTimestamp",
+                Self::NAMESPACE,
+                "UpdatedTimestamp",
+            ),
+            ::aws_smithy_schema::ShapeType::Timestamp,
+            "UpdatedTimestamp",
+            4,
+        )
+        .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+    /// `@timestampFormat("date-time")`, as for `CreatedTimestamp`.
+    pub const M_STARTED_TIMESTAMP: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask$StartedTimestamp",
+                Self::NAMESPACE,
+                "StartedTimestamp",
+            ),
+            ::aws_smithy_schema::ShapeType::Timestamp,
+            "StartedTimestamp",
+            5,
+        )
+        .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+    pub const M_STATUS_MESSAGE: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.chimesdkvoice#VoiceToneAnalysisTask$StatusMessage",
+                Self::NAMESPACE,
+                "StatusMessage",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "StatusMessage",
+            6,
+        );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            Self::SHAPE_ID,
+            Self::NAMESPACE,
+            "VoiceToneAnalysisTask",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &Self::M_VOICE_TONE_ANALYSIS_TASK_ID,
+            &Self::M_VOICE_TONE_ANALYSIS_TASK_STATUS,
+            &Self::M_CALL_DETAILS,
+            &Self::M_CREATED_TIMESTAMP,
+            &Self::M_UPDATED_TIMESTAMP,
+            &Self::M_STARTED_TIMESTAMP,
+            &Self::M_STATUS_MESSAGE,
+        ],
+    );
+}
+
+pub static VOICE_TONE_ANALYSIS_TASK_SCHEMA: &::aws_smithy_schema::Schema =
+    &VoiceToneAnalysisTask::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for VoiceToneAnalysisTask {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        if let Some(v) = self.voice_tone_analysis_task_id.as_ref() {
+            s.write_string(&Self::M_VOICE_TONE_ANALYSIS_TASK_ID, v.as_str())?;
+        }
+        if let Some(v) = self.voice_tone_analysis_task_status.as_ref() {
+            s.write_string(&Self::M_VOICE_TONE_ANALYSIS_TASK_STATUS, v.as_str())?;
+        }
+        if let Some(v) = self.call_details.as_ref() {
+            s.write_struct(&Self::M_CALL_DETAILS, v)?;
+        }
+        if let Some(v) = self.created_timestamp.as_ref() {
+            s.write_timestamp(&Self::M_CREATED_TIMESTAMP, v)?;
+        }
+        if let Some(v) = self.updated_timestamp.as_ref() {
+            s.write_timestamp(&Self::M_UPDATED_TIMESTAMP, v)?;
+        }
+        if let Some(v) = self.started_timestamp.as_ref() {
+            s.write_timestamp(&Self::M_STARTED_TIMESTAMP, v)?;
+        }
+        if let Some(v) = self.status_message.as_ref() {
+            s.write_string(&Self::M_STATUS_MESSAGE, v.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for VoiceToneAnalysisTask {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out = Self::default();
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => {
+                    out.voice_tone_analysis_task_id =
+                        Some(d.read_string(&Self::M_VOICE_TONE_ANALYSIS_TASK_ID)?)
+                }
+                Some(1) => {
+                    out.voice_tone_analysis_task_status =
+                        Some(d.read_string(&Self::M_VOICE_TONE_ANALYSIS_TASK_STATUS)?)
+                }
+                Some(2) => {
+                    out.call_details = Some(
+                        <CallDetails as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)?,
+                    )
+                }
+                Some(3) => {
+                    out.created_timestamp = Some(d.read_timestamp(&Self::M_CREATED_TIMESTAMP)?)
+                }
+                Some(4) => {
+                    out.updated_timestamp = Some(d.read_timestamp(&Self::M_UPDATED_TIMESTAMP)?)
+                }
+                Some(5) => {
+                    out.started_timestamp = Some(d.read_timestamp(&Self::M_STARTED_TIMESTAMP)?)
+                }
+                Some(6) => out.status_message = Some(d.read_string(&Self::M_STATUS_MESSAGE)?),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.chimesdkvoice#UnprocessableEntityException")]

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetVoiceToneAnalysisTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetVoiceToneAnalysisTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports one started voice tone analysis task from this service's state — this is the ONLY
+//! file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetVoiceToneAnalysisTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A REPORTING operation: it answers from the record `StartVoiceToneAnalysisTask` stored and
+//! writes nothing of its own. The one write it does make is the materialisation of a
+//! transition the CLOCK already made due (`IN_QUEUE -> IN_PROGRESS`), which was owed at the
+//! same instant whether or not anybody read the task.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +161,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetVoiceToneAnalysisTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetVoiceToneAnalysisTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetVoiceToneAnalysisTask"))
+        // `ctx` carries request metadata only, and this operation models no principal to
+        // authorize against, so nothing here reads it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetVoiceToneAnalysisTaskErrorModeled::ServiceFailureException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The status this read reports is the one the clock already owes as of now, not the
+        // one the record happens to still carry.
+        store.settle_voice_tone_analysis_clock(now);
+
+        // A task is addressed UNDER a Voice Connector, so the connector is resolved first: a
+        // well-formed id that names no stored connector is that connector's not-found, and
+        // only then is the task id looked up under it.
+        if !store.voice_connectors.contains_key(&input.voice_connector_id) {
+            return Err(GetVoiceToneAnalysisTaskErrorModeled::NotFoundException(
+                crate::state::voice_connector_not_found(&input.voice_connector_id),
+            )
+            .into());
+        }
+        let Some(task) = store.voice_tone_analysis_task(
+            &input.voice_connector_id,
+            &input.voice_tone_analysis_task_id,
+        ) else {
+            return Err(GetVoiceToneAnalysisTaskErrorModeled::NotFoundException(
+                crate::state::voice_tone_analysis_task_not_found(
+                    &input.voice_tone_analysis_task_id,
+                ),
+            )
+            .into());
+        };
+
+        // `IsCaller` is which SIDE of the call the request asks about, so the reported call
+        // details carry the leg the caller named beside the connector and transaction the
+        // task was started on.
+        Ok(GetVoiceToneAnalysisTaskOutput {
+            voice_tone_analysis_task: Some(task.to_shape(Some(input.is_caller))),
+        })
     }
 }

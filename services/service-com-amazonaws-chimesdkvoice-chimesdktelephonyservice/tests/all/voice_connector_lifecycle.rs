@@ -178,7 +178,7 @@ fn is_modelled_connector_id(id: &str) -> bool {
 
 /// Seconds since the epoch of an ISO-8601 (`date-time`) timestamp member, or a panic
 /// naming the case: `CreatedTimestamp`/`UpdatedTimestamp` target `Iso8601Timestamp`.
-fn iso8601_secs(case: &str, member: &str, value: &Value) -> f64 {
+pub(crate) fn iso8601_secs(case: &str, member: &str, value: &Value) -> f64 {
     let text = value
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: {member} is not an ISO-8601 string: {value}"));

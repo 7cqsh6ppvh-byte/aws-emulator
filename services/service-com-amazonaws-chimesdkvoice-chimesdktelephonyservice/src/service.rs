@@ -55,6 +55,10 @@
 //!
 //! One thing more is answered ahead of the modelled walk, for the reason its own module
 //! gives: the Voice Connectors a group's routing references ([`referenced_connectors`]).
+//!
+//! And one request the model's routing key cannot name is named here instead, for the reason
+//! its own module gives: the one that omits a member an operation requires in the query
+//! string ([`absent_required_binding`]).
 
 use service_common::query_error_envelope::{
     with_request_id_error_member_named, RequestIdEnvelopeDefinition, RequestIdReportedOperation,
@@ -64,6 +68,10 @@ use std::sync::Arc;
 
 /// The Voice Connectors a group's routing references, resolved ahead of the modelled walk.
 mod referenced_connectors;
+
+/// The request that names an operation of this model but omits the member that operation
+/// requires in the query string.
+mod absent_required_binding;
 
 /// The member this service's JSON error bodies name the request they answer in.
 ///
@@ -117,6 +125,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// id is reported and a group's connector references are resolved ahead of the modelled
     /// walk. Held, not built per request: `override_operation` hands back a reference to it.
     served: referenced_connectors::ResolvedReferenceOperation<Eng>,
+    /// Serves a request whose method and path name an operation of this model but which
+    /// omits the member that operation requires in the query string, which the generated
+    /// routing table resolves to no operation at all. Held for the same reason.
+    absent_required_binding: absent_required_binding::RouteRequiringAQueryBinding,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -133,6 +145,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 engine,
                 RequestIdReportedOperation::new(report_request_id),
             ),
+            absent_required_binding:
+                absent_required_binding::RouteRequiringAQueryBinding::default(),
         }
     }
 }
@@ -189,10 +203,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // modelled error, or a constraint refusal raised while the operation was being
         // served); and the reference resolution the modelled walk runs too late for
         // ([`referenced_connectors`]). A request the table does not answer declines here
-        // exactly as it would there, leaving the router's routing-error path unchanged.
-        self.entry
-            .routes(req)
-            .then_some(&self.served as &dyn ErasedOperation)
+        // exactly as it would there, leaving the router's routing-error path unchanged —
+        // except for the ONE class of request the table cannot name although this model does
+        // bind it, which is named through its own module ([`absent_required_binding`]) and
+        // then served by the very operation the table holds for it.
+        if self.entry.routes(req) {
+            return Some(&self.served as &dyn ErasedOperation);
+        }
+        absent_required_binding::route_requiring_a_query_binding(req)
+            .map(|_| &self.absent_required_binding as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

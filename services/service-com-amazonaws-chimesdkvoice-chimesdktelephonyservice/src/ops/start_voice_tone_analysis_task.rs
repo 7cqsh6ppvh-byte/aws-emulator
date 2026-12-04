@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartVoiceToneAnalysisTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartVoiceToneAnalysisTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Starts a voice tone analysis task on a Voice Connector call and persists it, so
+//! `GetVoiceToneAnalysisTask` answers every later read from the stored record — this is the
+//! ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartVoiceToneAnalysisTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A started task opens in the queued status and owes its own move to in-progress to the
+//! service's clock; `crate::state::voice_tone_analysis` owns the record, the span and the
+//! refusals, so the start and the read cannot disagree about one task.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +175,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartVoiceToneAnalysisTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartVoiceToneAnalysisTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartVoiceToneAnalysisTask"))
+        // `ctx` carries request metadata only, and this operation models no principal to
+        // authorize against, so nothing here reads it.
+        let _ = ctx;
+        // `TransactionId`'s 1..256 length and `\S` pattern, `LanguageCode`'s enum value set
+        // and `ClientRequestToken`'s pattern are modelled constraints, so the boundary
+        // validator has already refused anything outside them.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                StartVoiceToneAnalysisTaskErrorModeled::ServiceFailureException(
+                    crate::state::store_unavailable(),
+                )
+                .into(),
+            );
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The status reported for a task this start answers from an earlier one (the
+        // idempotent replay below) is the one the clock already owes, not the one the record
+        // happens to still carry.
+        store.settle_voice_tone_analysis_clock(now);
+
+        // A task analyses a call OF a Voice Connector, so a well-formed id that names no
+        // stored connector names a resource that does not exist — which is resolved before
+        // anything the request carries is read, so a request addressing a connector nothing
+        // holds is that not-found whatever else it says.
+        if !store.voice_connectors.contains_key(&input.voice_connector_id) {
+            return Err(StartVoiceToneAnalysisTaskErrorModeled::NotFoundException(
+                crate::state::voice_connector_not_found(&input.voice_connector_id),
+            )
+            .into());
+        }
+
+        // Idempotent replay: the same `ClientRequestToken` on the same connector answers
+        // with the task the first start minted rather than starting a second — which is what
+        // the member is for ("Use a different token for different voice tone analysis
+        // tasks").
+        if let Some(token) = input.client_request_token.as_deref() {
+            if let Some(existing) =
+                store.voice_tone_analysis_task_for_request_token(&input.voice_connector_id, token)
+            {
+                return Ok(StartVoiceToneAnalysisTaskOutput {
+                    voice_tone_analysis_task: Some(existing.to_shape(None)),
+                });
+            }
+        }
+
+        // Minted and stored in ONE step, under the one lock: an id handed back without its
+        // record would name a task no later read can resolve. `None` is the store at its
+        // ceiling, refused with the error the model declares for a quota rather than served
+        // by growing the store further.
+        let Some(started) = store.start_voice_tone_analysis_task(
+            &input.voice_connector_id,
+            input.transaction_id,
+            input.language_code,
+            input.client_request_token,
+            now,
+        ) else {
+            return Err(
+                StartVoiceToneAnalysisTaskErrorModeled::ResourceLimitExceededException(
+                    crate::state::voice_tone_analysis_task_limit_reached(),
+                )
+                .into(),
+            );
+        };
+
+        Ok(StartVoiceToneAnalysisTaskOutput {
+            voice_tone_analysis_task: Some(started.to_shape(None)),
+        })
     }
 }
