@@ -43,12 +43,45 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // Elastic Fabric Adapter is offered on the size that holds the whole host and on the bare
     // metal size of the same width. A bare metal size of an x86 family boots in the legacy
     // BIOS mode alone.
+    //
+    // Its "Network performance" column is the family's own: up to 12.5 Gigabit on the three
+    // narrowest sizes and up to 15 on the two above them, then the size's dedicated share of
+    // its host — 15, 22.5, 30 and 40 Gigabit — and the 75 Gigabit of the whole host on the
+    // `48xlarge` and on the bare metal size of that width, each half-host size publishing the
+    // 40 it shares with its own bare metal size.
+    //
+    // The interfaces each size attaches and the addresses each of those takes are this
+    // hardware generation's rows of "IP addresses per network interface per instance type",
+    // which carry far more addresses than the generations before it: two interfaces of four
+    // private addresses on the narrowest size, then three and four interfaces of 20 addresses,
+    // four and eight of 40, ten of 40, twelve of 64 and sixteen of 64 — a count the half-host
+    // sizes and the bare metal size of that width publish unchanged — up to the
+    // [`WHOLE_HOST_NETWORK_INTERFACES`] interfaces of [`WHOLE_HOST_IPV4_PER_INTERFACE`]
+    // addresses the size that holds a whole host of this generation takes, which its bare metal
+    // size takes as well. Every size carries both columns, the four whose published counts the
+    // size ladder happens to reach included, so a row answers for its own type whatever the
+    // ladder derives.
+    //
+    // Its published core counts ("Optimize CPU options") are every count up to the type's own
+    // on the sizes up to the `8xlarge`; each wider virtualized size takes its cores ALL at
+    // once, so the one count it publishes is its default, while a bare metal size — which IS
+    // its host rather than a share of one — takes any count.
+    //
+    // The one row whose two bandwidth columns name different figures once the share is
+    // dedicated is the whole-host `48xlarge`: its sustained column names 60,000 Mbps and its
+    // maximum column the 40,000 Mbps its EBS card reaches, while the bare metal size of the same
+    // width names 40,000 in both. The two columns of a row are two published figures rather than
+    // one derived from the other, so each is held and reported as published; clamping either to
+    // the other would report a figure AWS does not.
     PublishedInstanceTypeFacts::of("c8a.medium")
         .threads_per_core(1)
         .ebs(315, 2_500, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("Up to 12.5 Gigabit")
+        .interfaces(2)
+        .ipv4_per_interface(4)
         .processor("AMD", 4.5)
         .ena_srd(false)
         .secondary_network(false)
@@ -60,6 +93,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("Up to 12.5 Gigabit")
+        .interfaces(3)
+        .ipv4_per_interface(20)
         .processor("AMD", 4.5)
         .ena_srd(false)
         .secondary_network(false)
@@ -71,6 +107,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("Up to 12.5 Gigabit")
+        .interfaces(4)
+        .ipv4_per_interface(20)
         .processor("AMD", 4.5)
         .ena_srd(false)
         .secondary_network(false)
@@ -82,6 +121,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("Up to 15 Gigabit")
+        .interfaces(4)
+        .ipv4_per_interface(40)
         .processor("AMD", 4.5)
         .ena_srd(false)
         .secondary_network(false)
@@ -93,6 +135,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("Up to 15 Gigabit")
+        .interfaces(8)
+        .ipv4_per_interface(40)
         .processor("AMD", 4.5)
         .ena_srd(false)
         .secondary_network(false)
@@ -104,6 +149,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("15 Gigabit")
+        .interfaces(10)
+        .ipv4_per_interface(40)
         .processor("AMD", 4.5)
         .ena_srd(false)
         .secondary_network(false)
@@ -115,6 +163,10 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("22.5 Gigabit")
+        .interfaces(12)
+        .ipv4_per_interface(64)
+        .cores_all_at_once()
         .processor("AMD", 4.5)
         .ena_srd(false)
         .secondary_network(false)
@@ -126,6 +178,10 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .dedicated_ebs_attachments(48)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("30 Gigabit")
+        .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .cores_all_at_once()
         .processor("AMD", 4.5)
         .ena_srd(true)
         .secondary_network(false)
@@ -137,6 +193,10 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .dedicated_ebs_attachments(64)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("40 Gigabit")
+        .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .cores_all_at_once()
         .processor("AMD", 4.5)
         .ena_srd(true)
         .secondary_network(false)
@@ -144,10 +204,14 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8a.48xlarge")
         .threads_per_core(1)
-        .ebs(40_000, 240_000, 40_000, 240_000)
+        .ebs(60_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("75 Gigabit")
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .cores_all_at_once()
         .efa(1)
         .processor("AMD", 4.5)
         .ena_srd(true)
@@ -160,6 +224,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .dedicated_ebs_attachments(39)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("40 Gigabit")
+        .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .processor("AMD", 4.5)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .ena_srd(true)
@@ -172,6 +239,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs_attachments(79)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .network("75 Gigabit")
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .efa(1)
         .processor("AMD", 4.5)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
