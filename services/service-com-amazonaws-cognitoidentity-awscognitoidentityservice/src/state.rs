@@ -27,6 +27,12 @@ pub mod data_events;
 /// developer user identifier — and the rules that classification decides.
 pub mod developer_provider_logins;
 
+/// Which ONE account the logins presented together name: the identities a `Logins` map
+/// resolves to, the join a call presenting them makes of those identities, and the two
+/// conflicts that refuse it.
+pub mod login_linking;
+pub use login_linking::*;
+
 /// The MANAGEMENT events of this service's control plane: what the account's CloudTrail
 /// records and delivers for a call a client made with AWS developer credentials.
 pub mod management_events;

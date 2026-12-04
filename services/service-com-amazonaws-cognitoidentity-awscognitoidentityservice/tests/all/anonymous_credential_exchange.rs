@@ -355,46 +355,50 @@ async fn a_login_provider_the_pool_does_not_trust_is_not_authorized() {
     let emulator = router(&engine, false);
     let pool_id = pool_with_providers(&emulator).await;
 
-    // (case, provider name, authorized)
-    let rows: Vec<(&str, String, bool)> = vec![
+    // (case, provider name, the error code owed — `None` where the login is served)
+    let rows: Vec<(&str, String, Option<&str>)> = vec![
         (
             "the user pool the pool is configured with",
             user_pool_provider(TRUSTED_USER_POOL),
-            true,
+            None,
         ),
         (
             "another user pool, validly signed but not a provider of this pool",
             user_pool_provider(UNTRUSTED_USER_POOL),
-            false,
+            Some("NotAuthorizedException"),
         ),
         (
             "a user pool of another region",
             format!("cognito-idp.eu-west-1.amazonaws.com/{TRUSTED_USER_POOL}"),
-            false,
+            Some("NotAuthorizedException"),
         ),
         (
             "a user pool whose id is a prefix of the configured one",
             user_pool_provider("us-east-1_trusted"),
-            false,
+            Some("NotAuthorizedException"),
         ),
         (
             "a public provider in SupportedLoginProviders",
             "graph.facebook.com".to_string(),
-            true,
+            None,
         ),
         (
             "an OIDC issuer: decided by the issuer, not by this pool's configuration",
             OIDC_PROVIDER_NAME.to_string(),
-            true,
+            None,
         ),
         (
+            // The `Logins` of this operation are PUBLIC providers', and the pool's own
+            // developer provider is the domain its BACKEND presents users under, on the
+            // developer surface: naming it here is the bad input parameter it is, rather than
+            // a provider whose trust the pool's configuration decides.
             "the pool's own developer provider name",
             "login.example.devs".to_string(),
-            true,
+            Some("InvalidParameterException"),
         ),
     ];
 
-    for (case, provider, authorized) in &rows {
+    for (case, provider, owed) in &rows {
         let (status, payload) = dispatch(
             &emulator,
             ANONYMOUS,
@@ -405,31 +409,34 @@ async fn a_login_provider_the_pool_does_not_trust_is_not_authorized() {
             }),
         )
         .await;
-        if *authorized {
-            assert_eq!(
-                status, 200,
-                "case {case:?} ({provider}): an accepted provider must be served, got {status} \
-                 with {payload}"
-            );
-            assert!(
-                payload["IdentityId"].is_string(),
-                "case {case:?} ({provider}): expected an IdentityId, got {payload}"
-            );
-        } else {
-            assert_eq!(
-                (status, error_code(&payload).as_str()),
-                (400, "NotAuthorizedException"),
-                "case {case:?} ({provider}): expected (400, NotAuthorizedException), got \
-                 ({status}, {payload})"
-            );
-            // The caller of this refusal holds no credential, so the refusal reports
-            // neither the provider it presented nor the pool's own configuration.
-            let message = payload["message"].as_str().unwrap_or_default();
-            assert!(
-                !message.contains(provider.as_str()) && !message.contains(pool_id.as_str()),
-                "case {case:?}: the refusal must name neither the presented provider nor the \
-                 pool, got {message:?}"
-            );
+        match owed {
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?} ({provider}): an accepted provider must be served, got \
+                     {status} with {payload}"
+                );
+                assert!(
+                    payload["IdentityId"].is_string(),
+                    "case {case:?} ({provider}): expected an IdentityId, got {payload}"
+                );
+            }
+            Some(code) => {
+                assert_eq!(
+                    (status, error_code(&payload).as_str()),
+                    (400, *code),
+                    "case {case:?} ({provider}): expected (400, {code}), got ({status}, \
+                     {payload})"
+                );
+                // The caller of this refusal holds no credential, so the refusal reports
+                // neither the provider it presented nor the pool's own configuration.
+                let message = payload["message"].as_str().unwrap_or_default();
+                assert!(
+                    !message.contains(provider.as_str()) && !message.contains(pool_id.as_str()),
+                    "case {case:?}: the refusal must name neither the presented provider nor \
+                     the pool, got {message:?}"
+                );
+            }
         }
     }
 }

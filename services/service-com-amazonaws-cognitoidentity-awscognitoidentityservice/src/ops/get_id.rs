@@ -258,6 +258,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetId<Eng> {
             .into());
         };
 
+        // The `Logins` of this operation are PUBLIC providers' — "the available provider
+        // names for Logins are as follows: Facebook: graph.facebook.com; Amazon Cognito user
+        // pool: cognito-idp..amazonaws.com/; Google: accounts.google.com; Amazon:
+        // www.amazon.com; Twitter: api.twitter.com; Digits: www.digits.com"
+        // (`smithy_query(query="doc",shape="GetIdInput",member="Logins")`) — while the pool's
+        // own `DeveloperProviderName` is "the 'domain' by which Cognito will refer to your
+        // users … a placeholder that allows your backend and the Cognito service to
+        // communicate about the developer provider"
+        // (`smithy_query(query="doc",shape="CreateIdentityPoolInput",member="DeveloperProviderName")`),
+        // whose users the account's own back end authenticates and presents through the
+        // DEVELOPER surface (`GetOpenIdTokenForDeveloperIdentity`, which is also the only
+        // caller that has to hold the account's credentials). An entry keyed by that name
+        // therefore names no public provider at all, which is the bad input parameter it is
+        // ([`crate::state::NO_PUBLIC_PROVIDER_MESSAGE`]) — decided before anything is
+        // resolved or minted, so such a call leaves the pool's identities as they were.
+        if logins
+            .keys()
+            .any(|provider| pool.names_developer_provider(provider))
+        {
+            return Err(GetIdErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::NO_PUBLIC_PROVIDER_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         // "Any provided logins will be validated against supported login providers"
         // (`GetCredentialsForIdentity` in this service's model): the TOKEN each entry
         // presents is decided first — a value that is not the kind of token its provider
@@ -292,40 +319,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetId<Eng> {
         // One identity per federated login, and every login presented together names the
         // one account: a `Logins` entry already linked to an identity resolves to that
         // identity, and the entries presented beside it are linked to it too — the
-        // implicit linked account the operation documents. Two entries already linked to
-        // DIFFERENT identities cannot be the same account, which is exactly what
-        // `ResourceConflictException` states ("a login which is already linked to another
-        // account").
-        let presented: Vec<(String, String)> = logins
-            .iter()
-            .map(|(provider, login)| (provider.clone(), login.clone()))
-            .collect();
-        let mut already_linked: Vec<String> = Vec::new();
-        for (provider, login) in &presented {
-            let linked = store.linked_identity(&input.identity_pool_id, provider, login);
-            if let Some(identity_id) = linked {
-                if !already_linked.contains(identity_id) {
-                    already_linked.push(identity_id.clone());
-                }
+        // implicit linked account the operation documents ("supplying multiple logins will
+        // create an implicit linked account"). Entries already linked to DIFFERENT
+        // identities are that one account reached twice, so the call JOINS those identities
+        // and answers the one standing for it afterwards; the combination no single identity
+        // can hold — two users of one provider — is what the modelled
+        // `ResourceConflictException` refuses ("a login which is already linked to another
+        // account"), in the words of whichever of the two links it is
+        // ([`crate::state::presented_logins_link`]). All of it is decided before anything is
+        // written.
+        // The entries an implicit link INDEXES, which is what this emulator's ceiling on a
+        // pool's login index is read over
+        // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::indexable_presented_logins`]).
+        let presented =
+            crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState
+                ::indexable_presented_logins(&logins);
+        let link = match store.presented_logins_link(pool, None, &logins) {
+            Ok(link) => link,
+            Err(refusal) => {
+                return Err(GetIdErrorModeled::ResourceConflictException(
+                    ResourceConflictException {
+                        message: Some(refusal.message().to_string()),
+                    },
+                )
+                .into())
             }
-        }
-        if already_linked.len() > 1 {
-            return Err(GetIdErrorModeled::ResourceConflictException(
-                ResourceConflictException {
-                    message: Some(format!(
-                        "The supplied logins are already linked to {} different identities.",
-                        already_linked.len()
-                    )),
-                },
-            )
-            .into());
-        }
+        };
 
         let now = ::std::time::SystemTime::now();
         let mut providers: Vec<String> = logins.keys().cloned().collect();
         providers.sort();
+        // What the call would leave the identity linked to: the providers presented and the
+        // ones a join brings over with the identity it absorbs.
+        let mut linked_after: Vec<String> = providers.clone();
+        linked_after.extend(link.absorbed_providers.iter().cloned());
+        linked_after.sort();
+        linked_after.dedup();
 
-        let resolved = already_linked.into_iter().next();
+        let resolved = link.identity_id.clone();
 
         // Both caller-driven stores this call grows have this emulator's own ceiling, and
         // both are checked before anything is written — whether the identity is resolved
@@ -342,7 +373,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetId<Eng> {
             .into());
         }
         if let Some(identity_id) = &resolved {
-            if store.identity_providers_would_overflow(identity_id, &providers) {
+            if store.identity_providers_would_overflow(identity_id, &linked_after) {
                 return Err(GetIdErrorModeled::LimitExceededException(
                     LimitExceededException {
                         message: Some(format!(
@@ -399,27 +430,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetId<Eng> {
             }
         };
 
-        // Every presented login now resolves to this identity, however it was reached.
-        for (provider, login) in &presented {
-            store.link_login(&input.identity_pool_id, provider, login, &identity_id);
+        // The identities the account is ALSO reached through today are joined into the one
+        // this call answers: every login of a joined identity resolves to this one from here
+        // on, and the record it leaves behind keeps which identity it was joined into
+        // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::merge_identity_into`]).
+        // Joined BEFORE the presented logins are linked, so the providers the join brings over
+        // are counted on the survivor once.
+        for merged_away in &link.merged_away {
+            store.merge_identity_into(&input.identity_pool_id, merged_away, &identity_id, now);
         }
 
-        // A provider this identity had not been linked to before is a change to the
-        // identity, so it is recorded with the instant it happened.
-        if resolved.is_some() {
-            if let Some(identity) = store.identities.get_mut(&identity_id) {
-                let linked_before = identity.logins.len();
-                for provider in providers {
-                    if !identity.logins.contains(&provider) {
-                        identity.logins.push(provider);
-                    }
-                }
-                if identity.logins.len() != linked_before {
-                    identity.logins.sort();
-                    identity.last_modified_date = now;
-                }
-            }
-        }
+        // Every presented login now resolves to this identity, however it was reached, and a
+        // provider it had not been linked to before is a change to the identity, stamped with
+        // the instant it happened — the implicit link, stated once for every operation that
+        // makes one
+        // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::link_presented_logins`]).
+        store.link_presented_logins(&input.identity_pool_id, &identity_id, &logins, now);
 
         Ok(GetIdOutput {
             identity_id: Some(identity_id),

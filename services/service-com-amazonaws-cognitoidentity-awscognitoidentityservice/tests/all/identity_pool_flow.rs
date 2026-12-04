@@ -1027,8 +1027,9 @@ async fn list_identities_pages_through_every_identity_exactly_once() {
 }
 
 /// RULE: logins presented together name one account — every one of them is linked to the
-/// identity resolved for the call — and logins already linked to different identities
-/// cannot be merged by presenting them together (`ResourceConflictException`).
+/// identity resolved for the call — and logins already linked to DIFFERENT identities are
+/// that one account reached twice, so presenting them together joins those identities and
+/// answers the one standing for it.
 #[tokio::test]
 async fn logins_presented_together_are_linked_to_one_identity() {
     let emulator = Emulator::new();
@@ -1191,7 +1192,9 @@ async fn logins_presented_together_are_linked_to_one_identity() {
         "logins differing only in where the colon falls must be distinct identities, got {colon_identities:?}"
     );
 
-    // Two logins each already linked to their own identity are a conflict, not a merge.
+    // Two logins each already linked to their own identity are the ONE account they are
+    // presented as: the two identities hold no provider in common, so the call joins them and
+    // answers one of the two ids rather than minting a third.
     let first = emulator
         .identity(&pool_id, Some(json!({"left.example.com": "a"})))
         .await;
@@ -1199,23 +1202,25 @@ async fn logins_presented_together_are_linked_to_one_identity() {
         .identity(&pool_id, Some(json!({"right.example.com": "b"})))
         .await;
     assert_ne!(first, second, "two unrelated logins must be two identities");
-    let (status, body) = emulator
-        .call(
-            "GetId",
-            &json!({
-                "IdentityPoolId": &pool_id,
-                "Logins": {"left.example.com": "a", "right.example.com": "b"},
-            }),
-        )
-        .await;
-    assert_eq!(
-        status, 400,
-        "merging two linked identities expected HTTP 400, got {status} with {body}"
-    );
+    let together = json!({"left.example.com": "a", "right.example.com": "b"});
+    let joined = emulator.identity(&pool_id, Some(together.clone())).await;
     assert!(
-        error_code(&body).contains("ResourceConflictException"),
-        "merging two linked identities expected ResourceConflictException, got {body}"
+        joined == first || joined == second,
+        "joining {first} and {second} must answer one of them, got {joined}"
     );
+
+    // Afterwards each of the two logins alone resolves to the identity the account is
+    // reached through, which is what makes it one account and not two.
+    for logins in [
+        json!({"left.example.com": "a"}),
+        json!({"right.example.com": "b"}),
+    ] {
+        let alone = emulator.identity(&pool_id, Some(logins.clone())).await;
+        assert_eq!(
+            alone, joined,
+            "after the join {logins} alone expected {joined}, got {alone}"
+        );
+    }
 }
 
 /// RULE: a request this slice cannot answer faithfully is refused with the modelled

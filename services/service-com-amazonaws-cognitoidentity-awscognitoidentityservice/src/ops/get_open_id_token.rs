@@ -381,31 +381,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
 
         // Every login the call presents, and the provider names among them, in a stable
         // order. The `Logins` member is a MAP, so one provider carries one login per call.
-        let mut presented: Vec<(String, String)> = logins
-            .iter()
-            .map(|(provider, login)| (provider.clone(), login.clone()))
-            .collect();
-        presented.sort();
+        // The entries an implicit link INDEXES are the providers' logins among them
+        // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::indexable_presented_logins`]),
+        // which is what this emulator's ceiling on a pool's login index is read over.
+        let presented =
+            crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState
+                ::indexable_presented_logins(&logins);
         let mut providers: Vec<String> = logins.keys().cloned().collect();
         providers.sort();
 
-        // The logins presented name the identity the request names, so one this pool has
-        // already linked to another identity cannot be part of it — "a user tries to use a
-        // login which is already linked to another account".
-        for (provider, login) in &presented {
-            let linked = store.linked_identity(&identity_pool_id, provider, login);
-            if let Some(linked) = linked.filter(|linked| linked.as_str() != input.identity_id) {
+        // The logins presented together name ONE account, and the identity the request names
+        // is the one this mint is for — "you can optionally add additional logins for the
+        // identity. Supplying multiple logins creates an implicit link" — so an identity the
+        // pool ALSO reaches through one of the presented logins is joined into it, and the
+        // combination no single identity can hold is refused with the modelled
+        // `ResourceConflictException` ("a user tries to use a login which is already linked to
+        // another account"), in the words of whichever of the two links it is
+        // ([`crate::state::presented_logins_link`]). Decided before anything is linked or
+        // minted, so a refused mint leaves both identities as they were.
+        let link = match store.presented_logins_link(pool, Some(&input.identity_id), &logins) {
+            Ok(link) => link,
+            Err(refusal) => {
                 return Err(GetOpenIdTokenErrorModeled::ResourceConflictException(
                     ResourceConflictException {
-                        message: Some(format!(
-                            "The login for provider '{provider}' is already linked to identity \
-                             '{linked}'."
-                        )),
+                        message: Some(refusal.message().to_string()),
                     },
                 )
-                .into());
+                .into())
             }
-        }
+        };
+        // What the mint would leave the identity linked to: the providers presented and the
+        // ones a join brings over with the identity it absorbs.
+        let mut linked_after: Vec<String> = providers.clone();
+        linked_after.extend(link.absorbed_providers.iter().cloned());
+        linked_after.sort();
+        linked_after.dedup();
 
         // The stores an implicit link grows carry THIS emulator's own ceilings
         // (`crate::state`), checked before anything is written. This operation models no
@@ -423,7 +433,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
             )
             .into());
         }
-        if store.identity_providers_would_overflow(&input.identity_id, &providers) {
+        if store.identity_providers_would_overflow(&input.identity_id, &linked_after) {
             return Err(GetOpenIdTokenErrorModeled::TooManyRequestsException(
                 TooManyRequestsException {
                     message: Some(format!(
@@ -437,27 +447,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
             .into());
         }
 
-        // "You can optionally add additional logins for the identity. Supplying multiple
-        // logins creates an implicit link": every presented login now resolves to this
-        // identity, so a later `GetId` presenting it answers the same one.
-        for (provider, login) in &presented {
-            store.link_login(&identity_pool_id, provider, login, &input.identity_id);
+        // The identities the account is ALSO reached through today are joined into the one
+        // this mint is for, before the presented logins are linked: every login of a joined
+        // identity resolves to this one from here on, and the providers the join brings over
+        // are counted on it once
+        // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::merge_identity_into`]).
+        for merged_away in &link.merged_away {
+            store.merge_identity_into(&identity_pool_id, merged_away, &input.identity_id, now);
         }
 
-        // A provider this identity had not been linked to before is a change to the
-        // identity, so it is recorded with the instant it happened.
-        if let Some(identity) = store.identities.get_mut(&input.identity_id) {
-            let linked_before = identity.logins.len();
-            for provider in &providers {
-                if !identity.logins.contains(provider) {
-                    identity.logins.push(provider.clone());
-                }
-            }
-            if identity.logins.len() != linked_before {
-                identity.logins.sort();
-                identity.last_modified_date = now;
-            }
-        }
+        // "You can optionally add additional logins for the identity. Supplying multiple
+        // logins creates an implicit link": every presented login now resolves to this
+        // identity, so a later `GetId` presenting it answers the same one, and a provider it
+        // had not been linked to before is a change to the identity stamped with the instant
+        // it happened — the implicit link, stated once for every operation that makes one
+        // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::link_presented_logins`]).
+        store.link_presented_logins(&identity_pool_id, &input.identity_id, &logins, now);
 
         let expiration = now + TOKEN_VALIDITY;
         // A token is either SIGNED or not issued: a claim set nothing could sign is a server

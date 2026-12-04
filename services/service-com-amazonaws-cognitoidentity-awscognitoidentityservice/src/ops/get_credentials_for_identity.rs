@@ -409,6 +409,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
         // The pool's own configuration is read FIRST, and only the facts this vend needs
         // are copied out, so the identity-pool store is not held while the IAM and STS
         // stores in the same engine are read.
+        let logins = input.logins.clone().unwrap_or_default();
         let resolved = {
             let store = state.lock();
 
@@ -440,7 +441,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
             // `OpenIdConnectProviderARNs` entry that still resolves to an IAM OIDC
             // provider — together with the audience that trust accepts, and the token the
             // entry presents is decided before either.
-            let logins = input.logins.clone().unwrap_or_default();
             if !logins.is_empty() {
                 if let Some(refusal) = pool.refuse_logins(&registered, &integrated, &logins) {
                     return Err(GetCredentialsForIdentityErrorModeled::NotAuthorizedException(
@@ -537,6 +537,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
                 .into());
             }
             let providers: Vec<String> = logins.keys().cloned().collect();
+            // The logins this exchange presents name ONE account — the identity it is made
+            // for — so an identity the pool ALSO reaches through one of them is joined into
+            // it, and the combination no single identity can hold is refused with the
+            // modelled `ResourceConflictException` ("a user tries to use a login which is
+            // already linked to another account"), in the words of whichever of the two links
+            // it is ([`crate::state::presented_logins_link`]). Decided here, before any role
+            // is resolved and before a credential exists, so a refused exchange vends nothing
+            // and links nothing.
+            let link = match store.presented_logins_link(pool, Some(&input.identity_id), &logins)
+            {
+                Ok(link) => link,
+                Err(refusal) => {
+                    return Err(
+                        GetCredentialsForIdentityErrorModeled::ResourceConflictException(
+                            ResourceConflictException {
+                                message: Some(refusal.message().to_string()),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            };
+            // The stores the implicit link grows carry THIS emulator's own ceilings
+            // (`crate::state`), read over what the link would leave stored and checked here,
+            // before anything is vended or written. The operation models no limit error, so an
+            // exchange whose link the emulator cannot store is refused with the modelled
+            // throttle rather than written past the ceiling.
+            let indexable = crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState
+                ::indexable_presented_logins(&logins);
+            if store.pool_login_index_would_overflow(&identity_pool_id, &indexable) {
+                return Err(GetCredentialsForIdentityErrorModeled::TooManyRequestsException(
+                    TooManyRequestsException {
+                        message: Some(format!(
+                            "The maximum number of logins ({}) for the identity pool \
+                             '{identity_pool_id}' has been reached.",
+                            crate::state::MAX_LOGINS_PER_POOL
+                        )),
+                    },
+                )
+                .into());
+            }
+            let mut linked_after: Vec<String> =
+                indexable.iter().map(|(provider, _)| provider.clone()).collect();
+            linked_after.extend(link.absorbed_providers.iter().cloned());
+            linked_after.sort();
+            linked_after.dedup();
+            if store.identity_providers_would_overflow(&input.identity_id, &linked_after) {
+                return Err(GetCredentialsForIdentityErrorModeled::TooManyRequestsException(
+                    TooManyRequestsException {
+                        message: Some(format!(
+                            "The maximum number of linked login providers ({}) for the identity \
+                             '{}' has been reached.",
+                            crate::state::MAX_LOGIN_PROVIDERS_PER_IDENTITY,
+                            input.identity_id
+                        )),
+                    },
+                )
+                .into());
+            }
             // The methods the exchange is made under, which is what the trust-policy
             // decision below publishes: a token this service minted carries the providers
             // that authenticated the identity in the issuance it was recorded with, so a
@@ -676,6 +735,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
 
             ResolvedVend {
                 identity_pool_id,
+                link,
                 methods,
                 role_arn,
                 requested_tags,
@@ -789,6 +849,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
             },
         );
 
+        // The logins this exchange presented are logins OF the identity it was made for from
+        // here on — the implicit link a map carrying several of them makes ("supplying
+        // multiple logins will create an implicit linked account", `GetId`) — and the
+        // identities they also reached are joined into it, so each of those logins alone
+        // resolves to this identity afterwards and the record it leaves behind names the
+        // identity its account is reached through. Written AFTER the session exists, so an
+        // exchange this service could not serve has linked nothing.
+        //
+        // The account the logins name is read AGAIN here, under the very lock that writes it:
+        // a call served between the decision above and this write can have changed what the
+        // pool holds, and a join the pool can no longer make is then simply not made. The
+        // session this call already minted is a credential of the IDENTITY rather than of the
+        // link, so it stands either way.
+        if !logins.is_empty() || !resolved.link.merged_away.is_empty() {
+            let mut store = state.lock();
+            let link = store
+                .identity_pools
+                .get(&resolved.identity_pool_id)
+                .and_then(|pool| {
+                    store
+                        .presented_logins_link(pool, Some(&input.identity_id), &logins)
+                        .ok()
+                });
+            if let Some(link) = link {
+                for merged_away in &link.merged_away {
+                    store.merge_identity_into(
+                        &resolved.identity_pool_id,
+                        merged_away,
+                        &input.identity_id,
+                        now,
+                    );
+                }
+                store.link_presented_logins(
+                    &resolved.identity_pool_id,
+                    &input.identity_id,
+                    &logins,
+                    now,
+                );
+            }
+        }
+
         Ok(GetCredentialsForIdentityOutput {
             identity_id: Some(input.identity_id.clone()),
             credentials: Some(Credentials {
@@ -806,6 +907,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
 struct ResolvedVend {
     /// The pool the identity belongs to, which is the `aud` the assume is made for.
     identity_pool_id: String,
+    /// The ONE account the presented logins name: the identities this exchange joins into the
+    /// identity it is made for ([`crate::state::PresentedLoginsLink`]), read before any role
+    /// was resolved and applied only once the session exists.
+    link: crate::state::PresentedLoginsLink,
     /// The authentication methods the exchange was made under, which the assume publishes
     /// as its `...:amr` condition values.
     methods: Vec<String>,
