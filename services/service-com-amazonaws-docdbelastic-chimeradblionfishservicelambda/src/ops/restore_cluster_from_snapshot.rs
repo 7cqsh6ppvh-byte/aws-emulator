@@ -227,33 +227,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let create_time = state::now_utc();
         // What the restored cluster inherits is read under this guard, which is released
         // before the socket below is opened: opening one is asynchronous and this service
-        // holds its store across no await.
-        let (source, admin_user_name, snapshot_kms_key_id, snapshot_subnet_ids, snapshot_vpc_security_group_ids) = {
+        // holds its store across no await. These are the values the socket is opened with;
+        // the ones the record is built from are read again under the guard that inserts.
+        let opening = {
             let mut guard = store.lock();
             // The snapshot being restored is resolved FIRST, so a request naming a snapshot
             // that does not exist is the snapshot not-found refusal rather than a name or
             // quota refusal. Everything the restored cluster inherits is taken here.
-            let Some(snapshot) = guard.snapshots.get_mut(&input.snapshot_arn) else {
-                return Err(
-                    RestoreClusterFromSnapshotErrorModeled::ResourceNotFoundException(
-                        state::not_found(
-                            state::ResourceKind::ClusterSnapshot,
-                            &input.snapshot_arn,
-                        ),
-                    )
-                    .into(),
-                );
-            };
-            // Completes the transition the clock already made due on the snapshot being
-            // read, which was owed at this instant whether or not anybody called.
-            snapshot.settle_unless_in_flight();
-            let inherited = (
-                snapshot.source_config.clone(),
-                snapshot.admin_user_name.clone(),
-                snapshot.kms_key_id.clone(),
-                snapshot.subnet_ids.clone(),
-                snapshot.vpc_security_group_ids.clone(),
-            );
+            let inherited = inherited_from_snapshot(&mut guard, &input.snapshot_arn)?;
 
             // The store lives for the life of the process and is reclaimed only by an
             // explicit delete, so the record count is capped. This is the EARLY refusal,
@@ -281,9 +262,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             &store,
             &cluster_arn,
-            &source.auth_type,
-            &admin_user_name,
-            &source.admin_user_password,
+            &opening.source.auth_type,
+            &opening.admin_user_name,
+            &opening.source.admin_user_password,
         )
         .await;
         // An emulator whose engine can open no socket at all cannot serve a cluster, so it
@@ -305,11 +286,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut guard = store.lock();
             // The lock was released while the socket was opened, so every value read before
             // it was dropped is judged again here, in the same critical section that
-            // inserts: the count the cap bounds and the name index are both read again, so
-            // a restore that overlapped another cannot act on a count or a name that has
-            // moved since. The cap is asked in the order `CreateCluster` asks it in, before
-            // the name, so a sequential restore and a racing one meet the same refusal.
+            // inserts, and in the order a restore that overlapped nothing judges them: the
+            // snapshot this cluster is rebuilt from first, then the count the cap bounds,
+            // then the name index. So a restore that overlapped a delete of its source
+            // snapshot, or another mint, cannot act on a snapshot, a count or a name that
+            // has moved since — it meets the refusal the same two calls meet in sequence.
             // Returning here drops the plane opened above unused, which closes the port.
+            //
+            // The record is built from THIS read of the snapshot: what a snapshot captures
+            // is fixed when it is taken, so these are the values the socket above was opened
+            // with, and what the gap can change is whether the snapshot is there at all.
+            let Inherited {
+                source,
+                admin_user_name,
+                kms_key_id: snapshot_kms_key_id,
+                subnet_ids: snapshot_subnet_ids,
+                vpc_security_group_ids: snapshot_vpc_security_group_ids,
+            } = inherited_from_snapshot(&mut guard, &input.snapshot_arn)?;
             state::ensure_cluster_capacity(guard.clusters.len())
                 .map_err(RestoreClusterFromSnapshotErrorModeled::ServiceQuotaExceededException)?;
             name_is_free(&guard, &cluster_name, &input.cluster_name)?;
@@ -365,6 +358,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(RestoreClusterFromSnapshotOutput { cluster })
     }
+}
+
+/// Everything the restored cluster takes from the snapshot it is rebuilt from.
+struct Inherited {
+    /// The source cluster's configuration, as the snapshot captured it.
+    source: crate::state::SourceClusterConfig,
+    admin_user_name: String,
+    kms_key_id: String,
+    subnet_ids: Vec<String>,
+    vpc_security_group_ids: Vec<String>,
+}
+
+/// Resolve the snapshot a restore names and take everything the restored cluster inherits
+/// from it, or answer the snapshot not-found refusal when this store holds none under that
+/// ARN.
+///
+/// Asked in BOTH of this handler's critical sections — once for the values the data-plane
+/// socket is opened with, and once in the section that INSERTS — so the existence of the
+/// source snapshot is judged where the cluster is written, exactly as the cluster count and
+/// the cluster-name index are. One reader for both, so the two cannot disagree about what a
+/// snapshot contributes or about how a missing one is refused.
+fn inherited_from_snapshot(
+    store: &mut crate::state::ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState,
+    snapshot_arn: &str,
+) -> Result<Inherited, RestoreClusterFromSnapshotError> {
+    let Some(snapshot) = store.snapshots.get_mut(snapshot_arn) else {
+        return Err(
+            RestoreClusterFromSnapshotErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::ResourceKind::ClusterSnapshot,
+                    snapshot_arn,
+                ),
+            )
+            .into(),
+        );
+    };
+    // Completes the transition the clock already made due on the snapshot being read, which
+    // was owed at this instant whether or not anybody called.
+    snapshot.settle_unless_in_flight();
+    Ok(Inherited {
+        source: snapshot.source_config.clone(),
+        admin_user_name: snapshot.admin_user_name.clone(),
+        kms_key_id: snapshot.kms_key_id.clone(),
+        subnet_ids: snapshot.subnet_ids.clone(),
+        vpc_security_group_ids: snapshot.vpc_security_group_ids.clone(),
+    })
 }
 
 /// Refuse a restore under a name a cluster already holds.
