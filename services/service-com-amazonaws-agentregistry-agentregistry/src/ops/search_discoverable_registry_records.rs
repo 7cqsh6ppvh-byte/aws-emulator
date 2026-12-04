@@ -98,6 +98,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use ::std::collections::{BinaryHeap, HashMap};
+
 use crate::state::search_page::{self, SearchFingerprint, TokenRefusal};
 use crate::state::RegistryRecord;
 use ::aws_smithy_types::Document;
@@ -585,8 +587,18 @@ impl RankedText {
     }
 }
 
-/// The custom-metadata TEXT values of a record, borrowed in the order the document holds
-/// them and read only as far as the ranking's budget reaches.
+/// How many custom-metadata values one ranking of one record reads, at most.
+///
+/// A value contributes to the ranking only while [`MAX_RANKED_TEXT_BYTES`] has a byte left
+/// for it, so no record can have more than that many of its values read whatever it holds —
+/// and the values past that many, in the key order below, are values the budget can never
+/// reach. Stating the bound HERE is what keeps the selection of them, and the buffer it
+/// needs, from growing with the entry count of a document nothing in the request bounds:
+/// the cap precedes the work rather than following it.
+const MAX_RANKED_METADATA_VALUES: usize = MAX_RANKED_TEXT_BYTES;
+
+/// The custom-metadata TEXT values of a record, borrowed in KEY ORDER and read only as far
+/// as the ranking's budget reaches.
 ///
 /// `SearchType$KEYWORD` ranks a query against "custom metadata text values", so a string
 /// value the metadata carries is read and a value that is no text — the native JSON
@@ -595,18 +607,55 @@ impl RankedText {
 /// metadata read is the one the record STORES, the same document a `customMetadata.{key}`
 /// filter is evaluated against ([`field_value`]), whatever that registry declares about
 /// publishing it.
-fn metadata_text(custom_metadata: Option<&Document>) -> impl Iterator<Item = &str> + '_ {
-    let entries = match custom_metadata {
-        Some(Document::Object(entries)) => Some(entries),
-        _ => None,
+///
+/// The values are read in the order of the keys that hold them because a `Document` object
+/// is an unordered map, whose own iteration order says nothing: the budget above stops the
+/// read part-way through a record carrying more text than it allows, so reading the values
+/// in the container's order would leave WHICH of them a search ranks — and therefore
+/// whether the record matches at all — decided by that order, differing between two
+/// records holding equal metadata and between two instances of the same one. Ordering them
+/// by key is what gives one record one searchable text, as the same store already does to
+/// give one filter expression one canonical text ([`crate::state::search_page`]).
+///
+/// The ordering keeps only the [`MAX_RANKED_METADATA_VALUES`] smallest keys as it walks the
+/// document, in a heap that never holds more than that, so neither the memory this takes nor
+/// the comparisons it costs grow with how many entries a record carries past the number the
+/// budget could read.
+fn metadata_text(custom_metadata: Option<&Document>) -> Vec<&str> {
+    let Some(Document::Object(entries)) = custom_metadata else {
+        return Vec::new();
     };
-    entries
+    let mut smallest_keys: BinaryHeap<(&str, &str)> = BinaryHeap::new();
+    for (key, value) in entries {
+        let Document::String(text) = value else {
+            continue;
+        };
+        smallest_keys.push((key.as_str(), text.as_str()));
+        if smallest_keys.len() > MAX_RANKED_METADATA_VALUES {
+            // The largest key of the buffer, which is the one furthest past the budget.
+            smallest_keys.pop();
+        }
+    }
+    smallest_keys
+        .into_sorted_vec()
         .into_iter()
-        .flat_map(|entries| entries.values())
-        .filter_map(|value| match value {
-            Document::String(text) => Some(text.as_str()),
-            _ => None,
-        })
+        .map(|(_, text)| text)
+        .collect()
+}
+
+/// The members of one `Document` object in KEY ORDER, because the object is an unordered
+/// map whose own iteration order says nothing — so what this service reads out of one, and
+/// how it answers for it, is the same for every container holding the same members.
+///
+/// For a container the caller's own request carries, whose breadth the grammar bounds before
+/// this is reached ([`outside_term_bounds`]).
+fn in_key_order(entries: &HashMap<String, Document>) -> Vec<(&str, &Document)> {
+    let mut members: Vec<(&str, &Document)> = entries
+        .iter()
+        .map(|(key, value)| (key.as_str(), value))
+        .collect();
+    members.sort_unstable_by_key(|(key, _)| *key);
+    members
 }
 
 /// Where the query's `terms` put a record in the KEYWORD ranking (lower is more relevant),
@@ -736,9 +785,13 @@ fn walk(
             entries.len()
         ));
     }
+    // In key order: combining the terms of an expression does not depend on the order they
+    // are read in, but refusing one does — the walk stops at the first term the grammar
+    // does not admit, so reading them by key is what makes one malformed expression draw
+    // one refusal naming one of its terms.
     let mut holds = true;
-    for (key, value) in entries {
-        holds &= match key.as_str() {
+    for (key, value) in in_key_order(entries) {
+        holds &= match key {
             "$and" => {
                 let mut all = true;
                 for branch in branches(key, value)? {
@@ -836,8 +889,8 @@ fn field_matches(
     }
     let stored = record.and_then(|record| field_value(record, field));
     let mut holds = true;
-    for (operator, operand) in operators {
-        holds &= match operator.as_str() {
+    for (operator, operand) in in_key_order(operators) {
+        holds &= match operator {
             "$eq" => stored.as_ref() == scalar_operand(operator, operand)?.as_ref(),
             "$ne" => stored.as_ref() != scalar_operand(operator, operand)?.as_ref(),
             "$in" => {

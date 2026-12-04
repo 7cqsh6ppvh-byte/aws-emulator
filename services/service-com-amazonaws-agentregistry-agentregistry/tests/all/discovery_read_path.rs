@@ -1535,6 +1535,76 @@ async fn a_malformed_filter_is_refused_whatever_the_store_holds() {
     );
 }
 
+/// A malformed filter expression is refused by the first of its terms in KEY ORDER: the
+/// object holding them is an unordered map, so one expression draws one refusal naming one
+/// of its terms however many of them are malformed, and a repeated request is answered the
+/// same.
+///
+/// The rows span where in an expression the walk stops — a logical operator, a field name,
+/// an operator inside a field's object — and in each the OTHER malformed term sorts after
+/// the one the refusal must name.
+#[tokio::test]
+async fn a_malformed_filter_expression_is_refused_by_its_first_term_in_key_order() {
+    let router = seeded_router();
+    // (case, filters, the term the refusal must name, the term it must not)
+    let cases: [(&str, Value, &str, &str); 4] = [
+        (
+            "a logical operator sorting before a malformed field term",
+            json!({ "$and": 1, "customMetadata.env": 2 }),
+            "$and",
+            "customMetadata.env",
+        ),
+        (
+            "a field name sorting before a malformed logical operator",
+            json!({ "!bad": { "$eq": "x" }, "$or": 1 }),
+            "!bad",
+            "$or",
+        ),
+        (
+            "two unfilterable field names",
+            json!({ "aaa": 1, "zzz": 2 }),
+            "aaa",
+            "zzz",
+        ),
+        (
+            "two unsupported operators inside one field's object",
+            json!({ "name": { "$gt": "a", "$nope": "b" } }),
+            "$gt",
+            "$nope",
+        ),
+    ];
+    for (case, filters, named, not_named) in cases {
+        // Repeated, because the container behind each request's own expression is a fresh
+        // one: a refusal decided by its iteration order would differ between these.
+        for attempt in 0..4 {
+            let case = format!("{case}, attempt {attempt}");
+            let (status, response) = post(
+                &router,
+                SEARCH_PATH,
+                &json!({
+                    "searchQuery": "",
+                    "registryIds": [REGISTRY],
+                    "maxResults": 10,
+                    "filters": filters,
+                }),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400 ValidationException, got {status}: {response}"
+            );
+            let message = response["message"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a message, got {response}"));
+            assert!(
+                message.contains(named) && !message.contains(not_named),
+                "case {case:?}: expected the refusal to name {named:?} and not {not_named:?}, \
+                 got {message:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_next_token_this_service_did_not_issue_is_refused() {
     let router = seeded_router();
@@ -3646,6 +3716,279 @@ async fn a_search_reads_a_bounded_prefix_of_one_record_s_text() {
             );
         }
     }
+}
+
+/// The registry of the key-order rows that vary only over the order a record's metadata
+/// document was WRITTEN in, so every record it holds carries the same metadata entries.
+const METADATA_ORDER_REGISTRY: &str = "mdorder00001";
+
+/// The name every key-order record carries: the same one, so the text budget each of them
+/// is ranked under is spent identically before its metadata is reached, and nothing but the
+/// metadata decides which of them a term matches.
+const METADATA_ORDER_NAME: &str = "metadata-order";
+
+/// How many custom-metadata entries a key-order record carries, and how many bytes the value
+/// under each of its keys holds.
+///
+/// Their text together is far longer than any per-record text budget a ranking reads, so the
+/// budget always cuts the read part-way through them whatever number the service chooses —
+/// which is what makes the order the values are read in observable at all.
+const METADATA_ENTRIES: usize = 24;
+const METADATA_VALUE_BYTES: usize = 512;
+
+/// The custom metadata of a key-order record, written into its document in `insertion`
+/// order: `METADATA_ENTRIES` entries, the key `md{nn}` holding a value that OPENS with the
+/// distinctive term `mdterm{nn}` and is padded to `METADATA_VALUE_BYTES`, so one search per
+/// term reports whether the value under that key was read.
+///
+/// The insertion order is what the container behind a `Document` object is free to iterate
+/// in, so a row that writes the same entries in another order carries the same metadata and
+/// must be searched the same.
+fn key_ordered_metadata(insertion: &[usize]) -> Document {
+    let entries: Vec<(String, Document)> = insertion
+        .iter()
+        .map(|index| {
+            let term = format!("mdterm{index:02}");
+            let padding = "y".repeat(METADATA_VALUE_BYTES - term.len() - 1);
+            (
+                format!("md{index:02}"),
+                Document::String(format!("{term} {padding}")),
+            )
+        })
+        .collect();
+    let borrowed: Vec<(&str, Document)> = entries
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    document_object(&borrowed)
+}
+
+/// Seed `registry` with one record per insertion order in `rows`, each carrying the same
+/// metadata entries and `descriptor_bytes` of descriptor text read BEFORE them.
+fn seed_key_ordered_records(
+    engine: &Arc<engine::InMemoryEngine>,
+    registry: &str,
+    rows: &[(&str, Vec<usize>, &str)],
+    descriptor_bytes: usize,
+) {
+    let created_at = DateTime::from_secs(CREATED_AT_SECS);
+    for (_, insertion, record_id) in rows {
+        let mut record = Seeded::new(
+            *record_id,
+            METADATA_ORDER_NAME,
+            "CUSTOM",
+            "1.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_custom_metadata(key_ordered_metadata(insertion));
+        if descriptor_bytes > 0 {
+            record = record.with_descriptors(Descriptors {
+                custom: Some(CustomDescriptor {
+                    data: Some("z".repeat(descriptor_bytes)),
+                }),
+                ..Descriptors::default()
+            });
+        }
+        seed_record(engine, registry, record);
+    }
+}
+
+/// A router over a freshly seeded store holding the key-order records of one row.
+fn key_ordered_router(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(engine)));
+    router
+}
+
+/// Which of a key-order record's metadata values a search READ, one flag per key in key
+/// order: the value under `md{nn}` was read when a search for the term it opens with answers
+/// with `expected`, and was not read when that search answers with nothing.
+///
+/// Every record of a row holds the same metadata entries, so a term matches all of them or
+/// none — asserted here, before the flag is reported — and every term-ranked search type
+/// reads the same text, so all of them answer the same.
+async fn metadata_values_read(
+    router: &MultiServiceRouter,
+    row: &str,
+    registry: &str,
+    expected: &[String],
+) -> Vec<bool> {
+    let mut read = Vec::with_capacity(METADATA_ENTRIES);
+    for index in 0..METADATA_ENTRIES {
+        let term = format!("mdterm{index:02}");
+        let mut matched: Option<bool> = None;
+        for search_type in TERM_RANKED_SEARCH_TYPES {
+            let case =
+                format!("{row}, the term under key md{index:02}, searchType={search_type:?}");
+            let mut body = search_body(registry, &term, search_type);
+            body["maxResults"] = json!(20);
+            let (status, response) = post(router, SEARCH_PATH, &body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status}: {response}"
+            );
+            let found = record_ids(&case, &response);
+            assert!(
+                found.is_empty() || found == expected,
+                "case {case:?}: records holding the same metadata entries are read the same, so \
+                 the term matches all of {expected:?} or none of them, got {found:?}"
+            );
+            let answered = !found.is_empty();
+            if let Some(previously) = matched {
+                assert_eq!(
+                    answered, previously,
+                    "case {case:?}: every term-ranked search type reads the same text, got \
+                     {answered} where another answered {previously}"
+                );
+            }
+            matched = Some(answered);
+        }
+        read.push(matched.expect("a term is searched under at least one search type"));
+    }
+    read
+}
+
+/// How many of a record's metadata values, in key order, the budget reached — asserting
+/// first that the values read really are a PREFIX of that order rather than a set picked out
+/// of it.
+fn values_read_in_key_order(case: &str, read: &[bool]) -> usize {
+    let cut = read
+        .iter()
+        .position(|was_read| !was_read)
+        .unwrap_or(read.len());
+    assert!(
+        read[cut..].iter().all(|was_read| !was_read),
+        "case {case:?}: expected the values the budget reached to be a prefix of the key order, \
+         got {read:?}"
+    );
+    cut
+}
+
+/// A record's custom-metadata text is read in KEY ORDER under the per-record text budget: the
+/// document holding it is an unordered map, so the values a search reads of a record carrying
+/// more metadata text than the budget allows are the ones under the keys that sort first, and
+/// two records holding the same entries are searched the same however their documents were
+/// written.
+///
+/// The rows differ only in the order the same entries were written into the document — the
+/// one thing a reader that walked the container's own order would answer differently for.
+#[tokio::test]
+async fn a_search_reads_a_record_s_metadata_text_in_key_order() {
+    let interleaved: Vec<usize> = (0..METADATA_ENTRIES)
+        .filter(|index| index % 2 == 0)
+        .chain((0..METADATA_ENTRIES).filter(|index| index % 2 == 1))
+        .collect();
+    // (the order the record's document was written in, that order, the record id)
+    let rows: [(&str, Vec<usize>, &str); 3] = [
+        (
+            "the keys written in order",
+            (0..METADATA_ENTRIES).collect(),
+            "txt000000021",
+        ),
+        (
+            "the keys written in reverse",
+            (0..METADATA_ENTRIES).rev().collect(),
+            "txt000000022",
+        ),
+        (
+            "the even keys written before the odd",
+            interleaved,
+            "txt000000023",
+        ),
+    ];
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    seed_key_ordered_records(&engine, METADATA_ORDER_REGISTRY, &rows, 0);
+    let router = key_ordered_router(&engine);
+
+    let expected: Vec<String> = rows
+        .iter()
+        .map(|(_, _, record_id)| (*record_id).to_string())
+        .collect();
+    let case = "three records holding the same metadata entries in three written orders";
+    let read = metadata_values_read(&router, case, METADATA_ORDER_REGISTRY, &expected).await;
+    let cut = values_read_in_key_order(case, &read);
+    assert!(
+        cut > 0,
+        "case {case:?}: expected the value under the first key to be read, got {read:?}"
+    );
+    assert!(
+        cut < METADATA_ENTRIES,
+        "case {case:?}: expected the budget to stop before the last key, so the order is \
+         observable, got {read:?}"
+    );
+}
+
+/// What the budget spends BEFORE a record's metadata is read only cuts that same key-ordered
+/// read shorter: a descriptor's text is read first, so a record carrying more of it is
+/// searched over a PREFIX of the metadata values a record carrying less of it is searched
+/// over, never over a different selection of them.
+///
+/// The rows span how much of the budget is left for the metadata — none spent, part of it,
+/// most of it — each over two records whose documents were written in opposite orders.
+#[tokio::test]
+async fn a_descriptor_spending_the_budget_shortens_the_same_key_ordered_metadata_read() {
+    // (the row, the bytes of descriptor text read before the metadata, its registry, the two
+    // records holding the same metadata entries)
+    let rows: [(&str, usize, &str, [&str; 2]); 3] = [
+        (
+            "no descriptor",
+            0,
+            "mdorder00002",
+            ["txt000000031", "txt000000032"],
+        ),
+        (
+            "a descriptor spending part of the budget",
+            1024,
+            "mdorder00003",
+            ["txt000000033", "txt000000034"],
+        ),
+        (
+            "a descriptor spending most of the budget",
+            3072,
+            "mdorder00004",
+            ["txt000000035", "txt000000036"],
+        ),
+    ];
+    let mut cuts: Vec<(&str, usize)> = Vec::new();
+    for (row, descriptor_bytes, registry, record_ids_of_row) in rows {
+        let written: [(&str, Vec<usize>, &str); 2] = [
+            (
+                "the keys written in order",
+                (0..METADATA_ENTRIES).collect(),
+                record_ids_of_row[0],
+            ),
+            (
+                "the keys written in reverse",
+                (0..METADATA_ENTRIES).rev().collect(),
+                record_ids_of_row[1],
+            ),
+        ];
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        seed_key_ordered_records(&engine, registry, &written, descriptor_bytes);
+        let router = key_ordered_router(&engine);
+        let expected: Vec<String> = record_ids_of_row.iter().map(|id| (*id).to_string()).collect();
+        let read = metadata_values_read(&router, row, registry, &expected).await;
+        cuts.push((row, values_read_in_key_order(row, &read)));
+    }
+
+    for pair in cuts.windows(2) {
+        let (wider, wider_cut) = pair[0];
+        let (narrower, narrower_cut) = pair[1];
+        assert!(
+            narrower_cut <= wider_cut,
+            "case {narrower:?}: expected no more metadata values to be read than the {wider_cut} \
+             of {wider:?}, got {narrower_cut}"
+        );
+    }
+    let (widest, widest_cut) = cuts[0];
+    let (narrowest, narrowest_cut) = cuts[cuts.len() - 1];
+    assert!(
+        narrowest_cut < widest_cut,
+        "case {narrowest:?}: expected a descriptor spending most of the budget to leave fewer \
+         than the {widest_cut} metadata values {widest:?} reads, got {narrowest_cut}"
+    );
 }
 
 /// Every descriptor entry the model declares contributes its text, member by member — the
