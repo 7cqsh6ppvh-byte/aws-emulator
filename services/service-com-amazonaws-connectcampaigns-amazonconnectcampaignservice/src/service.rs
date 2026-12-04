@@ -29,11 +29,12 @@
 //!   ([`submitted_collection`]).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. It delegates to the shared AWS renderer
-//!   ([`service_common::validation_message::aws_validation_refusal_withholding`]), so a
+//!   ([`service_common::validation_message::aws_validation_refusal_withholding_with`]), so a
 //!   constraint refusal of any operation of this service reads as AWS words it: the
-//!   framework's envelope, member paths and requirements, with a `@pattern` quoted without
-//!   its whole-value anchors and a clause that states a value only where that value is the
-//!   COLLECTION the caller submitted. See the inline note on that method.
+//!   framework's envelope, member paths and requirements, with a `@pattern` quoted as this
+//!   service publishes the expression for the member's shape ([`published_patterns`]) and a
+//!   clause that states a value only where that value is the COLLECTION the caller
+//!   submitted. See the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -87,6 +88,7 @@
 //! `definition().refusal_response(..)` before this service is asked anything.
 
 mod error_type_locator;
+mod published_patterns;
 mod submitted_collection;
 
 use crate::ops::get_campaign_state_batch::GetCampaignStateBatch;
@@ -126,9 +128,12 @@ where
 /// at `quoted` keeping the value half they carry and every other one losing it.
 ///
 /// The envelope, the member paths and every requirement are the shared AWS renderer's
-/// ([`service_common::validation_message::aws_validation_refusal_withholding`]), so a
+/// ([`service_common::validation_message::aws_validation_refusal_withholding_with`]), so a
 /// constraint refusal of any operation of this service reads as AWS words it, with a
-/// `@pattern` quoted without the anchors a whole-value pattern wraps it in.
+/// `@pattern` quoted as THIS service publishes the expression for the member's shape
+/// ([`published_patterns`]): the model's text without the anchors a whole-value pattern wraps
+/// it in, except for a shape whose published grammar is spelled differently from the model's
+/// literal, which that module carries.
 ///
 /// What this service decides is the VALUE half of each clause, and it states that half
 /// only where the value is a COLLECTION the caller submitted: a scalar member's value is
@@ -146,8 +151,9 @@ fn stated(violations: Vec<Violation>, quoted: &HashSet<String>) -> Option<Refuse
         .filter(|violation| violation.value.is_some() || violation.sensitive)
         .map(|violation| violation.path.clone())
         .collect();
-    service_common::validation_message::aws_validation_refusal_withholding(
+    service_common::validation_message::aws_validation_refusal_withholding_with(
         &Refusal::Invalid(violations),
+        published_patterns::published_pattern,
         |path| withheld.contains(path),
     )
 }
@@ -428,8 +434,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the shared AWS renderer: the envelope, the member paths and every requirement
         // stay the framework's, and the renderings AWS does differently are applied to
         // every constrained member of every operation of this service alike — a
-        // `@pattern` requirement quoted without the anchors a whole-value pattern wraps it
-        // in, and a clause that states a value only where that value is the COLLECTION the
+        // `@pattern` requirement quoted as this service publishes that expression for the
+        // member's shape ([`published_patterns`]), and a clause that states a value only
+        // where that value is the COLLECTION the
         // caller submitted. A refusal that is not a constraint violation — an
         // unauthenticated caller — keeps the framework's code and wording.
         stated_refusal(refusal)

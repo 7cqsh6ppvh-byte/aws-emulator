@@ -89,9 +89,13 @@ const MAX_RESULTS_RANGE: (i64, i64) = (1, 50);
 /// apply, which is why it is the nested double the rows below break.
 const DIALING_CAPACITY_RANGE: (f64, f64) = (0.01, 1.0);
 
-/// The expression `InstanceId` has to satisfy, as a clause quotes it: the model's
-/// `@pattern` without the `^`/`$` a whole-value pattern is written with.
-const INSTANCE_ID_EXPRESSION: &str = "[a-zA-Z0-9_\\-.]*";
+/// The expression `InstanceId` has to satisfy, as a clause quotes it: the one this service
+/// PUBLISHES for that shape, which is not a rendering of the model's `@pattern` literal
+/// (`^[a-zA-Z0-9_\-.]*$`) — the same character set with the hyphen written first and
+/// unescaped, no whole-value anchors, and the quantifier that demands a character. The
+/// crate's `service::published_patterns` carries that reference datum and
+/// `tests/all/published_pattern_expressions.rs` is the rule's own suite.
+const INSTANCE_ID_EXPRESSION: &str = "[-_.a-zA-Z0-9]+";
 
 /// The sentence a request refused for ONE broken constraint is answered with: the envelope
 /// around a clause naming the value half the class states, the member it sits at, and the
