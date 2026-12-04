@@ -4,9 +4,13 @@
 //!
 //! IMPLEMENTED: resolves `OriginationIdentity` and `ConfigurationSetName` against
 //! [`crate::state`], mints a fresh `MessageId` and APPENDS the send to the stored message
-//! log, so a test can assert the send happened. A `DryRun` is recorded as a dry run and
-//! is not a sent message. `OriginationIdentity` is optional, so a request that names none
-//! is sent from the account's default origination identity
+//! log, so a test can assert the send happened, then PUBLISHES the message's outcome event
+//! to the event destinations the named configuration set holds
+//! ([`crate::state::message_events`]) — the service's only delivery-outcome channel. A
+//! `DryRun` is recorded as a dry run, is not a sent message and publishes no event.
+//! `OriginationIdentity` is optional, so a request that names none is sent from the
+//! account's own origination identity, or from the shared sender id when the account holds
+//! none
 //! ([`crate::state::ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::default_origination_identity`]).
 //!
 //! ## Shape of an operation
@@ -213,106 +217,151 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let mut state = store.lock();
+        let region = crate::state::request_region(ctx);
+        // The store is locked for THIS BLOCK only and released at its end: the event
+        // publication below awaits, so it must run with no guard held, and everything it
+        // needs off the store is read out here.
+        let (message_id, event, destinations, configuration_set, dry_run) = {
+            let mut state = store.lock();
 
-        // `OriginationIdentity` is OPTIONAL, so only an identity the request NAMES is
-        // resolved here: it must name a resource this account holds — this slice holds
-        // leased phone numbers, which an identity names by id, ARN or E.164 number. The
-        // absent case is resolved below, once every other reference the send carries has
-        // been checked, so a refused send changes nothing.
-        let named_identity = match input.origination_identity {
-            None => None,
-            Some(named) => {
-                if state.find_phone_number(&named).is_none() {
+            // `OriginationIdentity` is OPTIONAL, so only an identity the request NAMES is
+            // resolved here: it must name a resource this account holds — this slice holds
+            // leased phone numbers, which an identity names by id, ARN or E.164 number. The
+            // absent case is resolved below, once every other reference the send carries has
+            // been checked, so a refused send changes nothing.
+            let named_identity = match input.origination_identity {
+                None => None,
+                Some(named) => {
+                    if state.find_phone_number(&named).is_none() {
+                        return Err(SendTextMessageErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(crate::state::resource_not_found_message(
+                                    "phone-number",
+                                    &named,
+                                )),
+                                resource_type: Some("phone-number".to_string()),
+                                resource_id: Some(named),
+                            },
+                        )
+                        .into());
+                    }
+                    Some(named)
+                }
+            };
+
+            // A named configuration set must exist. `ConfigurationSetName` is a
+            // `ConfigurationSetNameOrArn`, so resolve the name the store is keyed by first.
+            let configuration_set_name = match input.configuration_set_name.as_deref() {
+                None => None,
+                Some(named) => {
+                    let name = crate::state::name_from_name_or_arn(named).to_string();
+                    if !state.configuration_sets.contains_key(&name) {
+                        return Err(SendTextMessageErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(crate::state::resource_not_found_message(
+                                    "configuration-set",
+                                    &name,
+                                )),
+                                resource_type: Some("configuration-set".to_string()),
+                                resource_id: Some(name),
+                            },
+                        )
+                        .into());
+                    }
+                    Some(name)
+                }
+            };
+
+            // A named protect configuration must name one this account holds; the member is
+            // a `ProtectConfigurationIdOrArn`, so either form names the stored record.
+            if let Some(named) = input.protect_configuration_id.as_deref() {
+                let id = crate::state::name_from_name_or_arn(named);
+                if !state.protect_configurations.contains_key(id) {
                     return Err(SendTextMessageErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
                             message: Some(crate::state::resource_not_found_message(
-                                "phone-number",
-                                &named,
+                                "protect-configuration",
+                                id,
                             )),
-                            resource_type: Some("phone-number".to_string()),
-                            resource_id: Some(named),
+                            resource_type: Some("protect-configuration".to_string()),
+                            resource_id: Some(id.to_string()),
                         },
                     )
                     .into());
                 }
-                Some(named)
             }
+
+            // The identity a message is sent from is the service's to resolve, so a request
+            // that names none is sent from the account's own origination identity — or from
+            // the shared sender id, where the account holds none — rather than refused.
+            let origination_identity = match named_identity {
+                Some(named) => named,
+                None => state.default_origination_identity(),
+            };
+
+            // The message type defaults to the one the number was leased for.
+            let message_type = input.message_type.or_else(|| {
+                state
+                    .find_phone_number(&origination_identity)
+                    .map(|record| record.message_type.clone())
+            });
+
+            // What the send's own EVENT publication needs off the store: the event
+            // destinations the named configuration set holds, and the SENDER the message
+            // goes out from — the E.164 number where the identity names one this account
+            // leases, and the identity itself where it names a sender id.
+            let destinations = configuration_set_name
+                .as_deref()
+                .and_then(|name| state.configuration_sets.get(name))
+                .map(|set| set.event_destinations.clone())
+                .unwrap_or_default();
+            let origination_phone_number = state.find_phone_number(&origination_identity).map_or_else(
+                || origination_identity.clone(),
+                |record| record.phone_number.clone(),
+            );
+
+            let sequence = state.next_sequence();
+            let message_id = format!("{sequence:032x}");
+            let message = crate::state::SentMessage {
+                message_id: message_id.clone(),
+                destination_phone_number: input.destination_phone_number,
+                origination_identity,
+                message_body: input.message_body,
+                message_type,
+                configuration_set_name,
+                context: input.context.unwrap_or_default(),
+                dry_run: input.dry_run,
+                sent_at: ::std::time::SystemTime::now(),
+            };
+            // The event the message ends in, computed from the send that was accepted.
+            let event = crate::state::message_events::text_message_outcome(
+                &message,
+                origination_phone_number,
+            );
+            let configuration_set = message.configuration_set_name.clone().unwrap_or_default();
+            let dry_run = message.dry_run;
+            // The log is a ring bounded by `state::MAX_RETAINED_MESSAGES`: `record_message`
+            // drops its oldest record to make room, so a loop of sends cannot grow the
+            // emulator's memory without limit.
+            state.record_message(message);
+            (message_id, event, destinations, configuration_set, dry_run)
         };
 
-        // A named configuration set must exist. `ConfigurationSetName` is a
-        // `ConfigurationSetNameOrArn`, so resolve the name the store is keyed by first.
-        let configuration_set_name = match input.configuration_set_name.as_deref() {
-            None => None,
-            Some(named) => {
-                let name = crate::state::name_from_name_or_arn(named).to_string();
-                if !state.configuration_sets.contains_key(&name) {
-                    return Err(SendTextMessageErrorModeled::ResourceNotFoundException(
-                        ResourceNotFoundException {
-                            message: Some(crate::state::resource_not_found_message(
-                                "configuration-set",
-                                &name,
-                            )),
-                            resource_type: Some("configuration-set".to_string()),
-                            resource_id: Some(name),
-                        },
-                    )
-                    .into());
-                }
-                Some(name)
-            }
-        };
-
-        // A named protect configuration must name one this account holds; the member is a
-        // `ProtectConfigurationIdOrArn`, so either form names the stored record.
-        if let Some(named) = input.protect_configuration_id.as_deref() {
-            let id = crate::state::name_from_name_or_arn(named);
-            if !state.protect_configurations.contains_key(id) {
-                return Err(SendTextMessageErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::resource_not_found_message(
-                            "protect-configuration",
-                            id,
-                        )),
-                        resource_type: Some("protect-configuration".to_string()),
-                        resource_id: Some(id.to_string()),
-                    },
-                )
-                .into());
-            }
+        // A `DryRun` send "is checked and validated, but isn't sent to the end recipient",
+        // so there is no message for an event destination to report the outcome of: it
+        // mints its own `MessageId` and publishes nothing. Every other send publishes its
+        // outcome event to the destinations the configuration set it named holds, which is
+        // the only channel that outcome is observable on.
+        if !dry_run {
+            crate::state::message_events::publish(
+                ctx,
+                &region,
+                &configuration_set,
+                &destinations,
+                &event,
+            )
+            .await;
         }
-
-        // The identity a message is sent from is the service's to resolve, so a request
-        // that names none is sent from the account's own origination identity rather than
-        // refused.
-        let origination_identity = match named_identity {
-            Some(named) => named,
-            None => state.default_origination_identity(&crate::state::request_region(ctx)),
-        };
-
-        // The message type defaults to the one the number was leased for.
-        let message_type = input.message_type.or_else(|| {
-            state
-                .find_phone_number(&origination_identity)
-                .map(|record| record.message_type.clone())
-        });
-
-        let sequence = state.next_sequence();
-        let message_id = format!("{sequence:032x}");
-        // The log is a ring bounded by `state::MAX_RETAINED_MESSAGES`: `record_message`
-        // drops its oldest record to make room, so a loop of sends cannot grow the
-        // emulator's memory without limit.
-        state.record_message(crate::state::SentMessage {
-            message_id: message_id.clone(),
-            destination_phone_number: input.destination_phone_number,
-            origination_identity,
-            message_body: input.message_body,
-            message_type,
-            configuration_set_name,
-            context: input.context.unwrap_or_default(),
-            dry_run: input.dry_run,
-            sent_at: ::std::time::SystemTime::now(),
-        });
 
         Ok(SendTextMessageOutput {
             message_id: Some(message_id),

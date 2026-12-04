@@ -13,8 +13,10 @@
 //! `DestinationPhoneNumber`:
 //! `smithy_query(query="operation",operation="SendTextMessage")`) sends from the account's
 //! own origination identity, minting a `MessageId` and recording the send; an identity
-//! that IS named must still resolve to a resource the account holds, and the number the
-//! account sends from is a lease like any other, reported by `DescribePhoneNumbers`.
+//! that IS named must still resolve to a resource the account holds; and an account that
+//! holds no origination identity at all sends from the shared sender id
+//! ([`sms_voice::state::SHARED_SENDER_ID`]) rather than being given a lease it never
+//! requested, because a send is not a request for a phone number.
 //!
 //! Its harness is this suite's own: the sibling suites' helpers are private to their
 //! modules, and a test target shares nothing it does not export.
@@ -333,19 +335,17 @@ async fn a_send_that_names_no_origination_identity_is_accepted_in_every_shape() 
         );
     }
 
-    // The identity the service resolved is BACKED: exactly one number is leased, and it is
-    // the one every send went out from.
-    let leased = emulator.leased_numbers().await;
-    assert_eq!(
-        leased.len(),
-        1,
-        "the account default identity must be one leased number, got {leased:?}"
-    );
-    let leased_id = as_str(&leased[0], "PhoneNumberId");
+    // An account that holds no origination identity is given none: every send goes out
+    // from the shared sender id, and nothing is minted on the account's behalf.
     assert_eq!(
         resolved.iter().next().map(String::as_str),
-        Some(leased_id.as_str()),
-        "expected every send to come from the leased number {leased_id}, got {resolved:?}"
+        Some(sms_voice::state::SHARED_SENDER_ID),
+        "expected every send to go out from the shared sender id, got {resolved:?}"
+    );
+    assert_eq!(
+        emulator.leased_numbers().await,
+        Vec::<serde_json::Value>::new(),
+        "a send is not a request for a phone number, so the account still leases nothing"
     );
 }
 
@@ -392,7 +392,7 @@ async fn the_account_default_identity_is_a_number_the_account_already_leases() {
 }
 
 #[tokio::test]
-async fn the_identity_the_service_provides_is_reported_like_any_other_lease() {
+async fn an_account_that_holds_no_identity_sends_from_the_shared_sender_id() {
     let emulator = Emulator::new();
     assert_eq!(
         emulator.leased_numbers().await,
@@ -410,11 +410,29 @@ async fn the_identity_the_service_provides_is_reported_like_any_other_lease() {
         )
         .await;
 
+    assert_eq!(
+        emulator.leased_numbers().await,
+        Vec::<serde_json::Value>::new(),
+        "a send must not give the account a phone number it never requested"
+    );
+    assert_eq!(
+        emulator
+            .stored_sends()
+            .iter()
+            .map(|(_, recorded, _, _)| recorded.clone())
+            .collect::<Vec<String>>(),
+        vec![sms_voice::state::SHARED_SENDER_ID.to_string()],
+        "expected the send recorded against the shared sender id"
+    );
+
+    // A number the account DOES request is an identity of its own, so it is what a send
+    // naming none goes out from afterwards.
+    let identity = emulator.request_number("US", "LONG_CODE").await;
     let leased = emulator.leased_numbers().await;
     assert_eq!(
         leased.len(),
         1,
-        "an account that leases nothing must be given one origination identity, got {leased:?}"
+        "the requested number must be the account's one lease, got {leased:?}"
     );
     let number = &leased[0];
     let phone_number = as_str(number, "PhoneNumber");
@@ -442,15 +460,27 @@ async fn the_identity_the_service_provides_is_reported_like_any_other_lease() {
         "LONG_CODE",
         "expected a requestable number type, got {number}"
     );
-    let identity = as_str(number, "PhoneNumberId");
+
+    emulator
+        .ok(
+            "SendTextMessage",
+            serde_json::json!({
+                "DestinationPhoneNumber": "+14255550144",
+                "MessageBody": "sent once the account holds an identity",
+            }),
+        )
+        .await;
     assert_eq!(
         emulator
             .stored_sends()
             .iter()
             .map(|(_, recorded, _, _)| recorded.clone())
             .collect::<Vec<String>>(),
-        vec![identity.clone()],
-        "expected the send recorded against the identity the service provided ({identity})"
+        vec![
+            sms_voice::state::SHARED_SENDER_ID.to_string(),
+            identity.clone()
+        ],
+        "expected the later send recorded against the account's own identity ({identity})"
     );
 
     // ROUND TRIP: the identity the service resolved is one a caller can name explicitly,

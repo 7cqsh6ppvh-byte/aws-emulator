@@ -13,6 +13,14 @@ use std::time::SystemTime;
 
 use crate::ops::types::{EventDestination, Tag, ValidationExceptionField};
 
+/// The message-sending events a send publishes to its configuration set's event
+/// destinations, which is how a client learns what happened to a message.
+pub mod message_events;
+
+/// How a text message's body is carried: the alphabet it is sent in and the number of
+/// message parts it occupies, both of which an event reports.
+pub mod message_body;
+
 /// This service's SigV4 signing name, which is also its ARN namespace.
 ///
 /// From the model's `awsService` identity (`OPERATIONS.md` "Wire protocol": sigv4
@@ -38,22 +46,17 @@ pub const MONTHLY_LEASING_PRICE: &str = "0.00";
 /// here, so the lease is handed back in the terminal state and no later transition is owed.
 pub const ACTIVE_NUMBER_STATUS: &str = "ACTIVE";
 
-/// The attributes of the origination identity this service leases for an account that
-/// holds none of its own, so a send that names no `OriginationIdentity` has one to resolve
-/// ([`ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::default_origination_identity`]).
+/// The origination identity a send goes out from when the request names none AND the
+/// account holds none of its own: the SHARED SENDER ID the service sends such a message
+/// from, which is what its event destinations report as the sender.
 ///
-/// Each value is one its own modelled enum declares: `IsoCountryCode` (`^[A-Z]{2}$`),
-/// `MessageType`, `NumberCapability` and `RequestableNumberType`
-/// (`smithy_query(query="shape",shape="MessageType,NumberCapability,RequestableNumberType")`).
-/// Which of those values it is is this emulator's choice, as the synthetic number itself is.
-pub const DEFAULT_ORIGINATION_ISO_COUNTRY_CODE: &str = "US";
-/// See [`DEFAULT_ORIGINATION_ISO_COUNTRY_CODE`].
-pub const DEFAULT_ORIGINATION_MESSAGE_TYPE: &str = "TRANSACTIONAL";
-/// See [`DEFAULT_ORIGINATION_ISO_COUNTRY_CODE`]. A text message is sent over the number's
-/// SMS capability, so that is the capability the identity carries.
-pub const DEFAULT_ORIGINATION_NUMBER_CAPABILITY: &str = "SMS";
-/// See [`DEFAULT_ORIGINATION_ISO_COUNTRY_CODE`].
-pub const DEFAULT_ORIGINATION_NUMBER_TYPE: &str = "LONG_CODE";
+/// An account that has requested no phone number, pool or sender ID of its own is not
+/// refused a send and is not given a lease it never asked for: the message goes out from
+/// the sender id AWS End User Messaging SMS shares for exactly that case, which is a
+/// `SenderId` — one of the forms `TextMessageOriginationIdentity` documents — and not a
+/// resource of this account, so nothing is minted and `DescribePhoneNumbers` still reports
+/// the account's own numbers only.
+pub const SHARED_SENDER_ID: &str = "NOTICE";
 
 /// The `ClientToken` idempotency key is namespaced by operation, so the same token on
 /// two different creates is two different requests. These are the operations that mint a
@@ -963,24 +966,17 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
 
     /// The origination identity a send uses when the request names none: the
     /// `PhoneNumberId` of the first number this account leases, in the store's stable
-    /// order, leasing one for the account when it holds none.
+    /// order, and the shared sender id ([`SHARED_SENDER_ID`]) when the account holds no
+    /// origination identity at all.
     ///
     /// The identity is the service's to resolve, not the caller's to supply, so there is
-    /// always one: an account that has leased nothing is given a number here, and because
-    /// it is a lease like any other it is reported by `DescribePhoneNumbers` and resolves
-    /// through [`Self::find_phone_number`] exactly as a requested number does. A send
-    /// grows the lease store only while it holds nothing, so repeated sends provision at
-    /// most this one number however many times they are made.
-    pub fn default_origination_identity(&mut self, region: &str) -> String {
-        if let Some(record) = self.phone_numbers.values().next() {
-            return record.id.clone();
-        }
-        self.lease_phone_number(
-            region,
-            DEFAULT_ORIGINATION_ISO_COUNTRY_CODE.to_string(),
-            DEFAULT_ORIGINATION_MESSAGE_TYPE.to_string(),
-            vec![DEFAULT_ORIGINATION_NUMBER_CAPABILITY.to_string()],
-            DEFAULT_ORIGINATION_NUMBER_TYPE.to_string(),
+    /// always one — and resolving it CREATES nothing: a send is not a request for a phone
+    /// number, so an account that holds none still holds none afterwards and the message
+    /// goes out from the shared sender id instead.
+    pub fn default_origination_identity(&self) -> String {
+        self.phone_numbers.values().next().map_or_else(
+            || SHARED_SENDER_ID.to_string(),
+            |record| record.id.clone(),
         )
     }
 

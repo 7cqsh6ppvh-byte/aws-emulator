@@ -594,6 +594,10 @@ pub mod document_text_search;
 /// documents a member as one and targets it at a bare string — so two services asked
 /// whether a value is an address cannot answer differently.
 pub mod email_address;
+/// The ONE reading of which COUNTRY a phone number in E.164 form belongs to — its own
+/// leading digits against the published country-code assignments — for every service that
+/// reports, prices or applies a country's rules to a caller-supplied number.
+pub mod e164_numbering_plan;
 /// The ONE renaming of the body member a JSON error carries its DETAIL TEXT in, for every
 /// service whose wire form reports that text under a different member name from the one its
 /// model declares — so a client reads one member whichever layer answered.
