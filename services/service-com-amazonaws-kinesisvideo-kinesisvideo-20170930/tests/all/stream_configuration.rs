@@ -3761,3 +3761,276 @@ async fn a_storage_tier_write_is_refused_for_an_unresolvable_or_non_active_strea
     assert_refused_as_in_use(&answer, "a storage-tier write", "DELETING");
     assert_reported_tier(&router, "a refused write on a DELETING stream", name, "WARM").await;
 }
+
+/// One row of the transient-status table below: how a stream reaches a `Status` other
+/// than `ACTIVE`, and what its record carries when the edge-configuration submission
+/// lands on it.
+struct TransientStream {
+    case: &'static str,
+    /// The `Status` the record carries when the submission lands, from
+    /// `smithy_query(query="shape", shape="Status")` — one of the three a stream record
+    /// holds while the clock still owes it an outcome.
+    status: &'static str,
+    /// Whether an edge configuration is stored (while the stream is still `ACTIVE`, the
+    /// one status that write is served in) before the row drives the record into
+    /// [`Self::status`].
+    seeded: bool,
+    /// Whether the stored configuration's own deletion is started as well, so the
+    /// SYNC-status interlock would refuse the submission too: the row then pins WHICH of
+    /// the two conditions the handler reports.
+    edge_deleting: bool,
+    /// Whether the submission addresses the stream by `StreamARN` rather than by
+    /// `StreamName`, so the rule is exercised over both halves of the identifier pair.
+    by_arn: bool,
+}
+
+/// The three transient statuses a stream record carries, each with the call that leaves
+/// it there: `CreateStream` ("an asynchronous operation"),
+/// `UpdateStreamStorageConfiguration` ("is an asynchronous operation") and `DeleteStream`
+/// ("marks the stream for deletion"). The rows differ along that status, along whether
+/// the stream already carries an edge configuration, along whether that configuration is
+/// itself in a non-terminal sync status, and along which identifier the submission names.
+fn transient_streams() -> Vec<TransientStream> {
+    vec![
+        TransientStream {
+            case: "a submission for a stream still being created",
+            status: "CREATING",
+            seeded: false,
+            edge_deleting: false,
+            by_arn: false,
+        },
+        TransientStream {
+            case: "a submission for a stream whose storage configuration is being rewritten",
+            status: "UPDATING",
+            seeded: true,
+            edge_deleting: false,
+            by_arn: true,
+        },
+        TransientStream {
+            case: "a submission for a stream marked for deletion, whose configuration is \
+                   being deleted too",
+            status: "DELETING",
+            seeded: true,
+            edge_deleting: true,
+            by_arn: false,
+        },
+    ]
+}
+
+/// RULE: a write of a stream's stored state is served only while the stream RECORD is
+/// `ACTIVE`; in every status the clock still owes an outcome for, the write is the
+/// modeled `ResourceInUseException` (HTTP 400) with this service's one non-active
+/// sentence, and the record is left exactly as it was. For
+/// `StartEdgeConfigurationUpdate` that gate is on the stream's own `Status`, read BEFORE
+/// the configuration's `SyncStatus` interlock, so a stream whose removal or update is
+/// under way is answered about the record rather than about the configuration — and no
+/// configuration is stored on a record on its way out of the store.
+///
+/// The rows are [`transient_streams`]: the three transient statuses, over both halves of
+/// the identifier pair, with and without a stored configuration, and with one row whose
+/// configuration is in a non-terminal sync status as well.
+#[tokio::test]
+async fn an_edge_configuration_submission_reads_the_stream_status_before_the_sync_status() {
+    let router = harness();
+
+    for row in transient_streams() {
+        let name = format!("edge-status-{}", row.status.to_ascii_lowercase());
+        // The configuration already stored, and the DIFFERENT one the refused submission
+        // carries: a wrongly accepted write would therefore be visible in the read-back.
+        let stored = edge_config_on(
+            &format!("{HUB_DEVICE_ARN_PREFIX}stored-{}", row.status.to_ascii_lowercase()),
+            "RTSP_URI",
+        );
+        let submitted = edge_config_on(
+            &format!("{HUB_DEVICE_ARN_PREFIX}submitted-{}", row.status.to_ascii_lowercase()),
+            "FILE_URI",
+        );
+
+        // A stream that retains data, so the retention gate cannot be what refuses the
+        // submission.
+        let arn = create_stream(
+            &router,
+            &name,
+            serde_json::json!({ "DataRetentionInHours": 24 }),
+        )
+        .await;
+
+        // The `CREATING` row does NOT wait: the window it submits in is the one
+        // [`kvs::state::STREAM_ACTIVATION_SPAN`] leaves open, so the calls that follow
+        // are the only work between the create and the submission. The other two rows
+        // open their own window with the call that drives the record into the status, and
+        // the spans those calls set ([`kvs::state::STREAM_STORAGE_UPDATE_SPAN`],
+        // [`kvs::state::STREAM_DELETION_SPAN`], [`kvs::state::EDGE_DELETION_SPAN`]) are
+        // what the refusal and its read-backs run inside.
+        if row.status != "CREATING" {
+            poll_until_active(&router, &name).await;
+        }
+
+        if row.seeded {
+            let answer = call(
+                &router,
+                "/startEdgeConfigurationUpdate",
+                serde_json::json!({ "StreamName": &name, "EdgeConfig": &stored }),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {:?}: the seeding submission of an ACTIVE stream: got {} {:?}",
+                row.case, answer.status, answer.body
+            );
+            // Past the terminal sync status, so the configuration's own interlock is not
+            // what the rows without `edge_deleting` are refused on.
+            poll_until_edge_synced(&router, &name).await;
+        }
+
+        if row.edge_deleting {
+            let answer = call(
+                &router,
+                "/deleteEdgeConfiguration",
+                serde_json::json!({ "StreamName": &name }),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {:?}: the delete that starts the configuration's removal: got {} {:?}",
+                row.case, answer.status, answer.body
+            );
+        }
+
+        // Drive the record into the transient status the row names.
+        match row.status {
+            "CREATING" => {}
+            "UPDATING" => {
+                let answer = call(
+                    &router,
+                    "/updateStreamStorageConfiguration",
+                    serde_json::json!({
+                        "StreamARN": &arn,
+                        "CurrentVersion": stream_version(&router, &name).await,
+                        "StreamStorageConfiguration": { "DefaultStorageTier": "WARM" }
+                    }),
+                )
+                .await;
+                assert_eq!(
+                    answer.status, 200,
+                    "case {:?}: the storage-tier write of the ACTIVE stream: got {} {:?}",
+                    row.case, answer.status, answer.body
+                );
+            }
+            "DELETING" => {
+                let answer = call(
+                    &router,
+                    "/deleteStream",
+                    serde_json::json!({ "StreamARN": &arn }),
+                )
+                .await;
+                assert_eq!(
+                    answer.status, 200,
+                    "case {:?}: the delete that marks the stream for deletion: got {} {:?}",
+                    row.case, answer.status, answer.body
+                );
+            }
+            other => panic!("case {:?}: unhandled transient status {other:?}", row.case),
+        }
+
+        if row.edge_deleting {
+            // The configuration really is in a non-terminal sync status when the
+            // submission lands, so this row has BOTH conditions true at once.
+            let answer = call(
+                &router,
+                "/describeEdgeConfiguration",
+                serde_json::json!({ "StreamName": &name }),
+            )
+            .await;
+            assert_eq!(
+                answer.body.get("SyncStatus").and_then(serde_json::Value::as_str),
+                Some("DELETING"),
+                "case {:?}: expected the stored configuration in the non-terminal DELETING \
+                 sync status, got {:?}",
+                row.case,
+                answer.body
+            );
+        }
+
+        let mut request = serde_json::json!({ "EdgeConfig": &submitted });
+        if let Some(target) = request.as_object_mut() {
+            let (member, value) = if row.by_arn {
+                ("StreamARN", arn.as_str())
+            } else {
+                ("StreamName", name.as_str())
+            };
+            target.insert(
+                member.to_string(),
+                serde_json::Value::String(value.to_string()),
+            );
+        }
+        let answer = call(&router, "/startEdgeConfigurationUpdate", request).await;
+        // The stream's own status is what the refusal is about: the non-active sentence,
+        // and not the sentence the sync-status interlock carries, which names the stream
+        // and the status its configuration is in.
+        assert_refused_as_in_use(&answer, row.case, row.status);
+
+        // The refusal wrote nothing: a seeded stream still carries exactly the
+        // configuration it carried, in the sync status it was in, and a stream that
+        // carried none still carries none once it settles.
+        if row.seeded {
+            let answer = call(
+                &router,
+                "/describeEdgeConfiguration",
+                serde_json::json!({ "StreamName": &name }),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {:?}: the read of the refused stream: got {} {:?}",
+                row.case, answer.status, answer.body
+            );
+            assert_eq!(
+                answer.member("EdgeConfig"),
+                Some(&stored),
+                "case {:?}: expected the stored EdgeConfig to stay {stored:?}, got {:?}",
+                row.case,
+                answer.body
+            );
+            let expected_sync = if row.edge_deleting { "DELETING" } else { "IN_SYNC" };
+            assert_eq!(
+                answer.body.get("SyncStatus").and_then(serde_json::Value::as_str),
+                Some(expected_sync),
+                "case {:?}: expected SyncStatus {expected_sync:?}, got {:?}",
+                row.case,
+                answer.body
+            );
+        } else {
+            poll_until_active(&router, &name).await;
+            let answer = call(
+                &router,
+                "/describeEdgeConfiguration",
+                serde_json::json!({ "StreamName": &name }),
+            )
+            .await;
+            assert_edge_configuration_not_found(&answer, row.case, "/describeEdgeConfiguration");
+        }
+
+        // The stream the delete marked really does leave the store, which is why a
+        // configuration accepted in that window would have been reported stored and then
+        // lost: the refusal is what keeps the caller from reading a success back as a 404.
+        if row.status == "DELETING" {
+            poll_until_removed(&router, &name).await;
+            let answer = call(
+                &router,
+                "/describeEdgeConfiguration",
+                serde_json::json!({ "StreamName": &name }),
+            )
+            .await;
+            assert_eq!(
+                (answer.status, answer.error_code().as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {:?}: expected the removed stream's read to be the missing-resource \
+                 refusal, got {} {:?}",
+                row.case,
+                answer.status,
+                answer.body
+            );
+        }
+    }
+}
