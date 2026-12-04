@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::repository_lifecycle::{
-    emulator, error, is_uuid, ok, string_at, ENDPOINT_AUTHORITY, REGION,
+    emulator, error, is_uuid, ok, string_at, REGION,
 };
 
 /// The `repositoryMetadata` a `GetRepository` read reports for a name.
@@ -214,9 +214,9 @@ async fn a_renamed_repository_keeps_its_identity_and_answers_to_the_new_name() {
             ),
             "case {label:?}: Arn must address the new name"
         );
-        // The clone URL names the address this emulator serves git at — its own git
-        // listener's, which a stock git client dials in the clear — with the new
-        // repository name on its path.
+        // The clone URLs name the address this emulator serves git at — its own git
+        // listener's, which a stock git client dials — with the new repository name on
+        // their path: a rename moves the path and nothing else, for both members.
         assert_eq!(
             string_at(&after, "/cloneUrlHttp"),
             format!(
@@ -231,7 +231,14 @@ async fn a_renamed_repository_keeps_its_identity_and_answers_to_the_new_name() {
         );
         assert_eq!(
             string_at(&after, "/cloneUrlSsh"),
-            format!("ssh://{ENDPOINT_AUTHORITY}/v1/repos/{}", case.new_name),
+            format!(
+                "{}/v1/repos/{}",
+                string_at(&before, "/cloneUrlSsh")
+                    .rsplit_once("/v1/repos/")
+                    .map(|(origin, _)| origin.to_string())
+                    .unwrap_or_default(),
+                case.new_name
+            ),
             "case {label:?}: cloneUrlSsh must address the new name"
         );
 

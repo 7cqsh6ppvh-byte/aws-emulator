@@ -1880,8 +1880,8 @@ pub struct ServingEndpoint {
     pub scheme: String,
     pub authority: String,
     /// The `<scheme>://<host>:<port>` this emulator serves the GIT transport at,
-    /// when it has an address of its own for it ([`git_endpoint`]): the origin
-    /// `cloneUrlHttp` names, under the scheme that address answers.
+    /// when it has an address of its own for it ([`git_endpoint`]): the authority
+    /// BOTH clone-URL members name, under the scheme that address answers.
     ///
     /// A clone URL is dialled by a stock git client with the configuration it
     /// already has, so the git transport is announced on the address opened for it —
@@ -1946,48 +1946,40 @@ impl ServingEndpoint {
         self
     }
 
+    /// The address BOTH clone-URL members are composed from, as
+    /// `(scheme, authority)`: the git transport's own, when this emulator opened a
+    /// listener for it ([`Self::git_origin`]), and the endpoint the asking request
+    /// arrived at otherwise.
+    ///
+    /// One repository has ONE git address, so the two members are composed from one
+    /// authority rather than each from a source of its own: a client hands either
+    /// value straight to git, which dials it as it stands, and an authority missing
+    /// its port names a different address — one this emulator answers nothing on.
+    fn git_address(&self) -> (&str, &str) {
+        self.git_origin
+            .as_deref()
+            .and_then(|origin| origin.split_once("://"))
+            .unwrap_or((self.scheme.as_str(), self.authority.as_str()))
+    }
+
     /// The HTTPS clone URL for a repository: the git smart-HTTP endpoint this
-    /// emulator serves for it (see [`crate::service::git_http`]).
-    ///
-    /// The ORIGIN is the one that transport is served at — the git listener's when
-    /// this emulator opened one, and the endpoint the asking request arrived at
-    /// otherwise — because a client hands this value straight to git, which dials it
-    /// as it stands (see [`Self::git_origin`]).
+    /// emulator serves for it (see [`crate::service::git_http`]), under the scheme
+    /// that address answers.
     pub fn clone_url_http(&self, name: &str) -> String {
-        match &self.git_origin {
-            Some(origin) => format!("{origin}/v1/repos/{name}"),
-            None => format!("{}://{}/v1/repos/{name}", self.scheme, self.authority),
-        }
+        let (scheme, authority) = self.git_address();
+        format!("{scheme}://{authority}/v1/repos/{name}")
     }
 
-    /// The SSH clone URL for a repository, naming the same host.
+    /// The SSH clone URL for a repository: the SAME address [`Self::clone_url_http`]
+    /// names, under the scheme THIS member documents.
     ///
-    /// The emulator serves no SSH transport — there is no SSH listener to bind —
-    /// so this URL names a host that answers git over HTTPS only. It still names
-    /// the emulator rather than the public AWS host, because a client that
-    /// follows it must fail against the emulator instead of being sent to a real
-    /// AWS endpoint where its credentials do not exist. The port is omitted: a
-    /// port in the authority is the HTTP listener's, which an SSH URL must not
-    /// claim.
+    /// The address is this emulator's own rather than the public AWS git host, which
+    /// is a different server entirely: a client that follows either member must reach
+    /// the emulator that announced it, or fail against it, instead of being sent off
+    /// to an endpoint where neither the repository nor its credentials exist.
     pub fn clone_url_ssh(&self, name: &str) -> String {
-        format!("ssh://{}/v1/repos/{name}", self.host())
-    }
-
-    /// The authority with any `:port` removed.
-    fn host(&self) -> &str {
-        let after_userinfo = self
-            .authority
-            .rsplit_once('@')
-            .map_or(self.authority.as_str(), |(_, host)| host);
-        if after_userinfo.starts_with('[') {
-            // An IPv6 literal keeps its brackets; only a port after them is cut.
-            return after_userinfo
-                .rsplit_once("]:")
-                .map_or(after_userinfo, |(host, _)| &after_userinfo[..host.len() + 1]);
-        }
-        after_userinfo
-            .rsplit_once(':')
-            .map_or(after_userinfo, |(host, _)| host)
+        let (_, authority) = self.git_address();
+        format!("ssh://{authority}/v1/repos/{name}")
     }
 }
 

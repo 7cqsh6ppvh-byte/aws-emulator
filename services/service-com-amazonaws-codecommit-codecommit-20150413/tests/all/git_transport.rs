@@ -2365,7 +2365,8 @@ async fn the_announced_clone_url_names_whichever_endpoint_the_request_arrived_at
     // Rows: a host-style AWS endpoint, a loopback address with a port, an IPv6
     // literal with a port, a container endpoint, and a request with no Host at
     // all (only an in-process caller, which falls back to loopback — the address
-    // the emulator binds by default, never a host it does not serve).
+    // the emulator binds by default, never a host it does not serve). Both members
+    // name the WHOLE authority of that endpoint, so they differ only in their scheme.
     let cases: Vec<(&str, Option<&str>, &str, &str)> = vec![
         (
             "an AWS-style endpoint",
@@ -2377,19 +2378,19 @@ async fn the_announced_clone_url_names_whichever_endpoint_the_request_arrived_at
             "a loopback endpoint with a port",
             Some("127.0.0.1:9297"),
             "https://127.0.0.1:9297/v1/repos/endpoints",
-            "ssh://127.0.0.1/v1/repos/endpoints",
+            "ssh://127.0.0.1:9297/v1/repos/endpoints",
         ),
         (
             "an IPv6 endpoint with a port",
             Some("[::1]:9297"),
             "https://[::1]:9297/v1/repos/endpoints",
-            "ssh://[::1]/v1/repos/endpoints",
+            "ssh://[::1]:9297/v1/repos/endpoints",
         ),
         (
             "a container endpoint",
             Some("emulator.internal:8080"),
             "https://emulator.internal:8080/v1/repos/endpoints",
-            "ssh://emulator.internal/v1/repos/endpoints",
+            "ssh://emulator.internal:8080/v1/repos/endpoints",
         ),
         (
             "no endpoint at all",
@@ -3326,8 +3327,13 @@ async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves()
             "case {label:?}: BatchGetRepositories announces the same origin"
         );
 
-        // The SSH clone URL is the ssh form of the same path, on the endpoint the
-        // asking request arrived at: this emulator serves no SSH transport of its own.
+        // The SSH clone URL is the ssh form of the SAME address: one repository has
+        // ONE git address, and the two members differ only in the scheme each of them
+        // documents.
+        let announced_ssh = format!(
+            "ssh://{}/v1/repos/{name}",
+            origin.strip_prefix("https://").unwrap_or(&origin)
+        );
         for (face, payload, pointer) in [
             ("CreateRepository", &created, "/repositoryMetadata/cloneUrlSsh"),
             ("GetRepository", &read, "/repositoryMetadata/cloneUrlSsh"),
@@ -3335,7 +3341,7 @@ async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves()
         ] {
             assert_eq!(
                 string_at(payload, pointer),
-                format!("ssh://{ENDPOINT}/v1/repos/{name}"),
+                announced_ssh,
                 "case {label:?}: {face} cloneUrlSsh"
             );
         }

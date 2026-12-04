@@ -301,9 +301,13 @@ async fn a_written_repository_and_file_are_read_back_from_state() {
             "case {label:?}: cloneUrlHttp must name the port the git listener bound, got \
              {clone_url_http:?}"
         );
+        // The SSH member names that SAME address — one repository has ONE git address —
+        // under the scheme this member documents, so the two members differ only in
+        // their scheme: an authority without the port names an address this emulator
+        // answers nothing on.
         assert_eq!(
             string_at(&metadata, "/cloneUrlSsh"),
-            format!("ssh://{ENDPOINT_AUTHORITY}/v1/repos/{}", case.name),
+            format!("ssh://127.0.0.1:{port}/v1/repos/{}", case.name),
             "case {label:?}: cloneUrlSsh"
         );
         assert_eq!(
