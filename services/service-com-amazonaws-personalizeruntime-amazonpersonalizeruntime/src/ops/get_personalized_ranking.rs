@@ -391,9 +391,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // 6. "If an item was not included in the training dataset, the item is appended
         //    to the end of the reranked list" — with no relevance score for the user, so
         //    the list stays ordered by score descending, and in the order the caller
-        //    listed those ids in. An entry with no catalog record carries no stored
-        //    attributes, so the request's filter decides on an empty attribute set: an
-        //    INCLUDE filter cannot keep it, an EXCLUDE filter cannot remove it.
+        //    listed those ids in.
+        //
+        //    The request's filter decides such an entry on the SAME facts every other
+        //    candidate is decided on
+        //    ([`registry::ingested::RecordedInteractions::facts`]), because the two
+        //    halves of those facts answer two different questions: a clause over
+        //    the ENTITY dataset reads the columns the entry's own catalog record stores,
+        //    of which an entry with no catalog record has none — so no such clause holds
+        //    for it, under any predicate — while a clause over the INTERACTION dataset
+        //    reads whether THIS user interacted with that id, which the ingestion plane
+        //    answers for an id no catalog record describes exactly as it does for one it
+        //    does. So an expression whose clauses are all over the entity dataset can
+        //    neither remove an appended entry (`EXCLUDE`) nor keep one (`INCLUDE`), and
+        //    an expression with an interaction clause does both, on the interactions
+        //    recorded for the entry — the one reading of an interaction clause this
+        //    crate has ([`crate::state::filter`]).
         //
         //    Whether `metadata` is reported is a fact about the REQUEST, so an appended
         //    entry is reported through the same helper, with the empty attribute set it

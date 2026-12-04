@@ -1797,3 +1797,377 @@ async fn an_action_interaction_property_reaches_every_column_that_row_did_not_de
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// What decides an `inputList` id the catalog of the call does NOT hold: the facts the
+// request's filter reads about that id — no entity-dataset columns at all, and the
+// interactions THIS user recorded for it.
+// ---------------------------------------------------------------------------------------
+
+/// The item id these rows rank that the catalog of the call does not hold.
+///
+/// The ingestion plane holds one interaction for it, and the bound on the entries
+/// ingestion may ADD to a fitted catalog
+/// ([`registry::ingested::MAX_LIVE_CATALOG_ENTRIES`]) is already taken by the filler
+/// entries below, each with one interaction too — so the tie their equal popularity
+/// leaves is settled by the id, and this one, which sorts after every filler id, is the
+/// entry the bound leaves out. A ranking therefore APPENDS it instead of scoring it,
+/// while the ingestion plane still holds the user's interaction with it.
+const OUTSIDE_BOUND_ITEM: &str = "item-outside-the-catalog-bound";
+
+/// The `EVENT_TYPE` of that one recorded interaction.
+const OUTSIDE_BOUND_EVENT_TYPE: &str = "purchase";
+
+/// Its `Event$eventValue`, which reaches the interaction row as its `EVENT_VALUE`
+/// column: above the bound the ordering-comparison row below compares against.
+const OUTSIDE_BOUND_EVENT_VALUE: f64 = 20.0;
+
+/// The user that interaction belongs to, and the user these rows personalize for unless
+/// the row names another.
+const OUTSIDE_BOUND_USER: &str = "user-1";
+
+/// A user who recorded nothing at all, for the rows that ask whose interactions decide
+/// the entry.
+const OUTSIDE_BOUND_OTHER_USER: &str = "user-2";
+
+/// The user the filler interactions belong to: the entries that fill the bound are no
+/// business of the users the requests personalize for.
+const FILLER_USER: &str = "user-filler";
+
+/// The ARN of the one filter a row of this section registers, kept distinct per row.
+fn outside_bound_filter_arn(index: usize) -> String {
+    format!("arn:aws:personalize:us-east-1:000000000000:filter/outside-bound-{index}")
+}
+
+/// The `GENRE` the entity-dataset rows bind `$GENRE` to: the value the seeded catalog's
+/// first entry stores, read off that catalog rather than written out here.
+fn listed_genre() -> String {
+    genre(&items(CATALOG_SIZE)[0]).to_string()
+}
+
+/// Which FITTED catalog entries a row's expression keeps — the entries the same request
+/// lists beside [`OUTSIDE_BOUND_ITEM`], none of which carries an interaction of its own
+/// in this fixture.
+type RetainsListed = fn(&Item) -> bool;
+
+/// One row: the expression its filter carries, the user the request personalizes for,
+/// whether the entry the catalog does not hold survives the expression, and which fitted
+/// catalog entries do.
+struct OutsideBoundRow {
+    case: &'static str,
+    expression: &'static str,
+    user: &'static str,
+    /// Whether the expression names the `$GENRE` placeholder the request binds.
+    binds_genre: bool,
+    /// Whether [`OUTSIDE_BOUND_ITEM`] is reported.
+    appended_kept: bool,
+    retains_listed: RetainsListed,
+}
+
+/// An emulator whose ranking campaign's live catalog is FULL: every entry ingestion may
+/// add to the fitted catalog is taken by a filler entry with one interaction, so
+/// [`OUTSIDE_BOUND_ITEM`] is an id that call's catalog does not hold — while the group's
+/// trackers still hold [`OUTSIDE_BOUND_USER`]'s one interaction with it.
+///
+/// One filter per `expressions` entry is registered, addressed by
+/// [`outside_bound_filter_arn`]: the rows only READ this state, so they share one
+/// fixture.
+async fn outside_the_catalog_bound(expressions: &[&str]) -> Emulator {
+    let emulator = ingestion_before_fitting();
+    register_campaigns_fitted_at(&emulator, SystemTime::now());
+
+    let fillers: Vec<String> = (0..registry::ingested::MAX_LIVE_CATALOG_ENTRIES)
+        .map(|index| format!("item-filler-{index:04}"))
+        .collect();
+    // One tracker retains only its most recent `MAX_EVENTS_PER_TRACKER` events, so the
+    // filler rows fill the group's first tracker and the one row of the entry under test
+    // is recorded through its second.
+    assert!(
+        fillers.len() <= ingestion::MAX_EVENTS_PER_TRACKER,
+        "case fixture: the {} filler rows must fit one tracker's {} events",
+        fillers.len(),
+        ingestion::MAX_EVENTS_PER_TRACKER
+    );
+    for (batch, chunk) in fillers.chunks(EVENTS_PER_CALL).enumerate() {
+        let events: Vec<Value> = chunk
+            .iter()
+            .enumerate()
+            .map(|(offset, item_id)| {
+                json!({
+                    "eventType": "watch",
+                    "sentAt": SENT_AT,
+                    "itemId": item_id,
+                    "eventId": format!("filler-{batch}-{offset}"),
+                })
+            })
+            .collect();
+        emulator
+            .ingest(
+                EVENTS,
+                json!({
+                    "trackingId": TRACKING_ID,
+                    "sessionId": "session-filler",
+                    "userId": FILLER_USER,
+                    "eventList": events,
+                }),
+            )
+            .await;
+    }
+
+    emulator
+        .ingest(
+            EVENTS,
+            json!({
+                "trackingId": TRACKING_ID_SECOND,
+                "sessionId": format!("session-{OUTSIDE_BOUND_USER}"),
+                "userId": OUTSIDE_BOUND_USER,
+                "eventList": [{
+                    "eventType": OUTSIDE_BOUND_EVENT_TYPE,
+                    "sentAt": SENT_AT,
+                    "itemId": OUTSIDE_BOUND_ITEM,
+                    "eventValue": OUTSIDE_BOUND_EVENT_VALUE,
+                    "eventId": "outside-bound-row",
+                }],
+            }),
+        )
+        .await;
+
+    for (index, expression) in expressions.iter().enumerate() {
+        assert_eq!(
+            registry::register_filter(
+                &*emulator.engine,
+                outside_bound_filter_arn(index),
+                *expression
+            ),
+            Ok(true),
+            "case {expression:?}: the filter seam must accept the expression"
+        );
+    }
+    emulator
+}
+
+/// The fitted catalog ids every row of this section lists, beside
+/// [`OUTSIDE_BOUND_ITEM`].
+fn listed_ids() -> Vec<String> {
+    catalog_ids(|_| true)
+}
+
+#[tokio::test]
+async fn an_id_the_live_catalog_bound_leaves_out_is_appended_rather_than_scored() {
+    // The premise every row of the table below rests on: the entry outside the bound is
+    // one the call's catalog does not hold, so the ranking APPENDS it with no relevance
+    // score, while a filler entry carrying the very same single interaction — inside the
+    // bound — is scored.
+    let emulator = outside_the_catalog_bound(&[]).await;
+    let inside_bound = "item-filler-0000";
+    let mut input_list = listed_ids();
+    input_list.push(inside_bound.to_string());
+    input_list.push(OUTSIDE_BOUND_ITEM.to_string());
+
+    let response = emulator
+        .ok(
+            PERSONALIZE_RANKING,
+            json!({
+                "campaignArn": CAMPAIGN_RANKING,
+                "userId": OUTSIDE_BOUND_USER,
+                "inputList": input_list,
+            }),
+        )
+        .await;
+
+    let scored = scores_by_id(&response, "personalizedRanking", "itemId");
+    let inside = scored
+        .get(inside_bound)
+        .copied()
+        .unwrap_or_else(|| panic!("case inside the bound: no score for {inside_bound}"));
+    assert!(
+        inside > 0.0,
+        "case inside the bound: {inside_bound} is in the call's catalog, so its one \
+         interaction is a popularity above zero, got {inside}"
+    );
+    let outside = scored
+        .get(OUTSIDE_BOUND_ITEM)
+        .copied()
+        .unwrap_or_else(|| panic!("case outside the bound: no score for {OUTSIDE_BOUND_ITEM}"));
+    assert_eq!(
+        outside, 0.0,
+        "case outside the bound: {OUTSIDE_BOUND_ITEM} is not in the call's catalog, so it \
+         is appended with no relevance score, got {outside}"
+    );
+    let returned = ids(&response, "personalizedRanking", "itemId");
+    assert_eq!(
+        returned.last().map(String::as_str),
+        Some(OUTSIDE_BOUND_ITEM),
+        "case outside the bound: an entry the catalog does not hold is appended to the end \
+         of the reranked list, got {returned:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_ranked_id_the_catalog_does_not_hold_is_decided_by_the_facts_the_filter_reads() {
+    // The rule, over a table whose rows differ along what it generalises over: which
+    // dataset the clause reads, which column of it, which predicate, how the clauses
+    // combine, whether the expression INCLUDEs or EXCLUDEs, and which user the request
+    // personalizes for. An entry the catalog does not hold stores no entity-dataset
+    // column, so no clause over that dataset holds for it; a clause over the interaction
+    // dataset reads whether THIS user interacted with the id, which is answered for it
+    // the same way as for a catalog entry.
+    let rows: Vec<OutsideBoundRow> = vec![
+        OutsideBoundRow {
+            case: "EXCLUDE on an interaction clause the recorded row satisfies",
+            expression: "EXCLUDE ItemID WHERE Interactions.EVENT_TYPE IN (\"purchase\")",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: false,
+            appended_kept: false,
+            retains_listed: |_| true,
+        },
+        OutsideBoundRow {
+            case: "INCLUDE on an interaction clause the recorded row satisfies",
+            expression: "INCLUDE ItemID WHERE Interactions.EVENT_TYPE IN (\"purchase\")",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: false,
+            appended_kept: true,
+            retains_listed: |_| false,
+        },
+        OutsideBoundRow {
+            case: "EXCLUDE on an interaction clause no recorded row satisfies",
+            expression: "EXCLUDE ItemID WHERE Interactions.EVENT_TYPE IN (\"click\")",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: false,
+            appended_kept: true,
+            retains_listed: |_| true,
+        },
+        OutsideBoundRow {
+            case: "INCLUDE on an interaction clause no recorded row satisfies",
+            expression: "INCLUDE ItemID WHERE Interactions.EVENT_TYPE IN (\"click\")",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: false,
+            appended_kept: false,
+            retains_listed: |_| false,
+        },
+        OutsideBoundRow {
+            case: "EXCLUDE on a negated interaction predicate the recorded row fails",
+            expression: "EXCLUDE ItemID WHERE Interactions.EVENT_TYPE NOT IN (\"purchase\")",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: false,
+            appended_kept: true,
+            retains_listed: |_| true,
+        },
+        OutsideBoundRow {
+            case: "EXCLUDE on an ordering comparison over the recorded row's value",
+            expression: "EXCLUDE ItemID WHERE Interactions.EVENT_VALUE > 10",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: false,
+            appended_kept: false,
+            retains_listed: |_| true,
+        },
+        OutsideBoundRow {
+            case: "EXCLUDE on an interaction clause, for a user who recorded nothing",
+            expression: "EXCLUDE ItemID WHERE Interactions.EVENT_TYPE IN (\"purchase\")",
+            user: OUTSIDE_BOUND_OTHER_USER,
+            binds_genre: false,
+            appended_kept: true,
+            retains_listed: |_| true,
+        },
+        OutsideBoundRow {
+            case: "INCLUDE on an interaction clause, for a user who recorded nothing",
+            expression: "INCLUDE ItemID WHERE Interactions.EVENT_TYPE IN (\"purchase\")",
+            user: OUTSIDE_BOUND_OTHER_USER,
+            binds_genre: false,
+            appended_kept: false,
+            retains_listed: |_| false,
+        },
+        OutsideBoundRow {
+            case: "EXCLUDE on an entity clause, which the entry stores no column for",
+            expression: "EXCLUDE ItemID WHERE Items.GENRE IN ($GENRE)",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: true,
+            appended_kept: true,
+            retains_listed: |item| genre(item) != listed_genre(),
+        },
+        OutsideBoundRow {
+            case: "INCLUDE on an entity clause, which the entry stores no column for",
+            expression: "INCLUDE ItemID WHERE Items.GENRE IN ($GENRE)",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: true,
+            appended_kept: false,
+            retains_listed: |item| genre(item) == listed_genre(),
+        },
+        OutsideBoundRow {
+            case: "EXCLUDE on an entity clause AND an interaction clause",
+            expression: "EXCLUDE ItemID WHERE Items.GENRE IN ($GENRE) AND \
+                         Interactions.EVENT_TYPE IN (\"purchase\")",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: true,
+            // The entity clause cannot hold for an entry that stores no column, so the
+            // conjunction cannot either, however the interaction clause decides.
+            appended_kept: true,
+            retains_listed: |_| true,
+        },
+        OutsideBoundRow {
+            case: "INCLUDE on an entity clause OR an interaction clause",
+            expression: "INCLUDE ItemID WHERE Items.GENRE IN ($GENRE) OR \
+                         Interactions.EVENT_TYPE IN (\"purchase\")",
+            user: OUTSIDE_BOUND_USER,
+            binds_genre: true,
+            // The interaction clause alone keeps it, where the entity clause decides
+            // every entry the catalog does hold.
+            appended_kept: true,
+            retains_listed: |item| genre(item) == listed_genre(),
+        },
+    ];
+
+    let expressions: Vec<&str> = rows.iter().map(|row| row.expression).collect();
+    let emulator = outside_the_catalog_bound(&expressions).await;
+    let mut input_list = listed_ids();
+    input_list.push(OUTSIDE_BOUND_ITEM.to_string());
+
+    for (index, row) in rows.iter().enumerate() {
+        let mut body = json!({
+            "campaignArn": CAMPAIGN_RANKING,
+            "userId": row.user,
+            "inputList": input_list,
+            "filterArn": outside_bound_filter_arn(index),
+        });
+        if row.binds_genre {
+            body["filterValues"] = json!({ COLUMN_GENRE: format!("\"{}\"", listed_genre()) });
+        }
+        let response = emulator.ok(PERSONALIZE_RANKING, body).await;
+
+        let mut expected = catalog_ids(row.retains_listed);
+        if row.appended_kept {
+            expected.push(OUTSIDE_BOUND_ITEM.to_string());
+        }
+        expected.sort();
+        let returned = sorted_ids(&response, "personalizedRanking", "itemId");
+        assert_eq!(
+            returned, expected,
+            "case {:?}: the ranking must hold exactly the listed ids the expression {:?} \
+             keeps, expected {expected:?}, got {returned:?}",
+            row.case, row.expression
+        );
+
+        let ordered = ids(&response, "personalizedRanking", "itemId");
+        let scored = scores_by_id(&response, "personalizedRanking", "itemId");
+        if row.appended_kept {
+            let score = scored
+                .get(OUTSIDE_BOUND_ITEM)
+                .copied()
+                .unwrap_or_else(|| panic!("case {:?}: no score for the appended entry", row.case));
+            assert_eq!(
+                score, 0.0,
+                "case {:?}: the entry the catalog does not hold is appended with no \
+                 relevance score, got {score}",
+                row.case
+            );
+            assert_eq!(
+                ordered.last().map(String::as_str),
+                Some(OUTSIDE_BOUND_ITEM),
+                "case {:?}: the entry the catalog does not hold is appended to the end of \
+                 the reranked list, got {ordered:?}",
+                row.case
+            );
+        }
+        assert_descending_and_bounded(row.case, &scores(&response, "personalizedRanking"));
+    }
+}
