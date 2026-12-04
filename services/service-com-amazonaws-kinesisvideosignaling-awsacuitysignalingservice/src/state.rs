@@ -23,7 +23,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
-/// The SDP answer a channel answers an Alexa offer with when no master peer took it.
+/// The member a master peer's SDP answer to an Alexa offer is reported in.
 pub mod alexa_answer;
 /// Whether IAM lets a request to this data plane perform the action it asks for.
 pub mod authorization;
@@ -34,7 +34,7 @@ pub mod session;
 /// The address every channel's WebSocket data plane is reached at.
 pub mod wss_endpoint;
 
-pub use alexa_answer::answer_payload;
+pub use alexa_answer::{reportable_answer, MAX_ANSWER_LEN};
 pub use authorization::authorization_refusal;
 pub use relay_address::{relay_authority, relay_uris, turn_uris};
 pub use session::{Attachment, ChannelSession, PeerConnection};
@@ -354,13 +354,6 @@ pub struct SignalingChannel {
     pub ice_credential: Option<IceServerRecord>,
     /// Every Alexa SDP offer delivered to this channel, oldest first.
     pub offers: Vec<AlexaOffer>,
-    /// How many Alexa offers this channel has taken over its whole life.
-    ///
-    /// Counted past [`MAX_OFFERS_PER_CHANNEL`], which the log itself is not: the log is
-    /// bounded, so its length stops being the number of offers the channel has taken, while
-    /// the answer an offer is given carries that offer's own position
-    /// ([`alexa_answer::answer_payload`]).
-    pub offers_received: u64,
     /// How long this channel retains a message it has not delivered, in seconds: its
     /// control-plane `SingleMasterConfiguration.MessageTtlSeconds`, which is the window an
     /// undelivered offer is redelivered over.
@@ -385,7 +378,6 @@ impl SignalingChannel {
             ice_credential_ttl_secs: DEFAULT_ICE_CREDENTIAL_TTL_SECS,
             ice_credential: None,
             offers: Vec::new(),
-            offers_received: 0,
             message_ttl_secs: DEFAULT_MESSAGE_TTL_SECS,
             session: ChannelSession::default(),
         })
@@ -471,7 +463,6 @@ impl SignalingChannel {
         let over_cap = (self.offers.len() + 1).saturating_sub(MAX_OFFERS_PER_CHANNEL);
         self.offers.drain(..over_cap);
         self.offers.push(offer);
-        self.offers_received = self.offers_received.saturating_add(1);
         // Then by SIZE, oldest first, keeping the offer just taken whatever it holds: one
         // running total, dropped against in one pass, so the log is walked once.
         let mut held = self.logged_bytes();
@@ -595,8 +586,8 @@ impl IceServerRecord {
     }
 }
 
-/// How many bytes of offer content one record holds: its payload, the answer it was served
-/// and the sender that sent it.
+/// How many bytes of offer content one record holds: its payload, the answer a master sent
+/// for it and the sender that sent it.
 fn logged_bytes_of(offer: &AlexaOffer) -> usize {
     offer.message_payload.len()
         + offer.answer.as_ref().map_or(0, String::len)
@@ -612,10 +603,10 @@ pub struct AlexaOffer {
     pub message_payload: String,
     /// When the offer was delivered.
     pub received_at: SystemTime,
-    /// The SDP answer this offer was served: the ATTACHED master's own answer when one gave
-    /// it, else the answer the channel's master of record built for it
-    /// ([`alexa_answer::answer_payload`]), and `None` for an offer a connected master took
-    /// and never answered.
+    /// The SDP answer a master peer attached to this channel sent back for this offer, and
+    /// `None` for an offer no master described a session for — one that reached a master
+    /// which never answered it, or that no master was there to take. Nothing else can fill
+    /// it: the answer is the connected master's or there is none.
     pub answer: Option<String>,
 }
 

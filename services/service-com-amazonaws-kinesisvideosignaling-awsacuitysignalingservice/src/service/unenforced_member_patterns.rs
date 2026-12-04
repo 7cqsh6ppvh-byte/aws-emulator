@@ -183,6 +183,19 @@ fn only_unapplied<O: Operation>(svc: &dyn Service, req: &RtRequest) -> bool {
     violations.iter().all(is_unapplied)
 }
 
+/// The protocol the modelled sequence of this service runs in: the service's own
+/// [`Service::override_protocol`] when it states one, else the model-derived protocol the
+/// request is served in.
+///
+/// The SAME choice the framework's own sequence makes, so a request served here and one
+/// served by that sequence are read and answered by one codec — this endpoint states every
+/// body member of a success document ([`crate::service::stated_output_members`]), and a
+/// response written past the walk would otherwise state fewer.
+fn protocol_of<'r>(svc: &'r dyn Service, req: &RtRequest) -> &'r dyn ServerHttpProtocol {
+    svc.override_protocol()
+        .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol())
+}
+
 /// Serve `req` HERE, past the constraint walk that would have refused it for an expression
 /// this service does not apply.
 ///
@@ -199,14 +212,14 @@ async fn served_past_the_walk<O: Operation + ErasedOperation>(
     // The protocol is read, used and dropped inside each statement below, for the reason
     // [`Relaxed::run`] states.
     let read = {
-        let protocol = svc.definition().wire_protocol(req).protocol();
+        let protocol = protocol_of(svc, req);
         read_input::<O>(protocol, req)
     };
     let Some(input) = read else {
         return operation.run(svc, req, ctx).await;
     };
     let answered = operation.handle(input, ctx).await;
-    let protocol = svc.definition().wire_protocol(req).protocol();
+    let protocol = protocol_of(svc, req);
     match answered {
         Ok(output) => protocol
             .serialize_output(&output, O::OUTPUT_SCHEMA, O::NAME, O::SUCCESS_STATUS)

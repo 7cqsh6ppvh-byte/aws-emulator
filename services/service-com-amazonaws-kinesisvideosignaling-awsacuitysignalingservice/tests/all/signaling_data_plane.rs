@@ -1276,20 +1276,19 @@ async fn send_alexa_offer_to_master_refuses_what_it_cannot_deliver() {
     );
 }
 
-/// The rule for an offer NO master peer takes: the call is ACCEPTED — "the offer is delivered
-/// as soon as the master is connected to the specified signaling channel… If the master is
-/// not connected to the signaling channel, redelivery requests are made until the message
-/// expires" — so the channel retains it for its own `MessageTtlSeconds` window and then
-/// answers HTTP 200 with the answer its own master of record built for that offer, which is
-/// the recorded answer to a call on a channel nobody is connected to. A master that IS
-/// attached owns the answer, so one taking the offer and answering somebody else leaves it
-/// unanswered. Not-found is for a channel that does not exist, never for a channel nobody is
-/// listening on.
+/// The rule for an offer NO master peer answers: the call is ACCEPTED — "the offer is
+/// delivered as soon as the master is connected to the specified signaling channel… If the
+/// master is not connected to the signaling channel, redelivery requests are made until the
+/// message expires" — so the channel retains it for its own `MessageTtlSeconds` window and
+/// then answers HTTP 200 whose `Answer` is STATED AS JSON NULL: that member carries only what
+/// a master attached to the channel sent back for this sender, and nothing stands in for one.
+/// Not-found is for a channel that does not exist, never for a channel nobody is listening
+/// on.
 ///
 /// The rows differ along what is listening: nothing at all, and a master that takes the
 /// offer but answers somebody else.
 #[tokio::test]
-async fn send_alexa_offer_to_master_answers_for_a_channel_no_master_is_on() {
+async fn send_alexa_offer_to_master_answers_with_no_answer_when_no_master_does() {
     const SILENT: &str =
         "arn:aws:kinesisvideo:us-east-1:123456789012:channel/masterless/1700000001";
     const ANSWERS_ANOTHER: &str =
@@ -1313,9 +1312,9 @@ async fn send_alexa_offer_to_master_answers_for_a_channel_no_master_is_on() {
     );
 
     let offer = b64("v=0\r\na=sendrecv\r\n");
-    for (case, arn, answered_by_the_channel) in [
-        ("no master connected at all", SILENT, true),
-        ("a master that answers another client", ANSWERS_ANOTHER, false),
+    for (case, arn) in [
+        ("no master connected at all", SILENT),
+        ("a master that answers another client", ANSWERS_ANOTHER),
     ] {
         let body = serde_json::json!({
             "ChannelARN": arn,
@@ -1328,26 +1327,14 @@ async fn send_alexa_offer_to_master_answers_for_a_channel_no_master_is_on() {
             status, 200,
             "case {case:?}: expected HTTP 200, got {status} with {answer}"
         );
-        let served = answer.get("Answer").and_then(serde_json::Value::as_str);
-        if answered_by_the_channel {
-            let served = served.unwrap_or_else(|| {
-                panic!("case {case:?}: expected the channel's own Answer, got {answer}")
-            });
-            assert_ne!(
-                served, offer,
-                "case {case:?}: the Answer must not be the offer echoed back"
-            );
-            assert!(
-                (1..=10_000).contains(&served.len()),
-                "case {case:?}: Answer length {} is outside the modelled 1..10000",
-                served.len()
-            );
-        } else {
-            assert_eq!(
-                served, None,
-                "case {case:?}: an attached master owns the answer, got {answer}"
-            );
-        }
+        let served = answer.get("Answer").unwrap_or_else(|| {
+            panic!("case {case:?}: the Answer member must be stated, got {answer}")
+        });
+        assert!(
+            served.is_null(),
+            "case {case:?}: no master answered this sender, so the Answer must be null, got \
+             {answer}"
+        );
 
         let state = engine.state::<SignalingState>();
         let store = state.lock();
@@ -1365,8 +1352,8 @@ async fn send_alexa_offer_to_master_answers_for_a_channel_no_master_is_on() {
         // what the channel kept are one value.
         assert_eq!(
             logged.first().and_then(|offer| offer.answer.as_deref()),
-            served,
-            "case {case:?}: the logged offer must record the answer it was served, got {:?}",
+            None,
+            "case {case:?}: the logged offer must record no answer either, got {:?}",
             channel.offers
         );
     }

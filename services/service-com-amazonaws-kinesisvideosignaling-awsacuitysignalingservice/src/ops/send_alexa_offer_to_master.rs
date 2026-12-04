@@ -18,15 +18,17 @@
 //! they are discarded", inside that member's modelled 5..120 range.
 //! `ResourceNotFoundException` is reserved for a channel that does not exist.
 //!
-//! A window that passes with NO MASTER PEER attached is answered by the channel's own
-//! master of record ([`crate::state::alexa_answer`], which cites the recorded steps): the
-//! call answers 200 carrying its `Answer` for a channel nobody is connected to. A master
-//! that IS attached owns that channel's answer, so one which takes the offer and stays silent
-//! (or answers another client) is answered 200 with no `Answer` member — nothing answers for
-//! a connected device.
+//! `Answer` IS THE RELAYED VALUE and has no other source: "this API returns the SDP answer
+//! from the connected master". A window that passes without an answer for this sender —
+//! because no master peer was ever attached, or because the one that was took the offer and
+//! stayed silent (or answered another client) — is answered 200 with NO value for that
+//! member: the offer was accepted and redelivered, and no peer described a session, so there
+//! is nothing to report, and the success document states the member as JSON null
+//! ([`crate::service::stated_output_members`]). Nothing in this crate composes a session
+//! description to stand in for a master.
 //!
-//! Either way the offer joins the channel's (bounded) log, carrying the answer it was
-//! served or none, and the response is read back out of that record.
+//! Either way the offer joins the channel's (bounded) log, carrying the answer a master sent
+//! for it or none, and the response is read back out of that record.
 //!
 //! ## Shape of an operation
 //!
@@ -123,11 +125,6 @@ const DELIVERY_WAIT: Duration = Duration::from_secs(3);
 /// does not wait for it, and long enough that one waiting call costs a handful of state
 /// reads per second.
 const REDELIVERY_INTERVAL: Duration = Duration::from_millis(100);
-
-/// Upper bound of the modelled `@length` on the output member `Answer`, stated once for
-/// this crate by the module that builds one ([`crate::state::alexa_answer`]), so what a
-/// master supplied is reported only when the member can carry it.
-const MAX_ANSWER_LEN: usize = crate::state::alexa_answer::MAX_ANSWER_LEN;
 
 /// How many BYTES of `MessagePayload` this route takes.
 ///
@@ -322,10 +319,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 frame,
                 waiter,
                 delivered,
-                channel.offers_received.saturating_add(1),
             )
         };
-        let (window, frame, waiter, delivered, generation) = offered;
+        let (window, frame, waiter, delivered) = offered;
 
         // "The offer is delivered as soon as the master is connected… If the master is not
         // connected to the signaling channel, redelivery requests are made until the
@@ -340,36 +336,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // A master that answered with content the modelled `Answer` cannot carry is
         // reported as no answer rather than as a value outside the member's `@length`.
-        let answer = answer.filter(|answer| (1..=MAX_ANSWER_LEN).contains(&answer.len()));
-
-        // The channel's OWN answer, built while NO lock is held: it reads the payload and
-        // this offer's position and nothing of the store, so the parse and the marshalling
-        // never run inside the critical section below ([`crate::state::alexa_answer`]).
-        // Built only when no connected master answered, so a channel with a live peer buys
-        // this work for nobody.
-        let channel_answer = match answer {
-            Some(_) => None,
-            None => Some(crate::state::answer_payload(
-                &input.message_payload,
-                generation,
-            )),
-        };
+        let answer = crate::state::reportable_answer(answer);
 
         // Delivered or expired, the offer joins this channel's (bounded) log carrying the
-        // answer it was served, and the response is read back out of that stored record.
+        // answer a master sent for it, and the response is read back out of that stored
+        // record. An offer no master described a session for is recorded with none: this
+        // route reports what a peer sent and composes nothing of its own.
         let mut store = state.lock();
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(unresolved_channel)?;
-        // No master peer holds this channel's socket, so no device is there to answer: the
-        // channel answers for its own master of record, with the answer RFC 3264 builds from
-        // the offer the caller sent. A master that IS attached owns the answer, so a silent
-        // one leaves the offer unanswered.
-        let answer = match answer {
-            Some(answer) => Some(answer),
-            None if channel.session.has_master() => None,
-            None => channel_answer,
-        };
         let recorded = channel.record_offer(AlexaOffer {
             sender_client_id: input.sender_client_id.clone(),
             message_payload: input.message_payload.clone(),

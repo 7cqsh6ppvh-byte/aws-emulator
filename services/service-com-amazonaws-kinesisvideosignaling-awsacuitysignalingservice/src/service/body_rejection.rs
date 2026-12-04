@@ -7,9 +7,9 @@
 //! (`smithy_query(query="operation",operation="GetIceServerConfig,SendAlexaOfferToMaster")`
 //! binds no member to a label, a query parameter or a header), and recorded behaviour shows a
 //! body member outside its modelled `@length`, or outside the value set of an enumerated
-//! type, refused by that layer rather than by the service: HTTP 400 under the error code
-//! `service_common::front_door::BAD_REQUEST_EXCEPTION` — a shape this service's model does
-//! not declare — with the whole body being the fixed sentence
+//! type, refused by that layer rather than by the service: HTTP 400 under the error shape that
+//! layer names ([`super::error_type_locator::BODY_REJECTION_SHAPE`], which this service's
+//! model does not declare) with the whole body being the fixed sentence
 //! `service_common::front_door::INVALID_REQUEST_BODY`, which names neither the member, nor
 //! the limit or the value set, nor the value the caller sent.
 //!
@@ -24,7 +24,7 @@
 //! What the service's OWN code cannot use it refuses itself, in its own modelled wording: a
 //! `ChannelARN` it cannot parse is [`super::channel_refusal::INVALID_CHANNEL_ARN`] under the
 //! modelled `InvalidArgumentException`, because that refusal is the service's, not the body
-//! validator's.
+//! validator's — which is the whole of [`super::error_type_locator`].
 
 use ::service_common::front_door::{length_or_enum_body, RefusedWithEchoes};
 use ::service_common::validation::SubmittedEcho;
@@ -49,8 +49,10 @@ pub fn applied_body_wording(refused: &[(Violation, SubmittedEcho)]) -> Option<Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::service_common::front_door::{BAD_REQUEST_EXCEPTION, INVALID_REQUEST_BODY};
+    use ::service_common::front_door::INVALID_REQUEST_BODY;
     use ::smithy_server_runtime::ViolationKind;
+
+    use super::super::error_type_locator::BODY_REJECTION_SHAPE;
 
     /// One violation at `path` of class `kind`, with the value the caller submitted, as the
     /// walk hands a pair to a wording.
@@ -169,8 +171,8 @@ mod tests {
             if let Some(answered) = answered {
                 assert_eq!(
                     (answered.code.as_str(), answered.message.as_str()),
-                    (BAD_REQUEST_EXCEPTION, INVALID_REQUEST_BODY),
-                    "case {case:?}: expected the door's own code and its one fixed sentence"
+                    (BODY_REJECTION_SHAPE, INVALID_REQUEST_BODY),
+                    "case {case:?}: expected the door's own shape and its one fixed sentence"
                 );
             }
         }

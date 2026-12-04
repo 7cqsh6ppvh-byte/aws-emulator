@@ -13,7 +13,7 @@
 //! table — built from the Smithy model at compile time. You do not edit the
 //! entry; you edit the behavioral seams below.
 //!
-//! Five opt-in seams are yours to change; every one defaults to the framework's
+//! Six opt-in seams are yours to change; every one defaults to the framework's
 //! own behaviour, so an unedited service still routes and answers correctly:
 //!
 //! - `can_handle` — which requests this service claims. The default matches the
@@ -36,6 +36,9 @@
 //!   failure the orchestrator detects up front (e.g. a malformed `aws-chunked`
 //!   body). The default returns `None`, keeping the entry's protocol-correct
 //!   rendering. Return `Some(resp)` to reword it if desired.
+//! - `override_protocol` — the codec the modelled sequence reads and answers in.
+//!   Here it is this endpoint's own `restJson1`, whose success document states
+//!   every body member of the output shape ([`stated_output_members`]).
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -55,9 +58,15 @@ pub mod body_rejection;
 /// How this data plane words a `ChannelARN` it cannot serve — the one wording both
 /// routes and this file's boundary refusal state.
 pub mod channel_refusal;
+/// Where a failure of this endpoint names its error shape, and which shape each layer names
+/// there.
+pub mod error_type_locator;
 /// What the body of a failure this endpoint answers carries, and where it names its error
 /// shape.
 pub mod rest_json_error_body;
+/// Which members a success document of this endpoint states, and what it states for one the
+/// service has no value for.
+pub mod stated_output_members;
 /// The modelled requirements this service declares and does not apply.
 pub mod unenforced_member_patterns;
 /// The socket a signaling channel's peers meet on: the channel's own WebSocket data
@@ -115,13 +124,19 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with the error body of every response it renders itself — the
     /// front door's refusal of a body, this service's own wording for a refusal the framework
     /// raised, a routing failure, a transport failure — carrying the error shape's modelled
-    /// members and nothing else ([`rest_json_error_body`]).
+    /// members and nothing else ([`rest_json_error_body`]); which shape each of them names is
+    /// [`error_type_locator`]'s.
     entry: ServedErrorBodyDefinition<crate::ServiceDefinition<Eng>>,
     /// The same two modelled operations, each served behind this endpoint's FRONT DOOR and,
     /// behind that door, in front of the framework's constraint walk ([`Relaxed`]) and then
     /// behind the layer that serves this endpoint's error body ([`ServedErrorBody`]) — keyed
     /// by the model-derived name the generated table itself is read by.
     front_door: OperationRoutingTable,
+    /// The codec the modelled sequence of either operation reads and answers in: this
+    /// endpoint's own `restJson1`, whose success document states every body member of the
+    /// output shape ([`stated_output_members`]). Built once, here, because
+    /// [`Service::override_protocol`] hands back a borrow of it.
+    protocol: stated_output_members::StatedOutputRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -153,6 +168,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: ServedErrorBodyDefinition::new(crate::ServiceDefinition::new(engine)),
             front_door: front_door.finish(),
+            protocol: stated_output_members::StatedOutputRestJson::new(),
         }
     }
 }
@@ -253,5 +269,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // The model's own `restJson1` in every respect but ONE: a success document states
+        // every body member of the output shape, with JSON `null` for a member the service
+        // has no value for ([`stated_output_members`]) — which is what this endpoint's wire
+        // carries for an Alexa offer no connected master peer answered. Held in a field and
+        // borrowed, as this seam requires; the request side, the status, the headers and
+        // every modelled failure are the framework's own.
+        Some(&self.protocol)
     }
 }

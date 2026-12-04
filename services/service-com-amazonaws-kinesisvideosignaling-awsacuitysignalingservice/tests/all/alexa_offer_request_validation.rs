@@ -20,10 +20,10 @@
 //!
 //! and, for the route that relays a payload:
 //!
-//! > `SendAlexaOfferToMaster` answers 200 CARRYING its `Answer` for every offer the channel
-//! > accepts and no connected master peer answered: the channel's own answer to that offer,
-//! > built from the offer the caller sent, recorded against the channel and read back out of
-//! > that record.
+//! > `SendAlexaOfferToMaster` answers 200 for every offer the channel accepts, and its
+//! > `Answer` carries ONLY what a master peer attached to the channel sent back: an offer no
+//! > such peer answered is answered with the member STATED as JSON null, and the channel's
+//! > record of that offer holds no answer either.
 //!
 //! The rows span what the rule generalises over: the characters a value strays outside its
 //! class by, the member carrying it, both routes, each member that declares a `@length`
@@ -627,15 +627,16 @@ async fn a_channel_arn_the_service_cannot_parse_keeps_the_services_own_wording()
     }
 }
 
-/// RULE: every offer the channel accepts and no connected master peer answered is answered
-/// 200 CARRYING the `Answer` the channel's own master of record built for it, recorded
-/// against the channel and read back out of that record.
+/// RULE: every offer the channel accepts is answered 200, and the `Answer` carries only what
+/// a master peer attached to the channel sent back — so an offer none answered is answered
+/// with the member STATED as JSON null, and the record the channel kept of that offer holds
+/// no answer either.
 ///
 /// The rows span the payload forms a caller sends: a readable session description, one
 /// carrying both media kinds, one that is not a description at all, and one whose characters
 /// the modelled class does not admit.
 #[tokio::test]
-async fn an_offer_no_master_peer_answers_is_answered_by_the_channel() {
+async fn an_offer_no_master_peer_answers_is_answered_with_no_answer() {
     let (engine, router) = emulator();
     seed(&engine, ARN);
 
@@ -682,21 +683,15 @@ async fn an_offer_no_master_peer_answers_is_answered_by_the_channel() {
             "case {case:?}: expected HTTP 200, got {} with {}",
             answered.status, answered.body
         );
-        let served = answered
-            .body
-            .get("Answer")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: expected an Answer member, got {}", answered.body)
-            });
+        let served = answered.body.get("Answer").unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the Answer member must be stated, got {}",
+                answered.body
+            )
+        });
         assert!(
-            (1..=MESSAGE_PAYLOAD_MAX).contains(&served.len()),
-            "case {case:?}: Answer length {} is outside the modelled 1..{MESSAGE_PAYLOAD_MAX}",
-            served.len()
-        );
-        assert_ne!(
-            served, payload,
-            "case {case:?}: the Answer must not be the offer echoed back"
+            served.is_null(),
+            "case {case:?}: no master answered, so the Answer must be null, got {served}"
         );
         // It is the STORED record the response is read out of: the channel holds the offer
         // and the answer it was served.
@@ -718,9 +713,8 @@ async fn an_offer_no_master_peer_answers_is_answered_by_the_channel() {
             "case {case:?}: the log must hold the payload as sent"
         );
         assert_eq!(
-            recorded.answer.as_deref(),
-            Some(served),
-            "case {case:?}: the answer served must be the answer recorded"
+            recorded.answer, None,
+            "case {case:?}: the record must hold no answer for an offer none was sent for"
         );
     }
 }

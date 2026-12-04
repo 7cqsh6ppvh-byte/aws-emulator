@@ -22,10 +22,10 @@
 //! and, on that last clause, the connectivity the answer is gated on:
 //!
 //! > An Alexa offer is answered by whatever master holds the channel's socket AT THE TIME
-//! > OF THE CALL: none attached is still an accepted call, answered 200 with the channel's
-//! > OWN answer to the offer rather than a device's, and a master that attaches again makes
-//! > the identical call answer with its payload — not-found belongs to a channel that does
-//! > not exist.
+//! > OF THE CALL: none attached is still an accepted call, answered 200 whose `Answer` is
+//! > stated as JSON null because no peer described a session, and a master that attaches
+//! > again makes the identical call answer with its payload — not-found belongs to a channel
+//! > that does not exist.
 //!
 //! The rows span what the rule generalises over: the message types a channel brokers, the
 //! payload sizes, the client-id forms, whether the sender chose a correlation id, and every
@@ -700,10 +700,10 @@ async fn master_handshake_when_free(case: &str, announced: &str, arn: &str) -> C
 /// > An Alexa offer is answered by whatever MASTER peer holds the channel's signaling
 /// > socket when the call is made: with a master attached the call returns that master's own
 /// > answer, and a master that re-attaches makes the identical call answer with ITS payload.
-/// > With NONE attached the identical call is still ACCEPTED and answered HTTP 200 carrying
-/// > the channel's own answer to the offer — which is no device's, so it is neither
-/// > master's payload. `ResourceNotFoundException` is reserved for a `ChannelARN` naming a
-/// > channel the registry does not hold.
+/// > With NONE attached the identical call is still ACCEPTED and answered HTTP 200 whose
+/// > `Answer` is stated as JSON null — no peer answered, so neither master's payload and no
+/// > value at all is reported. `ResourceNotFoundException` is reserved for a `ChannelARN`
+/// > naming a channel the registry does not hold.
 ///
 /// The phases are the rows of the rule — attached, detached, re-attached — and they run on
 /// channels differing in account, name, creation id, retention window, sender-id form and
@@ -772,7 +772,7 @@ async fn a_live_masters_presence_gates_delivery_of_an_alexa_offer() {
         );
 
         // Phase 2 — that master's socket is gone. The IDENTICAL call is still accepted:
-        // 200, answered by the channel itself, which is NEITHER master's payload.
+        // 200, with the `Answer` stated as null, because no peer answered it.
         drop(master);
         let case = format!("{}: no master attached", row.arn);
         let (status, body) = served_offer(&case, &router, row.arn, row.sender, &row.offer).await;
@@ -782,22 +782,15 @@ async fn a_live_masters_presence_gates_delivery_of_an_alexa_offer() {
         );
         let answered = body
             .get("Answer")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_else(|| panic!("case {case:?}: expected an Answer member, got {body}"));
-        for (whose, payload) in [
-            ("the detached master's", &row.first_answer),
-            ("the master that has not attached yet", &row.second_answer),
-            ("the offer echoed back", &row.offer),
-        ] {
-            assert_ne!(
-                answered, payload,
-                "case {case:?}: the channel's own answer must not be {whose}, got {answered:?}"
-            );
-        }
+            .unwrap_or_else(|| panic!("case {case:?}: the Answer member must be stated, got {body}"));
+        assert!(
+            answered.is_null(),
+            "case {case:?}: with no master attached the Answer must be null, got {answered}"
+        );
 
         // Phase 3 — a master re-attaches, and the identical call answers again, with the
-        // NEW master's payload: the channel's own answer above was connectivity, not the
-        // channel.
+        // NEW master's payload: whether an answer comes back at all is connectivity, not
+        // the channel.
         let case = format!("{}: a master re-attached", row.arn);
         let mut reconnected = master_handshake_when_free(&case, &announced, row.arn).await;
         let answered = offer_answered_by(
