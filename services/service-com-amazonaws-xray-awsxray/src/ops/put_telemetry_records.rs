@@ -6,7 +6,8 @@
 //! the request identifies (`EC2InstanceId` / `Hostname` / `ResourceARN`), and
 //! accumulates that source's counter totals from the stored records. Records
 //! accumulate across calls: this is the daemon's periodic counter upload, not a
-//! replace. A batch larger than `crate::state::MAX_TELEMETRY_RECORDS_PER_CALL`,
+//! replace. An EMPTY batch, a batch larger than
+//! `crate::state::MAX_TELEMETRY_RECORDS_PER_CALL`,
 //! and a record carrying a negative counter, are refused with
 //! `InvalidRequestException`.
 //!
@@ -151,6 +152,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A batch that carries NO record reports nothing, so the call is a
+        // mistake in the request rather than a report of zero records: it is
+        // refused with the service's fixed sentence for it
+        // ([`EMPTY_BATCH_MESSAGE`]) before any reporting source is written.
+        if input.telemetry_records.is_empty() {
+            return Err(invalid(EMPTY_BATCH_MESSAGE));
+        }
+
         // `TelemetryRecordList` carries no modelled length bound, so the batch
         // ONE call may submit is bounded here. The CUMULATIVE bounds — the
         // records kept per source and the number of sources — are
@@ -190,6 +199,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(PutTelemetryRecordsOutput {})
     }
 }
+
+/// What X-Ray tells a caller whose `TelemetryRecords` list is empty.
+///
+/// A FIXED service text: it names no member, count or limit, so nothing in it
+/// varies from request to request.
+pub const EMPTY_BATCH_MESSAGE: &str = "Telemetry records cannot be empty";
 
 /// Refuse a request with the error this operation models for an invalid one.
 fn invalid(message: impl Into<String>) -> PutTelemetryRecordsError {

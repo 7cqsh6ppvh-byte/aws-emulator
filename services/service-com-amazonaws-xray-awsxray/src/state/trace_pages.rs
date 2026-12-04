@@ -26,17 +26,15 @@
 //!
 //! WHICH STEP a page serves is one thing; the instant the answer is LABELLED
 //! with is another. "The start time of this page of results"
-//! (`smithy_query(query="shape",shape="GetTraceSummariesResult")`) is read off
-//! the ABSOLUTE hourly grid this service indexes traces on, not off the step a
-//! page happens to serve: the first page is labelled by the start of the hour
-//! bucket the requested window's LAST instant falls in, each further page by the
-//! bucket before it, and every label is clipped forward to the `StartTime` the
-//! request named
-//! ([`page_approximate_time`]). So a window lying inside one bucket is labelled
-//! by its own `StartTime`, a window reaching into earlier buckets walks the grid
-//! back one hour per page, and the label always lies inside the window asked
-//! about — never after the requested `EndTime`. It is never the
-//! clock: when a response was built is not a time any result was recorded at.
+//! (`smithy_query(query="shape",shape="GetTraceSummariesResult")`) is the start
+//! of the RESULTS THAT PAGE SERVES: the start of the page's own step, which is
+//! the `StartTime` the request named for a window served in one page and one
+//! step-length further back per page after that ([`page_approximate_time`]). So
+//! the label is always an instant the request itself named or derived from its
+//! own bounds — never a boundary of a grid the query did not ask about, never
+//! before the requested `StartTime` and never after the requested `EndTime`. It
+//! is never the clock either: when a response was built is not a time any result
+//! was recorded at.
 //!
 //! WITHIN one step the summaries are served NEWEST FIRST — "the first page
 //! contains the most recent results, closest to the end of the time frame" — so
@@ -95,59 +93,27 @@ const TOKEN_SEPARATOR: char = ':';
 /// walk below; it never decides an answer.
 const MAX_WINDOW_PAGES: usize = super::MAX_TRACE_SUMMARIES_WINDOW_HOURS as usize;
 
-/// How long the ABSOLUTE, hour-aligned bucket an answer is LABELLED by is, in
-/// seconds: the hour.
-///
-/// The grid this service indexes traces on, and the one thing the label an answer
-/// carries is read off ([`page_approximate_time`]) — the steps a window is cut
-/// into pages at are measured from the requested bounds instead.
-pub const TRACE_REPORT_BUCKET_SECONDS: i64 = 60 * 60;
-
 /// What the `index`th page of the window `[start, end)` is LABELLED with — "the
-/// start time of this page of results": the start of the hour-long bucket of the
-/// absolute grid that page's results come from, clipped forward to the window's
-/// own start.
+/// start time of this page of results": the start of the step that page serves,
+/// which is where the results it carries begin.
 ///
-/// The buckets are the grid this service indexes traces on
-/// ([`TRACE_REPORT_BUCKET_SECONDS`]), walked back from the bucket the window's
-/// LAST instant falls in — one bucket per page, the order the pages themselves
-/// walk the window in — so the first page carries the top of the hour the window
-/// ends in, each further page the hour before it, and a window lying inside one
-/// bucket carries the `StartTime` the request named. Either way the label lies
+/// The steps are the ones the pages themselves are cut at ([`window_page`]), so
+/// the label is read off the REQUESTED bounds and off nothing else: the first
+/// page of a window no longer than one step carries that window's own
+/// `StartTime`, a longer window's first page carries one step-length back from
+/// its `EndTime`, and each further page one step-length before that, down to the
+/// `StartTime` the last page reaches. A window served in no page at all — one
+/// naming no interval — carries that same `StartTime`. Either way the label lies
 /// inside the window asked about and never after its `EndTime`, and it is a
 /// function of the REQUEST alone: the identical query reports the identical
 /// label, whatever is stored and whenever it is asked. It is never the clock:
 /// when a response was built is not a time any result was recorded at.
 #[must_use]
 pub fn page_approximate_time(start: f64, end: f64, index: usize) -> f64 {
-    #[allow(clippy::cast_precision_loss)]
-    let bucket = TRACE_REPORT_BUCKET_SECONDS as f64;
-    #[allow(clippy::cast_precision_loss)]
-    let walked = index as f64;
-    let labelled = bucket_start(end) - bucket * walked;
-    if labelled.is_nan() || labelled < start {
-        return start;
+    match window_page(start, end, index) {
+        Some(page) if !page.start.is_nan() => page.start,
+        _ => start,
     }
-    labelled
-}
-
-/// The start of the hour-long bucket of the absolute grid the window ending at
-/// `end` reaches: the instant rounded DOWN to a whole multiple of
-/// [`TRACE_REPORT_BUCKET_SECONDS`], and the bucket BEFORE that for an `end` that
-/// is itself a boundary — a window is half-open, so its last instant is inside
-/// the earlier bucket and the label stays inside the window.
-///
-/// `end` arrives as a modelled timestamp this service bounds
-/// ([`super::MAX_SEGMENT_EPOCH_SECONDS`]), so the division below stays inside the
-/// range a `f64` holds whole seconds in.
-fn bucket_start(end: f64) -> f64 {
-    #[allow(clippy::cast_precision_loss)]
-    let bucket = TRACE_REPORT_BUCKET_SECONDS as f64;
-    let floor = (end / bucket).floor() * bucket;
-    if floor == end {
-        return floor - bucket;
-    }
-    floor
 }
 
 /// One page of a `[start, end)` window: the step of that window it serves.
@@ -159,8 +125,8 @@ pub struct WindowPage {
     pub index: usize,
     /// Where the page's own step starts: one step before it ends, or the start
     /// of the requested window for the page that reaches it. This SELECTS the
-    /// traces the page carries; what the answer is LABELLED with is read off the
-    /// absolute grid instead ([`page_approximate_time`]).
+    /// traces the page carries, and it is what the answer is LABELLED with
+    /// ([`page_approximate_time`]).
     pub start: f64,
     /// Where the page's own step ends, exclusive: the end of the requested
     /// window for the first page, and the start of the page before it after

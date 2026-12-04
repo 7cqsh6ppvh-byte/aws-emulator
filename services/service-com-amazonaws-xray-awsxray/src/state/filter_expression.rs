@@ -651,8 +651,14 @@ impl Parser<'_> {
     }
 
     /// ```text
-    /// selector := "service" "(" id ")" | "edge" "(" id "," id ")" | id
+    /// selector := "service" "(" entity ["," text] ")"
+    ///           | "edge" "(" entity "," entity ")"
+    ///           | entity
     /// ```
+    ///
+    /// Each entity is named in either spelling this language names one in
+    /// ([`Self::entity_id`]), so a selector reads exactly the text the
+    /// boolean expression above reads for the same functions.
     fn entity_selector(&mut self) -> Result<EntitySelector, Error> {
         let start = self.peek_start();
         let Some(Token::Field(function)) = self.peek().cloned() else {
@@ -663,7 +669,19 @@ impl Parser<'_> {
             "service" => {
                 self.at += 1;
                 self.expect(&Token::OpenParen)?;
-                let entity = self.entity_id()?;
+                let mut entity = self.entity_id()?;
+                // The second argument the named spelling takes —
+                // `service("name", "type")` — narrows the entity to one
+                // type, which is what the `type` member of an `id(…)` does
+                // and what the same function's second argument does in the
+                // boolean expression above.
+                if self.eat(&Token::Comma) {
+                    let at = self.peek_start();
+                    let Operand::Text(kind) = self.operand()? else {
+                        return Err(self.unreadable_at(at));
+                    };
+                    entity.r#type = Some(kind);
+                }
                 self.expect(&Token::CloseParen)?;
                 Ok(EntitySelector::Service(entity))
             }
@@ -684,13 +702,32 @@ impl Parser<'_> {
     }
 
     /// ```text
-    /// id       := "id" "(" argument ("," argument)* ")"
+    /// entity   := "id" "(" argument ("," argument)* ")" | text
     /// argument := label ":" text
     /// ```
+    ///
+    /// The two spellings ONE entity is named in: the `id(…)` function
+    /// labelling the entity's members, and the entity's NAME as a quoted
+    /// string — the spelling AWS's filter-expression reference writes
+    /// `service("name")` in, and the one the boolean expression above reads
+    /// as the argument of those same functions. Both are read here, so a
+    /// text this crate accepts as a group's `FilterExpression` is accepted
+    /// as an entity selector too.
     fn entity_id(&mut self) -> Result<EntityId, Error> {
         let start = self.peek_start();
         match self.peek() {
             Some(Token::Field(function)) if function == ENTITY_ID_FUNCTION => self.at += 1,
+            // A quoted string names the entity by its name alone:
+            // `service("name")` names what `service(id(name: "name"))` does.
+            Some(Token::Text(_)) => {
+                let Operand::Text(name) = self.operand()? else {
+                    return Err(self.unreadable_at(start));
+                };
+                return Ok(EntityId {
+                    name: Some(name),
+                    ..EntityId::default()
+                });
+            }
             Some(_) => return Err(self.unreadable_at(start)),
             None => return Err(self.invalid()),
         }

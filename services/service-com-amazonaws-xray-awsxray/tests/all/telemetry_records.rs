@@ -25,8 +25,8 @@
 //! * caller-driven work and growth are bounded: the per-call batch, the records
 //!   kept per source and the number of sources each have a cap, reported as a
 //!   refusal or as an eviction and never silently exceeded;
-//! * an invalid parameter (a negative counter, an over-long batch) is refused
-//!   with `InvalidRequestException` and persists NOTHING.
+//! * an invalid parameter (a negative counter, an empty batch, an over-long
+//!   batch) is refused with `InvalidRequestException` and persists NOTHING.
 
 use std::sync::Arc;
 
@@ -278,15 +278,12 @@ type IngestRow = (&'static str, Vec<Record>, Vec<(&'static str, &'static str)>);
 #[tokio::test]
 async fn an_accepted_batch_is_persisted_under_its_reporting_source() {
     // Rows differ along what the rule generalises over: how many records the
-    // batch carries (none, one, several), which counters each record carries
+    // batch carries (one, several, ten), which counters each record carries
     // (none, some, every one, a present-but-empty `BackendConnectionErrors`),
-    // and which members identify the reporter.
+    // and which members identify the reporter. An EMPTY batch is not one of
+    // them: it reports nothing, so it is refused rather than persisted
+    // ([`an_empty_batch_is_refused_and_persists_nothing`]).
     let rows: Vec<IngestRow> = vec![
-        (
-            "empty batch, ec2 reporter",
-            vec![],
-            vec![("EC2InstanceId", "i-0123456789abcdef")],
-        ),
         (
             "one record, only the required Timestamp",
             vec![Record::at(1_480_615_200)],

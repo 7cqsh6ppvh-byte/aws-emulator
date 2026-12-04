@@ -14,7 +14,8 @@
 //! reported as one `UnprocessedTraceSegment` instead of failing the whole call;
 //! a batch larger than `crate::state::MAX_SEGMENT_DOCUMENTS_PER_CALL`, and a
 //! document past the cap on what ONE trace holds of a client's own documents
-//! (`crate::state::MAX_SEGMENTS_PER_TRACE`), are refused.
+//! (`crate::state::MAX_SEGMENTS_PER_TRACE`), are refused — as is an EMPTY
+//! batch, which submits no document at all.
 //!
 //! WHERE an accepted span GOES is the account's trace segment destination: with
 //! it settled on CloudWatch Logs — the Transaction Search configuration — each
@@ -191,6 +192,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A batch that carries NO document submits nothing, so the call is a
+        // mistake in the request rather than an ingest of zero spans: it is
+        // refused with the service's fixed sentence for it
+        // ([`EMPTY_BATCH_MESSAGE`]) before anything is parsed or ingested.
+        if input.trace_segment_documents.is_empty() {
+            return Err(PutTraceSegmentsErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(EMPTY_BATCH_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         // `TraceSegmentDocuments` carries no modelled length bound, so the batch
         // is bounded here: an over-long one is refused outright rather than
         // answered with one `UnprocessedTraceSegment` per document, which would
@@ -276,4 +290,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// How many documents are parsed between yields to the runtime.
 const PARSE_YIELD_EVERY: usize = 64;
+
+/// What X-Ray tells a caller whose `TraceSegmentDocuments` list is empty.
+///
+/// A FIXED service text: it names no member, count or limit, so nothing in it
+/// varies from request to request.
+pub const EMPTY_BATCH_MESSAGE: &str = "Segments can not be empty";
 

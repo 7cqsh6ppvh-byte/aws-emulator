@@ -18,7 +18,9 @@
 //! forecast — is REFUSED with `InvalidRequestException` naming what is
 //! unsupported, rather than answered with numbers nothing computed, and the
 //! window itself goes through the crate's one check in
-//! [`crate::state::validate_window`].
+//! [`crate::state::validate_window`] — FIRST, before the expression is read, so
+//! a request whose `EndTime` precedes its `StartTime` is refused in the window's
+//! own words whatever its expression says.
 //!
 //! A `GroupName` / `GroupARN` narrows the aggregation to the traffic that
 //! group's `FilterExpression` selects: the expression is compiled by the one
@@ -187,6 +189,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let start = epoch_seconds(&input.start_time);
+        let end = epoch_seconds(&input.end_time);
+        // The crate's ONE window check, so every operation taking a required
+        // `[StartTime, EndTime]` refuses the same windows with the same wording:
+        // one running backwards, or a bound naming no time recorded traffic
+        // could carry. The REQUIRED members are judged before the optional ones,
+        // so a mistake in the window is reported as the window mistake it is
+        // whatever else the request carries — an unreadable expression beside an
+        // inverted window must not hide which of the two the caller got wrong.
+        if let Err(window) =
+            crate::state::validate_window(start, end, crate::state::now_epoch_seconds())
+        {
+            return Err(unsupported(window.message(start, end)));
+        }
+
         // The selector restricts WHICH entities the aggregation covers, so it
         // is read by the one parser every surface of this crate reads this
         // language with and applied per stored segment below: a well-formed
@@ -233,18 +250,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 unsupported(crate::state::invalid_next_token_message(token))
             })?),
         };
-
-        let start = epoch_seconds(&input.start_time);
-        let end = epoch_seconds(&input.end_time);
-        // The crate's ONE window check, so every operation taking a required
-        // `[StartTime, EndTime]` refuses the same windows with the same wording:
-        // one running backwards, or a bound naming no time recorded traffic
-        // could carry.
-        if let Err(window) =
-            crate::state::validate_window(start, end, crate::state::now_epoch_seconds())
-        {
-            return Err(unsupported(window.message(start, end)));
-        }
 
         let store = state.lock();
 
