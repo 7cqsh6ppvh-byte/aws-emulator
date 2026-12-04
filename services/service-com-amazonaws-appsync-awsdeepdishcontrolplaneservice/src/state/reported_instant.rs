@@ -1,37 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The RESOLUTION the stamps of an `Api` and of a `ChannelNamespace` are reported at.
+//! The RESOLUTION every instant this service reports is published at.
 //!
-//! `Api$created`, `ChannelNamespace$created` and `ChannelNamespace$lastModified` — when the
-//! record was created and when it was last changed — all target the BARE `Timestamp` shape,
-//! which carries no `@timestampFormat` override
-//! (`smithy_query(query="shape", shape="Api,ChannelNamespace")`,
-//! `smithy_query(query="shape", shape="Timestamp")`). The service speaks `restJson1`, so the
-//! protocol default applies and each of those members reaches the body as a JSON number of
-//! seconds since the epoch, whose fractional part would be the sub-second remainder of the
-//! instant behind it.
+//! Every timestamp member of this API targets a BARE timestamp shape, which carries no
+//! `@timestampFormat` override: `Api$created`, `ChannelNamespace$created` and
+//! `ChannelNamespace$lastModified` target `Timestamp`, and
+//! `SourceApiAssociation$lastSuccessfulMergeDate` targets `Date`
+//! (`smithy_query(query="shape", shape="Api,ChannelNamespace,SourceApiAssociation")`,
+//! `smithy_query(query="shape", shape="Timestamp,Date")` — neither target shape carries a
+//! trait). The service speaks `restJson1`, so the protocol default applies and each of those
+//! members reaches the body as a JSON number of seconds since the epoch, whose fractional part
+//! would be the sub-second remainder of the instant behind it.
 //!
 //! AppSync publishes those stamps at WHOLE-SECOND granularity: the number a response carries
 //! is a plain count of epoch seconds. A record is stamped from a clock read at nanosecond
 //! resolution, so the single projection below reduces a stored instant to the whole second it
 //! falls in, and every member named above — on the create, the update, the read and the
-//! listing of either resource — is reported through it. Reducing rather than rounding keeps a
-//! reported instant from running AHEAD of the clock, and the projection is a function of the
-//! stored instant alone, so every read of one record answers the same number.
+//! listing of every resource that carries one — is reported through it. Reducing rather than
+//! rounding keeps a reported instant from running AHEAD of the clock, and the projection is a
+//! function of the stored instant alone, so every read of one record answers the same number.
 //!
 //! Because that granularity is coarser than the clock a call is served from, two calls can
-//! fall in one second. For a stamp that reports WHEN A RECORD LAST CHANGED that would make a
-//! change invisible — two reads either side of it answer the same number — so the instant a
-//! change is recorded at is taken through [`changed_at`], which advances it past the second
-//! the record's previous change was recorded in.
+//! fall in one second. For a stamp that reports WHEN SOMETHING LAST HAPPENED to a record — when
+//! it last changed, when its last successful merge was performed — that would make the latest
+//! one invisible: two reads either side of it answer the same number. So the instant such a
+//! stamp is recorded at is taken through [`changed_at`], which advances it past the second the
+//! record's previous one was recorded in.
 
 use std::time::SystemTime;
 
-/// One stored instant as an `Api`'s and a `ChannelNamespace`'s stamps report it: the whole
-/// epoch second the instant falls in.
+/// One stored instant as this service's timestamp members report it: the whole epoch second
+/// the instant falls in.
 ///
-/// The one place a stored `SystemTime` becomes one of those reported timestamps, so no two
-/// operations can publish one record's instants at different resolutions.
+/// The one place a stored `SystemTime` becomes a reported timestamp, so no two operations can
+/// publish one record's instants at different resolutions.
 pub fn reported_instant(at: SystemTime) -> ::aws_smithy_types::DateTime {
     let stored = ::aws_smithy_types::DateTime::from(at);
     // The remainder is DROPPED, not rounded: the second an instant falls in is the second
@@ -39,17 +41,18 @@ pub fn reported_instant(at: SystemTime) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from_secs(stored.secs())
 }
 
-/// The instant a change made at `now` is recorded at, for a record whose last change was
-/// recorded at `previous`.
+/// The instant an event recorded at `now` is stamped with, for a record whose previous one of
+/// the same kind was stamped `previous`.
 ///
-/// `lastModified` is what tells a caller that the resource it is holding is not the
-/// resource the service holds, so a call that CHANGES a record has to leave that member
-/// reporting later than it did before — otherwise two reads of a changed record answer the
-/// same stamp and the change is invisible. The stamps above are published at whole-second
-/// granularity, so `now` is what is recorded whenever it already falls in a later second
-/// than `previous`, and the first instant that does otherwise: the opening of the second
-/// after the one `previous` falls in. A record changed twice inside one second therefore
-/// reports two stamps one second apart rather than one stamp twice.
+/// Such a stamp (`lastModified`, the date of the last successful merge) is what tells a caller
+/// that the resource it is holding is not the resource the service holds, so a call that
+/// records a NEW one has to leave that member reporting later than it did before — otherwise
+/// two reads either side of it answer the same stamp and what happened in between is
+/// invisible. The stamps above are published at whole-second granularity, so `now` is what is
+/// recorded whenever it already falls in a later second than `previous`, and the first instant
+/// that does otherwise: the opening of the second after the one `previous` falls in. A record
+/// stamped twice inside one second therefore reports two stamps one second apart rather than
+/// one stamp twice.
 pub fn changed_at(previous: SystemTime, now: SystemTime) -> SystemTime {
     use std::time::{Duration, UNIX_EPOCH};
 

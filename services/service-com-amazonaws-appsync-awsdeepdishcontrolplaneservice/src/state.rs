@@ -2040,6 +2040,13 @@ impl SourceApiAssociationRecord {
     ///
     /// The merge date is the due instant itself rather than the moment of the read that
     /// materialised it, so every later read reports the same one.
+    ///
+    /// That date is published at whole-second granularity ([`reported_instant`]), and it is
+    /// what tells a caller WHICH merge the association is reporting, so a merge performed
+    /// inside the same second as this association's previous one is recorded at the first
+    /// instant that reports later than it ([`changed_at`]): otherwise two reads either side
+    /// of a further merge answer one number and the merge a caller asked for is
+    /// indistinguishable from the one before it.
     pub fn merge_performed(&mut self, due: SystemTime) {
         self.merge_due_at = None;
         self.status = MERGE_SUCCESS.to_string();
@@ -2047,7 +2054,10 @@ impl SourceApiAssociationRecord {
             &self.source_api_id,
             &self.association_id,
         ));
-        self.last_successful_merge_date = Some(due);
+        self.last_successful_merge_date = Some(match self.last_successful_merge_date {
+            Some(previous) => changed_at(previous, due),
+            None => due,
+        });
     }
 
     /// Record that the merge the clock made due COULD NOT be performed, because `conflict`
@@ -2181,6 +2191,9 @@ impl SourceApiAssociationRecord {
     ///
     /// The single projection every operation that reports an association answers
     /// with, so the create and the reads cannot disagree about one association.
+    ///
+    /// The merge date is reported through [`reported_instant`], the one resolution every
+    /// timestamp member of this API is published at.
     pub fn to_source_api_association(&self) -> SourceApiAssociation {
         SourceApiAssociation {
             association_id: Some(self.association_id.clone()),
@@ -2195,9 +2208,7 @@ impl SourceApiAssociationRecord {
             }),
             source_api_association_status: Some(self.status.clone()),
             source_api_association_status_detail: self.status_detail.clone(),
-            last_successful_merge_date: self
-                .last_successful_merge_date
-                .map(::aws_smithy_types::DateTime::from),
+            last_successful_merge_date: self.last_successful_merge_date.map(reported_instant),
         }
     }
 

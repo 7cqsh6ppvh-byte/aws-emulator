@@ -35,6 +35,11 @@
 //! The harness (`router`) is the error-contract suite's, and `modes` the channel-namespace
 //! suite's, so these go through the router the production emulator mounts: routing, restJson1
 //! serialization, the handlers and the shared engine together.
+//!
+//! The reading of a timestamp OUT OF THE RESPONSE BYTES, and the assertion that it is a whole
+//! count of epoch seconds, are this suite's but not only about these two resources: the
+//! source-API association's own stamp is held to the same rule in
+//! `source_api_association_merge_date_resolution`, which drives them over its own resource.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -68,7 +73,7 @@ const CHANGE_STAMP_ADVANCE_SECS: i64 = 1;
 
 /// One request on the real wire path, answered with the status and the response body exactly
 /// as the server wrote it.
-async fn call_raw(
+pub(crate) async fn call_raw(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -100,7 +105,7 @@ async fn call_raw(
 /// The text of every number the body carries under `member`, exactly as the response
 /// serialized it, wherever in the body it appears: a member of a document the response
 /// carries, or one entry per element of a listing.
-fn wire_numbers(raw: &str, member: &str) -> Vec<String> {
+pub(crate) fn wire_numbers(raw: &str, member: &str) -> Vec<String> {
     let needle = format!("\"{member}\":");
     raw.match_indices(needle.as_str())
         .map(|(at, _)| {
@@ -117,7 +122,7 @@ fn wire_numbers(raw: &str, member: &str) -> Vec<String> {
 
 /// The whole epoch second the host clock reads now, which brackets the instant any record
 /// stamped after this read carries.
-fn clock_second() -> i64 {
+pub(crate) fn clock_second() -> i64 {
     let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("the host clock is at or after the epoch");
@@ -128,7 +133,7 @@ fn clock_second() -> i64 {
 /// no earlier than `opened` and no later than `closed` — the seconds that bracket every
 /// record the answer can be reporting — and answer the numbers as written, so a later read can
 /// be compared against them.
-fn assert_whole_seconds(
+pub(crate) fn assert_whole_seconds(
     case: &str,
     raw: &str,
     members: &[&str],
