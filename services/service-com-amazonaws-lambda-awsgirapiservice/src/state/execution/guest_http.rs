@@ -182,6 +182,12 @@ pub struct Sending<'a> {
     /// where this emulator vends no such records, and then only the two addressings that
     /// name a service in the URL itself resolve.
     pub published: Option<&'a ::service_common::published_data_planes::PublishedPlanes>,
+    /// The base URL this emulator is SERVED at, for a URL that addresses a DOCUMENT this
+    /// emulator publishes at its own endpoint ([`addressed_published_document`]): such an
+    /// address is the one every reader of that document reaches this emulator at, port
+    /// included, so the port it names is read against this one. `None` for a run that was
+    /// given no endpoint, where only the scheme's own default port is read as that endpoint.
+    pub served: Option<&'a ::smithy_server_runtime::EndpointUrl>,
     /// The state of the EXECUTION ENVIRONMENT the request was made from, for a URL that
     /// addresses the runtime API ([`super::runtime_api`]) or the environment's own metadata
     /// service ([`super::instance_metadata`]): the registrations of the invocation whose
@@ -281,7 +287,9 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
             addressed_resource_plane(sending.url, sending.published, sending.default_region)
         })
         .or_else(|| addressed_presigned_url(sending.url, sending.default_region))
-        .or_else(|| addressed_published_document(sending.url, sending.default_region))
+        .or_else(|| {
+            addressed_published_document(sending.url, sending.default_region, sending.served)
+        })
         .ok_or(Refusal::UnknownService)?;
     match ::tokio::time::timeout(
         sending.within,
@@ -540,18 +548,23 @@ fn addressed_presigned_url(url: &str, default_region: &str) -> Option<Addressed>
 ///
 /// * the host has to be an address of THIS PROCESS ([`addresses_this_process`]), the endpoint
 ///   a document of this emulator is published at;
-/// * the address carries NO PORT of its own beyond the default of its scheme, because that is
-///   the form such a document is published in — the addresses AWS publishes its own documents
-///   at carry none, and so does the one this emulator announces to a reader inside it. An
-///   address that DIALS a port is a dialled address, and WHICH service answers at one is the
-///   published-plane register's question ([`addressed_resource_plane`]); a port this emulator
-///   has nothing listening on is reached by nothing, which is what a handler dialling one is
-///   told rather than being answered by the front door;
+/// * the PORT it names is one this emulator answers on at that endpoint: the port this process
+///   is SERVED at (`served`, the base the invocation was given), or the default of the URL's
+///   own scheme, which is the form such a document is published in by a process served on no
+///   port — the addresses AWS publishes its own documents at carry none. Every OTHER port is a
+///   dialled address, and WHICH service answers at one is the published-plane register's
+///   question ([`addressed_resource_plane`]); a port this emulator has nothing listening on is
+///   reached by nothing, which is what a handler dialling one is told rather than being
+///   answered by the front door;
 /// * a host that NAMES a service is not read here at all: the endpoint-prefix reading above
 ///   has already answered for an AWS-shaped one, and a host the FRONT DOOR itself resolves to
 ///   a service keeps answering as that service rather than as an address of this process,
 ///   which is the same line the presigned reading draws.
-fn addressed_published_document(url: &str, default_region: &str) -> Option<Addressed> {
+fn addressed_published_document(
+    url: &str,
+    default_region: &str,
+    served: Option<&::smithy_server_runtime::EndpointUrl>,
+) -> Option<Addressed> {
     let (authority, target) = authority_and_target(url)?;
     let host = host_only(authority);
     if names_a_service(host) || !addresses_this_process(host) {
@@ -563,8 +576,18 @@ fn addressed_published_document(url: &str, default_region: &str) -> Option<Addre
         "https" => ::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT,
         _ => return None,
     };
+    // The port this process is served at, which a document published by a SERVED process is
+    // announced on: a reader of such a document reaches this emulator at that address and at
+    // no other, so the address it fetches is the one it was handed, port and all.
+    let served_port = served.and_then(|endpoint| {
+        ::service_common::data_plane_addressing::addressed_port(Some(
+            ::service_common::data_plane_addressing::url_authority(endpoint.as_str()),
+        ))
+    });
     let dialled = ::service_common::data_plane_addressing::addressed_port(Some(authority));
-    if dialled.is_some_and(|port| port != i32::from(default_port)) {
+    if dialled
+        .is_some_and(|port| port != i32::from(default_port) && Some(port) != served_port)
+    {
         return None;
     }
     Some(Addressed {
@@ -2261,19 +2284,22 @@ mod tests {
 
     /// RULE: a document this emulator publishes at its OWN ENDPOINT is fetched as the URL
     /// states it — the path and query untouched, no credential on it and no service in its
-    /// scope — and a URL that is no address of this process, or one that DIALS a port of its
-    /// own, is no such fetch. The rows differ along the shape of this machine's address (a
-    /// loopback literal, the loopback name, the IPv6 literal), the scheme and the port the
-    /// address carries (none, the scheme's default, one it dials), the form of the path (a
-    /// published document, a deeper path, one carrying a query), and the addresses that are
-    /// not this process's.
+    /// scope — and a URL that is no address of this process, or one that dials a port this
+    /// process is not served at, is no such fetch. The rows differ along the shape of this
+    /// machine's address (a loopback literal, the loopback name, the IPv6 literal), the scheme
+    /// and the port the address carries (none, the scheme's default, the one this process is
+    /// served at, one it is not), the form of the path (a published document, a deeper path,
+    /// one carrying a query), and the addresses that are not this process's.
     #[test]
     fn a_document_published_at_this_emulators_endpoint_is_fetched_as_stated() {
+        // The address this process is served at for the rows below, as the invocation is
+        // given it: a document it publishes names that address, port included.
+        let served_at = "https://127.0.0.1:9297";
         // (case, the URL, the target the fetch is addressed to)
         let rows: &[(&str, &str, Option<&str>)] = &[
             (
                 "a certificate on the loopback address with no port, as a published document \
-                 carries none",
+                 of a process served on none carries",
                 "https://127.0.0.1/SimpleNotificationService-0123456789abcdef.pem",
                 Some("/SimpleNotificationService-0123456789abcdef.pem"),
             ),
@@ -2281,6 +2307,17 @@ mod tests {
                 "the same address writing the default port of its scheme",
                 "https://127.0.0.1:443/SimpleNotificationService-0123456789abcdef.pem",
                 Some("/SimpleNotificationService-0123456789abcdef.pem"),
+            ),
+            (
+                "the certificate at the address this process is SERVED at, which is what a \
+                 served process announces",
+                "https://127.0.0.1:9297/SimpleNotificationService-0123456789abcdef.pem",
+                Some("/SimpleNotificationService-0123456789abcdef.pem"),
+            ),
+            (
+                "the loopback name on that same served port",
+                "https://localhost:9297/SimpleNotificationService-abc.pem",
+                Some("/SimpleNotificationService-abc.pem"),
             ),
             (
                 "the loopback name",
@@ -2303,9 +2340,9 @@ mod tests {
                 Some("/published/docs/schema.json?version=3"),
             ),
             (
-                "an address that DIALS a port, which is the published-plane register's \
-                 question and not this reading's",
-                "https://127.0.0.1:9297/SimpleNotificationService-abc.pem",
+                "an address that dials some OTHER port, which is the published-plane \
+                 register's question and not this reading's",
+                "https://127.0.0.1:38211/SimpleNotificationService-abc.pem",
                 None,
             ),
             (
@@ -2336,8 +2373,10 @@ mod tests {
             ),
             ("no URL at all", "not a url", None),
         ];
+        let served = ::smithy_server_runtime::EndpointUrl::parse(served_at)
+            .expect("the served base is an endpoint URL");
         for (case, url, expected) in rows {
-            let addressed = addressed_published_document(url, "us-west-2");
+            let addressed = addressed_published_document(url, "us-west-2", Some(&served));
             let actual = addressed
                 .as_ref()
                 .map(|addressed| addressed.target.as_str());
@@ -2352,6 +2391,27 @@ mod tests {
                      got {addressed:?}"
                 );
             }
+        }
+        // A run given NO endpoint reads only the scheme's own default port as that endpoint:
+        // nothing says which port this process is served at, so a dialled one is not it.
+        for (case, url, expected) in [
+            (
+                "the certificate with no port, for a run given no endpoint",
+                "https://127.0.0.1/SimpleNotificationService-abc.pem",
+                Some("/SimpleNotificationService-abc.pem"),
+            ),
+            (
+                "the certificate on a dialled port, for a run given no endpoint",
+                "https://127.0.0.1:9297/SimpleNotificationService-abc.pem",
+                None,
+            ),
+        ] {
+            let actual = addressed_published_document(url, "us-west-2", None);
+            let actual = actual.as_ref().map(|addressed| addressed.target.as_str());
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the fetch addressed to {expected:?}, got {actual:?}"
+            );
         }
     }
 }

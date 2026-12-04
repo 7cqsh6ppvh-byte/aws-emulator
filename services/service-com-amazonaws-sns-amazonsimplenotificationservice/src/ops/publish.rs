@@ -1050,11 +1050,11 @@ pub(crate) fn subscription_deliveries(
     // against, and the digest the TOPIC's own `SignatureVersion` selects — read once for the
     // whole fan-out, because every subscriber of one topic verifies against the same key.
     //
-    // Two signers, differing only in WHO they address: the documents left in a queue or a
-    // stream are read by a client of this emulator and name the address it reaches this
-    // service at, and the ones POSTed to an endpoint this emulator serves name the address
-    // that subscriber reaches it at — one document still names one authority
-    // ([`state::notification_signature::announced_authority`]).
+    // Two signers, differing only in WHO fetches the certificate they announce: a document
+    // left in a queue or a stream is read by a client of this emulator, which DIALS the
+    // address it is handed, and one POSTed to an endpoint this emulator serves is verified
+    // inside this process ([`state::notification_signature::certificate_authority`]). The
+    // LINKS of either name the one address a client dials this emulator at.
     let signer = state::notification_signature::Signer::of_topic(
         ctx,
         topic,

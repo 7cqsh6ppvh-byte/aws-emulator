@@ -8,12 +8,12 @@
 //! * "SigningCertURL — The URL of the certificate that was used to sign the message" (Amazon
 //!   SNS Developer Guide, "Verifying the signatures of Amazon SNS messages", which tells a
 //!   subscriber to RETRIEVE that URL and extract the public key from it): every URL member of
-//!   one delivered document names ONE authority, and for a document POSTed to an endpoint this
-//!   emulator serves that authority is the HOST this process is SERVED at, on the default
-//!   `https` port — the address such a subscriber reaches this service at, and the same address
-//!   the client that configured the subscription reaches it at. So a subscriber that performs
-//!   the documented verification before trusting a delivery ADMITS what it is POSTed: it can
-//!   fetch the announced certificate, and the signature verifies against it.
+//!   one delivered document names this process's own HOST, and for a document POSTed to an
+//!   endpoint this emulator serves the certificate is announced on that host's default `https`
+//!   port — the address such a subscriber fetches it at, resolved inside this process — while
+//!   the links beside it carry the port a client dials. So a subscriber that performs the
+//!   documented verification before trusting a delivery ADMITS what it is POSTed: it can fetch
+//!   the announced certificate, and the signature verifies against it.
 //! * "DeliveryPolicy – The policy that defines how Amazon SNS retries failed deliveries to
 //!   HTTP/S endpoints" / "RedrivePolicy – When specified, sends undeliverable messages to the
 //!   specified Amazon SQS dead-letter queue" (`SetSubscriptionAttributesInput$AttributeName`):
@@ -26,11 +26,11 @@
 //! POST and nowhere else.
 //!
 //! The rows differ along what the rules generalise over: the address this emulator is served
-//! at (a loopback literal and the loopback name, each on a port of its own, which is what the
-//! announced host must follow while the port is dropped), the KIND of document the subscriber
-//! is POSTed (the confirmation request and a publish's notification), and the retry budget the
-//! subscription was written (none at all, and one), with both budgets spent against ONE
-//! endpoint that answers every notification with a server error.
+//! at (a loopback literal and the loopback name, each on a port of its own, which is what both
+//! announced addresses follow), the KIND of document the subscriber is POSTed (the
+//! confirmation request and a publish's notification), and the retry budget the subscription
+//! was written (none at all, and one), with both budgets spent against ONE endpoint that
+//! answers every notification with a server error.
 //!
 //! The subscriber is a real endpoint served by another service of this same emulator — a
 //! Lambda function URL — so the verification is performed by the subscriber itself, over its
@@ -197,38 +197,44 @@ fn authority_of(case: &str, member: &str, url: &str) -> String {
         .to_string()
 }
 
-/// One row of the addressing rule: the base this emulator is published at, and the host every
-/// URL member of a document POSTed to a subscriber of it then names.
+/// One row of the addressing rule: the base this emulator is published at, the authority its
+/// LINKS then name — the address a client dials, port included — and the host its signing
+/// CERTIFICATE is announced on, that same host on the default `https` port.
 struct ServedRow {
     case: &'static str,
     served_at: &'static str,
     announced: &'static str,
+    announced_host: &'static str,
 }
 
 /// The rows differ along the FORM of the address this process is served at — a loopback
-/// literal and the loopback name, each on a port of its own — which is what the announced host
-/// follows, while the port it carries is dropped: a subscriber inside this process resolves the
-/// address by its host, and the documented verification reads the certificate's address on the
-/// default `https` port.
+/// literal and the loopback name, each on a port of its own — which is what both announced
+/// addresses follow: the links carry that port, because the endpoint's owner dials them with
+/// an ordinary client, and the certificate carries the host alone, because the subscriber's
+/// own fetch is resolved inside this process by the host it names and the documented
+/// verification reads that address on the default `https` port.
 fn served_rows() -> Vec<ServedRow> {
     vec![
         ServedRow {
             case: "a loopback address on the default data port",
             served_at: "https://127.0.0.1:9297",
-            announced: "127.0.0.1",
+            announced: "127.0.0.1:9297",
+            announced_host: "127.0.0.1",
         },
         ServedRow {
             case: "the loopback name on an OS-assigned port",
             served_at: "https://localhost:43677",
-            announced: "localhost",
+            announced: "localhost:43677",
+            announced_host: "localhost",
         },
     ]
 }
 
-/// RULE: a document POSTed to an `https` endpoint this emulator serves names, in every URL
-/// member it carries, the HOST this process is served at on the default `https` port — the
-/// address that subscriber reaches this service at — so a subscriber that performs the
-/// documented verification before trusting a delivery ADMITS the confirmation request and the
+/// RULE: a document POSTed to an `https` endpoint this emulator serves names this process's
+/// own host in every URL member it carries — its `SubscribeURL` on the `host:port` a client
+/// dials, its `SigningCertURL` on that host's default `https` port, which is where that
+/// subscriber's own fetch reaches it — so a subscriber that performs the documented
+/// verification before trusting a delivery ADMITS the confirmation request and the
 /// notification that follows it, and the `Token` of the admitted confirmation confirms the
 /// subscription.
 #[tokio::test]
@@ -236,9 +242,12 @@ async fn a_verifying_subscriber_admits_what_a_served_emulator_posts_it() {
     for (index, row) in served_rows().iter().enumerate() {
         let case = row.case;
         let emulator = emulator_served_at(row.served_at);
-        let (capture_url, sink) =
-            given_verifying_subscriber(&emulator, &format!("verified-{index}"), row.announced)
-                .await;
+        let (capture_url, sink) = given_verifying_subscriber(
+            &emulator,
+            &format!("verified-{index}"),
+            row.announced_host,
+        )
+        .await;
         let topic = element(
             &sns(
                 &emulator,
@@ -272,15 +281,14 @@ async fn a_verifying_subscriber_admits_what_a_served_emulator_posts_it() {
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: no SubscribeURL in {document}"))
             .to_string();
-        for (member, url) in [
-            ("SigningCertURL", &certificate_url),
-            ("SubscribeURL", &subscribe_url),
+        for (member, url, expected) in [
+            ("SigningCertURL", &certificate_url, row.announced_host),
+            ("SubscribeURL", &subscribe_url, row.announced),
         ] {
             assert_eq!(
                 authority_of(case, member, url),
-                row.announced,
-                "case {case:?}: {member} must name the host this emulator is served at with no \
-                 port, got {url:?}"
+                expected,
+                "case {case:?}: {member} must be announced on {expected:?}, got {url:?}"
             );
         }
         assert!(
@@ -335,9 +343,9 @@ async fn a_verifying_subscriber_admits_what_a_served_emulator_posts_it() {
                 "the notification's SigningCertURL",
                 report["document"]["SigningCertURL"].as_str().unwrap_or_default(),
             ),
-            row.announced,
-            "case {case:?}: every document POSTed to that subscriber names the same authority, \
-             got {report}"
+            row.announced_host,
+            "case {case:?}: every document POSTed to that subscriber announces the certificate \
+             at the same address, got {report}"
         );
     }
 }
@@ -384,9 +392,10 @@ fn budget_rows() -> Vec<BudgetRow> {
 #[tokio::test]
 async fn the_retry_budget_of_a_verified_subscription_is_the_policys_own() {
     let case = "a verified https subscription's retry budget";
-    let announced = "127.0.0.1";
+    let announced_host = "127.0.0.1";
     let emulator = emulator_served_at("https://127.0.0.1:9297");
-    let (capture_url, sink) = given_verifying_subscriber(&emulator, "budget", announced).await;
+    let (capture_url, sink) =
+        given_verifying_subscriber(&emulator, "budget", announced_host).await;
     let (dead_letter_url, dead_letter_arn) = given_queue(&emulator, "budget-dlq").await;
     let topic = element(
         &sns(&emulator, "CreateTopic", &[("Name", "budget-delivery")]).await,

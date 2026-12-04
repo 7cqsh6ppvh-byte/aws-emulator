@@ -421,12 +421,27 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for VisitedLink<Eng> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            match crate::state::visited_link::as_form_request(req) {
-                Some(rebuilt) => self.serving.run(svc, &rebuilt, ctx).await,
+            let Some(rebuilt) = crate::state::visited_link::as_form_request(req) else {
                 // Unreachable through `override_operation`, which hands this back only for a
                 // request that follows one of this service's links: state the protocol's own
                 // routing failure rather than panic.
-                None => svc.definition().routing_error_response(req),
+                return svc.definition().routing_error_response(req);
+            };
+            // The call is served as one ADDRESSED to the endpoint the link was written on —
+            // the one of the region the resource it names belongs to — because this emulator
+            // serves every region at one address while the link AWS mints carries the region
+            // in its own host ([`crate::state::visited_link::addressed_region`]). A link
+            // naming no ARN is served exactly where the request arrived.
+            let addressed = crate::state::visited_link::addressed_region(req)
+                .map(|region| {
+                    crate::state::visited_link::addressed_at_the_endpoint_of(ctx.parts(), &region)
+                });
+            match addressed.as_ref() {
+                Some(parts) => {
+                    let ctx = OperationContext::new(parts, ctx.identity(), ctx.callback().clone());
+                    self.serving.run(svc, &rebuilt, &ctx).await
+                }
+                None => self.serving.run(svc, &rebuilt, ctx).await,
             }
         })
     }

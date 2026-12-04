@@ -4665,12 +4665,38 @@ pub const MOBILE_PUSH_INVALID_NEXT_TOKEN_REFUSAL: &str =
 /// `Invalid parameter: Topic Name`.
 pub const INVALID_TOPIC_NAME: &str = "Invalid parameter: Topic Name";
 
-/// The region this request addresses: the one in its SigV4 credential scope, or
-/// [`DEFAULT_REGION`] when the request carries no scope to read.
+/// The region this request addresses: the one in its SigV4 credential scope, the one its own
+/// ADDRESS names for a request that carries no scope ([`addressed_endpoint_region`]), and
+/// [`DEFAULT_REGION`] when it states neither.
 pub fn request_region(parts: &http::request::Parts) -> String {
     ::emulator_server::sigv4_credential_scope(&parts.headers)
         .map(|scope| scope.region)
+        .or_else(|| addressed_endpoint_region(parts))
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
+}
+
+/// The region the ADDRESS a request was sent to names: the one in this service's own regional
+/// endpoint host (`sns.<region>.amazonaws.com`), or `None` for a request addressed anywhere
+/// else — this emulator's own endpoint, which names no region of its own.
+///
+/// What a request that presents NO credential states about the region it addresses. Every
+/// CALL of this API is signed and its scope says which region it is for; a request that is
+/// not signed at all is a visit to one of the links this service mints, which an endpoint's
+/// owner follows holding no credential of any kind, and the region such a call addresses is
+/// the one its address names — which is where AWS writes the region of a link
+/// ([`visited_link::addressed_region`]).
+pub fn addressed_endpoint_region(parts: &http::request::Parts) -> Option<String> {
+    let addressed = ::service_common::data_plane_addressing::addressed_host(
+        &parts.uri.to_string(),
+        parts
+            .headers
+            .get(::http::header::HOST)
+            .and_then(|value| value.to_str().ok()),
+    )?;
+    let host = ::service_common::data_plane_addressing::host_only(&addressed).to_ascii_lowercase();
+    let named = host.split('.').nth(1)?;
+    (host == topic_encryption::regional_endpoint(authorization::ARN_NAMESPACE, named))
+        .then(|| named.to_string())
 }
 
 /// The account id every ARN and `Owner` field this emulator emits carries.

@@ -21,7 +21,10 @@
 //!
 //! Only the two actions this service hands OUT as links are read this way
 //! ([`LINKED_ACTIONS`]): a link is served because this service minted it, so nothing else
-//! becomes reachable by `GET`.
+//! becomes reachable by `GET`. And the call a visit performs is addressed where the link was
+//! written — the endpoint of the region the resource it names belongs to
+//! ([`addressed_region`], [`addressed_at_the_endpoint_of`]) — because this emulator serves
+//! every region at one address while AWS writes the region into the link itself.
 
 /// The actions this service hands a subscriber as a URL to follow: the one a
 /// `SubscribeURL` presents (`crate::ops::publish::endpoint_delivery`) and the one an
@@ -123,6 +126,62 @@ pub fn as_form_request(
         .body(::aws_smithy_types::body::SdkBody::from(body.into_bytes()))
         .ok()?;
     ::aws_smithy_runtime_api::http::Request::try_from(rebuilt).ok()
+}
+
+/// The REGION the call a visit performs addresses: the region of the resource the link's own
+/// parameters name.
+///
+/// A link is an AWS Query API call written as a URL, and the region such a call addresses is
+/// written in its ADDRESS: AWS mints these links on the endpoint of the resource's own region,
+/// `sns.<region>.amazonaws.com`, so the owner that follows one reaches that region's endpoint
+/// and the call acts on a resource of it. This emulator serves every region at ONE address
+/// ([`super::notification_signature::announced_authority`]), which names no region, and a
+/// visit presents no credential scope to read one from either — it is followed by an
+/// endpoint's owner holding no credential — so what the link states about its region is the
+/// ARN it carries: the subscription an `Unsubscribe` names, the topic a `ConfirmSubscription`
+/// names. Without this, every link of a resource outside the account default region would be
+/// refused as naming another region's resource ([`super::foreign_region_refusal`]) — a link
+/// this service minted itself and that AWS answers.
+///
+/// Read off the ARN-typed members of this API ([`super::account_resolution::ARN_MEMBERS`]),
+/// so the reading does not depend on which of the linked actions the visit names, through the
+/// one reader of a query-bound member (`service_common::bound_query_parameter`).
+///
+/// `None` when the request follows no link of this service, and for a link whose parameters
+/// name no ARN at all — whose call is then addressed wherever the request itself was.
+#[must_use]
+pub fn addressed_region(req: &::aws_smithy_runtime_api::http::Request) -> Option<String> {
+    linked_action(req.method(), req.uri())?;
+    let (_path, query) = req.uri().split_once('?')?;
+    super::account_resolution::ARN_MEMBERS
+        .iter()
+        .filter_map(|member| ::service_common::bound_query_parameter(query, member))
+        .find_map(|value| super::arn_region(&value).map(str::to_string))
+}
+
+/// The same request PARTS, ADDRESSED to this service's own endpoint in `region` — the address
+/// the link a visit followed carries at AWS ([`addressed_region`] states the rule).
+///
+/// The visit itself reached this emulator's own endpoint, which names no region, so the call
+/// it performs is served as one addressed to the regional endpoint it was written on: every
+/// layer that reads which region a request addresses ([`super::request_region`]) then reads
+/// the region of the resource the link names, and reads it the same way for the whole call.
+/// Everything else of the request travels unchanged, the authenticated caller its extensions
+/// carry included — the address is the only thing a link states that this emulator's single
+/// endpoint cannot.
+#[must_use]
+pub fn addressed_at_the_endpoint_of(
+    parts: &::http::request::Parts,
+    region: &str,
+) -> ::http::request::Parts {
+    let mut addressed = parts.clone();
+    if let Ok(host) = ::http::HeaderValue::from_str(&super::topic_encryption::regional_endpoint(
+        super::authorization::ARN_NAMESPACE,
+        region,
+    )) {
+        addressed.headers.insert(::http::header::HOST, host);
+    }
+    addressed
 }
 
 /// The prefix every parameter of SigV4's query presentation carries (`X-Amz-Credential`,
@@ -305,6 +364,122 @@ mod tests {
                     .get(::http::header::CONTENT_TYPE.as_str()),
                 Some(FORM_MEDIA_TYPE),
                 "case {case:?}: the rebuilt request declares the form body it carries"
+            );
+        }
+    }
+
+    /// RULE: the region the call a visit performs addresses is the region of the resource the
+    /// link's own parameters name, whichever of this service's links it is — never an account
+    /// default, which the request itself states nothing about. The rows differ along the link
+    /// (both actions), along the region the resource belongs to (the account default and two
+    /// others), along the form the link's value arrives in (written as it is, and
+    /// percent-encoded as a client may send it), and along links whose parameters name no
+    /// resource of this service at all.
+    #[test]
+    fn a_visit_addresses_the_region_of_the_resource_its_link_names() {
+        // (case, the link's query, the region the call it performs addresses)
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            (
+                "the SubscribeURL of a confirmation request of the account default region",
+                "Action=ConfirmSubscription&TopicArn=arn:aws:sns:us-east-1:000000000000:t&\
+                 Token=abc",
+                Some("us-east-1"),
+            ),
+            (
+                "the SubscribeURL of a confirmation request of another region",
+                "Action=ConfirmSubscription&TopicArn=arn:aws:sns:eu-central-1:000000000000:t&\
+                 Token=abc",
+                Some("eu-central-1"),
+            ),
+            (
+                "the UnsubscribeURL of a notification of a third region",
+                "Action=Unsubscribe&SubscriptionArn=arn:aws:sns:us-west-2:000000000000:t:0123",
+                Some("us-west-2"),
+            ),
+            (
+                "the same link with its ARN percent-encoded, as a client may send it",
+                "Action=Unsubscribe&SubscriptionArn=arn%3Aaws%3Asns%3Aap-southeast-2%3A\
+                 000000000000%3At%3A0123",
+                Some("ap-southeast-2"),
+            ),
+            (
+                "a link whose parameter is no ARN at all",
+                "Action=Unsubscribe&SubscriptionArn=PendingConfirmation",
+                None,
+            ),
+            (
+                "a link naming no resource of this service",
+                "Action=ConfirmSubscription&Token=abc",
+                None,
+            ),
+        ];
+        for (case, query, expected) in rows {
+            let visit = ::http::Request::builder()
+                .method(::http::Method::GET)
+                .uri(format!("https://sns.us-east-1.amazonaws.com/?{query}"))
+                .body(::aws_smithy_types::body::SdkBody::empty())
+                .expect("a well-formed visit");
+            let visit = ::aws_smithy_runtime_api::http::Request::try_from(visit)
+                .expect("a runtime-API request");
+            let read = addressed_region(&visit);
+            assert_eq!(
+                read.as_deref(),
+                *expected,
+                "case {case:?}: expected the call to address {expected:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: the request a visit is served as is ADDRESSED to this service's own endpoint in
+    /// the region the link was written on, and carries everything else of the request it was.
+    /// The rows differ along the region addressed and along what the visit itself stated as
+    /// its host — this emulator's own endpoint, with and without a port.
+    #[test]
+    fn a_visit_is_served_as_a_call_addressed_to_that_regions_endpoint() {
+        // (case, the host the visit reached, the region the call addresses)
+        let rows: &[(&str, &str, &str)] = &[
+            ("the emulator's own endpoint", "127.0.0.1:38211", "us-west-2"),
+            ("the same endpoint written with no port", "127.0.0.1", "eu-central-1"),
+        ];
+        for (case, reached, region) in rows {
+            let visit = ::http::Request::builder()
+                .method(::http::Method::GET)
+                .uri("/?Action=Unsubscribe&SubscriptionArn=arn:aws:sns:us-west-2:000000000000:t:1")
+                .header("host", *reached)
+                .header("user-agent", "a client of its own")
+                .body(())
+                .expect("a well-formed visit");
+            let (parts, ()) = visit.into_parts();
+            let addressed = addressed_at_the_endpoint_of(&parts, region);
+            assert_eq!(
+                addressed
+                    .headers
+                    .get(::http::header::HOST)
+                    .and_then(|value| value.to_str().ok()),
+                Some(
+                    super::super::topic_encryption::regional_endpoint(
+                        super::super::authorization::ARN_NAMESPACE,
+                        region,
+                    )
+                    .as_str()
+                ),
+                "case {case:?}: the call must be addressed to the endpoint of {region:?}"
+            );
+            assert_eq!(
+                (
+                    addressed.method.as_str(),
+                    addressed.uri.to_string().as_str(),
+                    addressed
+                        .headers
+                        .get("user-agent")
+                        .and_then(|value| value.to_str().ok()),
+                ),
+                (
+                    "GET",
+                    "/?Action=Unsubscribe&SubscriptionArn=arn:aws:sns:us-west-2:000000000000:t:1",
+                    Some("a client of its own"),
+                ),
+                "case {case:?}: everything else of the request travels unchanged"
             );
         }
     }

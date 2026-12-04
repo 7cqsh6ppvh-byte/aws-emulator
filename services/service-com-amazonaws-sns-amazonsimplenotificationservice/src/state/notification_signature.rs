@@ -133,22 +133,23 @@ pub fn signature_version(topic: Option<&TopicRecord>) -> &'static str {
     }
 }
 
-/// WHO a delivered document is for, which is what decides the authority its URL members
-/// name: the address THAT recipient reaches this service at ([`announced_authority`]).
+/// WHO FETCHES the signing certificate of a delivered document, which is what decides the
+/// address that member names: a document's `SigningCertURL` is followed by the SUBSCRIBER that
+/// received it, and the two kinds of subscriber reach this service at different addresses
+/// ([`certificate_authority`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recipient {
     /// A CLIENT OF THIS EMULATOR reads the document out of the resource it was delivered
     /// into, whenever it polls for it: the body of a message on a queue, a record put into a
-    /// stream. Such a reader talks to this process at the endpoint the process is served at,
-    /// which is therefore the address it reaches this service — and the documents these
-    /// members lead to — at.
+    /// stream. Such a reader DIALS the address it is handed, so it reaches this service at the
+    /// `host:port` this process is served at.
     ClientOfTheEmulator,
     /// An ENDPOINT THIS EMULATOR SERVES is POSTed the document: a subscribed `http`/`https`
-    /// URL, or a subscribed function handed an event record. A request such a subscriber
-    /// makes is carried inside this process and resolved by the HOST it names, so the address
-    /// it reaches this service at is this emulator's own endpoint host — on the default
-    /// `https` port, which is the only port such a fetch can be announced on and the one AWS
-    /// announces these members at.
+    /// URL, or a subscribed function handed an event record. Its fetch is carried inside this
+    /// process and resolved by the HOST it names rather than dialled, and a subscriber that
+    /// performs the documented verification reads the certificate's address on the DEFAULT
+    /// `https` port — the form AWS publishes that document at, which carries no port component
+    /// at all.
     EndpointThisEmulatorServes,
 }
 
@@ -158,17 +159,19 @@ pub enum Recipient {
 ///
 /// Built per request because the Region a message belongs to is read off the request that
 /// published it when the topic is no longer there; built per topic because that Region — and
-/// the digest — are the topic's own; addressed to ONE recipient, because the address a
-/// document's members name is the one ITS recipient reaches this service at
+/// the digest — are the topic's own; addressed to ONE recipient, because the address the
+/// certificate member names is the one ITS subscriber fetches that document at
 /// ([`Signer::addressed_to`]).
 #[derive(Debug, Clone)]
 pub struct Signer {
-    /// The authority the documents of a [`Recipient::ClientOfTheEmulator`] name.
-    emulator_authority: String,
-    /// The authority the documents of a [`Recipient::EndpointThisEmulatorServes`] name.
-    service_authority: String,
-    /// Whose documents this signer seals, which is which of the two above every URL member
-    /// of them names ([`announced_authority`]).
+    /// The authority every LINK a document of this signer carries names
+    /// ([`announced_authority`]).
+    authority: String,
+    /// The authority its `SigningCertURL` names, for each kind of subscriber
+    /// ([`certificate_authority`]).
+    emulator_certificate_authority: String,
+    service_certificate_authority: String,
+    /// WHICH of the two above this signer's documents announce the certificate at.
     recipient: Recipient,
     /// The PATH the signing certificate is published at, or `None` when this process has no
     /// key — in which case nothing is signed and no signature member is delivered.
@@ -204,12 +207,13 @@ impl Signer {
             .map(str::to_string)
             .unwrap_or_else(|| super::request_region(ctx.parts()));
         Self {
-            emulator_authority: announced_authority(
+            authority: announced_authority(ctx, &region),
+            emulator_certificate_authority: certificate_authority(
                 ctx,
                 &region,
                 Recipient::ClientOfTheEmulator,
             ),
-            service_authority: announced_authority(
+            service_certificate_authority: certificate_authority(
                 ctx,
                 &region,
                 Recipient::EndpointThisEmulatorServes,
@@ -221,13 +225,13 @@ impl Signer {
         }
     }
 
-    /// The same signer, sealing the documents of `recipient` instead — which moves every URL
-    /// member of them onto the address THAT recipient reaches this service at.
+    /// The same signer, sealing the documents of `recipient` instead — which moves the
+    /// certificate member of them onto the address THAT subscriber fetches it at.
     ///
     /// One publish fans out to subscribers of both kinds, and the string a notification's
-    /// signature is taken over carries none of the URL members
-    /// ([`SIGNED_MEMBERS`]), so re-addressing the signer changes where a document POINTS and
-    /// nothing a subscriber verifies.
+    /// signature is taken over carries none of the URL members ([`SIGNED_MEMBERS`]), so
+    /// re-addressing the signer changes where a document POINTS and nothing a subscriber
+    /// verifies.
     #[must_use]
     pub fn addressed_to(&self, recipient: Recipient) -> Self {
         Self {
@@ -236,30 +240,32 @@ impl Signer {
         }
     }
 
-    /// The ONE authority every URL member of a document this signer seals names: the
-    /// `SigningCertURL` written here, and the `SubscribeURL` / `UnsubscribeURL` the document
-    /// carries beside it ([`announced_authority`] states the rule).
+    /// The authority every LINK a document this signer seals carries names: the `SubscribeURL`
+    /// of a confirmation request and the `UnsubscribeURL` of a notification
+    /// ([`announced_authority`] states the rule).
     ///
-    /// Read by whatever builds those sibling members, so one delivered document cannot name
-    /// two origins.
+    /// Read by whatever builds those members, so the links of one delivered document cannot
+    /// name two origins.
     #[must_use]
     pub fn announced_authority(&self) -> &str {
-        match self.recipient {
-            Recipient::ClientOfTheEmulator => &self.emulator_authority,
-            Recipient::EndpointThisEmulatorServes => &self.service_authority,
-        }
+        &self.authority
     }
 
     /// Where the certificate that verifies what this signer sealed is published: an `https`
-    /// URL on this signer's announced authority whose path is the certificate's own file name
-    /// ([`SigningKey::certificate_path`]).
+    /// URL whose path is the certificate's own file name ([`SigningKey::certificate_path`]),
+    /// on the address the subscriber this signer seals for fetches that document at
+    /// ([`certificate_authority`]).
     ///
     /// `None` when this process has no key — there is then no certificate to publish — so a
     /// URL is withheld rather than one being delivered that leads nowhere.
     #[must_use]
     pub fn certificate_url(&self) -> Option<String> {
         let path = self.certificate_path.as_deref()?;
-        Some(format!("https://{}{path}", self.announced_authority()))
+        let authority = match self.recipient {
+            Recipient::ClientOfTheEmulator => &self.emulator_certificate_authority,
+            Recipient::EndpointThisEmulatorServes => &self.service_certificate_authority,
+        };
+        Some(format!("https://{authority}{path}"))
     }
 
     /// Write the three signature members of `envelope` — the version, the signature of the
@@ -359,56 +365,76 @@ fn canonical_string(
     canonical
 }
 
-/// The ONE authority every URL member of a document delivered to `recipient` for a message
-/// of `region` names: the `SigningCertURL` a subscriber fetches the verifying certificate
-/// from, and the `SubscribeURL` / `UnsubscribeURL` it follows to confirm or to cancel.
+/// The authority the LINKS of a document delivered for a message of `region` name: the
+/// `SubscribeURL` a confirmation request states — "to confirm the subscription, visit the
+/// SubscribeURL included in this message" — and the `UnsubscribeURL` a notification carries,
+/// "a URL that you can use to unsubscribe the endpoint from this topic" (Amazon SNS Developer
+/// Guide, "Parsing message formats").
 ///
-/// It is the address THAT RECIPIENT REACHES THIS SERVICE AT, because a subscriber does not
-/// merely READ these members, it FOLLOWS them: it "retrieve[s] the certificate … and
-/// extract[s] the public key from it" (Amazon SNS Developer Guide, "Verifying the signatures
-/// of Amazon SNS messages") and the owner of a pending endpoint visits the `SubscribeURL` it
-/// was sent. A member naming an address its recipient cannot reach makes every one of those
-/// follow-ups fail — for a `SubscriptionConfirmation` that is the `Token` never reaching the
-/// endpoint it was POSTed to, the only path a subscription to a URL has to
-/// `ConfirmSubscription` — and a document whose members name two origins is one a subscriber
-/// that compares them refuses whatever the signature over it says. So ONE authority is named
-/// by every member of one document, and it is the one its reader can be answered at
-/// ([`addresses_certificate`], [`super::visited_link`]). Which address that is, is what the
-/// recipient says, and the two readings are not interchangeable:
+/// It is the address THIS PROCESS IS SERVED AT, `host:port` — the base
+/// [`::smithy_server_runtime::OperationContext::endpoint`] reports, the data port's own
+/// published address, which is where a CLIENT reaches every service of this emulator,
+/// whichever host the request that published the message happened to name.
 ///
-/// * a [`Recipient::ClientOfTheEmulator`] polls the resource the document was delivered into
-///   over the endpoint THIS PROCESS IS SERVED AT — the base
-///   [`::smithy_server_runtime::OperationContext::endpoint`] reports, the data port's own
-///   published `host[:port]`, which is where every client of this emulator reaches every
-///   service of it, whichever host the request that published the message happened to name.
-///   It carries the PORT, because such a reader DIALS the address;
-/// * a [`Recipient::EndpointThisEmulatorServes`] is POSTed the document inside this process
-///   and makes its fetch there too, where a request is resolved by the HOST it names rather
-///   than dialled. So the address it reaches this service at is the HOST this process is
-///   served at, with no port: the port would name nothing a subscriber inside this process
-///   resolves, and a subscriber that performs the documented verification reads the
-///   certificate's address on the DEFAULT `https` port — the form AWS announces these
-///   members at, which carries no port component at all.
+/// The PORT is part of it because such a member is DIALLED: a link exists for the owner of
+/// the subscribed endpoint, who performs the one-click action it writes with an ordinary HTTP
+/// client — the endpoint itself, or whatever the endpoint hands the document to, which is a
+/// client outside this process — and the address a client on this machine can dial is the one
+/// this process is served on. A link that dropped the port would name the default `https`
+/// port, which this process does not answer on, so the self-service action the member exists
+/// for would reach nothing: for a `SubscriptionConfirmation` that is the `Token` never
+/// reaching `ConfirmSubscription`, the only path a subscription to a URL has to being
+/// confirmed. The links of ONE document therefore all name this ONE address
+/// ([`super::visited_link`] answers them there).
 ///
-/// Amazon SNS's own endpoint host for the message's Region is what BOTH fall back to for a
-/// process served on no port — a router embedded in another program, or a test
+/// Amazon SNS's own endpoint host for the message's Region is the fallback for a process
+/// served on no port at all — a router embedded in another program, or a test
 /// ([`::smithy_server_runtime::UNSERVED_URL_BASE`] names no address at all) — where every
 /// reader of a document is inside the process and resolves that host there.
 #[must_use]
 pub fn announced_authority(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
+) -> String {
+    ::service_common::data_plane_addressing::served_endpoint_authority(ctx.endpoint().as_str())
+        .unwrap_or_else(|| format!("sns.{region}.amazonaws.com"))
+}
+
+/// The authority the `SigningCertURL` of a document delivered to `recipient` for a message of
+/// `region` names: the address THAT SUBSCRIBER fetches the signing certificate at.
+///
+/// The certificate is a DOCUMENT this service publishes rather than a call, and the one reader
+/// it exists for is the subscriber that received the message: it "retrieve[s] the certificate
+/// … and extract[s] the public key from it" (Amazon SNS Developer Guide, "Verifying the
+/// signatures of Amazon SNS messages"), having first verified the address it was handed is an
+/// Amazon SNS one. The HOST is the same one the document's links name — this process's own, so
+/// no document claims two origins — and the port is the one its subscriber reaches that host
+/// on:
+///
+/// * a [`Recipient::ClientOfTheEmulator`] polls the queue or the stream the document was
+///   delivered into and DIALS what it reads there, so it is handed the `host:port` this
+///   process is served at, exactly as the document's links are;
+/// * an [`Recipient::EndpointThisEmulatorServes`] is POSTed the document inside this process
+///   and makes its fetch there too, where a request is resolved by the HOST it names rather
+///   than dialled. Such a subscriber is handed the host alone, on the DEFAULT `https` port:
+///   that is the form AWS publishes this document at, and a subscriber that performs the
+///   documented verification reads the certificate's address in exactly that form.
+///
+/// Both fall back to Amazon SNS's own endpoint host for the message's Region on a process
+/// served on no port ([`announced_authority`]).
+#[must_use]
+pub fn certificate_authority(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
     recipient: Recipient,
 ) -> String {
-    let served =
-        ::service_common::data_plane_addressing::served_endpoint_authority(ctx.endpoint().as_str());
-    let announced = served.map(|authority| match recipient {
-        Recipient::ClientOfTheEmulator => authority,
+    let announced = announced_authority(ctx, region);
+    match recipient {
+        Recipient::ClientOfTheEmulator => announced,
         Recipient::EndpointThisEmulatorServes => {
-            ::service_common::data_plane_addressing::host_only(&authority).to_string()
+            ::service_common::data_plane_addressing::host_only(&announced).to_string()
         }
-    });
-    announced.unwrap_or_else(|| format!("sns.{region}.amazonaws.com"))
+    }
 }
 
 /// Whether `method` and `uri` address the signing certificate this service publishes, so

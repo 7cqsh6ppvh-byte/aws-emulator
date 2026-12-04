@@ -2013,9 +2013,10 @@ pub struct AwsAccess {
     /// a VPC address at all.
     attachment: Option<super::vpc_network::VpcAttachment>,
     /// The base URL this emulator is reached on, which a URL the handler's SDK PRESIGNS has
-    /// to lead back to ([`super::presigned_url`]). `None` where the run was given no
-    /// endpoint, in which case no URL is signed at all rather than one signed for an address
-    /// nothing answers.
+    /// to lead back to ([`super::presigned_url`]), and the address a DOCUMENT this emulator
+    /// publishes at its own endpoint is fetched at ([`super::guest_http`]). `None` where the
+    /// run was given no endpoint, in which case no URL is signed at all rather than one
+    /// signed for an address nothing answers.
     endpoint: Option<::smithy_server_runtime::EndpointUrl>,
     /// The ENDPOINT the SDK CLIENT a call was made through was configured with, where it was
     /// built with one ([`ClientEndpoint`]) — `None` for a client built with none, whose calls
@@ -2676,6 +2677,10 @@ impl AwsAccess {
                 identity: self.identity.as_ref(),
                 published: self.published.as_ref(),
                 sandbox: self.sandbox.as_ref(),
+                // The address this process is SERVED at, which is where a document this
+                // emulator publishes at its own endpoint is fetched
+                // ([`super::guest_http::addressed_published_document`]).
+                served: self.endpoint.as_ref(),
                 // The extension surface of the environment reads the value it serves by
                 // CALLING the service that holds it, through this same seam.
                 serving: Some(self),

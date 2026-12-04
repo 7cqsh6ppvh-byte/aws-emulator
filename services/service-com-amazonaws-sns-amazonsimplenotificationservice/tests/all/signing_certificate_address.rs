@@ -3,22 +3,24 @@
 //! WHERE the certificate that verifies a delivered Amazon SNS message is published, and who
 //! may fetch it.
 //!
-//! The RULE asserted here: one document SNS delivers names ONE authority in EVERY URL member
-//! it carries — the `SigningCertURL` (`SigningCertUrl` in a function's event record) beside
-//! its `SubscribeURL` / `UnsubscribeURL` siblings — and that authority is the address THE
-//! RECIPIENT OF THAT DOCUMENT reaches this service at, whatever address the client that
-//! published the message itself reached it at. For a document a CLIENT OF THIS EMULATOR reads
-//! out of the resource it was delivered into — the body of a message on a queue — that is the
-//! `host:port` this process is SERVED at, which such a reader dials; for one POSTed to an
-//! endpoint this emulator serves itself — a subscribed URL, or a function handed an event
-//! record — it is the HOST this process is served at as an `https` URL on the default port,
-//! since a request such a subscriber makes is resolved inside this process by the host it
-//! names. Both fall back to Amazon SNS's own endpoint host for the Region the TOPIC is in,
-//! `sns.<region>.amazonaws.com`, on a router served on NO port — which is what every row
-//! below that publishes no base drives: there every reader of a document is inside the
-//! process and resolves that host there. The certificate's path names the certificate file
-//! (`/SimpleNotificationService-<id>.pem`), and an UNAUTHENTICATED fetch of that URL answers
-//! the X.509 certificate whose public key verifies the message's signature.
+//! The RULE asserted here: one document SNS delivers names ONE HOST in EVERY URL member it
+//! carries — the `SigningCertURL` (`SigningCertUrl` in a function's event record) beside its
+//! `SubscribeURL` / `UnsubscribeURL` siblings — and that host is this process's own, whatever
+//! address the client that published the message itself reached it at. For a document a CLIENT
+//! OF THIS EMULATOR reads out of the resource it was delivered into — the body of a message on
+//! a queue — every one of those members names the `host:port` this process is SERVED at, which
+//! such a reader dials; for one POSTED to an endpoint this emulator serves itself — a
+//! subscribed URL, or a function handed an event record — the LINKS still name that dialable
+//! address, because the owner of the endpoint follows them with an ordinary client, while the
+//! certificate that subscriber FETCHES ITSELF is announced on the host alone, on the default
+//! `https` port, since its fetch is resolved inside this process by the host it names and that
+//! is the form AWS publishes the document at. All of them fall back to Amazon SNS's own
+//! endpoint host for the Region the TOPIC is in, `sns.<region>.amazonaws.com`, on a router
+//! served on NO port — which is what every row below that publishes no base drives: there
+//! every reader of a document is inside the process and resolves that host there. The
+//! certificate's path names the certificate file (`/SimpleNotificationService-<id>.pem`), and
+//! an UNAUTHENTICATED fetch of that URL answers the X.509 certificate whose public key
+//! verifies the message's signature.
 //!
 //! That is what the documented verification procedure needs of it: a subscriber "verif[ies]
 //! that the signing certificate URL is from an Amazon SNS address" before fetching it, then
@@ -705,9 +707,8 @@ async fn a_subscriber_reaches_the_certificate_at_the_address_it_was_given() {
     );
 }
 
-/// The Region a request carrying NO credential addresses, which is the account default this
-/// API reads for one (`state::request_region`): the Region a link followed with no credential
-/// of its own is served in.
+/// The Region the one unserved-router row below drives, whose documents are announced on
+/// Amazon SNS's own endpoint host for it (`state::notification_signature::announced_authority`).
 const DEFAULT_VISIT_REGION: &str = "us-east-1";
 
 /// The authority `url` addresses: what follows its `https://` up to the path, which is the
@@ -896,19 +897,16 @@ async fn every_url_member_of_a_delivered_envelope_names_one_served_authority() {
         // And the sibling link is served at that same authority: following it performs the
         // call it writes, which is what makes the announced host ONE address and not two.
         //
-        // Only for a subscription of the Region a visit resolves to: a link is followed with
-        // NO credential, so the Region such a request addresses is the account default
-        // (`state::request_region`), and a subscription of another Region is refused by this
-        // API's region isolation — which is that reading's subject, not this rule's.
-        if row.region == DEFAULT_VISIT_REGION {
-            let (status, ended) = fetched_anonymously(&emulator, &unsubscribe_url).await;
-            assert_eq!(
-                (status, ended.contains("UnsubscribeResponse")),
-                (200, true),
-                "case {case:?}: following {unsubscribe_url:?} must perform the unsubscribe it \
-                 writes, got {status} / {ended}"
-            );
-        }
+        // Whatever Region the subscription belongs to: a link is followed with NO credential,
+        // and the Region such a call addresses is the one the link itself was written on
+        // (`state::visited_link::addressed_region`), not an account default.
+        let (status, ended) = fetched_anonymously(&emulator, &unsubscribe_url).await;
+        assert_eq!(
+            (status, ended.contains("UnsubscribeResponse")),
+            (200, true),
+            "case {case:?}: following {unsubscribe_url:?} must perform the unsubscribe it \
+             writes, got {status} / {ended}"
+        );
     }
 }
 
@@ -1082,21 +1080,15 @@ async fn every_url_member_names_the_address_this_emulator_is_served_at() {
         );
 
         // And the sibling link is answered at that same authority, which is what makes the
-        // announced address one a recipient can really follow.
-        //
-        // Only for a subscription of the Region a visit resolves to: a link is followed with
-        // NO credential, so the Region such a request addresses is the account default
-        // (`state::request_region`), and a subscription of another Region is refused by this
-        // API's region isolation — which is that reading's subject, not this rule's.
-        if region == DEFAULT_VISIT_REGION {
-            let (status, ended) = fetched_anonymously(&emulator, &unsubscribe_url).await;
-            assert_eq!(
-                (status, ended.contains("UnsubscribeResponse")),
-                (200, true),
-                "case {case:?}: following {unsubscribe_url:?} must perform the unsubscribe it \
-                 writes, got {status} / {ended}"
-            );
-        }
+        // announced address one a recipient can really follow — whatever Region the
+        // subscription belongs to ([`crate::announced_link_address`] spans that dimension).
+        let (status, ended) = fetched_anonymously(&emulator, &unsubscribe_url).await;
+        assert_eq!(
+            (status, ended.contains("UnsubscribeResponse")),
+            (200, true),
+            "case {case:?}: following {unsubscribe_url:?} must perform the unsubscribe it \
+             writes, got {status} / {ended}"
+        );
     }
 }
 
@@ -1350,9 +1342,10 @@ async fn a_verifying_https_subscriber_admits_what_it_is_posted() {
     let emulator = delivery_emulator();
     let (capture_url, _capture_arn) = capture_queue(&emulator, "verified-capture").await;
     let function = "verifying-subscriber";
-    // This router is served on no port, so the host such a subscriber reaches this service at
-    // is Amazon SNS's own endpoint host for the message's Region, which is what the delivery
-    // announces its URL members at ([`state::notification_signature::announced_authority`]).
+    // This router is served on no port, so the address such a subscriber reaches this service
+    // at is Amazon SNS's own endpoint host for the message's Region, which is what the
+    // delivery announces its URL members at
+    // ([`state::notification_signature::announced_authority`]).
     given_function_running(
         &emulator,
         function,

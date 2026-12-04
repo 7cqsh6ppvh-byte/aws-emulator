@@ -650,9 +650,9 @@ impl PendingConfirmation {
         let token = subscription.confirmation_token.as_deref()?;
         let endpoint = subscription.endpoint.as_deref()?;
         let target = EndpointLocation::of_url(&subscription.protocol, endpoint)?;
-        // The document is POSTed to an endpoint this emulator serves, which is the recipient
-        // its URL members are addressed to
-        // ([`state::notification_signature::announced_authority`]).
+        // The document is POSTed to an endpoint this emulator serves, which is the subscriber
+        // that fetches the certificate it announces
+        // ([`state::notification_signature::certificate_authority`]).
         let signer = state::notification_signature::Signer::of_topic(
             ctx,
             topic,
