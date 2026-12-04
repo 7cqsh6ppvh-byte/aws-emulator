@@ -8,8 +8,9 @@
 //! each mode includes — is CATALOG DATA, written per location in
 //! [`super::published_locations`] and stored in a [`LocationRecord`]. Nothing here
 //! synthesises one published value out of another: the only things derived are the
-//! ORDER a list is published in and the narrowing of a list to the location's own
-//! ports, so two lists of one location cannot disagree.
+//! ORDER a list is published in, the narrowing of a list to the location's own ports
+//! (`availableMacSecPortSpeeds`) and the port speeds a billing MODE is sold on, so two
+//! lists of one location cannot disagree.
 
 /// The dedicated port speeds a Direct Connect location can offer, in the `PortSpeed`
 /// form `Location$availablePortSpeeds` reports them in.
@@ -80,27 +81,43 @@ pub const USAGE_BILLING_MODE: &str = "PayAsYouGo";
 
 /// The port speeds a flat-rate billing mode is offered on, in the order a recorded
 /// `DescribeLocations` response prints them inside such a mode (ascending by
-/// bandwidth, which is NOT [`DEDICATED_PORT_SPEEDS`]' order — the recorded element
+/// bandwidth, which is NOT [`DEDICATED_PORT_SPEEDS`]' order — a recorded element
 /// carries `["100G","1G","10G"]` on its usage-based mode and `["10G","100G"]` on each
 /// of its flat-rate modes).
 ///
-/// Flat-rate ports are the high-capacity DEDICATED ports: a location publishes a
-/// flat-rate mode on its own `availablePortSpeeds` narrowed to these
-/// ([`flat_rate_port_speeds`]), so a facility that lands nothing faster than 1G
-/// publishes no flat-rate mode at all.
+/// A property of the MODE, not of the location:
+/// `AvailableBillingMode$availablePortSpeeds` is "the port speeds available for the
+/// billing mode" (`smithy_query(query="shape",shape="AvailableBillingMode")`), and
+/// flat-rate transfer is sold on the high-capacity DEDICATED ports, so every location
+/// publishing a flat-rate mode publishes it on these speeds whatever its own
+/// `availablePortSpeeds` are. Recorded: a location landing `["1G","10G"]` publishes
+/// its usage-based mode on `["1G","10G"]` — the location's own speeds — and each of
+/// its flat-rate tiers on `["10G","100G"]`, a speed it does not itself land among
+/// them. Only the usage-based mode is therefore rendered from the location's speeds
+/// ([`location_billing_modes`]).
 pub const FLAT_RATE_PORT_SPEEDS: [&str; 2] = ["10G", "100G"];
 
-/// A location's flat-rate port speeds: its own `available` speeds narrowed to
+/// The port speeds every flat-rate billing mode is published on:
 /// [`FLAT_RATE_PORT_SPEEDS`], in that constant's order.
 ///
-/// Derived from the location's own speeds rather than written per row, so a location
-/// can never advertise a flat-rate mode on a port it does not land.
-pub fn flat_rate_port_speeds(available: &[String]) -> Vec<String> {
+/// Rendered in ONE place rather than written per row, so no two locations publish a
+/// flat-rate mode on different ports.
+pub fn flat_rate_port_speeds() -> Vec<String> {
     FLAT_RATE_PORT_SPEEDS
         .iter()
-        .filter(|speed| available.iter().any(|offered| offered == *speed))
         .map(|speed| (*speed).to_string())
         .collect()
+}
+
+/// Whether a location landing `available` port speeds can take a flat-rate mode at
+/// all: whether it lands one of the ports such a mode is sold on.
+///
+/// A location that lands nothing a flat-rate mode is sold on could not have one
+/// ordered at it, so it publishes none even where the catalog records one.
+fn offers_a_flat_rate_port(available: &[String]) -> bool {
+    available
+        .iter()
+        .any(|offered| FLAT_RATE_PORT_SPEEDS.contains(&offered.as_str()))
 }
 
 /// One flat-rate billing mode a location publishes, as the catalog records it: the
@@ -130,13 +147,13 @@ pub struct LocationFlatRateMode {
 ///
 /// Which modes a location offers and which Regions each one includes are read off the
 /// stored record ([`LocationRecord::flat_rate_modes`]), never computed, so the catalog
-/// can publish any recorded tier-to-Region mapping. What is still derived is only the
-/// narrowing that keeps two lists of ONE location consistent: the usage-based mode is
-/// published on the location's own speeds with no `includedRegions`, a flat-rate mode
-/// on those speeds narrowed to the flat-rate ports ([`flat_rate_port_speeds`]), and a
-/// mode is left out where the modelled enum does not carry its name, where the
-/// location lands no flat-rate port, or where its fee includes no Region's transfer —
-/// none of which is a mode a client could order.
+/// can publish any recorded tier-to-Region mapping. What is still derived is only each
+/// mode's own port speeds: the usage-based mode is published on the location's own
+/// speeds with no `includedRegions`, a flat-rate mode on the speeds flat-rate transfer
+/// is sold on ([`flat_rate_port_speeds`]) rather than on the location's, and a mode is
+/// left out where the modelled enum does not carry its name, where the location lands
+/// no port a flat-rate mode is sold on ([`offers_a_flat_rate_port`]), or where its fee
+/// includes no Region's transfer — none of which is a mode a client could order.
 pub fn location_billing_modes(
     location: &LocationRecord,
 ) -> Vec<crate::ops::types::AvailableBillingMode> {
@@ -146,10 +163,10 @@ pub fn location_billing_modes(
         included_regions: None,
     }];
 
-    let flat_rate_speeds = flat_rate_port_speeds(&location.available_port_speeds);
-    if flat_rate_speeds.is_empty() {
+    if !offers_a_flat_rate_port(&location.available_port_speeds) {
         return modes;
     }
+    let flat_rate_speeds = flat_rate_port_speeds();
     for mode in &location.flat_rate_modes {
         let modelled = crate::ops::types::BILLING_MODE_VALUES.contains(&mode.billing_mode.as_str());
         if !modelled || mode.billing_mode == USAGE_BILLING_MODE || mode.included_regions.is_empty()
@@ -258,12 +275,13 @@ pub(crate) type ProviderPresence = &'static [&'static str];
 /// location in the catalog names, which is more than the partners of one building:
 /// a recorded single-building element names delivery partners (`Crown Castle`,
 /// `Cox Business`) the carrier hotel's own list does not, a second one names two more
-/// (`Datapath.io GmbH`, `EdgeConneX`) neither of them does, and the roster has to admit
-/// them for those locations to publish them.
+/// (`Datapath.io GmbH`, `EdgeConneX`) neither of them does, a third names the operator
+/// of its own metro site (`TierPoint`), and the roster has to admit them for those
+/// locations to publish them.
 /// `Location$availableProviders` ("the name of the service provider for the
 /// location", `ProviderList`, via `smithy_query(query="shape",shape="Location")`)
 /// constrains neither the names nor their order, so both are catalog data.
-pub const DIRECT_CONNECT_PROVIDERS: [&str; 34] = [
+pub const DIRECT_CONNECT_PROVIDERS: [&str; 35] = [
     "Pureport",
     "Beanfield Metroconnect",
     "ePLDT",
@@ -283,6 +301,7 @@ pub const DIRECT_CONNECT_PROVIDERS: [&str; 34] = [
     "Zayo Group",
     "Masergy",
     "CenturyLink",
+    "TierPoint",
     "AT&T",
     "EdgeConneX",
     "Crown Castle",

@@ -28,6 +28,10 @@
 //!   published at that location, each with its OWN `includedRegions` — any set of
 //!   Regions, in the order published, the location's own Region among them where that
 //!   mode's fee covers it;
+//! * a flat-rate mode's `availablePortSpeeds` are the speeds THAT MODE is sold on —
+//!   "the port speeds available for the billing mode" — the same ones wherever the mode
+//!   is published, neither the location's own list nor a narrowing of it, while the
+//!   usage-based mode alone is published on the location's own speeds;
 //! * a location's flat-rate tiers are DISJOINT bands: they come in ascending order and
 //!   each names only the Regions its own fee covers, so no Region a nearer tier covers
 //!   is named again further up and a Region no published fee covers is named by no
@@ -72,8 +76,8 @@ async fn describe_locations(dx: &Emulator) -> (u16, Vec<Value>) {
 
 /// The `availableBillingModes` a catalog record must publish, computed here from the
 /// record's own fields: the usage-based mode on every speed the location offers, then
-/// the flat-rate modes the record carries, in the record's order, each on the
-/// location's own flat-rate ports and naming the Regions the record says that mode
+/// the flat-rate modes the record carries, in the record's order, each on the speeds
+/// flat-rate transfer is sold on and naming the Regions the record says that mode
 /// includes.
 fn expected_billing_modes(record: &LocationRecord) -> Vec<Value> {
     let port_speeds: Vec<&str> = record
@@ -86,14 +90,16 @@ fn expected_billing_modes(record: &LocationRecord) -> Vec<Value> {
         "availablePortSpeeds": port_speeds,
     })];
 
-    let flat_rate_speeds: Vec<&str> = FLAT_RATE_PORT_SPEEDS
+    // A flat-rate mode is published on the ports THAT MODE is sold on, not on the
+    // location's own; a location landing none of them could have no such mode ordered
+    // at it, so it publishes none.
+    if !port_speeds
         .iter()
-        .copied()
-        .filter(|speed| port_speeds.contains(speed))
-        .collect();
-    if flat_rate_speeds.is_empty() {
+        .any(|speed| FLAT_RATE_PORT_SPEEDS.contains(speed))
+    {
         return modes;
     }
+    let flat_rate_speeds: Vec<&str> = FLAT_RATE_PORT_SPEEDS.to_vec();
     for mode in &record.flat_rate_modes {
         // A mode the modelled `BillingMode` enum does not name, or one whose fee
         // includes no Region's transfer, is not a mode a client could order.
@@ -223,15 +229,16 @@ async fn every_region_answers_its_own_catalog_locations_in_full() {
 
 #[tokio::test]
 async fn a_published_location_is_answered_with_its_own_code_name_partners_and_modes() {
-    // Four `us-west-2` locations written out, spanning the class: a location published
+    // Five `us-west-2` locations written out, spanning the class: locations published
     // for a whole building (an unsuffixed code, the building alone as the name, its own
-    // partner roster and a five-tier flat-rate ladder) and three published for one
-    // partner's demarcation in a shared building (a suffixed code, a two-part name),
-    // with and without 400G and with and without MACsec.
+    // partner roster, a five-tier flat-rate ladder at two of them and none at the
+    // third) and two published for one partner's demarcation in a shared building (a
+    // suffixed code, a two-part name), with and without 400G and with and without
+    // MACsec.
     //
     // Source: the recorded `DescribeLocations` response for this Region for the Westin
-    // Building and Las Vegas elements; the rest is the catalogued facility data in the
-    // service's `published_locations` module.
+    // Building, Las Vegas and TierPoint Seattle elements; the rest is the catalogued
+    // facility data in the service's `published_locations` module.
     let dx = Emulator::in_region("us-west-2");
     let (status, locations) = describe_locations(&dx).await;
     assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
@@ -257,6 +264,16 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
         answered_order.get(2).copied(),
         Some("SNAP"),
         "expected the Las Vegas building third, got {answered_order:?}"
+    );
+    assert_eq!(
+        answered_order.get(3).copied(),
+        Some("ECPO1"),
+        "expected the Hillsboro building fourth, got {answered_order:?}"
+    );
+    assert_eq!(
+        answered_order.get(4).copied(),
+        Some("TPS19"),
+        "expected the TierPoint Seattle metro site fifth, got {answered_order:?}"
     );
 
     let las_vegas = json!({
@@ -394,21 +411,123 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
         ],
     });
 
+    // The recorded metro site: it lands nothing faster than 10G and still publishes the
+    // whole five-tier ladder, each tier on the ports flat-rate transfer is sold on
+    // rather than on the location's own — 100G among them, which this location does not
+    // land — while its usage-based mode is published on its own two speeds.
     let metro_site = json!({
-        "locationCode": "TierPointSEA",
-        "locationName": "TierPoint Seattle, Seattle, WA",
+        "locationCode": "TPS19",
+        "locationName": "TierPoint, Seattle, WA",
         "region": "us-west-2",
         "availablePortSpeeds": ["1G", "10G"],
-        "availableProviders": ["Zayo Group", "CenturyLink", "AT&T", "Comcast"],
-        // No MACsec here: the location lands no port MACsec is offered on.
+        "availableProviders": [
+            "Verizon",
+            "Zayo Group",
+            "TierPoint",
+            "AT&T",
+            "XO Communications",
+            "Arelion",
+        ],
+        // MACsec on its one eligible port.
+        "availableMacSecPortSpeeds": ["10G"],
+        "availableBillingModes": [
+            {"billingMode": "PayAsYouGo", "availablePortSpeeds": ["1G", "10G"]},
+            {
+                "billingMode": "FlatRateTier1",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": ["us-west-2"],
+            },
+            {
+                "billingMode": "FlatRateTier2",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "us-east-2",
+                    "eu-west-1",
+                    "us-east-1",
+                    "eu-west-2",
+                    "us-west-1",
+                ],
+            },
+            {
+                "billingMode": "FlatRateTier3",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "eu-north-1",
+                    "eu-west-3",
+                    "eu-central-1",
+                    "sa-east-1",
+                    "ap-northeast-3",
+                    "eu-south-1",
+                    "ap-northeast-1",
+                    "ca-central-1",
+                    "ca-west-1",
+                    "eu-south-2",
+                    "eu-central-2",
+                ],
+            },
+            {
+                "billingMode": "FlatRateTier4",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "ap-south-1",
+                    "af-south-1",
+                    "ap-east-1",
+                    "ap-northeast-2",
+                    "ap-southeast-4",
+                    "mx-central-1",
+                    "ap-southeast-1",
+                    "ap-southeast-2",
+                    "il-central-1",
+                ],
+            },
+            {
+                "billingMode": "FlatRateTier5",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "ap-southeast-6",
+                    "me-south-1",
+                    "ap-southeast-7",
+                    "ap-southeast-3",
+                    "me-central-1",
+                    "ap-south-2",
+                    "ap-southeast-5",
+                    "ap-east-2",
+                ],
+            },
+        ],
+    });
+
+    let usage_only_demarcation = json!({
+        "locationCode": "Pittock-PB",
+        "locationName": "Pittock Block, Portland, OR | Pittock Block - Main MMR, Portland, OR",
+        "region": "us-west-2",
+        "availablePortSpeeds": ["1G", "10G"],
+        "availableProviders": [
+            "Colt",
+            "Megaport",
+            "Zayo Group",
+            "CenturyLink",
+            "AT&T",
+            "IX Reach",
+            "Comcast",
+            "PacketFabric",
+            "Telus",
+            "Arelion",
+        ],
+        // No MACsec here: the catalog publishes none at this location.
         "availableMacSecPortSpeeds": [],
-        // No flat-rate mode either: a 1G/10G site publishes the usage-based mode alone.
+        // No flat-rate mode either: the catalog publishes the usage-based mode alone.
         "availableBillingModes": [
             {"billingMode": "PayAsYouGo", "availablePortSpeeds": ["1G", "10G"]},
         ],
     });
 
-    for expected in [&las_vegas, &carrier_hotel_partner, &metro_site] {
+    for expected in [
+        &las_vegas,
+        &carrier_hotel_partner,
+        &metro_site,
+        &usage_only_demarcation,
+    ] {
         let case = expected["locationCode"].as_str().unwrap_or_default();
         let answered = location_of(&locations, case);
         assert_eq!(
@@ -454,7 +573,7 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
     // (locationCode, the billing modes published there, in order)
     let rows: &[(&str, &[&str])] = &[
         ("EqSe2-EQ", &["PayAsYouGo"]),
-        ("TierPointSEA", &["PayAsYouGo"]),
+        ("Pittock-PB", &["PayAsYouGo"]),
         ("Pittock-OPX", &["PayAsYouGo", "FlatRateTier1"]),
         (
             "FlexHB1",
@@ -471,6 +590,19 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
         ),
         (
             "SNAP",
+            &[
+                "PayAsYouGo",
+                "FlatRateTier1",
+                "FlatRateTier2",
+                "FlatRateTier3",
+                "FlatRateTier4",
+                "FlatRateTier5",
+            ],
+        ),
+        // A whole ladder at a location that lands nothing faster than 10G: how deep a
+        // ladder is is the location's own data, not a function of its port speeds.
+        (
+            "TPS19",
             &[
                 "PayAsYouGo",
                 "FlatRateTier1",
@@ -511,6 +643,12 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
             "another location of that metro",
             "ECPO1",
             "Pittock-OPX",
+            true,
+        ),
+        (
+            "two metros one band set reaches every Region from alike",
+            "ECPO1",
+            "TPS19",
             true,
         ),
         (
@@ -609,7 +747,7 @@ async fn whatever_the_catalog_publishes_for_a_location_reaches_the_wire() {
     // unsuffixed code with the building alone as its name, a suffixed code with a
     // partner site, a one-partner roster, a tier whose Regions include the location's
     // own and span two continents in an order no geography walks, and a port-pair
-    // tier — plus the two kinds of mode a client could not order and so is not shown.
+    // tier — plus the three kinds of mode a client could not order and so is not shown.
     let rows: Vec<RoundTripRow<'_>> = vec![
         (
             "a building's own code and name, with no partner anywhere in them",
@@ -638,7 +776,7 @@ async fn whatever_the_catalog_publishes_for_a_location_reaches_the_wire() {
             ),
             vec![
                 ("PayAsYouGo", vec!["1G", "10G"]),
-                ("FlatRateTier1", vec!["10G"]),
+                ("FlatRateTier1", vec!["10G", "100G"]),
             ],
         ),
         (
@@ -676,8 +814,20 @@ async fn whatever_the_catalog_publishes_for_a_location_reaches_the_wire() {
             ),
             vec![
                 ("PayAsYouGo", vec!["10G"]),
-                ("FlatRateTier2", vec!["10G"]),
+                ("FlatRateTier2", vec!["10G", "100G"]),
             ],
+        ),
+        (
+            "a location landing no port a flat-rate mode is sold on",
+            record(
+                "PROBE5",
+                "Probe Exchange Five, Nowhere, NV",
+                &["1G"],
+                false,
+                &["GTT"],
+                vec![flat_rate("FlatRateTier1", &["us-west-2"])],
+            ),
+            vec![("PayAsYouGo", vec!["1G"])],
         ),
     ];
 
@@ -748,12 +898,18 @@ async fn whatever_the_catalog_publishes_for_a_location_reaches_the_wire() {
                 modes[offset]["availablePortSpeeds"]
             );
         }
-        // Every flat-rate mode's Regions are the ones the record holds, in that order.
+        // Every flat-rate mode's Regions are the ones the record holds, in that order —
+        // and none at all where the location lands no port such a mode is sold on.
+        let lands_a_flat_rate_port = held
+            .available_port_speeds
+            .iter()
+            .any(|speed| FLAT_RATE_PORT_SPEEDS.contains(&speed.as_str()));
         let held_regions: Vec<Vec<String>> = held
             .flat_rate_modes
             .iter()
             .filter(|mode| {
-                BILLING_MODE_VALUES.contains(&mode.billing_mode.as_str())
+                lands_a_flat_rate_port
+                    && BILLING_MODE_VALUES.contains(&mode.billing_mode.as_str())
                     && !mode.included_regions.is_empty()
             })
             .map(|mode| mode.included_regions.clone())
@@ -921,11 +1077,9 @@ async fn every_published_location_keeps_its_own_lists_consistent() {
                 })),
                 "case {case:?}: a location publishes the usage-based mode first, on its own port speeds and with no includedRegions, got {modes:?}"
             );
-            let flat_rate_speeds: Vec<&str> = FLAT_RATE_PORT_SPEEDS
-                .iter()
-                .copied()
-                .filter(|speed| speeds.contains(speed))
-                .collect();
+            // A flat-rate mode's ports are the MODE's, the same wherever it is
+            // published, rather than the location's own speeds or a narrowing of them.
+            let flat_rate_speeds: Vec<&str> = FLAT_RATE_PORT_SPEEDS.to_vec();
             for mode in modes.iter().skip(1) {
                 let name = mode["billingMode"].as_str().unwrap_or_default();
                 assert!(
@@ -935,16 +1089,16 @@ async fn every_published_location_keeps_its_own_lists_consistent() {
                 assert_eq!(
                     mode["availablePortSpeeds"],
                     json!(flat_rate_speeds),
-                    "case {case:?}: a flat-rate mode is offered on this location's own flat-rate ports {flat_rate_speeds:?}, got {:?}",
+                    "case {case:?}: a flat-rate mode is offered on the ports flat-rate transfer is sold on {flat_rate_speeds:?}, got {:?}",
                     mode["availablePortSpeeds"]
                 );
-                // Published at all means orderable on a port this location lands: a
-                // flat-rate mode on an empty port list, or on a port outside the
-                // location's own speeds, is a mode no client could order.
+                // Published at all means orderable here: a location landing no port a
+                // flat-rate mode is sold on publishes no such mode.
                 assert!(
-                    !flat_rate_speeds.is_empty()
-                        && flat_rate_speeds.iter().all(|speed| speeds.contains(speed)),
-                    "case {case:?}: a flat-rate mode's ports are ports this location lands, got {flat_rate_speeds:?} of {speeds:?}"
+                    speeds
+                        .iter()
+                        .any(|speed| FLAT_RATE_PORT_SPEEDS.contains(speed)),
+                    "case {case:?}: a location publishing a flat-rate mode lands one of {FLAT_RATE_PORT_SPEEDS:?}, got {speeds:?}"
                 );
                 let included = mode["includedRegions"].as_array().cloned().unwrap_or_default();
                 assert!(
@@ -1017,7 +1171,7 @@ async fn a_delivery_partner_is_published_only_where_it_delivers() {
             "a second partner only that building names",
             "Cox Business",
             "SNAP",
-            "TierPointSEA",
+            "TPS19",
         ),
         (
             "a carrier-hotel partner the metro site does not reach",
@@ -1029,7 +1183,13 @@ async fn a_delivery_partner_is_published_only_where_it_delivers() {
             "a partner the carrier hotel reaches and the metro site does not",
             "Megaport",
             "FlexHB1",
-            "TierPointSEA",
+            "TPS19",
+        ),
+        (
+            "the metro site's own operator, which only it names",
+            "TierPoint",
+            "TPS19",
+            "EqSe2-EQ",
         ),
         (
             "a partner only the Hillsboro building names",
@@ -1543,9 +1703,35 @@ async fn each_metro_publishes_the_bands_measured_from_it() {
         // A location publishing no flat-rate mode names no Region in any band.
         (
             "a location on the usage-based mode alone",
-            "TierPointSEA",
+            "Pittock-PB",
             "us-west-2",
             "",
+        ),
+        // The second Pacific Northwest metro: one band set reaches every Region from
+        // both of them, so the bands this location publishes are the ones above.
+        (
+            "the location's own Region, from the other metro of that band set",
+            "TPS19",
+            "us-west-2",
+            "FlatRateTier1",
+        ),
+        (
+            "the Region next door, one band out",
+            "TPS19",
+            "us-west-1",
+            "FlatRateTier2",
+        ),
+        (
+            "South East Asia, which this band set bands farther out",
+            "TPS19",
+            "ap-southeast-1",
+            "FlatRateTier4",
+        ),
+        (
+            "the second South Asian Region, in the farthest band",
+            "TPS19",
+            "ap-south-2",
+            "FlatRateTier5",
         ),
     ];
 
@@ -1711,5 +1897,119 @@ async fn every_published_code_is_a_code_create_connection_takes() {
             json!(case),
             "case {case:?}: the connection is stored at the location it was ordered at, got {stored:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_flat_rate_mode_is_published_on_the_ports_that_mode_is_sold_on() {
+    // `AvailableBillingMode$availablePortSpeeds` is "the port speeds available for the
+    // billing mode" (`smithy_query(query="shape",shape="AvailableBillingMode")`) — a
+    // property of the MODE, so a flat-rate mode is published on the ports flat-rate
+    // transfer is sold on wherever it appears, while the usage-based mode is published
+    // on the location's own speeds.
+    //
+    // The rows differ along what the rule generalises over, the location's own
+    // port-speed set: one landing those ports and more, one landing them beside a
+    // slower port, one landing LESS than them (nothing above 10G — the recorded metro
+    // site, whose tiers name a port it does not land), the same shape in two other
+    // Regions, a location publishing a port-pair tier too, and one publishing no
+    // flat-rate mode at all.
+    //
+    // (case, Region, locationCode, the location's own speeds, how many flat-rate modes)
+    let rows: &[(&str, &str, &str, &[&str], usize)] = &[
+        (
+            "a location landing the flat-rate ports and a faster one",
+            "us-west-2",
+            "FlexHB1",
+            &["100G", "1G", "10G", "400G"],
+            2,
+        ),
+        (
+            "a location landing the flat-rate ports and a slower one",
+            "us-west-2",
+            "ECPO1",
+            &["100G", "1G", "10G"],
+            5,
+        ),
+        (
+            "a location landing less than the flat-rate ports",
+            "us-west-2",
+            "TPS19",
+            &["1G", "10G"],
+            5,
+        ),
+        (
+            "the same shape in another Region",
+            "ap-southeast-1",
+            "EqSG2",
+            &["1G", "10G"],
+            1,
+        ),
+        (
+            "and in a third Region",
+            "us-east-1",
+            "CSDC1",
+            &["1G", "10G"],
+            1,
+        ),
+        (
+            "a location publishing a port-pair tier beside per-port tiers",
+            "eu-west-2",
+            "EqLD5-EQ",
+            &["100G", "1G", "10G", "400G"],
+            3,
+        ),
+        (
+            "a location publishing no flat-rate mode",
+            "us-west-2",
+            "Pittock-PB",
+            &["1G", "10G"],
+            0,
+        ),
+    ];
+
+    for (case, region, code, own_speeds, flat_rate_count) in rows {
+        let dx = Emulator::in_region(region);
+        let (status, locations) = describe_locations(&dx).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} with {locations:?}"
+        );
+
+        let answered = location_of(&locations, code);
+        assert_eq!(
+            answered["availablePortSpeeds"],
+            json!(own_speeds),
+            "case {case:?}: expected the location's own speeds {own_speeds:?}, got {:?}",
+            answered["availablePortSpeeds"]
+        );
+
+        let modes = billing_modes_of(&locations, code);
+        // The usage-based mode, and only it, is published on the location's own speeds.
+        assert_eq!(
+            modes.first().cloned().unwrap_or(Value::Null),
+            json!({
+                "billingMode": USAGE_BILLING_MODE,
+                "availablePortSpeeds": own_speeds,
+            }),
+            "case {case:?}: expected the usage-based mode first on {own_speeds:?}, got {:?}",
+            modes.first()
+        );
+
+        let flat_rate: Vec<Value> = modes.iter().skip(1).cloned().collect();
+        assert_eq!(
+            flat_rate.len(),
+            *flat_rate_count,
+            "case {case:?}: expected {flat_rate_count} flat-rate modes, got {flat_rate:?}"
+        );
+        for mode in &flat_rate {
+            let tier = mode["billingMode"].as_str().unwrap_or_default();
+            assert_eq!(
+                mode["availablePortSpeeds"],
+                json!(FLAT_RATE_PORT_SPEEDS),
+                "case {case:?}: expected {tier} on {FLAT_RATE_PORT_SPEEDS:?}, got {:?}",
+                mode["availablePortSpeeds"]
+            );
+        }
     }
 }

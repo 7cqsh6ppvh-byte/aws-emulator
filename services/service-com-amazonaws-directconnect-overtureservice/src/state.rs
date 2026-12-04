@@ -809,9 +809,9 @@ impl ComAmazonawsDirectconnectOvertureserviceState {
     /// A method rather than a free function so a renderer that has to reach the rest
     /// of the catalog keeps ONE call site. Every value the catalog PUBLISHES for the
     /// location is answered as stored; `availableMacSecPortSpeeds`
-    /// ([`mac_sec_port_speeds`]) and each billing mode's port speeds
-    /// ([`location_billing_modes`]) are narrowed from the location's own stored
-    /// speeds, so no two of its lists can drift apart.
+    /// ([`mac_sec_port_speeds`]) is narrowed from the location's own stored speeds, so
+    /// no two of its lists can drift apart, and each billing mode's port speeds are
+    /// the speeds THAT MODE is sold on ([`location_billing_modes`]).
     pub fn location_output(&self, location: &LocationRecord) -> crate::ops::types::Location {
         // The usage-based mode on the location's own speeds, then the flat-rate modes
         // the catalog publishes there with the Regions each one includes.
