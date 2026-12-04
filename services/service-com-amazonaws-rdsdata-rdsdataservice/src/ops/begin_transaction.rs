@@ -232,6 +232,16 @@ fn refused(refusal: crate::state::preconditions::Refusal) -> BeginTransactionErr
                 HttpEndpointNotEnabledException { message },
             )
         }
+        crate::state::preconditions::Refusal::DatabaseNotFound(_) => {
+            BeginTransactionErrorModeled::DatabaseNotFoundException(DatabaseNotFoundException {
+                message,
+            })
+        }
+        crate::state::preconditions::Refusal::InvalidResourceState(_) => {
+            BeginTransactionErrorModeled::InvalidResourceStateException(
+                InvalidResourceStateException { message },
+            )
+        }
         crate::state::preconditions::Refusal::SecretsError(_) => {
             BeginTransactionErrorModeled::SecretsErrorException(SecretsErrorException { message })
         }

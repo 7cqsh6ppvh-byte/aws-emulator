@@ -92,7 +92,9 @@ async fn restore_cluster(
     )
     .await;
     let addressed = Addressed { arn, secret_arn };
-    addressed.await_data_api(router, case).await;
+    addressed
+        .await_data_api_or_a_missing_writer(router, case)
+        .await;
     addressed
 }
 
@@ -210,6 +212,15 @@ async fn what_a_restored_cluster_serves_is_what_its_snapshot_held() {
     let router = build_router();
     let source_cluster = "emu-snapheld-src";
     let source = create_source_cluster(&router, "the source cluster", source_cluster, &[]).await;
+    // A Data API call is run by a MEMBER of the cluster, so each cluster below is given its
+    // writer before anything is written or read through that door.
+    add_writer(
+        &router,
+        "the source cluster",
+        source_cluster,
+        "emu-snapheld-src-1",
+    )
+    .await;
 
     let checkpoints: &[Checkpoint] = &[
         Checkpoint {
@@ -273,6 +284,13 @@ async fn what_a_restored_cluster_serves_is_what_its_snapshot_held() {
         take_snapshot(&router, case, source_cluster, checkpoint.snapshot).await;
         let restored =
             restore_cluster(&router, case, checkpoint.snapshot, checkpoint.restored).await;
+        add_writer(
+            &router,
+            case,
+            checkpoint.restored,
+            &format!("{}-1", checkpoint.restored),
+        )
+        .await;
 
         for (database, expected) in [
             (DATABASE, checkpoint.expected),
@@ -298,6 +316,7 @@ async fn what_a_restored_cluster_serves_is_what_its_snapshot_held() {
     // own: the copy a snapshot holds is not consumed by being restored.
     let case = "a second cluster restored from the same snapshot";
     let again = restore_cluster(&router, case, "emu-snapheld-two", "emu-snapheld-dst-again").await;
+    add_writer(&router, case, "emu-snapheld-dst-again", "emu-snapheld-dst-again-1").await;
     let reported = again.ids_in(&router, case, DATABASE).await;
     assert_eq!(
         reported,

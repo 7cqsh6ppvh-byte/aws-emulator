@@ -256,6 +256,22 @@ async fn provisioned(router: &MultiServiceRouter, identifier: &str, secret: &str
     .served("create the DB cluster");
     let cluster_arn = element(&created, "DBClusterArn");
 
+    // A Data API call is RUN by a DB instance of the cluster, so the cluster is given the
+    // writer AWS needs before any statement is sent: `db.serverless` is the class an
+    // Aurora Serverless v2 member is created with (`CreateDBInstance$DBInstanceClass`).
+    rds(
+        router,
+        "CreateDBInstance",
+        &[
+            ("DBInstanceIdentifier", &format!("{identifier}-writer")),
+            ("DBClusterIdentifier", identifier),
+            ("Engine", "aurora-postgresql"),
+            ("DBInstanceClass", "db.serverless"),
+        ],
+    )
+    .await
+    .served("create the cluster's writer instance");
+
     // The Data API answers for a cluster the control plane reports `available`, which the
     // clock makes due: looked for again until it holds rather than waited out.
     let deadline = Instant::now() + POLL_DEADLINE;

@@ -146,6 +146,27 @@ pub(crate) async fn available_cluster(router: &MultiServiceRouter, row: &Row) ->
     );
     let published = (text(&created, "Endpoint"), text(&created, "Port"));
 
+    // A Data API call is RUN by a DB instance of the cluster, so the cluster is given the
+    // writer AWS needs before either door is used: `db.serverless` is the class an Aurora
+    // Serverless v2 member is created with (`CreateDBInstance$DBInstanceClass`).
+    expect_ok(
+        row.case,
+        call(
+            router,
+            "CreateDBInstance",
+            &[
+                (
+                    "DBInstanceIdentifier",
+                    format!("{}-writer", row.identifier),
+                ),
+                ("DBClusterIdentifier", row.identifier.to_string()),
+                ("Engine", row.engine.to_string()),
+                ("DBInstanceClass", "db.serverless".to_string()),
+            ],
+        )
+        .await,
+    );
+
     // A client connects once the cluster reports `available`, which the clock makes due: the
     // loop waits for THAT condition rather than for a span of time.
     let lookup = [("DBClusterIdentifier", row.identifier)];

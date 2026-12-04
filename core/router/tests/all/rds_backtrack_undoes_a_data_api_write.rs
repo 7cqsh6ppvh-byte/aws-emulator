@@ -170,6 +170,22 @@ impl Cluster {
         .await;
         let secret = block_of(&created, "MasterUserSecret")
             .unwrap_or_else(|| panic!("setup: a managed-password cluster reports its secret: {created}"));
+        // A Data API call is RUN by a DB instance of the cluster, so the cluster is given
+        // the writer AWS needs before any statement is sent: `db.serverless` is the class
+        // an Aurora Serverless v2 member is created with
+        // (`CreateDBInstance$DBInstanceClass`).
+        served(
+            router,
+            "setup",
+            "CreateDBInstance",
+            &[
+                ("DBInstanceIdentifier", &format!("{CLUSTER}-writer")),
+                ("DBClusterIdentifier", CLUSTER),
+                ("Engine", "aurora-mysql"),
+                ("DBInstanceClass", "db.serverless"),
+            ],
+        )
+        .await;
         let held = Self {
             arn: element(&created, "DBClusterArn"),
             secret_arn: element(secret, "SecretArn"),

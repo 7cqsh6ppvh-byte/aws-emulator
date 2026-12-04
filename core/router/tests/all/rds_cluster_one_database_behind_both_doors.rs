@@ -518,12 +518,16 @@ fn read_cstring(body: &[u8], at: usize) -> (String, usize) {
 }
 
 /// The cluster this suite serves both doors of: its ARN, the credential its Data API calls
-/// authenticate with, and the address its engine endpoint publishes.
+/// authenticate with, the address its engine endpoint publishes, and the member DB instance
+/// that runs its calls.
 pub(crate) struct Provisioned {
     pub(crate) cluster_arn: String,
     pub(crate) secret_arn: String,
     pub(crate) address: String,
     pub(crate) port: u16,
+    /// The `DBInstanceIdentifier` of the cluster's writer, which is the member a Data API
+    /// call is run by and the one whose own endpoint is a door of this cluster.
+    pub(crate) writer: String,
 }
 
 /// Create the cluster with its Data API HTTP endpoint on and a secret carrying its master
@@ -549,6 +553,23 @@ pub(crate) async fn provisioned(
     .await
     .served("create the DB cluster");
     let cluster_arn = element(&created, "DBClusterArn");
+
+    // A Data API call is RUN by a DB instance of the cluster, so the cluster is given the
+    // writer AWS needs before any statement is sent: `db.serverless` is the class an
+    // Aurora Serverless v2 member is created with (`CreateDBInstance$DBInstanceClass`).
+    let writer = format!("{identifier}-writer");
+    rds(
+        router,
+        "CreateDBInstance",
+        &params![
+            "DBInstanceIdentifier" => writer.as_str(),
+            "DBClusterIdentifier" => identifier,
+            "Engine" => "aurora-postgresql",
+            "DBInstanceClass" => "db.serverless",
+        ],
+    )
+    .await
+    .served("create the cluster's writer instance");
 
     // A client connects once the cluster reports `available`, which the clock makes due:
     // looked for again until it holds rather than waited out.
@@ -614,6 +635,7 @@ pub(crate) async fn provisioned(
         secret_arn,
         address,
         port,
+        writer,
     }
 }
 

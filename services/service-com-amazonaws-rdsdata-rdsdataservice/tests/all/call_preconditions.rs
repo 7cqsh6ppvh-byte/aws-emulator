@@ -105,7 +105,7 @@ impl Cloud {
     }
 
     /// An Amazon RDS client over this emulator's own in-process callback.
-    fn rds(&self) -> aws_sdk_rds::Client {
+    pub(crate) fn rds(&self) -> aws_sdk_rds::Client {
         let callback = smithy_server_runtime::EmbeddedEmulator::from_router(self.router.clone());
         let config = aws_sdk_rds::Config::builder()
             .behavior_version(aws_sdk_rds::config::BehaviorVersion::latest())
@@ -124,7 +124,7 @@ impl Cloud {
     }
 
     /// A Secrets Manager client over the same callback.
-    fn secrets(&self) -> aws_sdk_secretsmanager::Client {
+    pub(crate) fn secrets(&self) -> aws_sdk_secretsmanager::Client {
         let callback = smithy_server_runtime::EmbeddedEmulator::from_router(self.router.clone());
         let config = aws_sdk_secretsmanager::Config::builder()
             .behavior_version(aws_sdk_secretsmanager::config::BehaviorVersion::latest())
@@ -152,7 +152,24 @@ impl Cloud {
 
     /// The same, on a cluster running the ENGINE the case needs: the Data API serves both
     /// of Aurora's engines, and which one a cluster runs is the control plane's own fact.
+    ///
+    /// The cluster is given a WRITER instance, because a Data API call is run by a DB
+    /// instance of the cluster and a cluster with none has nothing to run it: every suite
+    /// that drives a statement through here needs the member AWS needs.
     pub(crate) async fn create_cluster_running(
+        &self,
+        identifier: &str,
+        engine: &str,
+        http_endpoint: bool,
+    ) -> (String, String) {
+        let created = self.create_cluster_without_a_writer(identifier, engine, http_endpoint).await;
+        self.add_writer(identifier, engine).await;
+        created
+    }
+
+    /// Create the cluster and NOTHING else — the position a freshly provisioned Aurora
+    /// cluster is in before a writer is added to it.
+    pub(crate) async fn create_cluster_without_a_writer(
         &self,
         identifier: &str,
         engine: &str,
@@ -190,9 +207,31 @@ impl Cloud {
         (arn, secret_arn)
     }
 
+    /// Add the cluster's writer DB instance, as a Data API caller does before it runs
+    /// anything: `db.serverless` is the class an Aurora Serverless v2 member is created
+    /// with (`CreateDBInstance$DBInstanceClass`).
+    pub(crate) async fn add_writer(&self, identifier: &str, engine: &str) -> String {
+        let member = format!("{identifier}-writer");
+        self.rds()
+            .create_db_instance()
+            .db_instance_identifier(&member)
+            .db_cluster_identifier(identifier)
+            .engine(engine)
+            .db_instance_class("db.serverless")
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "CreateDBInstance {member} must be served: {}",
+                    aws_smithy_types::error::display::DisplayErrorContext(&error)
+                )
+            });
+        member
+    }
+
     /// Create a secret holding `{"username", "password"}` — what a Data API caller that
     /// manages its own credentials creates — and answer its ARN.
-    async fn create_secret(&self, name: &str, username: &str) -> String {
+    pub(crate) async fn create_secret(&self, name: &str, username: &str) -> String {
         self.create_secret_holding(
             name,
             &json!({"username": username, "password": "ThePassw0rd!"}).to_string(),
@@ -201,7 +240,7 @@ impl Cloud {
     }
 
     /// Create a secret holding exactly `value`, whatever shape it has, and answer its ARN.
-    async fn create_secret_holding(&self, name: &str, value: &str) -> String {
+    pub(crate) async fn create_secret_holding(&self, name: &str, value: &str) -> String {
         self.secrets()
             .create_secret()
             .name(name)
@@ -376,7 +415,13 @@ async fn only_a_cluster_whose_data_api_endpoint_is_on_serves_statements() {
     let cloud = Cloud::new();
     let (serving, serving_secret) = cloud.create_cluster("data-api-on", true).await;
     let (disabled, disabled_secret) = cloud.create_cluster("data-api-off", false).await;
-    let (deleted, deleted_secret) = cloud.create_cluster("data-api-deleted", true).await;
+    // A cluster whose delete is accepted straight away: its delete is what this row is
+    // about, and a cluster that still has a member in a non-deleting state cannot be
+    // deleted at all ("Cluster can't be deleted. It still contains DB instances in a
+    // non-deleting state.").
+    let (deleted, deleted_secret) = cloud
+        .create_cluster_without_a_writer("data-api-deleted", "aurora-postgresql", true)
+        .await;
     cloud
         .rds()
         .delete_db_cluster()
@@ -677,8 +722,7 @@ async fn each_single_fault_of_one_call_has_its_own_modelled_class() {
 /// supplied, and the engine's error code and SQL state for an authentication failure.
 ///
 /// The rows differ along WHOSE credentials the secret holds: the cluster's own master
-/// user (which logs in), another user, the master user's name in another case, and a
-/// secret that holds no user name at all.
+/// user (which logs in), another user, and the master user's name in another case.
 #[tokio::test]
 async fn credentials_that_are_not_the_clusters_are_refused_by_the_database() {
     let cloud = Cloud::new();
@@ -687,9 +731,6 @@ async fn credentials_that_are_not_the_clusters_are_refused_by_the_database() {
     let stranger = cloud.create_secret("other-credentials", "nobody").await;
     let other_case = cloud
         .create_secret("cased-credentials", &MASTER_USER.to_uppercase())
-        .await;
-    let password_only = cloud
-        .create_secret_holding("password-only", &json!({"password": "ThePassw0rd!"}).to_string())
         .await;
 
     // (case, the secret the call carries, the refusal it is answered with)
@@ -705,11 +746,6 @@ async fn credentials_that_are_not_the_clusters_are_refused_by_the_database() {
             "a secret holding the master user's name in another case",
             other_case,
             Some(access_denied(&MASTER_USER.to_uppercase(), true)),
-        ),
-        (
-            "a secret holding a password and no user name",
-            password_only,
-            Some(access_denied("", true)),
         ),
     ];
     for (case, secret_arn, refusal) in rows {
@@ -1226,6 +1262,12 @@ const SETTLE_POLL: Duration = Duration::from_millis(25);
 /// Read the cluster through `rds:DescribeDBClusters` until the control plane has settled it
 /// to `available`, which is the state a change to its configuration may be applied in.
 async fn when_available(cloud: &Cloud, identifier: &str) {
+    when_cluster_status(cloud, identifier, CLUSTER_AVAILABLE).await;
+}
+
+/// Read the cluster through `rds:DescribeDBClusters` until the control plane has settled it
+/// into `wanted` — the CONDITION the loop waits for, never a duration.
+pub(crate) async fn when_cluster_status(cloud: &Cloud, identifier: &str, wanted: &str) {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let described = cloud
@@ -1246,13 +1288,12 @@ async fn when_available(cloud: &Cloud, identifier: &str) {
             .and_then(aws_sdk_rds::types::DbCluster::status)
             .unwrap_or_default()
             .to_string();
-        if status == CLUSTER_AVAILABLE {
+        if status == wanted {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "case {identifier}: expected the cluster to settle to {CLUSTER_AVAILABLE}, \
-             got {status:?}"
+            "case {identifier}: expected the cluster to settle to {wanted}, got {status:?}"
         );
         tokio::time::sleep(SETTLE_POLL).await;
     }

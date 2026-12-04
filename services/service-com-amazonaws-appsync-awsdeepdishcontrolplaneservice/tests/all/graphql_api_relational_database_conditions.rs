@@ -702,7 +702,7 @@ async fn given_postgres_cluster(router: &MultiServiceRouter, identifier: &str) -
         .identity_cache(aws_sdk_rds::config::IdentityCache::no_cache())
         .stalled_stream_protection(aws_sdk_rds::config::StalledStreamProtectionConfig::disabled())
         .build();
-    let created = aws_sdk_rds::Client::from_conf(config)
+    let created = aws_sdk_rds::Client::from_conf(config.clone())
         .create_db_cluster()
         .db_cluster_identifier(identifier)
         .engine(POSTGRES_ENGINE)
@@ -715,6 +715,23 @@ async fn given_postgres_cluster(router: &MultiServiceRouter, identifier: &str) -
         .unwrap_or_else(|error| {
             panic!(
                 "CreateDBCluster for {identifier} must be served: {}",
+                aws_smithy_types::error::display::DisplayErrorContext(&error)
+            )
+        });
+    // A Data API call is RUN by a DB instance of the cluster, so the cluster is given the
+    // writer AWS needs before any statement is sent: `db.serverless` is the class an
+    // Aurora Serverless v2 member is created with (`CreateDBInstance$DBInstanceClass`).
+    aws_sdk_rds::Client::from_conf(config)
+        .create_db_instance()
+        .db_instance_identifier(format!("{identifier}-writer"))
+        .db_cluster_identifier(identifier)
+        .engine(POSTGRES_ENGINE)
+        .db_instance_class("db.serverless")
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "CreateDBInstance for {identifier} must be served: {}",
                 aws_smithy_types::error::display::DisplayErrorContext(&error)
             )
         });

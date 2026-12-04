@@ -167,6 +167,22 @@ async fn restore(
     // A restore publishes no Data API endpoint of its own: the client turns one on, exactly as
     // it does on a cluster it created.
     served(router, case, "EnableHttpEndpoint", &[("ResourceArn", &arn)]).await;
+    // And a Data API call is RUN by a DB instance of the cluster, so the restored cluster is
+    // given its writer too: `db.serverless` is the class an Aurora Serverless v2 member is
+    // created with (`CreateDBInstance$DBInstanceClass`).
+    let writer = format!("{identifier}-writer");
+    served(
+        router,
+        case,
+        "CreateDBInstance",
+        &[
+            ("DBInstanceIdentifier", writer.as_str()),
+            ("DBClusterIdentifier", identifier),
+            ("Engine", ENGINE),
+            ("DBInstanceClass", "db.serverless"),
+        ],
+    )
+    .await;
     let deadline = Instant::now() + POLL_DEADLINE;
     loop {
         let answered =

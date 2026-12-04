@@ -161,6 +161,26 @@ impl Cluster {
             status, 200,
             "setup: CreateDBCluster({identifier:?}) must succeed, got {status} with {created}"
         );
+        // A Data API call is RUN by a DB instance of the cluster, so the cluster is given
+        // the writer AWS needs before any statement is sent: `db.serverless` is the class
+        // an Aurora Serverless v2 member is created with
+        // (`CreateDBInstance$DBInstanceClass`).
+        let member = format!("{identifier}-writer");
+        let (status, joined) = rds(
+            router,
+            "CreateDBInstance",
+            &[
+                ("DBInstanceIdentifier", member.as_str()),
+                ("DBClusterIdentifier", identifier),
+                ("Engine", "aurora-postgresql"),
+                ("DBInstanceClass", "db.serverless"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup: CreateDBInstance({member:?}) must succeed, got {status} with {joined}"
+        );
         let secret = block_of(&created, "MasterUserSecret").unwrap_or_else(|| {
             panic!("setup: a managed-password cluster reports its secret: {created}")
         });

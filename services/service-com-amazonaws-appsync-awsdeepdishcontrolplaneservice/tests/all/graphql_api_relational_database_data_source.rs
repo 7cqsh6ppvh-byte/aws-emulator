@@ -763,6 +763,23 @@ pub(crate) async fn given_cluster(router: &MultiServiceRouter, identifier: &str)
             .unwrap_or_else(|| panic!("a managed-password cluster reports its secret"))
             .to_string(),
     };
+    // A Data API call is RUN by a DB instance of the cluster, so the cluster is given the
+    // writer AWS needs before any statement is sent: `db.serverless` is the class an
+    // Aurora Serverless v2 member is created with (`CreateDBInstance$DBInstanceClass`).
+    rds(router)
+        .create_db_instance()
+        .db_instance_identifier(format!("{identifier}-writer"))
+        .db_cluster_identifier(identifier)
+        .engine(ENGINE)
+        .db_instance_class("db.serverless")
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "CreateDBInstance for {identifier} must be served: {}",
+                aws_smithy_types::error::display::DisplayErrorContext(&error)
+            )
+        });
     execute(
         router,
         &held,

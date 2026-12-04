@@ -273,6 +273,16 @@ fn refused(refusal: crate::state::preconditions::Refusal) -> BatchExecuteStateme
                 HttpEndpointNotEnabledException { message },
             )
         }
+        crate::state::preconditions::Refusal::DatabaseNotFound(_) => {
+            BatchExecuteStatementErrorModeled::DatabaseNotFoundException(
+                DatabaseNotFoundException { message },
+            )
+        }
+        crate::state::preconditions::Refusal::InvalidResourceState(_) => {
+            BatchExecuteStatementErrorModeled::InvalidResourceStateException(
+                InvalidResourceStateException { message },
+            )
+        }
         crate::state::preconditions::Refusal::SecretsError(_) => {
             BatchExecuteStatementErrorModeled::SecretsErrorException(SecretsErrorException {
                 message,

@@ -83,6 +83,12 @@ pub(crate) const DATA_API_START_UP_CLASSES: &[&str] = &[
     "DatabaseUnavailableException",
 ];
 
+/// The class the Data API refuses a call on a cluster that has no DB instance with, which
+/// only adding a member clears (`smithy_query(query="operation",
+/// operation="ExecuteStatement")`: `DatabaseNotFoundException`, "The DB cluster doesn't have
+/// a DB instance").
+pub(crate) const MISSING_WRITER_CLASS: &str = "DatabaseNotFoundException";
+
 /// The emulator as it is ASSEMBLED, on one engine: the hops Amazon RDS makes to Secrets
 /// Manager and to Amazon EC2, and the ones the Data API makes back to Amazon RDS, are
 /// dispatched into this same router.
@@ -238,6 +244,31 @@ impl Addressed {
     /// a generous deadline — and ONLY those, so a refusal that will never clear fails the
     /// suite where it happens instead of as a timeout.
     pub(crate) async fn await_data_api(&self, router: &MultiServiceRouter, case: &str) {
+        self.await_the_data_api(router, case, false).await;
+    }
+
+    /// Poll until the Data API answers, or until it reports that the cluster has no DB
+    /// INSTANCE to run the call.
+    ///
+    /// A Data API call is run by a member of the cluster, so that 404 is what a cluster
+    /// whose writer has not been created yet answers, and the only thing that clears it is
+    /// adding the writer — which is the caller's own next step.
+    pub(crate) async fn await_data_api_or_a_missing_writer(
+        &self,
+        router: &MultiServiceRouter,
+        case: &str,
+    ) {
+        self.await_the_data_api(router, case, true).await;
+    }
+
+    /// The poll both of the two waits above are: `missing_writer_settles_it` says whether
+    /// the member 404 ends it as well as an answered statement does.
+    async fn await_the_data_api(
+        &self,
+        router: &MultiServiceRouter,
+        case: &str,
+        missing_writer_settles_it: bool,
+    ) {
         let deadline = Instant::now() + DEADLINE;
         loop {
             let (status, answered) = self.statement_in(router, DATABASE, "SELECT 1").await;
@@ -245,6 +276,9 @@ impl Addressed {
                 return;
             }
             let class = error_class(&answered);
+            if missing_writer_settles_it && class == MISSING_WRITER_CLASS {
+                return;
+            }
             assert!(
                 DATA_API_START_UP_CLASSES.contains(&class.as_str()),
                 "case {case:?}: the Data API must answer on {:?} or be starting up, got {status} \
@@ -514,7 +548,7 @@ pub(crate) async fn create_source_cluster(
         secret_arn: await_active_secret(router, case, identifier).await,
     };
     await_available_cluster(router, case, identifier).await;
-    addressed.await_data_api(router, case).await;
+    addressed.await_data_api_or_a_missing_writer(router, case).await;
     addressed
 }
 

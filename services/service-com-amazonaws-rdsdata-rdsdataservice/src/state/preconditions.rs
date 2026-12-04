@@ -21,13 +21,18 @@
 //!    never created, or one whose delete has been accepted) has no such endpoint either,
 //!    so both are the same refusal: the Data API reports what it could not reach, not
 //!    whether something exists in an account.
-//! 4. **the secret** — the credentials the call authenticates with are fetched from
+//! 4. **the DB instance that serves it** — the endpoint is on the cluster, but a statement
+//!    is run by a DB INSTANCE of it: a cluster the control plane reports no member for has
+//!    nothing to run it, and a member whose stop has been accepted or completed runs
+//!    nothing either. Each is its own modelled class, so a client can tell a cluster that
+//!    was never given a writer from one that was stopped.
+//! 5. **the secret** — the credentials the call authenticates with are fetched from
 //!    Secrets Manager, so a secret that cannot be retrieved or does not hold credentials
 //!    is refused before the statement runs.
-//! 5. **the login** — those credentials have to be the cluster's: the database refuses a
+//! 6. **the login** — those credentials have to be the cluster's: the database refuses a
 //!    user it does not have, and the Data API passes that refusal through.
-//! 6. **the database** — a statement runs against a database the cluster HAS.
-//! 7. **the transaction** — a `transactionId` that cannot be an id of the cluster the call
+//! 7. **the database** — a statement runs against a database the cluster HAS.
+//! 8. **the transaction** — a `transactionId` that cannot be an id of the cluster the call
 //!    named is refused as a validation fault, ahead of the transaction store the
 //!    operation would otherwise look it up in.
 //!
@@ -62,6 +67,13 @@ pub enum Refusal {
     /// There is no Data API endpoint on the cluster the request addressed: HTTP 400
     /// `HttpEndpointNotEnabledException`.
     HttpEndpointNotEnabled(String),
+    /// The cluster has no DB instance to serve the call: HTTP 404
+    /// `DatabaseNotFoundException`, whose own doc is "The DB cluster doesn't have a DB
+    /// instance."
+    DatabaseNotFound(String),
+    /// The cluster's DB instance is not in a state that serves traffic: HTTP 400
+    /// `InvalidResourceStateException`.
+    InvalidResourceState(String),
     /// The secret could not be retrieved: HTTP 400 `SecretsErrorException`.
     SecretsError(String),
     /// The secret was retrieved and is not usable credentials: HTTP 400
@@ -79,6 +91,8 @@ impl Refusal {
             Self::Validation(message)
             | Self::AccessDenied(message)
             | Self::HttpEndpointNotEnabled(message)
+            | Self::DatabaseNotFound(message)
+            | Self::InvalidResourceState(message)
             | Self::SecretsError(message)
             | Self::InvalidSecret(message)
             | Self::DatabaseError(message) => message.clone(),
@@ -118,6 +132,32 @@ fn http_endpoint_not_enabled(resource_arn: &str) -> Refusal {
     ))
 }
 
+/// What the Data API tells a caller whose cluster has no DB INSTANCE to run the call:
+/// "Cannot find DBInstance in DBCluster " + the `resourceArn` the request carried + ".",
+/// the sentence of the modelled class whose own doc is "The DB cluster doesn't have a DB
+/// instance."
+fn no_db_instance(resource_arn: &str) -> Refusal {
+    Refusal::DatabaseNotFound(format!(
+        "Cannot find DBInstance in DBCluster {resource_arn}."
+    ))
+}
+
+/// What it tells one whose DB instance is not running: the instance it would have run on,
+/// named by the immutable `DbiResourceId` the control plane reports for it, the state that
+/// instance is in, and what to do about it.
+fn instance_not_serving(resource_id: &str, state: &str) -> Refusal {
+    Refusal::InvalidResourceState(format!(
+        "The instance {resource_id} is in {state} state. Please start the instance and try \
+         again once the instance is available."
+    ))
+}
+
+/// The lifecycle states in which a DB instance runs nothing because its STOP has been
+/// accepted (`stopping`) or has completed (`stopped`) — "when you stop a DB cluster, its DB
+/// instances are also stopped", and neither a stopping nor a stopped instance serves
+/// traffic.
+const STOPPED_STATES: [&str; 2] = ["stopping", "stopped"];
+
 /// The validation fault for a statement with nothing in it.
 ///
 /// `sql` is required and `SqlStatement` carries no minimum length, so an empty statement
@@ -133,10 +173,6 @@ const EMPTY_SQL_MESSAGE: &str = "SQL is empty";
 /// so instead of being told its call was fine. Decided on the call's own members, ahead of
 /// resolving anything, because nothing has to be resolved to see it.
 const SCHEMA_UNSUPPORTED_MESSAGE: &str = "The schema parameter isn't supported.";
-
-/// The user name the engine's access-denied diagnostic names when the secret carries
-/// none: a login with no user name is a login as nobody.
-const NO_USER_NAME: &str = "";
 
 /// The address the data plane sees the Data API connect from. The Data API runs in this
 /// process, so the connection it makes to the engine is a loopback one; the engine's own
@@ -189,6 +225,13 @@ pub async fn admit<Eng: Send + Sync + 'static>(
         if !cluster.serves_the_data_api {
             return Err(http_endpoint_not_enabled(call.resource_arn));
         }
+        // The endpoint is the CLUSTER's, but the call is run by a DB INSTANCE of it: a
+        // cluster the control plane reports no member for has nothing to run it, and the
+        // member that would have is read from the instance store so that its own state
+        // decides too.
+        let writer = cluster.require_a_db_instance(call.resource_arn)?;
+        let serving = describe_instance(ctx, addressed.cluster_region, writer).await;
+        cluster.require_the_instance_is_running(serving.as_ref())?;
     }
     let credentials =
         retrieve_credentials(ctx, addressed.secret_region, call.secret_arn).await?;
@@ -221,7 +264,7 @@ pub async fn admit<Eng: Send + Sync + 'static>(
         // identity the call authenticated with and so the user the engine reports for the
         // session. `None` where no secret answered, which leaves what a previous call
         // resolved alone.
-        login: credentials.and_then(|credentials| credentials.username),
+        login: credentials.map(|credentials| credentials.username),
         // WHETHER the cluster can be rewound to a time it held the data of, which is what
         // decides whether the data a statement of this call commits is kept as a consistent
         // point of the cluster (`super::consistent_points`). `None` where no control plane
@@ -377,6 +420,14 @@ struct ClusterFacts {
     /// Whether there is a Data API HTTP endpoint on it at all: a live cluster with
     /// `EnableHttpEndpoint` turned on.
     serves_the_data_api: bool,
+    /// `Status`: the lifecycle state the cluster itself reports, which is what says whether
+    /// its members have been stopped with it. `None` for a cluster whose record names none,
+    /// which decides nothing.
+    status: Option<String>,
+    /// The member `DBClusterMembers` reports `IsClusterWriter` for — the DB instance that
+    /// runs a call on this cluster, by its `DBInstanceIdentifier`. `None` for a cluster the
+    /// control plane reports no member for, which is a cluster with nothing to run a call.
+    writer: Option<String>,
     /// `MasterUsername`: the user of the cluster, which is the login the Data API's
     /// secret has to carry. `None` for a cluster whose record names none, which decides
     /// nothing.
@@ -404,11 +455,58 @@ impl ClusterFacts {
     fn absent() -> Self {
         Self {
             serves_the_data_api: false,
+            status: None,
+            writer: None,
             master_username: None,
             database_name: None,
             engine: None,
             resource_id: None,
             backtrack_window: None,
+        }
+    }
+
+    /// The DB instance that runs a call on this cluster, or refuse a cluster that has
+    /// none.
+    ///
+    /// A cluster's Data API endpoint is served by a DB INSTANCE of the cluster, so a
+    /// cluster the control plane reports no member for cannot run a statement, open a
+    /// transaction or end one: the modelled class for it is the one whose doc is "The DB
+    /// cluster doesn't have a DB instance", and nothing of the call is carried out. This is
+    /// also the documented readiness signal of a freshly provisioned cluster, so a client
+    /// polling until it stops being refused learns when a writer is really there.
+    fn require_a_db_instance(&self, resource_arn: &str) -> Result<&str, Refusal> {
+        self.writer
+            .as_deref()
+            .ok_or_else(|| no_db_instance(resource_arn))
+    }
+
+    /// Refuse a call whose DB instance has been stopped.
+    ///
+    /// A stopped DB instance runs nothing, so a call that would have reached it is refused
+    /// before anything is executed and no row of it is applied — the state is the
+    /// instance's own where the instance reports one of the stopped states, and otherwise
+    /// the cluster's, because stopping a cluster stops its members with it.
+    ///
+    /// `None`, and an instance the control plane names no `DbiResourceId` for, leave the
+    /// question UNDECIDED: the instance store said nothing about the member, and this leg
+    /// refuses only on what an owner answered.
+    fn require_the_instance_is_running(
+        &self,
+        serving: Option<&InstanceFacts>,
+    ) -> Result<(), Refusal> {
+        let Some(serving) = serving else {
+            return Ok(());
+        };
+        let Some(resource_id) = serving.resource_id.as_deref() else {
+            return Ok(());
+        };
+        let stopped = [serving.status.as_deref(), self.status.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|state| STOPPED_STATES.contains(state));
+        match stopped {
+            None => Ok(()),
+            Some(state) => Err(instance_not_serving(resource_id, state)),
         }
     }
 
@@ -423,13 +521,13 @@ impl ClusterFacts {
         let Some(master) = &self.master_username else {
             return Ok(());
         };
-        if credentials.username.as_deref() == Some(master.as_str()) {
+        if credentials.username == *master {
             return Ok(());
         }
         Err(Refusal::DatabaseError(format!(
             "Access denied for user '{}'@'{DATA_API_CLIENT_ADDRESS}' (using password: {}); \
              Error code: 1045; SQLState: 28000",
-            credentials.username.as_deref().unwrap_or(NO_USER_NAME),
+            credentials.username,
             if credentials.has_password { "YES" } else { "NO" }
         )))
     }
@@ -517,6 +615,16 @@ async fn describe_cluster(
     Some(ClusterFacts {
         serves_the_data_api: record.http_endpoint_enabled() == Some(true)
             && !being_deleted(record),
+        status: record.status().map(str::to_string),
+        // Writer first: `DBClusterMembers` reports exactly one member as the cluster's
+        // writer, and that is the instance a call of this API is run by.
+        writer: record
+            .db_cluster_members()
+            .iter()
+            .find(|member| member.is_cluster_writer() == Some(true))
+            .or_else(|| record.db_cluster_members().first())
+            .and_then(::aws_sdk_rds::types::DbClusterMember::db_instance_identifier)
+            .map(str::to_string),
         master_username: record.master_username().map(str::to_string),
         database_name: record.database_name().map(str::to_string),
         engine: record.engine().map(str::to_string),
@@ -524,6 +632,63 @@ async fn describe_cluster(
         backtrack_window: record.backtrack_window(),
     })
 }
+
+/// What the Amazon RDS control plane answers about the DB instance that serves the
+/// cluster.
+#[derive(Debug, Clone)]
+struct InstanceFacts {
+    /// `DbiResourceId`: the instance's own immutable id, which is what a refusal about the
+    /// instance names it by. `None` for an instance whose record names none.
+    resource_id: Option<String>,
+    /// `DBInstanceStatus`: the lifecycle state the instance reports, which is what says
+    /// whether it runs anything.
+    status: Option<String>,
+}
+
+/// Ask Amazon RDS about the DB instance `identifier` names, in the Region the cluster was
+/// resolved in — the instance store is where a member's own id and state live, and
+/// `DBClusterMembers` carries neither.
+///
+/// `None` when the question is UNDECIDED, for the same reasons [`describe_cluster`] answers
+/// `None`: an emulator assembled without that control plane, and an instance it holds no
+/// record for, say nothing about the member's state.
+async fn describe_instance(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    identifier: &str,
+) -> Option<InstanceFacts> {
+    let answer = rds(ctx, region)
+        .describe_db_instances()
+        .db_instance_identifier(identifier)
+        .send()
+        .await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            use ::aws_sdk_rds::error::ProvideErrorMetadata;
+            if !error.code().is_some_and(|code| {
+                TRANSPORT_REFUSALS.contains(&code) || code == DB_INSTANCE_NOT_FOUND_CODE
+            }) {
+                ::tracing::warn!(
+                    %region,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the DB instance serving a Data API call could not be resolved"
+                );
+            }
+            return None;
+        }
+    };
+    let record = answer.db_instances().first()?;
+    Some(InstanceFacts {
+        resource_id: record.dbi_resource_id().map(str::to_string),
+        status: record.db_instance_status().map(str::to_string),
+    })
+}
+
+/// The error Amazon RDS answers for an instance identifier it holds no record for
+/// (`DBInstanceNotFoundFault`), which says the member is not there rather than that the
+/// store could not be read.
+const DB_INSTANCE_NOT_FOUND_CODE: &str = "DBInstanceNotFound";
 
 /// The databases the ENGINE a cluster runs ships with, which it therefore has from the
 /// moment it exists, beside the one its create named.
@@ -605,8 +770,9 @@ fn held_databases<Eng: Send + Sync + 'static>(
 /// The credentials a secret holds, as the Data API reads them.
 #[derive(Debug, Clone)]
 struct Credentials {
-    /// The `username` entry of the secret's JSON document.
-    username: Option<String>,
+    /// The `username` entry of the secret's JSON document — required, because a secret
+    /// without one holds no login ([`SECRET_WITHOUT_CREDENTIALS_MESSAGE`]).
+    username: String,
     /// Whether it carries a non-empty `password`, which is what the engine's diagnostic
     /// reports as "using password".
     has_password: bool,
@@ -632,9 +798,12 @@ const SECRET_NOT_DECRYPTED_MESSAGE: &str = "The secret couldn't be decrypted.";
 /// What the Data API tells a caller whose secret is not a JSON document.
 const SECRET_NOT_JSON_MESSAGE: &str = "The secret retrieved isn't valid JSON.";
 
-/// What it tells one whose secret IS JSON but carries no credentials to log in with.
+/// What it tells one whose secret IS JSON but does not hold BOTH of the entries a database
+/// login is made of — "enter the database user name and password for the credentials in
+/// the secret": either one missing is the same answer, because neither half on its own is a
+/// login.
 const SECRET_WITHOUT_CREDENTIALS_MESSAGE: &str =
-    "The secret retrieved doesn't contain the username and password of a database user.";
+    "The secret retrieved is missing the username or password.";
 
 /// The error Secrets Manager answers when it could not open a secret's value.
 const SECRET_DECRYPTION_FAILURE_CODE: &str = "DecryptionFailure";
@@ -700,14 +869,14 @@ async fn retrieve_credentials(
     };
     let username = entry("username");
     let password = entry("password");
-    if username.is_none() && password.is_none() {
+    let (Some(username), Some(password)) = (username, password) else {
         return Err(Refusal::InvalidSecret(
             SECRET_WITHOUT_CREDENTIALS_MESSAGE.to_string(),
         ));
-    }
+    };
     Ok(Some(Credentials {
         username,
-        has_password: password.is_some_and(|password| !password.is_empty()),
+        has_password: !password.is_empty(),
     }))
 }
 
@@ -932,6 +1101,8 @@ mod tests {
     fn a_login_the_cluster_has_no_user_for_is_refused_with_the_engines_diagnostic() {
         let cluster = ClusterFacts {
             serves_the_data_api: true,
+            status: Some("available".to_string()),
+            writer: Some("demo-writer".to_string()),
             master_username: Some("admin".to_string()),
             database_name: Some("demo".to_string()),
             engine: Some("aurora-postgresql".to_string()),
@@ -939,17 +1110,12 @@ mod tests {
             backtrack_window: None,
         };
         // (case, the secret's user, whether it carries a password, the refusal expected)
-        let rows: &[(&str, Option<&str>, bool, Option<&str>)] = &[
-            ("the cluster's own user", Some("admin"), true, None),
-            (
-                "the cluster's user without a password",
-                Some("admin"),
-                false,
-                None,
-            ),
+        let rows: &[(&str, &str, bool, Option<&str>)] = &[
+            ("the cluster's own user", "admin", true, None),
+            ("the cluster's user with an empty password", "admin", false, None),
             (
                 "another user",
-                Some("nobody"),
+                "nobody",
                 true,
                 Some(
                     "Access denied for user 'nobody'@'127.0.0.1' (using password: YES); \
@@ -957,8 +1123,8 @@ mod tests {
                 ),
             ),
             (
-                "another user with no password",
-                Some("nobody"),
+                "another user with an empty password",
+                "nobody",
                 false,
                 Some(
                     "Access denied for user 'nobody'@'127.0.0.1' (using password: NO); \
@@ -967,19 +1133,10 @@ mod tests {
             ),
             (
                 "the cluster's user in another case",
-                Some("ADMIN"),
+                "ADMIN",
                 true,
                 Some(
                     "Access denied for user 'ADMIN'@'127.0.0.1' (using password: YES); \
-                     Error code: 1045; SQLState: 28000",
-                ),
-            ),
-            (
-                "a secret naming no user",
-                None,
-                true,
-                Some(
-                    "Access denied for user ''@'127.0.0.1' (using password: YES); \
                      Error code: 1045; SQLState: 28000",
                 ),
             ),
@@ -987,7 +1144,7 @@ mod tests {
         for (case, username, has_password, expected) in rows {
             let refused = cluster
                 .require_login(&Credentials {
-                    username: username.map(str::to_string),
+                    username: (*username).to_string(),
                     has_password: *has_password,
                 })
                 .err()
@@ -1008,12 +1165,144 @@ mod tests {
         assert!(
             unknown_user
                 .require_login(&Credentials {
-                    username: Some("nobody".to_string()),
+                    username: "nobody".to_string(),
                     has_password: true,
                 })
                 .is_ok(),
             "case a cluster naming no master user: expected the login admitted"
         );
+    }
+
+    /// RULE: a call runs on a DB INSTANCE of the cluster, so a cluster the control plane
+    /// reports no member for is refused HTTP 404 `DatabaseNotFoundException` naming the
+    /// `resourceArn` the request carried, whatever else about the cluster is in place.
+    #[test]
+    fn a_cluster_with_no_db_instance_has_nothing_to_run_the_call() {
+        let cluster = ClusterFacts {
+            serves_the_data_api: true,
+            status: Some("available".to_string()),
+            writer: None,
+            master_username: Some("admin".to_string()),
+            database_name: Some("demo".to_string()),
+            engine: Some("aurora-postgresql".to_string()),
+            resource_id: Some("cluster-DEMO".to_string()),
+            backtrack_window: None,
+        };
+        // The ARN is the request's, so the sentence names whichever cluster was addressed.
+        for arn in [
+            "arn:aws:rds:us-east-1:000000000000:cluster:demo",
+            "arn:aws:rds:eu-west-1:000000000000:cluster:another-cluster",
+        ] {
+            let refused = cluster.require_a_db_instance(arn).err().map(|refusal| refusal.message());
+            assert_eq!(
+                refused.as_deref(),
+                Some(format!("Cannot find DBInstance in DBCluster {arn}.").as_str()),
+                "case {arn:?}: expected AWS's wording, got {refused:?}"
+            );
+        }
+
+        // A cluster that HAS a member answers which instance runs the call.
+        let with_writer = ClusterFacts {
+            writer: Some("demo-writer".to_string()),
+            ..cluster
+        };
+        assert_eq!(
+            with_writer
+                .require_a_db_instance("arn:aws:rds:us-east-1:000000000000:cluster:demo")
+                .ok(),
+            Some("demo-writer"),
+            "case a cluster with a writer: expected the member that runs the call"
+        );
+    }
+
+    /// RULE: the DB instance that would run the call has to be running: an instance whose
+    /// stop has been accepted or completed — its own state, or the cluster's, since
+    /// stopping a cluster stops its members with it — is refused HTTP 400
+    /// `InvalidResourceStateException` naming that instance's `DbiResourceId` and its
+    /// state.
+    ///
+    /// The rows differ along WHOSE state says so and WHICH state it is, and along what the
+    /// instance store answered at all.
+    #[test]
+    fn a_stopped_db_instance_runs_nothing() {
+        let resource_id = "db-ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let instance = |status: Option<&str>, resource_id: Option<&str>| InstanceFacts {
+            resource_id: resource_id.map(str::to_string),
+            status: status.map(str::to_string),
+        };
+        let cluster_in = |status: &str| ClusterFacts {
+            serves_the_data_api: true,
+            status: Some(status.to_string()),
+            writer: Some("demo-writer".to_string()),
+            master_username: Some("admin".to_string()),
+            database_name: Some("demo".to_string()),
+            engine: Some("aurora-postgresql".to_string()),
+            resource_id: Some("cluster-DEMO".to_string()),
+            backtrack_window: None,
+        };
+        let stopped_sentence = |state: &str| {
+            format!(
+                "The instance {resource_id} is in {state} state. Please start the instance \
+                 and try again once the instance is available."
+            )
+        };
+        // (case, the cluster's state, what the instance store answered, the refusal)
+        let rows: Vec<(&str, &str, Option<InstanceFacts>, Option<String>)> = vec![
+            (
+                "a running instance of a running cluster",
+                "available",
+                Some(instance(Some("available"), Some(resource_id))),
+                None,
+            ),
+            (
+                "an instance the clock still owes its first availability",
+                "creating",
+                Some(instance(Some("creating"), Some(resource_id))),
+                None,
+            ),
+            (
+                "an instance whose stop has completed",
+                "stopped",
+                Some(instance(Some("stopped"), Some(resource_id))),
+                Some(stopped_sentence("stopped")),
+            ),
+            (
+                "an instance whose stop has been accepted",
+                "stopping",
+                Some(instance(Some("stopping"), Some(resource_id))),
+                Some(stopped_sentence("stopping")),
+            ),
+            (
+                // Stopping a cluster stops its members with it, so the cluster's own state
+                // settles it even where the member has yet to report one.
+                "a stopped cluster whose member reports no state",
+                "stopped",
+                Some(instance(None, Some(resource_id))),
+                Some(stopped_sentence("stopped")),
+            ),
+            (
+                "an instance the store answered nothing about",
+                "stopped",
+                None,
+                None,
+            ),
+            (
+                "an instance the store names no resource id for",
+                "stopped",
+                Some(instance(Some("stopped"), None)),
+                None,
+            ),
+        ];
+        for (case, cluster_status, serving, expected) in rows {
+            let refused = cluster_in(cluster_status)
+                .require_the_instance_is_running(serving.as_ref())
+                .err()
+                .map(|refusal| refusal.message());
+            assert_eq!(
+                refused, expected,
+                "case {case:?}: expected {expected:?}, got {refused:?}"
+            );
+        }
     }
 
     /// RULE: a statement runs against a database the cluster HAS — the one it was created
@@ -1023,6 +1312,8 @@ mod tests {
     fn a_database_the_cluster_does_not_have_is_refused() {
         let cluster = ClusterFacts {
             serves_the_data_api: true,
+            status: Some("available".to_string()),
+            writer: Some("created-writer".to_string()),
             master_username: Some("admin".to_string()),
             database_name: Some("created_with".to_string()),
             engine: Some("aurora-postgresql".to_string()),

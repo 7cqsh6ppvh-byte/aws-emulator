@@ -37,18 +37,11 @@ use aws_emulator_router::{build_router, InMemoryEngine};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{block_of, element};
-use crate::rds_cluster_lifecycle_calls::{await_available_instance, served as rds_served, REGION};
+use crate::rds_cluster_lifecycle_calls::{await_available_instance, REGION};
 use crate::rds_cluster_one_database_behind_both_doors::{
     api_column, execute_statement, provisioned, Provisioned, Refusal, Session, BOOT_STACK_SIZE,
     DATABASE,
 };
-
-/// The engine the clusters below run, the one whose clusters serve the Data API.
-const ENGINE: &str = "aurora-postgresql";
-
-/// The DB instance class a member of an Aurora cluster is provisioned with, from the Aurora
-/// instance classes `CreateDBInstanceMessage$DBInstanceClass` publishes.
-const MEMBER_CLASS: &str = "db.r5.large";
 
 /// The table every row below reads, created once through the Data API.
 const TABLE: &str = "door_rows";
@@ -97,26 +90,17 @@ const DOORS: &[Door] = &[
     },
 ];
 
-/// Add one member DB instance to `cluster` and wait until it reports `available`, answering the
-/// address its own endpoint publishes.
+/// The address the cluster's own writer member publishes on its endpoint, once that member
+/// reports `available`.
+///
+/// The member is the one the cluster was provisioned with ([`provisioned`]): a Data API call
+/// is run by the cluster's writer, so the instance whose endpoint is a door of this cluster
+/// is that same member rather than a second one created here.
 async fn member_endpoint(
     router: &MultiServiceRouter,
     case: &str,
-    cluster: &str,
     instance: &str,
 ) -> (String, u16) {
-    rds_served(
-        router,
-        case,
-        "CreateDBInstance",
-        &[
-            ("DBInstanceIdentifier", instance),
-            ("DBClusterIdentifier", cluster),
-            ("Engine", ENGINE),
-            ("DBInstanceClass", MEMBER_CLASS),
-        ],
-    )
-    .await;
     // A member joins a cluster that is already up, so its own endpoint is ready one span later:
     // looked for again until it holds rather than waited out.
     let reported = await_available_instance(router, case, instance).await;
@@ -232,9 +216,9 @@ fn every_door_of_a_cluster_reads_the_one_volume_the_cluster_holds() {
                 .expect("a current-thread runtime");
             runtime.block_on(async {
                 const CLUSTER: &str = "every-door-cluster";
-                const MEMBER: &str = "every-door-member";
                 let cluster = provisioned(&router, CLUSTER, "every-door-secret").await;
-                let member = member_endpoint(&router, "the cluster's member", CLUSTER, MEMBER).await;
+                let member =
+                    member_endpoint(&router, "the cluster's member", &cluster.writer).await;
 
                 // The rows the HTTP door commits, which every door below must already hold.
                 let mut expected =

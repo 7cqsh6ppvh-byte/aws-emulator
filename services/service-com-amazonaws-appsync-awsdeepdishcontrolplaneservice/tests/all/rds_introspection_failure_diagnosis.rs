@@ -150,19 +150,35 @@ impl Cloud {
         let cluster = created
             .db_cluster()
             .unwrap_or_else(|| panic!("case {identifier}: a created cluster is reported"));
-        (
-            cluster
-                .db_cluster_arn()
-                .unwrap_or_else(|| panic!("case {identifier}: a created cluster carries its ARN"))
-                .to_string(),
-            cluster
-                .master_user_secret()
-                .and_then(aws_sdk_rds::types::MasterUserSecret::secret_arn)
-                .unwrap_or_else(|| {
-                    panic!("case {identifier}: a managed-password cluster reports its secret")
-                })
-                .to_string(),
-        )
+        let arn = cluster
+            .db_cluster_arn()
+            .unwrap_or_else(|| panic!("case {identifier}: a created cluster carries its ARN"))
+            .to_string();
+        let secret_arn = cluster
+            .master_user_secret()
+            .and_then(aws_sdk_rds::types::MasterUserSecret::secret_arn)
+            .unwrap_or_else(|| {
+                panic!("case {identifier}: a managed-password cluster reports its secret")
+            })
+            .to_string();
+        // A Data API call is RUN by a DB instance of the cluster, so the cluster is given
+        // the writer AWS needs: `db.serverless` is the class an Aurora Serverless v2
+        // member is created with (`CreateDBInstance$DBInstanceClass`).
+        self.rds()
+            .create_db_instance()
+            .db_instance_identifier(format!("{identifier}-writer"))
+            .db_cluster_identifier(identifier)
+            .engine("aurora-postgresql")
+            .db_instance_class("db.serverless")
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "case {identifier}: CreateDBInstance must be served: {}",
+                    aws_smithy_types::error::display::DisplayErrorContext(&error)
+                )
+            });
+        (arn, secret_arn)
     }
 
     /// Run one statement against `cluster` through the Data API, which must serve it.

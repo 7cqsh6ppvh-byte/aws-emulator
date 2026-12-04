@@ -313,6 +313,16 @@ fn refused(refusal: crate::state::preconditions::Refusal) -> ExecuteStatementErr
                 HttpEndpointNotEnabledException { message },
             )
         }
+        crate::state::preconditions::Refusal::DatabaseNotFound(_) => {
+            ExecuteStatementErrorModeled::DatabaseNotFoundException(DatabaseNotFoundException {
+                message,
+            })
+        }
+        crate::state::preconditions::Refusal::InvalidResourceState(_) => {
+            ExecuteStatementErrorModeled::InvalidResourceStateException(
+                InvalidResourceStateException { message },
+            )
+        }
         crate::state::preconditions::Refusal::SecretsError(_) => {
             ExecuteStatementErrorModeled::SecretsErrorException(SecretsErrorException { message })
         }
