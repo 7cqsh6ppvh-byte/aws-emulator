@@ -100,6 +100,18 @@ pub use event_streams::{
 /// associated with, and the sentences the operations addressing it word their answers with.
 pub mod segment_streams;
 
+/// The replica definitions a domain holds: the replication configuration each one persisted,
+/// the Region pair replication is supported between, and the sentences the operations
+/// addressing one word their refusals with.
+pub mod domain_replica_definitions;
+
+pub use domain_replica_definitions::{
+    domain_contains_profiles, replica_definition_exists, replica_definition_not_found,
+    replica_region_for, unsupported_replica_region, StoredDomainReplicaDefinition,
+    MAX_REPLICA_DEFINITIONS_PER_DOMAIN, REPLICATION_REGION_PAIR,
+    REPLICA_DEFINITION_RESOURCE_TYPE,
+};
+
 pub use segment_streams::{
     role_cannot_access_stream, role_withholds_delivery, segment_stream_already_active,
     segment_stream_disassociated, segment_stream_domain_not_found, segment_stream_not_found,
@@ -616,6 +628,12 @@ pub struct Domain {
     /// addressed by the domain's own name, and "a domain can have only one associated
     /// stream at a time" ([`StoredSegmentStream`]).
     pub segment_stream: Option<StoredSegmentStream>,
+    /// The domain's replica definitions, keyed by the replica `Region` — the Region is the
+    /// definition's identity within the domain (`@httpLabel` on the operations that read and
+    /// update one), so the (domain, Region) pair identifies exactly one definition. A
+    /// `BTreeMap`, so a listing walks them in one stable order, and bounded by
+    /// [`MAX_REPLICA_DEFINITIONS_PER_DOMAIN`].
+    pub replica_definitions: BTreeMap<String, StoredDomainReplicaDefinition>,
     /// The domain's recommender schemas, keyed by `RecommenderSchemaName` — the name is
     /// the schema's identity within the domain (`@httpLabel` on every recommender-schema
     /// operation), so the (domain, name) pair identifies exactly one schema. A
@@ -1106,6 +1124,7 @@ impl Domain {
             intent_definitions: BTreeMap::new(),
             event_streams: BTreeMap::new(),
             segment_stream: None,
+            replica_definitions: BTreeMap::new(),
             recommender_schemas: BTreeMap::new(),
             key_index: HashMap::new(),
             profile_keys: BTreeMap::new(),

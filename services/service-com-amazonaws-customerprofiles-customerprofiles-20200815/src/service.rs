@@ -62,6 +62,11 @@ pub mod wire;
 /// This service's HAND-AUTHORED type modules. Their `mod` lines live here rather than in
 /// the `@generated` `src/ops/types/mod.rs`, which every model update rewrites from the
 /// model and so drops a hand-written module from. See `src/ops/types_local/mod.rs`.
+///
+/// The `@generated` `types/mod.rs` re-exports the same file as a module of its own, so the
+/// one file is reached under two paths on purpose: every name a hand-written module declares
+/// resolves through `super::types::*` like a generated one.
+#[allow(clippy::duplicate_mod)]
 #[path = "ops/types_local/mod.rs"]
 pub mod types_local;
 

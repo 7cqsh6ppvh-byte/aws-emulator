@@ -317,6 +317,16 @@ pub struct DataStoreResponse {
     pub readiness: Option<Readiness>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#DomainReplicaDefinition")]
+#[derive(Debug, Clone)]
+pub struct DomainReplicaDefinition {
+    pub region: String,
+    pub kms_key: String,
+    pub dead_letter_queue_url: Option<String>,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub last_updated_at: ::aws_smithy_types::DateTime,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#EventTriggerCondition")]
 #[derive(Debug, Clone, Default)]
 pub struct EventTriggerCondition {

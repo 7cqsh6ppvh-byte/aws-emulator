@@ -2,11 +2,15 @@
 
 //! The declaration of this service's HAND-AUTHORED type modules.
 //!
-//! WHY THIS MODULE EXISTS. One of this service's type modules is written by hand:
-//! `types/reported_configuration.rs`, the response field types that report a calculated
-//! attribute definition's configuration structures as present-but-unconfigured. They are
-//! wrappers around the model's own shapes rather than shapes the model declares, so the
-//! op-stub generator never renders them.
+//! WHY THIS MODULE EXISTS. Two of this service's type modules are written by hand:
+//!
+//! * `types/reported_configuration.rs`, the response field types that report a calculated
+//!   attribute definition's configuration structures as present-but-unconfigured. They are
+//!   wrappers around the model's own shapes rather than shapes the model declares, so the
+//!   op-stub generator never renders them.
+//! * `types/domain_stats_types.rs`, the `DomainStats` structure, which is generated from
+//!   the local overlay model `smithy-model/local-additions.json` rather than from the
+//!   published snapshot, so the op-stub generator does not render it either.
 //!
 //! What cannot live in `types/mod.rs` is their DECLARATION. That file carries
 //! `@generated`: a model update rewrites it from the model and lists exactly the modules
@@ -29,3 +33,10 @@ pub mod reported_configuration;
 
 #[allow(unused_imports)]
 pub use reported_configuration::*;
+
+/// The usage statistics a domain reports, declared from the local overlay model.
+#[path = "../types/domain_stats_types.rs"]
+pub mod domain_stats_types;
+
+#[allow(unused_imports)]
+pub use domain_stats_types::*;

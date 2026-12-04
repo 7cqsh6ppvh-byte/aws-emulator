@@ -21,9 +21,13 @@
 //!
 //! `tests/all/domain_stats_local_member.rs` pins both halves: the counter on the wire, and
 //! the overlay against the snapshot's own declaration, which this one must restate in full.
+//!
+//! Because this module is not rendered from the published snapshot, its `mod` line lives in
+//! `src/ops/types_local/mod.rs` rather than in the `@generated` `types/mod.rs` a model
+//! update rewrites, and it is re-exported from there into `types`.
 #![allow(unused_imports)]
 
-use super::*;
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/local-additions.json");
 

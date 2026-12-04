@@ -22,6 +22,7 @@ pub mod batch_get_profile_types;
 pub mod batch_put_profile_object_types;
 pub mod create_calculated_attribute_definition_types;
 pub mod create_domain_layout_types;
+pub mod create_domain_replica_definition_types;
 pub mod create_domain_types;
 pub mod create_event_stream_types;
 pub mod create_event_trigger_types;
@@ -54,14 +55,12 @@ pub mod delete_segment_subscription_types;
 pub mod delete_workflow_types;
 pub mod detect_profile_object_type_types;
 pub mod disassociate_stream_for_segments_types;
-// Declared against the overlay model `smithy-model/local-additions.json` rather than the
-// snapshot — see `smithy-model/LOCAL-ADDITIONS.md`.
-pub mod domain_stats_types;
 pub mod get_auto_merging_preview_types;
 pub mod get_calculated_attribute_definition_types;
 pub mod get_calculated_attribute_for_profile_types;
 pub mod get_domain_layout_types;
 pub mod get_domain_object_type_types;
+pub mod get_domain_replica_definition_types;
 pub mod get_domain_types;
 pub mod get_event_stream_types;
 pub mod get_event_trigger_types;
@@ -93,6 +92,7 @@ pub mod list_calculated_attribute_definitions_types;
 pub mod list_calculated_attributes_for_profile_types;
 pub mod list_domain_layouts_types;
 pub mod list_domain_object_types_types;
+pub mod list_domain_replica_definitions_types;
 pub mod list_domains_types;
 pub mod list_event_streams_types;
 pub mod list_event_triggers_types;
@@ -134,6 +134,7 @@ pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_calculated_attribute_definition_types;
 pub mod update_domain_layout_types;
+pub mod update_domain_replica_definition_types;
 pub mod update_domain_types;
 pub mod update_event_trigger_types;
 pub mod update_profile_types;
@@ -155,6 +156,8 @@ pub use batch_put_profile_object_types::*;
 pub use create_calculated_attribute_definition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_domain_layout_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_domain_replica_definition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -220,8 +223,6 @@ pub use detect_profile_object_type_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_stream_for_segments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use domain_stats_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_auto_merging_preview_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_calculated_attribute_definition_types::*;
@@ -231,6 +232,8 @@ pub use get_calculated_attribute_for_profile_types::*;
 pub use get_domain_layout_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_domain_object_type_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_domain_replica_definition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -293,6 +296,8 @@ pub use list_calculated_attributes_for_profile_types::*;
 pub use list_domain_layouts_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_domain_object_types_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_domain_replica_definitions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_domains_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -376,6 +381,8 @@ pub use update_calculated_attribute_definition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_domain_layout_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_domain_replica_definition_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_event_trigger_types::*;
@@ -384,3 +391,10 @@ pub use update_profile_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_recommender_types::*;
 
+
+// Hand-written types live in `types_local/`, which nothing generates, so a
+// re-render never touches them. Re-exported here like every generated module.
+#[path = "../types_local/mod.rs"]
+mod local;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use local::*;
