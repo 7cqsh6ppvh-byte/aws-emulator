@@ -35,3 +35,55 @@ Actual: no report object ever contains the message; the check is killed at the 6
 3. CreateEventSourceMapping(EventSourceArn=<queue arn>, FunctionName=<fn>, BatchSize=1, Enabled=true).
 4. SendMessage a marker body and poll s3 ListObjectsV2/GetObject under reports/ for a record whose body is that marker. AWS produces the report within seconds; the emulator produces none.
 5. (Unreached in the emulator) UpdateEventSourceMapping(Enabled=false), wait for State "Disabled", send a second marker: AWS delivers nothing until the mapping is re-enabled, then delivers that queued message.
+
+## Resolution
+
+Cause 1 is DECLINED as a per-run value, and the one emulator-side contribution to that value —
+the latency of the FIRST delivery through a freshly created function — is fixed.
+
+Declined, because the whole of this report's evidence is one wall-clock duration ("Check timed
+out after 60.0s", with no assertion reached): no status, error code, message or member of the
+create/calibrate/pause/resume sequence differs, and the delivery the cause calls impossible is
+served. Measured on this tree, in the configuration the report describes (an S3 bucket, an SQS
+queue, a least-privilege execution role written with IAM's own `CreateRole`/`PutRolePolicy`, a
+`python3.12` function created from a real .zip whose handler writes one report object per
+record, and `CreateEventSourceMapping(BatchSize=1, Enabled=true)`): the function settles into
+`Active` in ~0.54 s, the created mapping into `Enabled` in ~0.52 s, the calibration message is
+reported in ~1.2 s, `Enabled=false` settles in ~0.52 s with the message sent afterwards left
+WAITING on the queue and nothing reported for it, `Enabled=true` settles in the same span and
+hands exactly that withheld message over, and every message after the first is reported in
+~0.06 s. The whole four-leg contract costs this emulator about 3.5 s in process, and 10.7 s
+against the emulator a client STARTS — over TLS with request authentication on, including that
+suite's own 5-second quiet window
+(`core/router/tests/all/lambda_sqs_mapping_enabled_gate_on_a_started_emulator.rs`). What is
+left of the check's one-minute budget is spent by its own host-side sequence (its `time.sleep(5)`
+granularity and the windows it samples an absence over), not inside the emulator.
+
+What DID reproduce while tracing it, and is fixed here, is a latency defect on exactly the path
+the report names. The half of an execution environment that reads no function's configuration —
+the interpreter, the narrowing of its native surface and this emulator's own runtime — is stood
+up while a function is being provisioned, so that the first invocation pays its own
+initialization alone. Standing it up takes ~1.4 s, while the provisioning window the function
+reports it in closes after ~0.5 s: the first delivery to a function that already reported
+`Active` therefore found nothing standing and built a SECOND interpreter of its own beside the
+one this process was still building for it — two builds on the host, and a first delivery of
+~2.5 s instead of ~1.2 s. A blank environment is now reachable from the instant it is asked for
+rather than from the instant it stands, so an invocation that arrives while that build is in
+flight is handed to it and waits for what is left of the one build
+(`services/.../src/state/execution/warm_pool.rs`). Measured after the change: the first
+delivery of a mapping created as soon as its function reported ready takes 1.15 s and joins the
+build its own provisioning started.
+
+Pinned by `services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/first_run_joins_its_environment_build.rs`
+(the first `Invoke` of a function that reports `Active`, made as soon as it reports it and once
+the environment stands) and
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/zz_timing_probe.rs` (the same
+rule over a queue mapping's first delivery, with nothing waiting for the environment). Neither
+asserts a span: what they read is which environment served the run and what the handler was
+handed.
+
+RESIDUAL, recorded rather than left implicit: a replay of
+`lambda__s3__sqs.sqs-esm-disabled-mapping-no-invocation-negative` still ends in "Check timed out
+after 60.0s" at the check's own `time.sleep(5)`. No call of the sequence is refused or answered
+wrongly.
+

@@ -56,6 +56,15 @@
 //! initialization alone. They are held under the same idle span and a count of their own
 //! ([`MAX_STANDING_BLANKS`]), and an invocation that finds none standing stands one up itself,
 //! so what this changes is who pays for that work and never what a run observes.
+//!
+//! A blank is reachable from the instant it is ASKED FOR rather than from the instant it
+//! stands: standing one up takes longer than the provisioning window a function reports it in,
+//! so an invocation of a function that already reports itself ready regularly arrives while the
+//! build its own provisioning started is still in flight. Such an invocation is handed to THAT
+//! build ([`taken_blank_from`]) instead of starting a second interpreter beside it — it waits
+//! for what is left of the one build and is served in it — so one provisioning stands exactly
+//! one environment up, and no invocation ever pays for an interpreter this process was already
+//! building for it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{channel, Receiver, SendError, Sender};
@@ -379,69 +388,81 @@ struct Answered {
 /// for; a function of any other runtime has no environment of this kind.
 ///
 /// It never BLOCKS the caller: the environment is built on a thread of its own, and an
-/// operation that asks for one is answered whether or not it is standing yet.
+/// operation that asks for one is answered whether or not it is standing yet. An invocation
+/// that arrives while the build is still in flight is handed to it rather than standing a
+/// second interpreter up beside it ([`taken_blank_from`]).
 pub fn provision(runtime: Option<&str>) {
     if super::engine_for(runtime) != Some(super::Engine::Python) {
         return;
     }
-    let asked = {
-        let mut standing = blanks().lock().unwrap_or_else(PoisonError::into_inner);
-        asked_for(&mut standing)
+    // The channel is made BEFORE the pool is asked, because the handle on it IS what the pool
+    // holds for this build: an invocation that needs an environment while the build is in
+    // flight is handed to this thread rather than starting a second interpreter.
+    let (jobs, incoming) = channel();
+    let Some(claim) = asked_for_blank(jobs) else {
+        return;
     };
-    if asked {
-        stand_up_blank();
-    }
+    stand_up_blank(claim, incoming);
 }
 
-/// Whether one more blank environment is asked for, and claimed when it is: [`provision`]'s
-/// whole decision, with nothing of the process in it.
+/// Ask the pool of this process for one more blank environment, reachable through `jobs`.
+fn asked_for_blank(jobs: Sender<Job>) -> Option<BlankClaim> {
+    let mut standing = blanks().lock().unwrap_or_else(PoisonError::into_inner);
+    asked_for(&mut standing, jobs)
+}
+
+/// Whether one more blank environment is asked for, and the claim on the pool it is asked
+/// under when it is: [`provision`]'s whole decision, with nothing of the process in it.
 ///
 /// A blank past [`IDLE_LIFETIME`] is retired first, for the reason the initialized ones are
 /// ([`retire_the_idle_span`]): the span is enforced wherever the pool is next used.
-fn asked_for(blanks: &mut Blanks) -> bool {
+///
+/// The handle goes into the pool HERE, before a line of the build has run, so the entry a
+/// build holds is both the claim on the count this process keeps — provisionings at the same
+/// instant can never stand more up than that — and the way an invocation reaches a build that
+/// is still in flight.
+fn asked_for(blanks: &mut Blanks, jobs: Sender<Job>) -> Option<BlankClaim> {
     retire_the_blank_idle_span(blanks);
     // As many as this process keeps are standing or on their way, so this provisioning asks
-    // for none: what is already standing serves the next invocation that needs an
-    // environment, whichever function it is of.
-    if blanks.waiting.len() + blanks.building >= MAX_STANDING_BLANKS {
-        return false;
+    // for none: what is already standing (or already being stood up) serves the next
+    // invocation that needs an environment, whichever function it is of.
+    if blanks.waiting.len() >= MAX_STANDING_BLANKS {
+        return None;
     }
-    // Claimed from HERE rather than when the build finishes, so provisionings at the same
-    // instant never stand more up than this process keeps.
-    blanks.building += 1;
-    true
+    let id = blanks.next_id;
+    blanks.next_id = blanks.next_id.saturating_add(1);
+    blanks.waiting.push(Waiting {
+        id,
+        jobs,
+        since: None,
+    });
+    Some(BlankClaim { id })
 }
 
 /// Start the thread of one BLANK environment: it stands the function-independent half of an
-/// environment up and parks itself for the first invocation that needs one.
+/// environment up and then serves the invocation that adopted it, or waits for the first one
+/// that needs an environment.
 ///
-/// The claim this provisioning made on the count of environments being stood up
-/// ([`Blanks::building`]) is released by a GUARD rather than by each arm, so it is given back
-/// however the build ends — the environment standing, the build failing, or the thread
-/// unwinding out of it — and a provisioning that came to nothing can never leave the count
-/// claimed for a build that is no longer happening.
-fn stand_up_blank() {
-    let (jobs, incoming) = channel();
+/// The entry this provisioning claimed in the pool ([`Blanks::waiting`]) is given back by a
+/// GUARD rather than by each arm, so a build that came to nothing — the thread not starting,
+/// the build failing, or the thread unwinding out of it — can never leave an entry behind for
+/// an environment that is not on its way.
+fn stand_up_blank(claim: BlankClaim, incoming: Receiver<Job>) {
     let spawned = ::std::thread::Builder::new()
         .name("lambda-execution-environment".to_string())
         .stack_size(super::RUN_STACK_BYTES)
         .spawn(move || {
-            let claim = Building;
             let clock = Clock::host();
             match python::Blank::stand_up(&clock) {
-                // Parked only once it really is standing, so a build that failed hands
-                // nothing to an invocation: the handle goes into the pool and this thread
-                // keeps the environment itself, which belongs to this thread.
+                // The entry is marked STANDING once it really is standing, so what the pool
+                // reports as standing is an environment that is. The entry may be GONE by
+                // then — an invocation took it while this build was in flight and has left
+                // its job in the channel — and either way this thread keeps the environment
+                // itself, which belongs to this thread, and serves what arrives on it.
                 Ok(blank) => {
-                    let held = parked(Standing { jobs });
-                    // The build is over, whether or not the pool had room for what it built.
+                    stood_up(&claim);
                     drop(claim);
-                    match held {
-                        Parked::Waiting => serve_in(incoming, blank, &clock, None),
-                        // As many are standing as this process keeps, so this one is not: it
-                        // is torn down here rather than held outside that bound.
-                        Parked::Refused => blank.discard(),
-                    }
+                    serve_in(incoming, blank, &clock, None);
                 }
                 Err(why) => {
                     ::tracing::debug!(
@@ -450,22 +471,42 @@ fn stand_up_blank() {
                          invocation could not be stood up, so the first invocation that needs \
                          one builds its own"
                     );
+                    // The entry goes first, so no further invocation is handed to a build
+                    // that is over; an invocation that was handed to it already is answered
+                    // what the build came to, because nothing of it ran. The loop ends as soon
+                    // as no invocation holds a handle on this channel.
+                    drop(claim);
+                    while let Ok(job) = incoming.recv() {
+                        let _ = job.answer.send(Answered {
+                            finished: reported(why.clone()),
+                            reusable: false,
+                            grown: 0,
+                        });
+                    }
                 }
             }
         });
     if spawned.is_err() {
-        // No thread took the claim, so it is given back here.
-        building_ended();
+        // No thread took the claim, so the entry it would have stood an environment up for is
+        // given back here: `claim` was moved into the closure, which was not started, so its
+        // guard runs as that closure is dropped.
+        ::tracing::debug!(
+            "no thread could be started for an execution environment this emulator was \
+             standing up ahead of an invocation"
+        );
     }
 }
 
-/// One blank environment being stood up, as the pool counts it: the claim
-/// [`asked_for`] made, given back when this is dropped.
-struct Building;
+/// One blank environment on its way, as the pool holds it: the entry [`asked_for`] made,
+/// given back when this is dropped unless the environment really stood up.
+struct BlankClaim {
+    /// Which entry of [`Blanks::waiting`] this build holds.
+    id: u64,
+}
 
-impl Drop for Building {
+impl Drop for BlankClaim {
     fn drop(&mut self) {
-        building_ended();
+        discard_unstood(self.id);
     }
 }
 
@@ -928,25 +969,30 @@ fn retire_longest_idle(pool: &mut Pool) -> bool {
 /// the next invocation that needs an environment of any key at all is served in it.
 #[derive(Default)]
 struct Blanks {
-    /// The blank environments standing in wait, in the order they were stood up — so the last
-    /// of the list is the freshest.
+    /// The blank environments standing in wait or on their way, in the order they were asked
+    /// for — so the last of the list is the freshest.
     waiting: Vec<Waiting>,
-    /// How many are being stood up right now, counted from the instant one is asked for
-    /// ([`provision`]) so that provisionings at the same instant never stand more up than
-    /// this process keeps.
-    building: usize,
-    /// How many standing blanks invocations have ADOPTED since this process started
+    /// What the entry of the next blank asked for is identified by, so a build marks and gives
+    /// back its OWN entry however many are in the pool beside it.
+    next_id: u64,
+    /// How many STANDING blanks invocations have adopted since this process started
     /// ([`adopted_blanks`]).
     adopted: u64,
+    /// How many invocations have been handed to a blank that was still being STOOD UP since
+    /// this process started ([`joined_blank_builds`]).
+    joined: u64,
 }
 
-/// One blank environment standing in wait, and since when.
+/// One blank environment standing in wait or on its way, and since when it has been standing.
 struct Waiting {
+    /// Which entry this is, as its own build names it ([`BlankClaim`]).
+    id: u64,
     /// Where its thread takes the invocation that adopts it. Dropping this ends that thread,
     /// which tears the environment down ([`python::Blank::discard`]).
     jobs: Sender<Job>,
-    /// When it finished standing up.
-    since: Instant,
+    /// When it finished standing up, and `None` while it is still being stood up — an
+    /// invocation handed to an entry that carries `None` waits for what is left of that build.
+    since: Option<Instant>,
 }
 
 /// How many execution environments this process stands up AHEAD of the invocations that adopt
@@ -971,14 +1017,18 @@ fn blanks() -> &'static Mutex<Blanks> {
 /// provisioning stood up and no invocation has adopted yet.
 ///
 /// A reading of this module's own pool, like [`super::abandoned_runs`] is of its run
-/// accounting: it answers what is standing and changes nothing.
+/// accounting: it answers what is standing and changes nothing. One still being STOOD UP is
+/// not one of them — it is in the pool, reachable by an invocation, but no environment is
+/// standing for it yet.
 #[must_use]
 pub fn standing_blanks() -> usize {
     blanks()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .waiting
-        .len()
+        .iter()
+        .filter(|waiting| waiting.since.is_some())
+        .count()
 }
 
 /// How many blank environments invocations of this process have ADOPTED since it started.
@@ -994,52 +1044,59 @@ pub fn adopted_blanks() -> u64 {
         .adopted
 }
 
-/// Whether a blank environment that has just been stood up was taken into the pool.
-enum Parked {
-    /// It is in the pool, waiting for the invocation that adopts it.
-    Waiting,
-    /// As many are standing as this process keeps, so this one is not held at all.
-    Refused,
+/// How many invocations of this process have been handed to a blank environment that was still
+/// being STOOD UP.
+///
+/// Each one is an invocation that found the build its function's own provisioning had started
+/// still in flight and waited for what was left of it, so it paid for no interpreter of its
+/// own. A reading, like [`adopted_blanks`] beside it.
+#[must_use]
+pub fn joined_blank_builds() -> u64 {
+    blanks()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .joined
 }
 
-/// Hold `standing`, which has just finished standing up, for the first invocation that needs
-/// an environment.
-fn parked(standing: Standing) -> Parked {
+/// Mark the entry `claim` names as STANDING, now that its environment really is.
+fn stood_up(claim: &BlankClaim) {
     let mut blanks = blanks().lock().unwrap_or_else(PoisonError::into_inner);
-    parked_in(&mut blanks, standing)
+    stood_up_in(&mut blanks, claim.id);
 }
 
-/// [`parked`], on the pool handed in: the whole decision, with nothing of the process in it.
+/// [`stood_up`], on the pool handed in: the whole decision, with nothing of the process in it.
 ///
 /// Every blank past [`IDLE_LIFETIME`] is retired first, for the reason the initialized ones
-/// are ([`retire_the_idle_span`]). The claim the build held is NOT given back here: it is the
-/// caller's guard that gives it back ([`Building`]), so a build that never reached this point
-/// gives it back too.
-fn parked_in(blanks: &mut Blanks, standing: Standing) -> Parked {
+/// are ([`retire_the_idle_span`]). An entry that is GONE is not re-added: an invocation took
+/// it while this build was in flight, and that invocation's job is in this environment's own
+/// channel.
+fn stood_up_in(blanks: &mut Blanks, id: u64) {
     retire_the_blank_idle_span(blanks);
-    if blanks.waiting.len() >= MAX_STANDING_BLANKS {
-        return Parked::Refused;
+    if let Some(waiting) = blanks.waiting.iter_mut().find(|waiting| waiting.id == id) {
+        waiting.since = Some(Instant::now());
     }
-    blanks.waiting.push(Waiting {
-        jobs: standing.jobs,
-        since: Instant::now(),
-    });
-    Parked::Waiting
 }
 
-/// Give back the claim one build held on the count of environments being stood up: the
-/// thread could not be started, or the build on it is over ([`Building`]).
-fn building_ended() {
+/// Give back the entry one build held while it was still on its way: the thread could not be
+/// started, the build failed, or the thread unwound out of it ([`BlankClaim`]).
+///
+/// An entry whose environment really STOOD UP is left where it is — it is a blank the next
+/// invocation is served in, and the pool lets it go on its own terms (adopted, or retired past
+/// its idle span).
+fn discard_unstood(id: u64) {
     let mut blanks = blanks().lock().unwrap_or_else(PoisonError::into_inner);
-    ended_in(&mut blanks);
+    unstood_discarded_in(&mut blanks, id);
 }
 
-/// [`building_ended`], on the pool handed in.
-fn ended_in(blanks: &mut Blanks) {
-    blanks.building = blanks.building.saturating_sub(1);
+/// [`discard_unstood`], on the pool handed in.
+fn unstood_discarded_in(blanks: &mut Blanks, id: u64) {
+    blanks
+        .waiting
+        .retain(|waiting| waiting.id != id || waiting.since.is_some());
 }
 
-/// Take a blank environment for an invocation that needs one, when one is standing.
+/// Take a blank environment for an invocation that needs one, when one is standing or on its
+/// way.
 fn adopted_blank() -> Option<Standing> {
     let mut blanks = blanks().lock().unwrap_or_else(PoisonError::into_inner);
     taken_blank_from(&mut blanks)
@@ -1048,26 +1105,45 @@ fn adopted_blank() -> Option<Standing> {
 /// [`adopted_blank`], on the pool handed in: the whole decision, with nothing of the process
 /// in it.
 ///
-/// The freshest is taken and every one behind it that has stood past [`IDLE_LIFETIME`] is
-/// dropped, which ends its thread — the same reading [`taken_from`] serves an initialized
-/// environment by.
+/// The freshest STANDING one is taken, and every one that has stood past [`IDLE_LIFETIME`] is
+/// dropped — which ends its thread — the same reading [`taken_from`] serves an initialized
+/// environment by. Where none is standing but one is still being STOOD UP, that one is taken
+/// instead: the invocation waits for what is left of a build this process is already making
+/// for it rather than starting a second interpreter beside it, which is both sooner and one
+/// build instead of two.
 fn taken_blank_from(blanks: &mut Blanks) -> Option<Standing> {
-    while let Some(waiting) = blanks.waiting.pop() {
-        if waiting.since.elapsed() < IDLE_LIFETIME {
-            blanks.adopted = blanks.adopted.saturating_add(1);
-            return Some(Standing {
-                jobs: waiting.jobs,
-            });
-        }
+    retire_the_blank_idle_span(blanks);
+    if let Some(index) = blanks
+        .waiting
+        .iter()
+        .rposition(|waiting| waiting.since.is_some())
+    {
+        blanks.adopted = blanks.adopted.saturating_add(1);
+        return Some(Standing {
+            jobs: blanks.waiting.remove(index).jobs,
+        });
     }
-    None
+    // The OLDEST build in flight, which is the one with least of it left to wait for.
+    if blanks.waiting.is_empty() {
+        return None;
+    }
+    blanks.joined = blanks.joined.saturating_add(1);
+    Some(Standing {
+        jobs: blanks.waiting.remove(0).jobs,
+    })
 }
 
 /// Drop every blank environment that has stood unused for [`IDLE_LIFETIME`].
+///
+/// One still being STOOD UP has no idle span yet: nothing has been standing for it, and the
+/// span its build is allowed is the one that build is bounded by
+/// ([`super::ENVIRONMENT_BUILD_SPAN`]).
 fn retire_the_blank_idle_span(blanks: &mut Blanks) {
-    blanks
-        .waiting
-        .retain(|waiting| waiting.since.elapsed() < IDLE_LIFETIME);
+    blanks.waiting.retain(|waiting| {
+        waiting
+            .since
+            .is_none_or(|since| since.elapsed() < IDLE_LIFETIME)
+    });
 }
 
 #[cfg(test)]
@@ -1427,59 +1503,80 @@ mod tests {
         }
     }
 
-    /// What the pool of BLANK environments does with the ones it is handed: it stands no more
-    /// up than this process keeps, counts one that is on its way as one of them, serves the
-    /// freshest to the invocation that needs an environment, and serves none that has stood
-    /// past the idle span — each blank it does not keep having its channel closed, which is
-    /// what tears that environment down.
+    /// A blank entry, with the end of the channel its build's own thread would be serving.
+    fn asked() -> (Receiver<Job>, Sender<Job>) {
+        let (jobs, incoming) = channel::<Job>();
+        (incoming, jobs)
+    }
+
+    /// What the pool of BLANK environments does with the ones it is asked for: it keeps no
+    /// more than this process keeps, counts one that is on its way as one of them, serves the
+    /// freshest STANDING one to the invocation that needs an environment, serves one still
+    /// being stood up where none is standing, and serves none that has stood past the idle
+    /// span — each blank it does not keep having its channel closed, which is what tears that
+    /// environment down.
     #[test]
     fn the_blank_pool_stands_up_what_it_keeps_and_serves_it_to_any_invocation() {
         let mut blanks = Blanks::default();
         // Up to the count this process keeps, every provisioning asks for one more; past it,
         // none does — and the one already on its way counts.
-        for index in 0..MAX_STANDING_BLANKS {
-            assert!(
-                asked_for(&mut blanks),
-                "case {index} standing up: a provisioning must ask for one more"
-            );
-        }
-        assert_eq!(
-            blanks.building, MAX_STANDING_BLANKS,
-            "case every one on its way: expected {MAX_STANDING_BLANKS} being stood up, got {}",
-            blanks.building
-        );
-        assert!(
-            !asked_for(&mut blanks),
-            "case as many on their way as this process keeps: no further one may be asked for"
-        );
-        // Each one that stands is parked, and the claim its build held is given back by the
-        // guard the thread holds ([`Building`]), which is what this stands in for.
         let mut channels = Vec::new();
+        let mut claims = Vec::new();
         for index in 0..MAX_STANDING_BLANKS {
-            let (standing, incoming) = environment();
-            assert!(
-                matches!(parked_in(&mut blanks, standing), Parked::Waiting),
-                "case {index} stood up: it must be held for the next invocation"
-            );
-            ended_in(&mut blanks);
+            let (incoming, jobs) = asked();
+            let claim = asked_for(&mut blanks, jobs)
+                .unwrap_or_else(|| panic!("case {index} standing up: one must be asked for"));
+            claims.push(claim);
             channels.push(incoming);
         }
         assert_eq!(
-            (blanks.waiting.len(), blanks.building),
-            (MAX_STANDING_BLANKS, 0),
-            "case every one stood up: expected {MAX_STANDING_BLANKS} standing and none on \
-             their way, got {} and {}",
             blanks.waiting.len(),
-            blanks.building
+            MAX_STANDING_BLANKS,
+            "case every one on its way: expected {MAX_STANDING_BLANKS} asked for, got {}",
+            blanks.waiting.len()
         );
-        // One more than this process keeps is not held at all: it is refused, and its channel
-        // is closed when the caller tears it down.
-        let (standing, refused) = environment();
+        assert_eq!(
+            standing_in(&blanks),
+            0,
+            "case every one on its way: none of them is standing yet, got {}",
+            standing_in(&blanks)
+        );
+        let (refused_incoming, refused_jobs) = asked();
         assert!(
-            matches!(parked_in(&mut blanks, standing), Parked::Refused),
-            "case one more than this process keeps: it must not be held"
+            asked_for(&mut blanks, refused_jobs).is_none(),
+            "case as many on their way as this process keeps: no further one may be asked for"
         );
-        drop(refused);
+        drop(refused_incoming);
+        // An invocation that needs an environment while every one of them is still being
+        // stood up is handed to one of those builds rather than left to start its own.
+        let joined = taken_blank_from(&mut blanks);
+        assert!(
+            joined.is_some(),
+            "case every blank still being stood up: the invocation must be handed to one of \
+             those builds"
+        );
+        assert_eq!(
+            (blanks.waiting.len(), blanks.adopted, blanks.joined),
+            (MAX_STANDING_BLANKS - 1, 0, 1),
+            "case one build joined: expected {} left, none adopted and one joined, got {} and \
+             {} and {}",
+            MAX_STANDING_BLANKS - 1,
+            blanks.waiting.len(),
+            blanks.adopted,
+            blanks.joined
+        );
+        drop(joined);
+        // Each one that stands is marked standing, and the entry its build held is given back
+        // only where the build came to nothing ([`BlankClaim`]).
+        for claim in &claims {
+            stood_up_in(&mut blanks, claim.id);
+        }
+        assert_eq!(
+            standing_in(&blanks),
+            MAX_STANDING_BLANKS - 1,
+            "case every one stood up: expected the ones still held to be standing, got {}",
+            standing_in(&blanks)
+        );
         // An invocation of ANY key adopts a standing blank, because a blank has adopted no
         // function yet.
         let taken = taken_blank_from(&mut blanks);
@@ -1488,24 +1585,26 @@ mod tests {
             "case an invocation that needs an environment: a standing blank must be served to it"
         );
         assert_eq!(
-            (blanks.waiting.len(), blanks.adopted),
-            (MAX_STANDING_BLANKS - 1, 1),
-            "case one adopted: expected {} standing and one adopted, got {} and {}",
-            MAX_STANDING_BLANKS - 1,
+            (blanks.waiting.len(), blanks.adopted, blanks.joined),
+            (MAX_STANDING_BLANKS - 2, 1, 1),
+            "case one adopted: expected {} left, one adopted and one joined, got {} and {} and \
+             {}",
+            MAX_STANDING_BLANKS - 2,
             blanks.waiting.len(),
-            blanks.adopted
+            blanks.adopted,
+            blanks.joined
         );
         drop(taken);
+        drop(claims);
 
         // A blank that has stood past the idle span is not served from: it is retired, and the
         // invocation that looked for one stands up its own.
         let mut blanks = Blanks::default();
-        let (standing, incoming) = environment();
-        assert!(asked_for(&mut blanks), "case the idle span: one is asked for");
-        let _ = parked_in(&mut blanks, standing);
-        ended_in(&mut blanks);
+        let (incoming, jobs) = asked();
+        let claim = asked_for(&mut blanks, jobs).expect("case the idle span: one is asked for");
+        stood_up_in(&mut blanks, claim.id);
         for waiting in blanks.waiting.iter_mut() {
-            waiting.since -= IDLE_LIFETIME;
+            waiting.since = waiting.since.map(|since| since - IDLE_LIFETIME);
         }
         assert!(
             taken_blank_from(&mut blanks).is_none(),
@@ -1516,13 +1615,24 @@ mod tests {
             "case a blank past its idle span: its thread must see its channel closed"
         );
         assert_eq!(
-            (blanks.waiting.len(), blanks.adopted),
-            (0, 0),
-            "case a blank past its idle span: nothing is held and nothing was adopted, got {} \
-             and {}",
+            (blanks.waiting.len(), blanks.adopted, blanks.joined),
+            (0, 0, 0),
+            "case a blank past its idle span: nothing is held, nothing was adopted and nothing \
+             was joined, got {} and {} and {}",
             blanks.waiting.len(),
-            blanks.adopted
+            blanks.adopted,
+            blanks.joined
         );
+    }
+
+    /// How many entries of a pool handed in are STANDING, which is what [`standing_blanks`]
+    /// answers of the pool of this process.
+    fn standing_in(blanks: &Blanks) -> usize {
+        blanks
+            .waiting
+            .iter()
+            .filter(|waiting| waiting.since.is_some())
+            .count()
     }
 
     /// A blank this process asked for and did not get leaves nothing claimed: the next
@@ -1530,19 +1640,39 @@ mod tests {
     #[test]
     fn a_blank_that_did_not_stand_up_leaves_nothing_claimed() {
         let mut blanks = Blanks::default();
-        assert!(
-            asked_for(&mut blanks),
-            "case the first provisioning: one is asked for"
-        );
-        ended_in(&mut blanks);
+        let (first_incoming, jobs) = asked();
+        let claim =
+            asked_for(&mut blanks, jobs).expect("case the first provisioning: one is asked for");
+        // What the guard of a build that never stood its environment up does
+        // ([`BlankClaim::drop`]), which is what this stands in for.
+        unstood_discarded_in(&mut blanks, claim.id);
         assert_eq!(
-            blanks.building, 0,
+            blanks.waiting.len(),
+            0,
             "case a build that did not stand: nothing may be left claimed, got {}",
-            blanks.building
+            blanks.waiting.len()
         );
+        drop(first_incoming);
+        let (next_incoming, jobs) = asked();
         assert!(
-            asked_for(&mut blanks),
+            asked_for(&mut blanks, jobs).is_some(),
             "case the provisioning after it: one must be asked for again"
         );
+        drop(next_incoming);
+
+        // And a build that DID stand its environment up keeps its entry, whatever else is
+        // dropped: it is a blank the next invocation is served in.
+        let mut blanks = Blanks::default();
+        let (incoming, jobs) = asked();
+        let claim = asked_for(&mut blanks, jobs).expect("case a build that stood: one is asked for");
+        stood_up_in(&mut blanks, claim.id);
+        unstood_discarded_in(&mut blanks, claim.id);
+        assert_eq!(
+            blanks.waiting.len(),
+            1,
+            "case a build that stood up: its entry must be kept, got {}",
+            blanks.waiting.len()
+        );
+        drop(incoming);
     }
 }
