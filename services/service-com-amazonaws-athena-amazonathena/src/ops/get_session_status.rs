@@ -168,7 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetSessionStatusOutput {
             session_id: Some(record.id.clone()),
-            status: Some(record.to_session_status(now)),
+            status: Some(store.session_status_at(record, now)),
         })
     }
 }

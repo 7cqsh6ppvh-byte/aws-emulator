@@ -6,10 +6,10 @@
 //! configuration", answered out of this service's [`crate::state::SessionRegistry`]: a
 //! start wrote the session's record and this read projects it, so every value reported is
 //! one that start persisted rather than anything derived from the reading request. The
-//! session's STATUS is derived from the instants the record holds
-//! ([`crate::state::SessionRecord::to_session_status`]), so a read never has to move the
-//! session on and a session whose resources are now due reads as idle whether or not
-//! anybody polled it before.
+//! session's STATUS is derived from the instants the record holds and the work on it
+//! ([`crate::state::ComAmazonawsAthenaAmazonathenaState::session_status_at`]), so a read never
+//! has to move the session on and a session whose resources are now due reads as idle whether
+//! or not anybody polled it before.
 //!
 //! A session that was shut down stays readable — its resources are gone, the record that
 //! says so is not — and a `SessionId` this account holds no session under is refused.
@@ -195,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             notebook_version: session.notebook_version.clone(),
             monitoring_configuration: session.monitoring_configuration.clone(),
             session_configuration: Some(session.configuration.clone()),
-            status: Some(session.to_session_status(now)),
+            status: Some(store.session_status_at(session, now)),
             // "Contains the DPU execution time" of the session's calculations. Nothing has
             // run one on this session, so there is no execution time to report: a zero here
             // would be a duration for work nothing did.

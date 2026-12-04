@@ -34,15 +34,18 @@
 //! so `ListExecutors` reports what the start provisioned and each executor's state follows
 //! its session's own.
 //!
-//! Those four are the states the stored instants can yield. The others the enum carries
-//! follow from something else: BUSY from a calculation running ON the session ("the session
-//! is processing another task and is unable to accept a calculation"), and CREATED, DEGRADED
-//! and FAILED from outcomes nothing in this service produces — so a session a calculation
-//! was submitted into still reads IDLE, because nothing in this service RUNS that
-//! calculation (see [`CalculationRegistry`]), and a session is BUSY only while one is
-//! running on it. [`ACTIVE_SESSION_STATES`] still names the four states `ListSessions`
-//! documents, because the filter that listing applies is the documented one rather than a
-//! list of what this projection happens to emit.
+//! Those four are the states the session's OWN instants can yield. BUSY follows from
+//! something else — the WORK on the session: "BUSY - The session is processing another task
+//! and is unable to accept a calculation", which is what a session with a calculation
+//! submitted into it that has not reached a terminal state is in
+//! ([`CalculationRegistry::session_is_occupied_at`]). So the state a read REPORTS is composed
+//! from both, in the one place both are known
+//! ([`ComAmazonawsAthenaAmazonathenaState::session_state_at`]), and `GetSession`, a status
+//! read and a listing cannot come to disagree about whether a session is free. CREATED,
+//! DEGRADED and FAILED follow from outcomes nothing in this service produces.
+//! [`ACTIVE_SESSION_STATES`] names the four states `ListSessions` documents, because the
+//! filter that listing applies is the documented one rather than a list of what this
+//! projection happens to emit.
 //!
 //! WHICH NOTEBOOK a session belongs to is carried by the request that starts it rather than
 //! by the session's own identity. `EngineConfiguration$AdditionalConfigs` documents the
@@ -408,11 +411,17 @@ impl SessionRecord {
     ///
     /// Derived from the same instants [`Self::state_at`] reads, so "the most recent date and
     /// time that the session was modified" (`SessionStatus$LastModifiedDateTime`) is the
-    /// instant of the transition a reader is observing rather than the instant it read.
-    pub fn state_changed_at(&self, now: SystemTime) -> SystemTime {
+    /// instant of the transition a reader is observing rather than the instant it read. The
+    /// reported `state` is taken as an argument for the reason [`Self::to_session_status`]
+    /// takes it: a session occupied by work entered that state when the work was submitted
+    /// into it, which is the instant its idle window runs from ([`Self::idle_from`]).
+    pub fn state_changed_at(&self, state: &str, now: SystemTime) -> SystemTime {
         if let Some(began) = self.shutdown_began_at(now) {
             let ended = due_at(began, SESSION_TERMINATION);
             return if now < ended { began } else { ended };
+        }
+        if state == SESSION_STATE_BUSY {
+            return self.idle_from();
         }
         if now < self.resources_due_at {
             self.created_at
@@ -424,27 +433,31 @@ impl SessionRecord {
     /// When the session became idle, or `None` while it is not: "The date and time starting
     /// at which the session became idle. Can be empty if the session is not currently idle"
     /// (`SessionStatus$IdleSinceDateTime`). A session is idle from the instant its resources
-    /// were acquired, or from the last work submitted into it ([`Self::idle_from`]).
-    pub fn idle_since(&self, now: SystemTime) -> Option<SystemTime> {
-        (self.state_at(now) == SESSION_STATE_IDLE).then(|| self.idle_from())
+    /// were acquired, or from the last work submitted into it ([`Self::idle_from`]) — and a
+    /// session occupied by work is not idle at all, which is why the question is asked of the
+    /// `state` the session REPORTS rather than of the clock alone.
+    pub fn idle_since(&self, state: &str) -> Option<SystemTime> {
+        (state == SESSION_STATE_IDLE).then(|| self.idle_from())
     }
 
-    /// The record's `SessionStatus` at `now`: the state the clock puts the session in and
-    /// the instants that state follows from.
+    /// The record's `SessionStatus` at `now`, for a session reporting `state`: the instants
+    /// that state follows from, beside the state itself.
     ///
     /// The one place a session's status is projected, so `GetSession`, a status read and a
-    /// listing all report the same status for the same session at the same instant.
-    pub fn to_session_status(&self, now: SystemTime) -> SessionStatus {
-        let state = self.state_at(now);
+    /// listing all report the same status for the same session at the same instant. The state
+    /// is passed IN because it is not the record's alone to decide — what occupies a session
+    /// is the work submitted into it — and it is composed for every read in one place
+    /// ([`ComAmazonawsAthenaAmazonathenaState::session_status_at`]).
+    pub fn to_session_status(&self, state: &'static str, now: SystemTime) -> SessionStatus {
         SessionStatus {
             start_date_time: Some(reported_time(self.created_at)),
-            last_modified_date_time: Some(reported_time(self.state_changed_at(now))),
+            last_modified_date_time: Some(reported_time(self.state_changed_at(state, now))),
             // Reported only once the shutdown is complete: a session still shutting down
             // has not ended yet, and one nobody asked to shut down has no end.
             end_date_time: (state == SESSION_STATE_TERMINATED)
                 .then(|| self.ended_at(now).map(reported_time))
                 .flatten(),
-            idle_since_date_time: self.idle_since(now).map(reported_time),
+            idle_since_date_time: self.idle_since(state).map(reported_time),
             state: Some(state.to_string()),
             // "The reason for the session state change": Athena states one for a state it
             // moved the session to on its own, and every state this service derives — the
@@ -455,11 +468,17 @@ impl SessionRecord {
         }
     }
 
-    /// The `SessionState` this session is in at `now`.
+    /// The `SessionState` this session's own RESOURCES are in at `now`.
     ///
     /// Derived, never written: two reads at the same instant report the same state, and a
     /// session nobody reads becomes idle — and is reclaimed when its idle window runs out —
     /// exactly when one that is polled is.
+    ///
+    /// The session's own lifecycle ALONE, which is all one record can answer: a session with
+    /// work on it is BUSY rather than IDLE, and what is on it lives in another registry, so
+    /// the state a read REPORTS is composed from this one and that
+    /// ([`ComAmazonawsAthenaAmazonathenaState::session_state_at`]) — which is what every
+    /// operation of this service reports and filters on.
     pub fn state_at(&self, now: SystemTime) -> &'static str {
         if let Some(began) = self.shutdown_began_at(now) {
             return if now < due_at(began, SESSION_TERMINATION) {
@@ -502,7 +521,7 @@ impl SessionRecord {
     }
 
     /// The record as the modelled `SessionSummary` a workgroup's session listing reports it
-    /// by, as of `now`.
+    /// by, for a session reporting `state` as of `now`.
     ///
     /// Every member is projected from this same record, and the status through the ONE place
     /// a session's status is projected ([`Self::to_session_status`]), so the listing reports
@@ -510,7 +529,7 @@ impl SessionRecord {
     /// shape here where `GetSession` reports the string, so the version the session was
     /// started on is resolved into that shape the way a workgroup's selection is
     /// ([`resolved_engine_version`]).
-    pub fn to_summary(&self, now: SystemTime) -> SessionSummary {
+    pub fn to_summary(&self, state: &'static str, now: SystemTime) -> SessionSummary {
         SessionSummary {
             session_id: Some(self.id.clone()),
             description: self.description.clone(),
@@ -522,7 +541,7 @@ impl SessionRecord {
                 category: None,
             }))),
             notebook_version: self.notebook_version.clone(),
-            status: Some(self.to_session_status(now)),
+            status: Some(self.to_session_status(state, now)),
         }
     }
 
@@ -976,6 +995,46 @@ fn notebook_sessions_cursor(notebook_id: &str, position: usize) -> String {
 }
 
 impl ComAmazonawsAthenaAmazonathenaState {
+    /// The `SessionState` the session `session` is in at `now`, as every read of this service
+    /// reports it.
+    ///
+    /// Composed in the ONE place both halves of the answer are known. A session's own
+    /// resources decide the lifecycle it is in ([`SessionRecord::state_at`]); the WORK
+    /// submitted into it decides whether it is free to take more — "IDLE - The session is
+    /// able to accept a calculation", "BUSY - The session is processing another task and is
+    /// unable to accept a calculation" (`SessionStatus$State`) — so a session whose resources
+    /// are up reports BUSY exactly while a calculation of it has not reached a terminal state
+    /// ([`CalculationRegistry::session_is_occupied_at`]) and IDLE again from then on.
+    ///
+    /// A session whose resources are not up yet, or are on their way out or gone, keeps the
+    /// state its own instants put it in whatever was submitted into it: nothing is processing
+    /// on a session that is not running.
+    ///
+    /// DERIVED, never written: the occupancy follows from the instants the calculations
+    /// already hold, so two reads at the same instant report the same state and a session
+    /// nobody reads is free again exactly when one that is polled is.
+    pub fn session_state_at(&self, session: &SessionRecord, now: SystemTime) -> &'static str {
+        let state = session.state_at(now);
+        if state == SESSION_STATE_IDLE && self.calculations.session_is_occupied_at(&session.id, now)
+        {
+            return SESSION_STATE_BUSY;
+        }
+        state
+    }
+
+    /// The `SessionStatus` a read of `session` reports at `now`: the status the record
+    /// projects for the state this store composes for it ([`Self::session_state_at`]).
+    pub fn session_status_at(&self, session: &SessionRecord, now: SystemTime) -> SessionStatus {
+        session.to_session_status(self.session_state_at(session, now), now)
+    }
+
+    /// The `SessionSummary` a listing reports `session` by at `now`, carrying that same
+    /// status ([`Self::session_status_at`]), so a listing and a detailed read of one session
+    /// cannot report different states for it.
+    pub fn session_summary_at(&self, session: &SessionRecord, now: SystemTime) -> SessionSummary {
+        session.to_summary(self.session_state_at(session, now), now)
+    }
+
     /// The `NextToken` a `ListSessions` page of `work_group` resumed at `position` hands back.
     pub fn sessions_page_token(&self, work_group: &str, position: usize) -> String {
         ::hex::encode(
@@ -1088,11 +1147,11 @@ mod tests {
                 "case {case:?}: expected {expected}, got {reached}"
             );
             assert_eq!(
-                record.idle_since(now).is_some(),
+                record.idle_since(reached).is_some(),
                 expected == SESSION_STATE_IDLE,
                 "case {case:?}: an idle instant is reported exactly while the session is \
                  idle, got {:?}",
-                record.idle_since(now)
+                record.idle_since(reached)
             );
         }
     }

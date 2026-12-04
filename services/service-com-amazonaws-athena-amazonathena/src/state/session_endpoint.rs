@@ -132,9 +132,10 @@ pub fn session_in_connection_path(segments: &[String]) -> Option<String> {
 ///
 /// Every one of those is answered the same way, so a refusal tells a caller nothing about which
 /// it was: an address carrying no connection token this store minted, one minted for ANOTHER
-/// session or under another grant over this one, a session this account no longer holds, and a
-/// session whose resources are not up — which has nothing behind it to connect to, exactly as
-/// the call that hands the grant out reports.
+/// session or under another grant over this one, a session this account no longer holds, a
+/// session whose resources are not up — which has nothing behind it to connect to — and a
+/// session of the engine line whose sessions serve no connection
+/// ([`session_line_grants_a_connection`]), exactly as the call that hands the grant out reports.
 ///
 /// What is served is the session the connection is FOR, read out of the one registry every
 /// session-addressed operation reads: its id, the workgroup it runs in, the state its resources
@@ -154,14 +155,16 @@ pub fn session_connection_at_address<Eng: Send + Sync + 'static>(
         return None;
     }
     let session = store.sessions.session(session_id)?;
-    if !session.is_ready_at(now) {
+    if !session.is_ready_at(now)
+        || !session_line_grants_a_connection(session.engine_version.as_deref())
+    {
         return None;
     }
     Some(
         ::serde_json::json!({
             "sessionId": session.id,
             "workGroup": session.work_group,
-            "state": session.state_at(now),
+            "state": store.session_state_at(session, now),
             "engineVersion": session.engine_version,
             "notebookId": session.notebook_id,
         })

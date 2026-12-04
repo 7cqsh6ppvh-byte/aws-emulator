@@ -21,8 +21,8 @@
 //! session is bound to a notebook, whether a calculation of it is in flight, and how many times
 //! the call is made.
 //!
-//! Nothing here waits for a fixed span: the transition a start owes is waited on by POLLING for
-//! the state itself, under a deadline far above the span it is due after.
+//! Nothing here waits for a fixed span: the transitions a start and a submission owe are waited
+//! on by POLLING for the state itself, under a deadline far above the span each is due after.
 
 use std::time::{Duration, SystemTime};
 
@@ -248,7 +248,7 @@ async fn the_line_that_serves_a_connection_is_granted_one() {
         let (status, read) = call(&router, "GetSession", &json!({ "SessionId": session_id })).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: the session must read back, got {status} with {read:?}"
+            "case {case:?}: the session must still read, got {status} with {read:?}"
         );
         assert_eq!(
             (

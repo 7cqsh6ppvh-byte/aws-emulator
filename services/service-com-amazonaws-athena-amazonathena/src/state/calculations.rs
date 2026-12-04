@@ -520,6 +520,24 @@ impl CalculationRegistry {
             .collect()
     }
 
+    /// Whether work OCCUPIES the session `session_id` at `now`: a calculation submitted into
+    /// that session which has not reached a terminal state.
+    ///
+    /// "Submits calculations for execution within a session", and a session with one of them
+    /// still in flight is "processing another task and […] unable to accept a calculation"
+    /// (`SessionStatus$State`, `BUSY`) — so this is the question the state a session reports is
+    /// composed from ([`ComAmazonawsAthenaAmazonathenaState::session_state_at`]).
+    ///
+    /// Derived from the very instants a read of each calculation derives its own state from
+    /// ([`CalculationRecord::is_terminal_at`]), so the session is occupied for exactly as long
+    /// as the work on it has not finished — whether or not anybody polls either of them — and
+    /// nothing has to be written to free it again.
+    pub fn session_is_occupied_at(&self, session_id: &str, now: SystemTime) -> bool {
+        self.calculations
+            .values()
+            .any(|record| record.session_id == session_id && !record.is_terminal_at(now))
+    }
+
     /// Remove every calculation submitted into a session of `work_group`, as a delete of
     /// that workgroup does, and answer with how many were removed.
     ///

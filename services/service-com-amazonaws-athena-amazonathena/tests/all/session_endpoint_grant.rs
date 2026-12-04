@@ -6,10 +6,12 @@
 //! notebook can be accessed", and `GetSessionEndpoint` "gets a connection endpoint and
 //! authentication token for a given session Id".
 //!
-//! THE RULE UNDER TEST: both grants are vended for a session whose resources are up, and each
-//! one's token is a token of ITS OWN kind — it resolves as that grant's authenticator and as
-//! nothing else, so neither can be presented as the other — while each address names the
-//! session the grant was issued for.
+//! THE RULE UNDER TEST: both grants are vended for a session whose resources are up — the
+//! connection on the engine line that has one to grant
+//! (`tests/all/session_endpoint_engine_line.rs`), which is the line this suite's workgroup
+//! selects — and each one's token is a token of ITS OWN kind: it resolves as that grant's
+//! authenticator and as nothing else, so neither can be presented as the other, while each
+//! address names the session the grant was issued for.
 //!
 //! The rows differ along which grant the token came from and which resolver is asked of it, so
 //! every pairing is asserted rather than one, and along how many times each call is made.

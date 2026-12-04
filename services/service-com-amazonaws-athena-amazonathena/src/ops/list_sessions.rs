@@ -232,7 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // CREATED, IDLE, or BUSY. Newer sessions are listed first": the registry walks the
         // workgroup's sessions newest first, and a session that has left those states is no
         // longer listed — though `GetSession` still reads it. `StateFilter` is "a filter for
-        // a specific session state", so it narrows that set further rather than widening it.
+        // a specific session state", so it narrows that set further rather than widening it —
+        // measured against the state the store composes for each session
+        // (`crate::state::ComAmazonawsAthenaAmazonathenaState::session_state_at`), which is
+        // the state the entries themselves carry, so a filter cannot select on one state
+        // while the listing reports another.
         let summaries: Vec<SessionSummary> = store
             .sessions
             .sessions_in(&input.work_group)
@@ -242,9 +246,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input
                     .state_filter
                     .as_deref()
-                    .is_none_or(|state| state == record.state_at(now))
+                    .is_none_or(|state| state == store.session_state_at(record, now))
             })
-            .map(|record| record.to_summary(now))
+            .map(|record| store.session_summary_at(record, now))
             .collect();
         let end = position.saturating_add(page_size).min(summaries.len());
         let page = summaries.get(position..end).unwrap_or_default().to_vec();

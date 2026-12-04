@@ -254,10 +254,11 @@ async fn a_well_formed_id_no_session_was_issued_under_keeps_the_authorization_re
 
 /// RULE: the constraint admits every id this service issues, so a session a start really
 /// minted is never refused as malformed — the charset gate refuses input, never the account's
-/// own sessions. What a session-addressed call then answers is its own business: the connection
-/// endpoint is SERVED for a session whose resources are up
-/// (`tests/all/session_connection_endpoint.rs`), and until they are the refusal names the
-/// state rather than the charset.
+/// own sessions. What a session-addressed call then answers is its own business: while the
+/// session's resources are still being acquired the refusal names the STATE rather than the
+/// charset, and once they are up the connection is SERVED for the engine line that has one
+/// (`tests/all/session_connection_endpoint.rs`,
+/// `tests/all/session_endpoint_engine_line.rs`).
 #[tokio::test]
 async fn the_session_a_start_issued_is_admitted_and_not_refused_as_malformed() {
     let router = router();
@@ -328,8 +329,10 @@ async fn the_session_a_start_issued_is_admitted_and_not_refused_as_malformed() {
         &json!({ "SessionId": session_id }),
     )
     .await;
-    // The id is one this service issued, so the session it names is resolved and the grant is
-    // served — never a clause about the charset.
+    // The id is one this service issued, so the session it names is RESOLVED and what the call
+    // answers is the grant's own business rather than a clause about the charset: this
+    // workgroup runs the engine line that serves a connection, so the grant is served
+    // (`tests/all/session_endpoint_engine_line.rs` measures which line that is).
     assert_eq!(
         status, 200,
         "case \"the session a start issued\": the connection must be served for a session whose \

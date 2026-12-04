@@ -34,7 +34,7 @@ use service_com_amazonaws_athena_amazonathena::state::{
     self, SessionRecord, CALCULATION_CODE_REQUIRED, CALCULATION_NOT_FOUND,
     CALCULATION_STATE_CREATED, ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED,
     IDEMPOTENT_PARAMETERS_DO_NOT_MATCH, PYSPARK_ENGINE_VERSION, SESSION_NOT_FOUND,
-    SESSION_STATE_IDLE,
+    SESSION_STATE_BUSY, SESSION_STATE_IDLE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -398,12 +398,15 @@ async fn a_session_serving_no_notebook_still_takes_a_calculation() {
             index + 1,
             held_calculations(&engine)
         );
-        // Submitting changed nothing about the session itself: the state a later read reports
-        // is still the one the clock puts it in.
+        // Submitting changed nothing about the session's own lifecycle — it is still the
+        // session the start made, not shut down and not restarted — and the state a later read
+        // reports is the one the WORK on it puts it in: "BUSY - The session is processing
+        // another task and is unable to accept a calculation".
         let after = session_state(&router, &session).await;
         assert_eq!(
-            after, before,
-            "case {case:?}: the session must still report {before:?}, got {after:?}"
+            after, SESSION_STATE_BUSY,
+            "case {case:?}: a session processing the submitted calculation must report \
+             {SESSION_STATE_BUSY:?}, got {after:?}"
         );
     }
 }
