@@ -24,8 +24,10 @@
 //!   correctly. THIS SERVICE TAKES IT: every modelled operation is served through its
 //!   input-validation front door ([`validation`]), so a request refused before any
 //!   handler ran is stated in this service's own modelled `InvalidInputException`; a
-//!   request that passes is delegated to the generated routing table, which stays the
-//!   only thing that serves it.
+//!   request that passes is delegated to the definition's routing table, which stays the
+//!   only thing that serves it — and that table is the AUDITED one
+//!   ([`management_events`]), so every control-plane call this service serves is
+//!   recorded in the account's event history.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. THIS SERVICE TAKES IT, for the one refusal the front door
 //!   above cannot reach (a request that named no modelled operation at all): the same
@@ -44,6 +46,10 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+/// This front door's AUDIT leg: every control-plane call it serves is a management event of
+/// this service, recorded in the account's event history where CloudTrail's `LookupEvents`
+/// reads it.
+pub mod management_events;
 mod unapplied_patterns;
 mod validation;
 
@@ -52,9 +58,8 @@ mod validation;
 #[path = "ops/types_local/mod.rs"]
 pub mod types_local;
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
-};
+use service_common::audited_operation::AuditedDefinition;
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -119,7 +124,17 @@ fn claims_route_key_and_path(parts: &http::request::Parts) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, routing through the AUDITED table: every control-plane call
+    /// this service serves is recorded as a management event of `eventsv2.amazonaws.com`
+    /// (see [`management_events`]).
+    ///
+    /// The audit wrapper leaves identity, protocol and every framework-level error renderer
+    /// exactly as the generated entry carries them and answers with the audited routing
+    /// table, whose keys are the same modelled operation names — so every layer that
+    /// resolves an operation for a request reaches the audited operation, the
+    /// input-validation front door below included, since it hands a request the model
+    /// accepts to the operation this table holds.
+    entry: AuditedDefinition<crate::ServiceDefinition<Eng>>,
     /// One input-validation front door per modelled operation, keyed by the routing
     /// key the model names that operation by ([`validation::refusal_table`]). Built
     /// once here, never per request; each entry holds the operation's TYPE only, so
@@ -133,13 +148,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        // The entry is built first: its routing table holds the one instance of each
-        // generated operation, which is what each front door reads the auth schemes of
+        // The generated entry is built first: its routing table holds the one instance of
+        // each generated operation, which is what each front door reads the auth schemes of
         // the operation it fronts from ([`validation::refusal_table`]).
-        let entry = crate::ServiceDefinition::new(engine);
+        let generated = crate::ServiceDefinition::new(Arc::clone(&engine));
+        let refusals = validation::refusal_table::<Eng>(&generated);
         Self {
-            refusals: validation::refusal_table::<Eng>(&entry),
-            entry,
+            // Every modelled operation, each constructed from this same shared engine and
+            // the control-plane ones served behind the audit recorder.
+            entry: AuditedDefinition::new(generated, management_events::audited_table(&engine)),
+            refusals,
         }
     }
 }
@@ -177,7 +195,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // A request that names no modelled operation has nothing to validate: the
         // routing failure is the answer it gets.
-        let key = self.entry.protocol().routing_key(req).ok()?;
+        let key = self.definition().protocol().routing_key(req).ok()?;
         self.refusals.get(key).map(|wrapper| &**wrapper)
     }
 

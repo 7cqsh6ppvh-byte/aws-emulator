@@ -22,11 +22,13 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly, or serve one THROUGH something of the service's own. This service
-//!   serves `PutEvents` through the wrapper that lets a refusal of its `Entries`
-//!   list state the entries the request carried (see the inline note on
-//!   `QuotingSubmittedValues`), and through the one that DELIVERS the CloudTrail
-//!   data event of the publication it served (`state::cloudtrail_data_events`);
-//!   every other request resolves through the generated routing table.
+//!   serves every modelled operation through the wrapper that RECORDS the call as a
+//!   management event of `events.amazonaws.com` (see [`management_events`]) inside the
+//!   wrapper that lets a refusal of its collection members state the collection the
+//!   request carried (see the inline note on `QuotingSubmittedValues`); `PutEvents` is
+//!   served through the one that DELIVERS the CloudTrail data event of the publication
+//!   it served (`state::cloudtrail_data_events`) instead, because a publication is a
+//!   data event of the bus and not a management event of the account.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service words one here: the constraint clauses
 //!   the framework states, with a `@pattern` requirement reported as the service
@@ -77,6 +79,11 @@ mod dead_letter_destination;
 /// Where this service reports a constraint one ELEMENT of a collection broke — at the member
 /// the collection sat at, over the element shape's whole set — and how that clause is built.
 mod collection_element_refusals;
+
+/// This front door's AUDIT leg: every control-plane call it serves is a management event of
+/// this service, recorded in the account's event history where CloudTrail's `LookupEvents`
+/// reads it.
+pub mod management_events;
 
 /// The error code this service answers an input-constraint violation with: the
 /// `ValidationException` the framework itself would have chosen for this
@@ -420,22 +427,6 @@ fn claims_route_key_and_root_path(parts: &http::request::Parts) -> bool {
     )
 }
 
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`QuotingSubmittedValues`] and keyed by its operation shape name — the routing key
-/// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                stringify!($operation),
-                ::std::boxed::Box::new(QuotingSubmittedValues::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
-}
-
 /// The `com-amazonaws-eventbridge-awsevents` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -443,11 +434,16 @@ macro_rules! wrap_operations {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The same modelled operations the generated table holds, each wrapped in
-    /// [`QuotingSubmittedValues`]. Keyed by the routing key the protocol resolves —
-    /// the key the generated table uses — and built from the SAME shared engine, so a
-    /// wrapped operation reads and writes the one store. Held on the service because
-    /// [`Service::override_operation`] hands back a borrow of `self`.
+    /// The same modelled operations the generated table holds, each served AUDITED —
+    /// every control-plane call of this service is a management event of
+    /// `events.amazonaws.com`, recorded where CloudTrail's `LookupEvents` reads it
+    /// ([`management_events::audited_table`]) — and each wrapped in
+    /// [`QuotingSubmittedValues`], with the audited call INSIDE, so a refusal of a
+    /// collection member still states the collection the request carried. Keyed by the
+    /// routing key the protocol resolves — the key the generated table uses — and built
+    /// from the SAME shared engine, so a wrapped operation reads and writes the one
+    /// store. Held on the service because [`Service::override_operation`] hands back a
+    /// borrow of `self`.
     quoting_submitted_values: OperationRoutingTable,
 }
 
@@ -456,67 +452,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        let mut quoting_submitted_values = OperationRoutingTable::new();
-        wrap_operations!(
-            quoting_submitted_values,
-            engine,
-            activate_event_source::ActivateEventSource,
-            cancel_replay::CancelReplay,
-            create_api_destination::CreateApiDestination,
-            create_archive::CreateArchive,
-            create_connection::CreateConnection,
-            create_endpoint::CreateEndpoint,
-            create_event_bus::CreateEventBus,
-            create_partner_event_source::CreatePartnerEventSource,
-            deactivate_event_source::DeactivateEventSource,
-            deauthorize_connection::DeauthorizeConnection,
-            delete_api_destination::DeleteApiDestination,
-            delete_archive::DeleteArchive,
-            delete_connection::DeleteConnection,
-            delete_endpoint::DeleteEndpoint,
-            delete_event_bus::DeleteEventBus,
-            delete_partner_event_source::DeletePartnerEventSource,
-            delete_rule::DeleteRule,
-            describe_api_destination::DescribeApiDestination,
-            describe_archive::DescribeArchive,
-            describe_connection::DescribeConnection,
-            describe_endpoint::DescribeEndpoint,
-            describe_event_bus::DescribeEventBus,
-            describe_event_source::DescribeEventSource,
-            describe_partner_event_source::DescribePartnerEventSource,
-            describe_replay::DescribeReplay,
-            describe_rule::DescribeRule,
-            disable_rule::DisableRule,
-            enable_rule::EnableRule,
-            list_api_destinations::ListApiDestinations,
-            list_archives::ListArchives,
-            list_connections::ListConnections,
-            list_endpoints::ListEndpoints,
-            list_event_buses::ListEventBuses,
-            list_event_sources::ListEventSources,
-            list_partner_event_source_accounts::ListPartnerEventSourceAccounts,
-            list_partner_event_sources::ListPartnerEventSources,
-            list_replays::ListReplays,
-            list_rule_names_by_target::ListRuleNamesByTarget,
-            list_rules::ListRules,
-            list_tags_for_resource::ListTagsForResource,
-            list_targets_by_rule::ListTargetsByRule,
-            put_partner_events::PutPartnerEvents,
-            put_permission::PutPermission,
-            put_rule::PutRule,
-            put_targets::PutTargets,
-            remove_permission::RemovePermission,
-            remove_targets::RemoveTargets,
-            start_replay::StartReplay,
-            tag_resource::TagResource,
-            test_event_pattern::TestEventPattern,
-            untag_resource::UntagResource,
-            update_api_destination::UpdateApiDestination,
-            update_archive::UpdateArchive,
-            update_connection::UpdateConnection,
-            update_endpoint::UpdateEndpoint,
-            update_event_bus::UpdateEventBus,
-        );
+        // Every modelled operation but the publication, each constructed from this same
+        // shared engine and served behind the audit recorder inside the refusal wrapper.
+        let mut quoting_submitted_values = management_events::audited_table(&engine);
         // This service's DATA plane: publishing an event acts on the CONTENTS of an
         // event bus, which CloudTrail records as a data event of that bus rather
         // than as a management event of the account. So the publication is served
