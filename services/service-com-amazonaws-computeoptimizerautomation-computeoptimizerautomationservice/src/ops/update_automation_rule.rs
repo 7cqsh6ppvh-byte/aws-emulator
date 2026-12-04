@@ -268,52 +268,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateAutomationRuleErrorModeled::OptInRequiredException(refusal).into());
         }
 
-        // An update that decides where the rule's actions land is held to the
-        // standing a create is held to: the MERGED rule may apply its actions
-        // only in accounts the caller may automate in right now — see
-        // `crate::state::…::may_scope_rule_to`. Two members decide that, so
-        // either of them makes this request one about where the rule applies:
-        // the organization configuration, whose `accountIds` ARE that scope, and
-        // the `OrganizationRule` type, which is what puts a configuration into
-        // effect — so an update that turns a rule into an organization rule is
-        // held to the scope it thereby activates, whether that scope arrives in
-        // this request or is already stored, exactly as replacing the scope is.
-        // What is judged is the scope the MERGED rule would put into effect, so
-        // both the configuration and the rule type are the merged ones: an
-        // update that leaves the rule outside the organization type activates
-        // no account scope at all, whatever configuration it carries (such a
-        // merged rule is refused as an inapplicable member below instead).
-        // Judged AHEAD of the token ledger and of the store, so a refused update
-        // neither consumes its client token, applies a member nor bumps the
-        // revision. An update that writes neither member re-points nothing and
-        // is not judged here: a disassociation stops an organization rule
-        // applying to the member account, it does not make the stored rule
-        // unmaintainable.
-        if input.organization_configuration.is_some()
-            || input.rule_type.as_deref() == Some("OrganizationRule")
-        {
-            // The rule type and the configuration the merged rule would carry:
-            // the ones this request writes, or the stored ones when it writes
-            // none.
-            let stored = guard.rules.get(&input.rule_arn);
-            let scoped_rule_type = input
-                .rule_type
-                .clone()
-                .or_else(|| stored.map(|rule| rule.rule_type.clone()))
-                .unwrap_or_default();
-            let scoped_configuration = input
-                .organization_configuration
-                .clone()
-                .or_else(|| stored.and_then(|rule| rule.organization_configuration.clone()));
-            if !guard.may_scope_rule_to(
-                &hierarchy,
-                &scoped_rule_type,
-                scoped_configuration.as_ref(),
-            ) {
-                return Err(access_denied());
-            }
-        }
-
         match guard.classify_token(client_token, Self::NAME, &request_fingerprint) {
             crate::state::TokenOutcome::Fresh => {}
             // A retry of the same update: the revision has already moved on, so
@@ -347,29 +301,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let Some(rule) = guard.rules.get(&input.rule_arn) else {
-            return Err(not_found(&input.rule_arn));
+        // The rule this update MUTATES, resolved before anything about the
+        // request's content is weighed against it. An ARN no rule has names no
+        // resource of this service, so its absence is the whole answer: there is
+        // no stored rule for a merged value to be merged with, and nothing for a
+        // gate that judges the merged rule to be about. Resolved here, in the
+        // place every other resource-scoped mutation and initiation of this
+        // service resolves its resource — ahead of the standing gate, exactly as
+        // `StartAutomationEvent` and `RollbackAutomationEvent` resolve the
+        // action and the event before judging the caller's standing in the
+        // account it names — so one and the same absent ARN is answered one way
+        // whatever members the body carries.
+        let (stored_rule_type, stored_organization_configuration, stored_revision) = {
+            let Some(rule) = guard.rules.get(&input.rule_arn) else {
+                return Err(not_found(&input.rule_arn));
+            };
+            (
+                rule.rule_type.clone(),
+                rule.organization_configuration.clone(),
+                rule.rule_revision,
+            )
         };
+
+        // An update that decides where the rule's actions land is held to the
+        // standing a create is held to: the MERGED rule may apply its actions
+        // only in accounts the caller may automate in right now — see
+        // `crate::state::…::may_scope_rule_to`. Two members decide that, so
+        // either of them makes this request one about where the rule applies:
+        // the organization configuration, whose `accountIds` ARE that scope, and
+        // the `OrganizationRule` type, which is what puts a configuration into
+        // effect — so an update that turns a rule into an organization rule is
+        // held to the scope it thereby activates, whether that scope arrives in
+        // this request or is already stored, exactly as replacing the scope is.
+        // What is judged is the scope the MERGED rule would put into effect, so
+        // both the configuration and the rule type are the merged ones: an
+        // update that leaves the rule outside the organization type activates
+        // no account scope at all, whatever configuration it carries (such a
+        // merged rule is refused as an inapplicable member below instead).
+        // Judged on the rule resolved above and BEFORE anything is written, so a
+        // refused update neither consumes its client token (only a served one
+        // records it), applies a member nor bumps the revision. An update that
+        // writes neither member re-points nothing and is not judged here: a
+        // disassociation stops an organization rule applying to the member
+        // account, it does not make the stored rule unmaintainable.
+        if input.organization_configuration.is_some()
+            || input.rule_type.as_deref() == Some("OrganizationRule")
+        {
+            // The rule type and the configuration the merged rule would carry:
+            // the ones this request writes, or the stored ones when it writes
+            // none.
+            let scoped_rule_type = input.rule_type.as_deref().unwrap_or(&stored_rule_type);
+            let scoped_configuration = input
+                .organization_configuration
+                .as_ref()
+                .or(stored_organization_configuration.as_ref());
+            if !guard.may_scope_rule_to(&hierarchy, scoped_rule_type, scoped_configuration) {
+                return Err(access_denied());
+            }
+        }
+
         // `ruleRevision` is the rule's optimistic-concurrency token: an update
         // carrying a revision other than the stored one is refused rather than
         // applied over whatever the rule has become. The rejection reports the
         // rule's CURRENT revision, so the loser of the race can retry without
         // re-reading the rule.
-        if rule.rule_revision != input.rule_revision {
+        if stored_revision != input.rule_revision {
             return Err(invalid_parameter(crate::state::revision_mismatch_message(
-                rule.rule_revision,
+                stored_revision,
             )));
         }
         // The merged rule must still satisfy the rules a create does: its
         // `ruleType` and its organization configuration have to go together,
         // whichever of the two this request replaces and whichever it leaves as
-        // stored. (The accounts that configuration names were judged above,
-        // ahead of the token ledger.)
-        let merged_rule_type = input.rule_type.clone().unwrap_or(rule.rule_type.clone());
+        // stored. (The accounts that configuration names were judged above.)
+        let merged_rule_type = input.rule_type.clone().unwrap_or(stored_rule_type);
         let merged_org_config = input
             .organization_configuration
             .clone()
-            .or_else(|| rule.organization_configuration.clone());
+            .or(stored_organization_configuration);
         if let Some(report) = crate::state::organization_configuration_violation(
             &merged_rule_type,
             merged_org_config.as_ref(),
