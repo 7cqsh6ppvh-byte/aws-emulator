@@ -11,11 +11,18 @@
 //! the push stored and the blobs that manifest references — which is why a compute service
 //! standing in for a container runtime asks it here rather than reading an image itself.
 //!
+//! That `config` object is OPTIONAL in both specifications, and so is each of its two
+//! members: a configuration document that carries none of them states that the image declares
+//! no program at all, exactly as one carrying an empty `config` object does. The document is
+//! the image's own and complete account of itself, so there is nothing further to read: an
+//! image whose configuration names neither an entry point nor a command carries no program of
+//! its own, however the document spells that.
+//!
 //! Three answers are possible and the third matters as much as the other two
 //! ([`ImageProgram`]): a reference this registry resolves no image for, a document that is
 //! not an image manifest at all, a manifest whose configuration blob this registry does not
-//! hold and a configuration that does not read as one each state NOTHING about what the
-//! image declares, so nothing is claimed for them.
+//! hold and bytes that do not read as a configuration DOCUMENT each state NOTHING about what
+//! the image declares, so nothing is claimed for them.
 //!
 //! A READ throughout: deciding this changes nothing a later caller sees.
 
@@ -93,9 +100,9 @@ impl registry_pull::PullPlane {
         let Some(state) = self.registry_store() else {
             return ImageProgram::Unknown;
         };
-        // The configuration is taken out of the store and the store is RELEASED: reading
-        // what it declares is a parse of bytes a caller pushed, and no other caller of this
-        // registry waits behind it.
+        // The configuration is taken out of the store and the store is RELEASED: reading what
+        // the document declares is a parse of bytes a caller pushed, and no other caller of
+        // this registry waits behind it.
         let configuration = {
             let store = state.lock();
             stored_configuration(&store, &reference)
@@ -177,11 +184,13 @@ pub const MAX_PROGRAM_WORD_BYTES: usize = 4 * 1024;
 
 /// What the bytes of an image CONFIGURATION declare as the image's program.
 ///
-/// [`ImageProgram::Unknown`] for bytes that do not read as an image configuration — one
-/// whose `config` object is not there at all, and one past [`MAX_CONFIGURATION_BYTES`] —
-/// because such a blob states nothing about a program; [`ImageProgram::Undeclared`] for a
-/// configuration that reads as one and names neither member, which is an image carrying no
-/// program of its own, and for one whose vector is past the ceilings above.
+/// [`ImageProgram::Unknown`] for bytes that do not read as an image configuration DOCUMENT —
+/// bytes that are no JSON document at all, a document that is not an object, and one past
+/// [`MAX_CONFIGURATION_BYTES`] — because such a blob states nothing about a program;
+/// [`ImageProgram::Undeclared`] for a configuration document that names neither member, which
+/// is an image carrying no program of its own — the `config` object is optional, so a document
+/// that omits it names neither just as an empty one does — and for one whose vector is past the
+/// ceilings above.
 fn configured_program(configuration: &[u8]) -> ImageProgram {
     if configuration.len() > MAX_CONFIGURATION_BYTES {
         return ImageProgram::Unknown;
@@ -189,12 +198,20 @@ fn configured_program(configuration: &[u8]) -> ImageProgram {
     let Ok(document) = serde_json::from_slice::<serde_json::Value>(configuration) else {
         return ImageProgram::Unknown;
     };
-    let Some(configured) = document.get("config") else {
+    // An image configuration is a JSON OBJECT (the image-configuration specifications state its
+    // members as a document's own fields), so bytes that read as anything else are not one and
+    // state nothing about the image.
+    let Some(document) = document.as_object() else {
         return ImageProgram::Unknown;
     };
-    let declared: Vec<String> = PROGRAM_MEMBERS
-        .iter()
-        .filter_map(|member| configured.get(*member))
+    let declared: Vec<String> = document
+        .get("config")
+        .into_iter()
+        .flat_map(|configured| {
+            PROGRAM_MEMBERS
+                .iter()
+                .filter_map(move |member| configured.get(*member))
+        })
         .filter_map(serde_json::Value::as_array)
         .flatten()
         .filter_map(serde_json::Value::as_str)
@@ -221,9 +238,9 @@ mod tests {
     use super::{configured_program, manifest_config_digest, ImageProgram};
 
     /// RULE: the configuration of an image declares its program in `config.Entrypoint` and
-    /// `config.Cmd`, entry point first — and a configuration that reads as one and names
-    /// neither declares no program at all, while bytes that do not read as a configuration
-    /// declare nothing either way.
+    /// `config.Cmd`, entry point first — and a configuration document that names neither, the
+    /// optional `config` object included, declares no program at all, while bytes that do not
+    /// read as a configuration document declare nothing either way.
     #[test]
     fn a_configuration_declares_the_program_its_two_members_name() {
         for (case, configuration, expected) in [
@@ -257,11 +274,25 @@ mod tests {
                 ImageProgram::Undeclared,
             ),
             (
-                "bytes that carry no configuration object",
-                r#"{"architecture":"amd64"}"#,
+                "a configuration document carrying no configuration object",
+                r#"{"architecture":"amd64","os":"linux","rootfs":{"type":"layers"}}"#,
+                ImageProgram::Undeclared,
+            ),
+            (
+                "a configuration document carrying nothing at all",
+                "{}",
+                ImageProgram::Undeclared,
+            ),
+            (
+                "a document that is not an object",
+                r#"[{"config":{"Cmd":["sh"]}}]"#,
                 ImageProgram::Unknown,
             ),
-            ("bytes that are not a document at all", "not json", ImageProgram::Unknown),
+            (
+                "bytes that are not a document at all",
+                "not json",
+                ImageProgram::Unknown,
+            ),
         ] {
             assert_eq!(
                 configured_program(configuration.as_bytes()),
@@ -273,8 +304,8 @@ mod tests {
 
     /// RULE: the bytes a configuration is read from and the vector its two members name are
     /// a PUSHED document's, so each is bounded here: a blob past the byte ceiling states
-    /// nothing this registry answers about, and a vector past the word ceilings is no
-    /// program it answers with.
+    /// nothing this registry answers about, and a vector past the word ceilings is no program
+    /// it answers with.
     #[test]
     fn a_configuration_past_this_readings_ceilings_declares_no_program() {
         let long_word = "a".repeat(super::MAX_PROGRAM_WORD_BYTES + 1);

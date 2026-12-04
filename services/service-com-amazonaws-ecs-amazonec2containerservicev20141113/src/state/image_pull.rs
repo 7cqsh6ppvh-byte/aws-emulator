@@ -147,6 +147,23 @@ pub const STOP_CODE_TASK_FAILED_TO_START: &str = "TaskFailedToStart";
 pub const CANNOT_START_CONTAINER_NO_COMMAND_REASON: &str =
     "CannotStartContainerError: Error response from daemon: No command specified";
 
+/// The `stoppedReason` of a task whose container Amazon ECS could not CREATE because the
+/// program its image declares is not IN that image.
+///
+/// The create exec's the first word of the container's argument vector inside the image's own
+/// filesystem, so a vector naming a path the image does not carry has no process to start: the
+/// runtime's `runc` create fails on the `stat` of that path, and the daemon answers the create
+/// with that failure — the same `CannotStartContainerError` class the ECS Developer Guide's
+/// "Stopped tasks error codes" lists a container that could not be started under. The variable
+/// part is the program that was exec'd, which the image itself declares.
+pub fn cannot_exec_program_message(program: &str) -> String {
+    format!(
+        "CannotStartContainerError: Error response from daemon: OCI runtime create failed: \
+         runc create failed: unable to start container process: exec: \"{program}\": stat \
+         {program}: no such file or directory: unknown"
+    )
+}
+
 /// How long the agent spends on an image fetch that cannot REACH the registry before it
 /// gives the attempt up — the wait the `stoppedReason` of such a task reports as having
 /// timed out ([`cannot_pull_container_message`]: "dial tcp ...: i/o timeout").
@@ -517,54 +534,97 @@ pub fn evaluate_image_pulls<Eng: Send + Sync + 'static>(engine: &Eng) {
         }
     }
     // And the CONTAINERS themselves, which the runtime creates once the task's resources and
-    // its images are in hand: a container nothing names a program for has no process to start,
-    // so the create is refused and the task fails to start
-    // ([`CANNOT_START_CONTAINER_NO_COMMAND_REASON`]). Decided last, because creating the
+    // its images are in hand: the create exec's the program the container's argument vector
+    // names INSIDE the image, so a container nothing names a program for and one whose program
+    // the image it runs does not provide alike have no process to create and the task fails to
+    // start ([`unstartable_container_image`]). Decided last, because creating the
     // containers is the last step of a launch, and with no lock held: what an image declares
     // is the registry's own answer.
     for (launch, verdict) in launches.iter().zip(failures.iter_mut()) {
         if verdict.failure.is_none() {
-            if let Some(image) = unstartable_container_image(engine, launch) {
+            if let Some((image, reason)) =
+                unstartable_container_image(engine, launch, &verdict.cached_image_sources)
+            {
                 verdict.failed_image = Some(image);
-                verdict.failure = Some(CANNOT_START_CONTAINER_NO_COMMAND_REASON.to_string());
+                verdict.failure = Some(reason);
             }
         }
     }
     state.lock().record_image_pulls(&failures, now);
 }
 
-/// The image of the FIRST container of `launch` that has NO program to run at all — nothing
-/// named one for it and the image it runs declares none — and `None` when every container of
-/// the task has a program, or when nothing states what one of their images declares.
+/// The image of the FIRST container of `launch` the runtime cannot CREATE, with the
+/// `stoppedReason` that earns — and `None` when every container of the task has a process to
+/// create, or when nothing states what one of their images holds.
 ///
-/// The images asked about are the ones whose container's launch named no program
-/// ([`TaskLaunch::images_naming_no_program`]); what is left is what the IMAGE declares, which
-/// the registry that holds it answers
+/// A container is created by exec'ing the program its argument vector names INSIDE the image's
+/// own filesystem, so two things fail the create and both are the IMAGE's to answer. The images
+/// asked about are the ones whose container's launch named no program at all
+/// ([`TaskLaunch::images_naming_no_program`]), so what is left for them to run is the image's
+/// own, and the registry that HOLDS the image answers both halves
 /// ([`::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_program`]):
-/// an image whose configuration states neither an entry point nor a command carries no program
-/// of its own. A registry this emulator does not hold the image of states nothing about it, so
-/// such a container is left exactly as it was — its program is the image's own, which this
-/// emulator starts no image to run and therefore reports no outcome for
+///
+/// * an image whose configuration declares neither an entry point nor a command names no
+///   program, so there is nothing to exec ([`CANNOT_START_CONTAINER_NO_COMMAND_REASON`]);
+/// * an image that declares one names a PATH, and that path has to be in the image for the exec
+///   to resolve. What a repository of this registry holds of an image is the blobs its push
+///   stored — content addressed by its digest, not a filesystem anything is exec'd out of — so
+///   no path such an image declares is there to exec, and the create is refused with the
+///   failure the runtime words for exactly that ([`cannot_exec_program_message`]).
+///
+/// A registry this emulator does not hold the image of states neither, so such a container is
+/// left exactly as it was — its program is the image's own, which this emulator starts no image
+/// to run and therefore reports no outcome for
 /// ([`super::container_shell::NO_DECLARED_PROGRAM_DETAIL`]).
+///
+/// `cached_image_sources` is what the fetch resolved for a repository that holds a CACHED copy
+/// of an upstream image ([`ImagePullVerdict::cached_image_sources`]): such a repository holds
+/// the upstream image rather than one of its own, so both halves are asked of that reference —
+/// the same reading the run itself makes ([`ContainerRecord::running_image`]), because the two
+/// references name one image.
 ///
 /// Called with no guard of this service's store held: the answer is the registry's, taken
 /// under that store's lock alone.
 fn unstartable_container_image<Eng: Send + Sync + 'static>(
     engine: &Eng,
     launch: &TaskLaunch,
-) -> Option<String> {
+    cached_image_sources: &[(String, String)],
+) -> Option<(String, String)> {
     use ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_program::{
         declared_image_program, ImageProgram,
     };
 
-    launch
-        .images_naming_no_program
-        .iter()
-        .find(|image| {
-            let addressed = reference_into_this_registry(engine, image, &launch.task_arn);
-            declared_image_program(engine, &addressed) == ImageProgram::Undeclared
-        })
-        .cloned()
+    launch.images_naming_no_program.iter().find_map(|image| {
+        // The image the container really runs, which is what everything read OFF an image is
+        // read off ([`ContainerRecord::running_image`]).
+        let running = cached_image_sources
+            .iter()
+            .find(|(reference, _)| reference == image)
+            .map_or(image.as_str(), |(_, upstream)| upstream.as_str());
+        // An image this emulator KNOWS a program of leaves the container a process to create
+        // after all, which is the same half of the reading the run resolves its program through
+        // ([`super::container_runtime::container_program`]). Asked again here because the
+        // reference it is asked of is the running one: the launch was collected before the
+        // fetch resolved which upstream image a cache repository holds.
+        if super::container_servers::image_declared_command(running).is_some()
+            || super::container_image_entry_points::image_declared_entry_point(running).is_some()
+        {
+            return None;
+        }
+        let addressed = reference_into_this_registry(engine, running, &launch.task_arn);
+        match declared_image_program(engine, &addressed) {
+            ImageProgram::Undeclared => Some((
+                image.clone(),
+                CANNOT_START_CONTAINER_NO_COMMAND_REASON.to_string(),
+            )),
+            // The first word of the vector is the program the exec resolves; the words after it
+            // are that program's arguments, which are never reached.
+            ImageProgram::Declared(program) => program
+                .first()
+                .map(|executable| (image.clone(), cannot_exec_program_message(executable))),
+            ImageProgram::Unknown => None,
+        }
+    })
 }
 
 /// What the image fetch of ONE launched task answered: why its containers could not be

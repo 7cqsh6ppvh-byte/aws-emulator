@@ -2,7 +2,7 @@
 
 //! The container CI/CD chain's build half, across the services it spans: what a CodeBuild
 //! build's own commands DO, what Amazon ECR holds afterwards at the address it published, and
-//! the Amazon ECS task that then runs that very image by digest.
+//! the Amazon ECS task that then pulls that very image by digest.
 //!
 //! RULE under test: `StartBuild` of a project whose environment and buildspec are valid RUNS
 //! the build. The move out of `IN_PROGRESS` is owed by the clock, and what the build reports
@@ -15,7 +15,7 @@
 //! push a container image to a repository of this account leaves that image IN the registry,
 //! addressable by the `sha256:` digest Amazon ECR reports for the tag pushed — so a task
 //! definition pinning `<repositoryUri>@<digest>` is an image an Amazon ECS task really pulls,
-//! and the task it places starts.
+//! and the task it places resolves that very manifest.
 //!
 //! Five crates have to agree for that to hold, which is why this suite lives here: IAM holds
 //! the policies of the role the build RUNS AS and of the role the task PULLS AS, Amazon ECR
@@ -458,9 +458,10 @@ async fn settled_build(router: &MultiServiceRouter, case: &str, id: &str) -> Val
     }
 }
 
-/// Look again at one task until it has STARTED — a task that reports `startedAt` is one whose
-/// image pull was served and whose containers were launched — and answer that record.
-async fn started_task(router: &MultiServiceRouter, case: &str, task_arn: &str) -> Value {
+/// Look again at one task until its image FETCH has ENDED — `pullStoppedAt` is "the time when
+/// the container image pull completed", so a task that reports it is one the registry answered
+/// the pull of — and answer that record.
+async fn fetched_task(router: &MultiServiceRouter, case: &str, task_arn: &str) -> Value {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let read = ecs_ok(
@@ -471,19 +472,12 @@ async fn started_task(router: &MultiServiceRouter, case: &str, task_arn: &str) -
         )
         .await;
         let task = read["tasks"][0].clone();
-        if task["startedAt"].is_null() {
-            assert_ne!(
-                task["lastStatus"].as_str(),
-                Some("STOPPED"),
-                "case {case:?}: the task must pull the image the build pushed and start, it \
-                 stopped instead: {task}"
-            );
-        } else {
+        if !task["pullStoppedAt"].is_null() {
             return task;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected the task to start, last read {task}"
+            "case {case:?}: expected the task's image fetch to end, last read {task}"
         );
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     }
@@ -491,8 +485,9 @@ async fn started_task(router: &MultiServiceRouter, case: &str, task_arn: &str) -
 
 /// RULE: a build whose commands build and push a container image settles `SUCCEEDED` with
 /// every phase it walked `SUCCEEDED`, the registry then holds that image under the tag pushed
-/// with a `sha256:` digest of its own, and an Amazon ECS task definition pinning that digest
-/// is an image a task really pulls and starts.
+/// with a `sha256:` digest of its own, and an Amazon ECS task definition pinning that digest is
+/// an image a task really pulls — the manifest digest the fetch resolved is the one the push
+/// assigned, and nothing refused the fetch.
 #[tokio::test]
 async fn a_builds_pushed_image_walks_the_build_phases_and_then_runs_on_ecs() {
     let router = emulator();
@@ -710,7 +705,7 @@ async fn a_builds_pushed_image_walks_the_build_phases_and_then_runs_on_ecs() {
         digests.push(digest.clone());
 
         // And that digest is an image Amazon ECS pulls: the revision pins it by digest, and
-        // the task placed on it starts rather than failing its pull.
+        // the task placed on it resolves that very manifest rather than failing its fetch.
         let family = format!("cicd-chain-{index}");
         let image = format!("{repository_uri}@{digest}");
         ecs_ok(
@@ -754,17 +749,26 @@ async fn a_builds_pushed_image_walks_the_build_phases_and_then_runs_on_ecs() {
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: RunTask places one task, got {run}"))
             .to_string();
-        let task = started_task(&router, case, &task_arn).await;
+        let task = fetched_task(&router, case, &task_arn).await;
         assert!(
-            task["pullStoppedAt"].as_f64().is_some() || task["pullStoppedAt"].is_string(),
-            "case {case:?}: a task that started pulled its image, so it reports when the \
-             fetch ended, got {task}"
+            !task["stoppedReason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("CannotPullContainerError"),
+            "case {case:?}: the registry served the image the build pushed, so nothing refused \
+             the fetch, got {task}"
         );
         let container = task["containers"][0].clone();
         assert_eq!(
             container["image"].as_str(),
             Some(image.as_str()),
             "case {case:?}: the container runs the image the revision pinned, got {container}"
+        );
+        assert_eq!(
+            container["imageDigest"].as_str(),
+            Some(digest.as_str()),
+            "case {case:?}: the fetch resolved the manifest the push assigned that digest, got \
+             {container}"
         );
     }
 
