@@ -193,6 +193,11 @@ const CYCLONEDX_SPEC_VERSION: &str = "1.5";
 ///
 /// A `components[]` entry whose `type` is absent or outside this list is not a
 /// CycloneDX 1.5 component, so the document is refused rather than scanned.
+///
+/// ONE table, read by every component form through
+/// [`submitted_component_type`], so a classification added here reaches a
+/// `components[]` entry and a carried-over tool entry together instead of one
+/// of them still deciding the same member by the old list.
 const CYCLONEDX_COMPONENT_TYPES: &[&str] = &[
     "application",
     "framework",
@@ -1056,6 +1061,28 @@ fn submitted_bom_ref(object: &Map<String, Value>) -> Result<Option<&str>, ScanSb
     Ok(Some(submitted))
 }
 
+/// The component classification a submitted object states, `None` when it
+/// states none, or a refusal when the one it states is not a string
+/// ([`submitted_string`]) or names no value of the specification's
+/// classification enumeration ([`CYCLONEDX_COMPONENT_TYPES`]).
+///
+/// ONE accessor for the ONE rule this member is read by, at both sites a
+/// component of the report is built: a `components[]` entry, which must STATE a
+/// classification and so requires `Some` on top ([`resolve_component_tree`]),
+/// and a deprecated 1.4 `metadata.tools[]` entry, which may state none and gets
+/// [`TOOL_COMPONENT_TYPE`] stamped then ([`tool_component`]). Whether an ABSENT
+/// value is accepted is all the two differ in, so the membership test and the
+/// refusal clause live here rather than once per site, and a change to either —
+/// a classification the enumeration gains, a different refusal class — decides
+/// both forms of component the same way.
+fn submitted_component_type(object: &Map<String, Value>) -> Result<Option<&str>, ScanSbomError> {
+    let declared = submitted_string(object, "type")?;
+    if declared.is_some_and(|declared| !CYCLONEDX_COMPONENT_TYPES.contains(&declared)) {
+        return Err(invalid(SbomDefect::InvalidValue("type")));
+    }
+    Ok(declared)
+}
+
 /// SECOND PASS over the component tree: resolve every entry to a scannable
 /// coordinate, and return the entries with the `bom-ref` this scan assigns
 /// stamped on each.
@@ -1102,10 +1129,11 @@ fn resolve_component_tree(
         // than scanned. `version` is NOT required (it stopped being so after
         // 1.3), so an entry without one is resolved and simply matches no
         // advisory — see below.
-        match submitted_string(object, "type")? {
-            Some(declared) if CYCLONEDX_COMPONENT_TYPES.contains(&declared) => {}
-            // Absent, or not one of the specification's component types.
-            _ => return Err(invalid(SbomDefect::InvalidValue("type"))),
+        //
+        // The shared accessor has already refused a value outside the
+        // enumeration; what a `components[]` entry adds is that one be STATED.
+        if submitted_component_type(object)?.is_none() {
+            return Err(invalid(SbomDefect::InvalidValue("type")));
         }
         if name.is_empty() {
             return Err(invalid(SbomDefect::InvalidValue("name")));
@@ -1786,9 +1814,10 @@ const TOOL_COMPONENT_TYPE: &str = "application";
 /// one member the scan STATES where the entry does not: the tool object
 /// declares none, and the component form requires one of the specification's
 /// classification enumeration, under which a tool is a
-/// [`TOOL_COMPONENT_TYPE`] — and an entry that does carry one is read by the
-/// rule a `components[]` entry's `type` is read by, so it is carried over and
-/// one outside that enumeration is refused rather than replaced.
+/// [`TOOL_COMPONENT_TYPE`] — and an entry that does carry one is read through
+/// the accessor a `components[]` entry's `type` is read through
+/// ([`submitted_component_type`]), so it is carried over and one outside that
+/// enumeration is refused rather than replaced.
 fn tool_component(entry: &Value) -> Result<Value, ScanSbomError> {
     let object = entry
         .as_object()
@@ -1801,10 +1830,7 @@ fn tool_component(entry: &Value) -> Result<Value, ScanSbomError> {
     for member in TOOL_ARRAY_MEMBERS {
         let _array = submitted_array(object, member)?;
     }
-    let declared_type = submitted_string(object, "type")?;
-    if declared_type.is_some_and(|declared| !CYCLONEDX_COMPONENT_TYPES.contains(&declared)) {
-        return Err(invalid(SbomDefect::InvalidValue("type")));
-    }
+    let declared_type = submitted_component_type(object)?;
 
     let mut component = Map::new();
     for (member, value) in object {
