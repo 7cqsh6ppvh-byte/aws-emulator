@@ -40,9 +40,15 @@ const EFS_USAGE_SERVICE: &str = "EFS";
 ///
 /// It states two further bindings this catalog had bound elsewhere: the NAME length of a
 /// file system is published under `L-207AE8E0`, in the bytes it is measured in, and the
-/// mount targets of ONE VPC under `L-7391004C`, each as NOT adjustable. The VPC plane of a
-/// file system and the `CreateMountTarget` rate those bindings displaced name no other code
-/// that listing states, so they are left to the default-quota-set gap as well.
+/// mount targets of ONE VPC under `L-7391004C`, at the limit it states for that plane, each
+/// as NOT adjustable. The VPC plane of a file system and the `CreateMountTarget` rate those
+/// bindings displaced name no other code that listing states, so they are left to the
+/// default-quota-set gap as well.
+///
+/// It states two more: the PROVISIONED-THROUGHPUT plane of the account under `L-BFB6FB19`,
+/// in megabytes, and the MINIMUM WAIT between two decreases of a file system's provisioned
+/// throughput under `L-1E30FF38`, in seconds. The `DescribeFileSystems` rate and the
+/// per-Availability Zone mount-target plane those two displaced join the same gap.
 pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
     // This service publishes its per-API rates as NOT adjustable — a per-second API rate is
     // a property of the service rather than a ceiling an account can have raised — so the
@@ -78,13 +84,25 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                 "The maximum throughput that you can drive for each NFS client connected to \
                  an EFS file system",
             )),
-        quota("Mount targets per file system per Availability Zone", 1.0)
-            .code("L-1E30FF38")
-            .fixed()
-            .describe(&plane_sentence(
-                "The maximum number of mount targets that one file system can have in one \
-                 Availability Zone.",
-            )),
+        // The MINIMUM WAIT between two decreases of a file system's provisioned
+        // throughput, published under the code, in the seconds and at the limit the
+        // recorded listing states for it, and as fixed: the wait is a property of the
+        // throughput mode rather than an account allowance. Its sentence is not among the
+        // data available here, so it is worded in this service's plane voice rather than
+        // cited. The mount-target plane of one Availability Zone this catalog had served
+        // here names no other code that listing states, so it is left to the
+        // default-quota-set gap.
+        quota(
+            "Minimum wait time between Provisioned Throughput decreases",
+            86_400.0,
+        )
+        .code("L-1E30FF38")
+        .unit("Seconds")
+        .fixed()
+        .describe(&plane_sentence(
+            "The minimum amount of time that you must wait between two decreases of a file \
+             system's provisioned throughput",
+        )),
         // The NAME plane of a file system: how long a file-system name may be, published in
         // the bytes it is measured in and as fixed. The recorded listing states this code
         // for that plane, so it carries it here; the VPC plane of a file system this catalog
@@ -111,10 +129,10 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .code("L-336A920F")
             .fixed()
             .describe(
-                "The maximum number of file system operations per second for a file system \
-                 using General Purpose performance mode. Data or metadata read operations \
-                 consume one file operation, and data or metadata write operations consume \
-                 five file operations.",
+                "The maximum number of file system operations per second for all connected \
+                 clients for a file system using General Purpose performance mode. Data or \
+                 metadata read operations consume one file operation, and data or metadata \
+                 write operations consume five file operations.",
             ),
         quota("Replication configurations per file system", 1.0)
             .code("L-3D348029")
@@ -143,7 +161,7 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
         // at the limit the Amazon EFS User Guide publishes for that plane. The
         // `CreateMountTarget` rate this catalog had served here names no other code that
         // listing states, so it is left to the default-quota-set gap.
-        quota("Mount targets per VPC", 400.0)
+        quota("Mount targets per VPC", 1400.0)
             .code("L-7391004C")
             .fixed()
             .describe(&plane_sentence(
@@ -184,7 +202,22 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .describe(&plane_sentence(
                 "The maximum length that a file system symbolic link, or symlink, can be",
             )),
-        rate("L-BFB6FB19", "DescribeFileSystems", 100.0),
+        // The PROVISIONED-THROUGHPUT plane of the account, published under the code, in the
+        // megabytes and at the limit the recorded listing states for it: how much
+        // throughput all of the account's file systems may have provisioned together, over
+        // the one-second window a throughput is counted in. Its sentence is not among the
+        // data available here, so it is worded in this service's plane voice rather than
+        // cited, and the `DescribeFileSystems` rate this catalog had served here names no
+        // other code that listing states, so it is left to the default-quota-set gap.
+        quota("Provisioned throughput", 3414.0)
+            .code("L-BFB6FB19")
+            .unit("Megabytes")
+            .fixed()
+            .period(1, "SECOND")
+            .describe(&plane_sentence(
+                "The maximum throughput, in MiB/s, that can be provisioned across all of the \
+                 file systems in an account",
+            )),
         rate("L-C8C0D2A0", "DescribeMountTargets", 100.0),
         rate("L-CDCE244F", "DescribeReplicationConfigurations", 100.0),
         rate("L-D6548EE7", "PutBackupPolicy", 10.0),

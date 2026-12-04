@@ -190,9 +190,8 @@ const ROWS: &[Row] = &[
         period: None,
         metric: Metric::None,
     },
-    // The snapshot-copy THROUGHPUT plane of one destination Region, and the two codes the
-    // catalog answers again: the attachment plane of a Multi-Attach enabled volume and the
-    // fast-snapshot-restore plane of the Region.
+    // The snapshot-copy THROUGHPUT plane of one destination Region, and the EBS direct-API
+    // block-read rate of the account, which the recorded listing states `L-C125AE42` for.
     Row {
         service_code: "ebs",
         quota_code: "L-E137849C",
@@ -208,13 +207,12 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "ebs",
         quota_code: "L-C125AE42",
-        quota_name: "Attachments per Multi-Attach enabled volume",
-        value: 16.0,
+        quota_name: "GetSnapshotBlock requests per account",
+        value: 1000.0,
         unit: "None",
-        adjustable: false,
-        description: "The maximum number of instances that one Multi-Attach enabled volume can \
-                      be attached to at the same time.",
-        period: None,
+        adjustable: true,
+        description: "The maximum number of GetSnapshotBlock requests allowed per account.",
+        period: Some((1, "SECOND")),
         metric: Metric::None,
     },
     // An ECR push-path rate: the one-second window, the call count of the operation it

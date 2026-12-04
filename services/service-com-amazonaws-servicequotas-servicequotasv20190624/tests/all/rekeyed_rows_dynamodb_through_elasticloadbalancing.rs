@@ -398,15 +398,16 @@ const ROWS: &[Row] = &[
             resource: "TargetsPerAvailabilityZonePerNetworkLoadBalancer",
         },
     },
-    // The per-Region planes the trust-store and Classic-listener bindings displaced, each on
-    // a code those bindings vacated and with that code's published adjustability.
+    // The per-Region planes the trust-store, Classic-listener and condition-value bindings
+    // displaced, each on a code whose own quota no source available here names and with that
+    // code's published adjustability.
     Row {
         service_code: "elasticloadbalancing",
-        quota_code: "L-EBC0C08B",
+        quota_code: "L-A8F7060B",
         quota_name: "Target groups per Region",
         value: 3000.0,
         unit: "None",
-        adjustable: false,
+        adjustable: true,
         description: "The maximum number of target groups in this account in the current \
                       Region",
         period: Some((5, "MINUTE")),

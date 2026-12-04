@@ -43,13 +43,14 @@ fn rds_resource_plane(code: &str, quota_name: &str, value: f64, resource: &str) 
 /// the default-quota-set gap rather than published under a guessed binding (see
 /// [`super::descriptive_quota_code`]).
 ///
-/// That listing does state three further quotas of this service: the PROXY plane of the
+/// That listing does state five further quotas of this service: the PROXY plane of the
 /// account (`L-D94C7EA3`, metered like every other resource plane here, under its own
-/// `Proxies` series), and two more Data API planes — the concurrent requests the account may
-/// have in flight (`L-E79969BF`) and the size a Data API result set may reach
-/// (`L-BDB2F348`) — so those are published here under those codes. The sentence each of the
-/// two Data API planes is published with is not among the data available here, so each is
-/// worded in this service's own voice rather than cited.
+/// `Proxies` series), the IAM-ROLE plane of one DB cluster (`L-E094F43D`, under its
+/// `DBClusterRoles` series), the DB SUBNET GROUP plane of the account (`L-48C6BF61`) and two
+/// more Data API planes — the requests against one secret that may be processed at the same
+/// time (`L-E79969BF`) and the size a Data API result set may reach
+/// (`L-BDB2F348`) — so those are published here under those codes, each Data API row with
+/// the sentence that listing states for it.
 pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
     vec![
         // The read-replica plane of ONE primary DB instance, metered like the rows
@@ -117,6 +118,24 @@ pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
         rds_resource_plane("L-D94C7EA3", "Proxies", 20.0, "Proxies").describe(
             "The maximum number of proxies allowed in this account in the current AWS Region",
         ),
+        // The IAM-ROLE plane of ONE DB cluster, published under the code, at the limit,
+        // over the window and under the `ResourceCount` series the recorded listing states
+        // for it: the roles a single Aurora DB cluster may have associated with it. Its
+        // sentence is not among the data available here, so it is worded in the voice this
+        // service words a per-cluster plane with rather than cited.
+        rds_resource_plane(
+            "L-E094F43D",
+            "IAM roles per DB cluster",
+            5.0,
+            "DBClusterRoles",
+        )
+        .describe("The maximum number of IAM roles per DB cluster"),
+        // The DB SUBNET GROUP plane of the account, published under the code the recorded
+        // listing states for it and metered the way every resource plane of this service
+        // is, at the limit the "Quotas and constraints for Amazon RDS" page publishes for
+        // the plane.
+        rds_resource_plane("L-48C6BF61", "DB subnet groups", 50.0, "DBSubnetGroups")
+            .describe("The maximum number of DB subnet groups"),
         rds_resource_plane("L-DE55804A", "Parameter groups", 50.0, "DBParameterGroups")
             .describe("The maximum number of parameter groups"),
         // The two RDS Data API planes, which AWS publishes as not adjustable. The first
@@ -138,22 +157,23 @@ pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
                  Region.",
             ),
         // The two further Data API planes the recorded listing states codes for, published
-        // as not adjustable like the pair above: the requests the account may have in
-        // flight at once, at the limit that listing states, and the size one result set may
-        // reach, which the Data API's published quotas state as a mebibyte. The sentence
-        // each is published with is not among the data available here, so each is worded in
-        // this service's own voice rather than cited.
+        // as not adjustable like the pair above and with the sentence that listing states
+        // for each: the requests against ONE SECRET that may be processed at the same time,
+        // and the size the database result set a Data API request returns may reach.
         quota("Data API maximum concurrent requests", 500.0)
             .code("L-E79969BF")
             .fixed()
             .describe(
-                "The maximum number of concurrent Data API requests allowed in this account \
-                 in the current AWS Region",
+                "The maximum number of requests to an Aurora Serverless v1 DB cluster that \
+                 use the same secret and can be processed at the same time.",
             ),
         quota("Data API maximum result set size", 1.0)
             .code("L-BDB2F348")
             .unit("Megabytes")
             .fixed()
-            .describe("The maximum size of the result set returned by a Data API request"),
+            .describe(
+                "The maximum size of the database result set that can be returned by the \
+                 Data API.",
+            ),
     ]
 }

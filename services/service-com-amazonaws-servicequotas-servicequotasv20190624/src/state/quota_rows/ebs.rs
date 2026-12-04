@@ -26,6 +26,22 @@ fn direct_api_rate(code: &str, api: &str, scope: &str, per_second: f64) -> Quota
         ))
 }
 
+/// One plane this service counts FOR THE ACCOUNT: so many of something at once in the
+/// account, rather than so many requests per second.
+///
+/// SOURCE: the recorded default-quota listing of `ebs`, whose archive-restore row is
+/// published as `<plane> per account` with the sentence `The maximum number of <plane> per
+/// account.` One constructor fills the class so two of its rows cannot drift apart;
+/// `in_sentence` is the plane as that sentence words it, which differs from the quota's own
+/// name only in the case of its first word.
+fn account_plane(code: &str, plane: &str, in_sentence: &str, value: f64) -> QuotaRow {
+    quota(format!("{plane} per account"), value)
+        .code(code)
+        .describe(&format!(
+            "The maximum number of {in_sentence} per account."
+        ))
+}
+
 /// The sentence Amazon EBS publishes for one of its AGGREGATED planes: how much of a
 /// resource all volumes of one type in the Region may hold together.
 ///
@@ -101,10 +117,12 @@ const IOPS_COUNTED: &str = "number of IOPS";
 /// so those are the quotas those codes publish here; the `DeleteSnapshot` and
 /// `DescribeVolumeStatus` rates this catalog had served under them name no other code that
 /// listing states, so they go to the same gap.
-/// `L-C125AE42` and `L-DB2FBAA1` are codes the recorded listing states in this catalog, so
-/// each answers a row — the attachment plane of a Multi-Attach enabled volume and the
-/// fast-snapshot-restore plane of the Region, the two planes this service publishes that no
-/// other code here names.
+/// `L-C125AE42` and `L-DB2FBAA1` are codes the recorded listing states for two more of this
+/// service's EBS direct-API rates — the block reads of the account, published as adjustable,
+/// and its changed-block listings — so each answers a row of that class. The attachment
+/// plane of a Multi-Attach enabled volume and the fast-snapshot-restore plane of the Region
+/// those bindings displaced name no other code that listing states, so both are left to the
+/// default-quota-set gap.
 ///
 /// The listing also states the quota published under four codes this catalog had bound to a
 /// row of the per-API rate class: the VOLUME-INITIALIZATION rate the account may provision
@@ -113,7 +131,8 @@ const IOPS_COUNTED: &str = "number of IOPS";
 /// archive tier that may be in progress for the account (`L-07399329`), the
 /// storage-modification plane of the Provisioned IOPS SSD (io1) type (`L-5F80CA91`, at the
 /// limit it states for it) and the snapshots created with the direct `StartSnapshot` API
-/// that may be pending at once (`L-94D7AB7D`, published as NOT adjustable). The
+/// that may be pending at once (`L-94D7AB7D`, published as NOT adjustable, at the limit and
+/// with the account-plane sentence it states for it — [`account_plane`]). The
 /// `ModifyVolume`, `CompleteSnapshot`, `DescribeVolumes` and `LockSnapshot` rates those
 /// bindings displaced name no other code that listing states, so they are left to the
 /// default-quota-set gap.
@@ -164,17 +183,16 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         // The one volume-attachment rate AWS publishes as not adjustable.
         rate("L-028ACFB9", "AttachVolume", 100.0).fixed(),
         // The snapshot RESTORES from the archive storage tier that may be in progress for
-        // the account at once, published under the code the recorded listing states for it;
-        // the `CompleteSnapshot` rate this catalog had served here names no other code that
-        // listing states, so it is left to the default-quota-set gap. The sentence AWS
-        // publishes for the plane is not among the data available here, so it is worded in
-        // the voice this service words its other in-progress plane with rather than cited.
-        quota("In-progress snapshot restores from archive per account", 5.0)
-            .code("L-07399329")
-            .describe(
-                "The maximum number of snapshot restores from the archive storage tier that \
-                 can be in progress at once in this account in the current Region.",
-            ),
+        // the account at once, published under the code, at the limit and with the sentence
+        // the recorded listing states for it; the `CompleteSnapshot` rate this catalog had
+        // served here names no other code that listing states, so it is left to the
+        // default-quota-set gap.
+        account_plane(
+            "L-07399329",
+            "In-progress snapshot restores from archive",
+            "in-progress snapshot restores from archive",
+            5.0,
+        ),
         // The provisioned-storage plane of the Provisioned IOPS SSD (io2) type, published
         // under the code the recorded listing states for it; the `CopySnapshot` rate this
         // catalog had served here names no other code that listing states, so it is left to
@@ -235,19 +253,17 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         storage("L-8D977E7E", "Magnetic (standard)", 20.0),
         rate("L-915A3DBB", "ListSnapshotBlocks", 100.0).fixed(),
         // The snapshots created with the EBS direct `StartSnapshot` API that may be PENDING
-        // at once for the account, published under the code the recorded listing states for
-        // it and as not adjustable; the EBS direct APIs are documented to allow five such
-        // pending snapshots per account in a Region, which is the limit this row carries.
-        // The `LockSnapshot` rate this catalog had served here names no other code that
-        // listing states, so it is left to the default-quota-set gap, and the plane's
-        // sentence is worded in this service's in-progress voice rather than cited.
-        quota("Pending snapshots created with StartSnapshot API", 5.0)
-            .code("L-94D7AB7D")
-            .fixed()
-            .describe(
-                "The maximum number of snapshots created with the StartSnapshot API that can \
-                 be pending at once in this account in the current Region.",
-            ),
+        // at once for the account, published under the code, at the limit and in the class
+        // the recorded listing states for it, and as not adjustable. The `LockSnapshot`
+        // rate this catalog had served here names no other code that listing states, so it
+        // is left to the default-quota-set gap.
+        account_plane(
+            "L-94D7AB7D",
+            "StartSnapshot pending snapshots",
+            "StartSnapshot pending snapshots",
+            100.0,
+        )
+        .fixed(),
         // The IOPS-modification plane of the Provisioned IOPS SSD (io1) type, published
         // under the code the recorded listing states for it; the
         // `ModifySnapshotAttribute` rate this catalog had served here names no other code
@@ -280,18 +296,13 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         rate("L-AFEBDF7A", "ResetSnapshotAttribute", 100.0).fixed(),
         iops("L-B3A130E6", "Provisioned IOPS SSD (io1)", 300_000.0),
         rate("L-B9F7C487", "RestoreSnapshotTier", 10.0),
-        // The attachment plane of ONE Multi-Attach enabled volume: the instances such a
-        // volume may be attached to at once, which AWS publishes as fixed. The recorded
-        // listing states this code in this service's catalog, so it answers a row rather
-        // than nothing, under the plane the "Amazon EBS quotas" page of the Amazon EBS User
-        // Guide publishes for it.
-        quota("Attachments per Multi-Attach enabled volume", 16.0)
-            .code("L-C125AE42")
-            .fixed()
-            .describe(
-                "The maximum number of instances that one Multi-Attach enabled volume can be \
-                 attached to at the same time.",
-            ),
+        // The block-READ rate of the account, published under the code, in the class and
+        // with the adjustability the recorded listing states for it: one of the EBS direct
+        // APIs, so it carries that class's one-second window and no usage metric. The
+        // attachment plane of a Multi-Attach enabled volume this catalog had served here
+        // names no other code that listing states, so it is left to the default-quota-set
+        // gap.
+        direct_api_rate("L-C125AE42", "GetSnapshotBlock", "account", 1000.0).adjustable(),
         quota("In-progress snapshot archives per account", 5.0)
             .code("L-D0291BE3")
             .fixed()
@@ -308,16 +319,12 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
                 "The maximum number of snapshot copies that can be in progress at once to a \
                  single destination Region.",
             ),
-        // The fast-snapshot-restore plane of the Region: the snapshots fast snapshot
-        // restore may be enabled for at once. The recorded listing states this code in this
-        // service's catalog, so it answers a row rather than nothing, under the plane the
-        // Amazon EBS User Guide publishes for it.
-        quota("Snapshots with fast snapshot restore enabled per Region", 5.0)
-            .code("L-DB2FBAA1")
-            .describe(
-                "The maximum number of snapshots that can have fast snapshot restore enabled \
-                 at once in this account in the current Region.",
-            ),
+        // The CHANGED-BLOCK listing rate of the account, published under the code, at the
+        // limit, in the class and with the one-second window the recorded listing states
+        // for it, and as not adjustable — the third of this service's EBS direct-API rates.
+        // The fast-snapshot-restore plane of the Region this catalog had served here names
+        // no other code that listing states, so it is left to the default-quota-set gap.
+        direct_api_rate("L-DB2FBAA1", "ListChangedBlocks", "account", 50.0),
         // The snapshot-copy THROUGHPUT plane of one destination Region, published under the
         // code the recorded listing states for it; the `UnlockSnapshot` rate this catalog
         // had served here names no other code that listing states, so it is left to the

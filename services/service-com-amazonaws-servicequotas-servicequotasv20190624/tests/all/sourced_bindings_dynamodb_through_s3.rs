@@ -81,14 +81,8 @@ struct Row {
 /// own voice, which is a choice and not a published fact, so this suite pins the published
 /// members of such a row and asserts nothing about its wording.
 const WORDING_NOT_SOURCED: &[(&str, &str)] = &[
-    ("dynamodb", "L-6F30DCE1"),
-    ("dynamodb", "L-C2098644"),
-    ("ebs", "L-07399329"),
     ("ebs", "L-94D7AB7D"),
-    ("rds", "L-E79969BF"),
-    ("rds", "L-BDB2F348"),
     ("redshift", "L-24D7B305"),
-    ("redshift", "L-BE12F428"),
     ("s3", "L-6AF88990"),
     ("s3", "L-CD1053C4"),
 ];
@@ -136,9 +130,9 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: false,
         description: concat!(
-            "The maximum period window, in hours, that an incremental export can cover. \
-             For more information, see ",
-            dynamodb_guide!("ServiceQuotas.html")
+            "The limit on the maximum export period (in hours) for an incremental export \
+             request. For more information, see ",
+            dynamodb_guide!("ServiceQuotas.html#limits-table-export")
         ),
         period: None,
         metric: None,
@@ -151,9 +145,9 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: false,
         description: concat!(
-            "The minimum period window, in minutes, that an incremental export can cover. \
-             For more information, see ",
-            dynamodb_guide!("ServiceQuotas.html")
+            "The limit on the minimum export period (in minutes) for an incremental export \
+             request. For more information, see ",
+            dynamodb_guide!("ServiceQuotas.html#limits-table-export")
         ),
         period: None,
         metric: None,
@@ -197,20 +191,19 @@ const ROWS: &[Row] = &[
         value: 5.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of snapshot restores from the archive storage tier \
-                      that can be in progress at once in this account in the current Region.",
+        description: "The maximum number of in-progress snapshot restores from archive per \
+                      account.",
         period: None,
         metric: None,
     },
     Row {
         service_code: "ebs",
         quota_code: "L-94D7AB7D",
-        quota_name: "Pending snapshots created with StartSnapshot API",
-        value: 5.0,
+        quota_name: "StartSnapshot pending snapshots per account",
+        value: 100.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of snapshots created with the StartSnapshot API that \
-                      can be pending at once in this account in the current Region.",
+        description: "The maximum number of StartSnapshot pending snapshots per account.",
         period: None,
         metric: None,
     },
@@ -253,7 +246,10 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: true,
         description: "The maximum number of GetDownloadUrlForLayer requests that you can make \
-                      per second in the current Region.",
+                      per second in the current Region. When an image is pulled, the \
+                      GetDownloadUrlForLayer API is called once per image layer that is not \
+                      already cached. If you request a quota increase for this API, review \
+                      your BatchGetImage usage as well.",
         period: Some((1, "SECOND")),
         metric: Some(call_count("ECR", "GetDownloadUrlForLayer")),
     },
@@ -348,7 +344,7 @@ const ROWS: &[Row] = &[
         service_code: "elasticfilesystem",
         quota_code: "L-7391004C",
         quota_name: "Mount targets per VPC",
-        value: 400.0,
+        value: 1400.0,
         unit: "None",
         adjustable: false,
         description: "The maximum number of EFS mount targets allowed for each VPC",
@@ -362,10 +358,10 @@ const ROWS: &[Row] = &[
         value: 250_000.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of file system operations per second for a file \
-                      system using General Purpose performance mode. Data or metadata read \
-                      operations consume one file operation, and data or metadata write \
-                      operations consume five file operations.",
+        description: "The maximum number of file system operations per second for all \
+                      connected clients for a file system using General Purpose performance \
+                      mode. Data or metadata read operations consume one file operation, and \
+                      data or metadata write operations consume five file operations.",
         period: None,
         metric: None,
     },
@@ -418,8 +414,7 @@ const ROWS: &[Row] = &[
         value: 20.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of Classic Load Balancers in this account in the \
-                      current Region",
+        description: "The maximum number of Classic Load Balancers per Region",
         period: Some((5, "MINUTE")),
         metric: Some(resource_count(
             "Elastic Load Balancing",
@@ -496,8 +491,8 @@ const ROWS: &[Row] = &[
         value: 500.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of concurrent Data API requests allowed in this \
-                      account in the current AWS Region",
+        description: "The maximum number of requests to an Aurora Serverless v1 DB cluster \
+                      that use the same secret and can be processed at the same time.",
         period: None,
         metric: None,
     },
@@ -508,7 +503,8 @@ const ROWS: &[Row] = &[
         value: 1.0,
         unit: "Megabytes",
         adjustable: false,
-        description: "The maximum size of the result set returned by a Data API request",
+        description: "The maximum size of the database result set that can be returned by \
+                      the Data API.",
         period: None,
         metric: None,
     },
@@ -533,8 +529,8 @@ const ROWS: &[Row] = &[
         value: 50.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of query slots for all user-defined manual WLM \
-                      queues.",
+        description: "The maximum concurrency level (query slots) for all user-defined \
+                      queues defined by manual workload management.",
         period: None,
         metric: None,
     },
@@ -542,10 +538,11 @@ const ROWS: &[Row] = &[
         service_code: "redshift",
         quota_code: "L-BE12F428",
         quota_name: "Subnet groups",
-        value: 20.0,
+        value: 50.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of subnet groups.",
+        description: "The maximum number of subnet groups for this account in the current AWS \
+                      Region.",
         period: None,
         metric: None,
     },
@@ -642,7 +639,7 @@ const ROWS: &[Row] = &[
         quota_name: "Parts",
         value: 10_000.0,
         unit: "None",
-        adjustable: true,
+        adjustable: false,
         description: "The maximum number of Amazon S3 object parts per Multipart upload",
         period: None,
         metric: None,
@@ -654,18 +651,20 @@ const ROWS: &[Row] = &[
         value: 5.0,
         unit: "Megabytes",
         adjustable: false,
-        description: "The minimum size (in MB) of a part in an Amazon S3 Multipart upload",
+        description: "The minimum size (in MB) of a part in an Amazon S3 Multipart upload, \
+                      except for the last part. The last part uploaded can be less than the \
+                      stated minimum",
         period: None,
         metric: None,
     },
     Row {
         service_code: "s3",
         quota_code: "L-6AF88990",
-        quota_name: "Tags per resource",
-        value: 50.0,
+        quota_name: "Object tags",
+        value: 10.0,
         unit: "None",
         adjustable: false,
-        description: "The number of tags that you can add to an Amazon S3 resource",
+        description: "The number of tags that you can add to an Amazon S3 object",
         period: None,
         metric: None,
     },

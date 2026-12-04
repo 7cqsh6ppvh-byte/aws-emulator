@@ -112,8 +112,14 @@ fn capacity_units_description(capacity: &str, allowance: &str, applicable_to: &s
 /// states, so all three are left to the default-quota-set gap rather than published under a
 /// code whose own quota this catalog cannot cite.
 ///
-/// Neither window row's published sentence is stated by any source available here, so each
-/// is worded in this service's own voice rather than cited.
+/// The recorded listing states the sentence each of the two window rows is published with —
+/// the export period of an incremental export request, in hours and in minutes, closing on
+/// the table-export section of the Service Quotas page — so each carries that sentence, and
+/// it states two more quotas of the same INCREMENTAL EXPORT family: the concurrent data size
+/// such exports may hold together (`L-2A593B99`, in terabytes and as adjustable) and the
+/// requests of theirs that may be in flight at once (`L-D98E8184`). The on-demand
+/// table-level WRITE plane that last binding displaced names no code any source here states,
+/// so it joins the same gap.
 pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
     // The account-level provisioned-throughput planes, the two DynamoDB publishes an
     // `AWS/Usage` resource count for: the capacity units provisioned across the
@@ -150,6 +156,20 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
                 "The maximum number of allowed concurrent control plane operations. {}",
                 see_developer_guide("Limits", "limits-api")
             )),
+        // The concurrent DATA SIZE of the incremental exports the account may have
+        // running at once, published under the code the recorded listing states for it, in
+        // the terabytes it states and as adjustable. Its sentence is not among the data
+        // available here, so it is worded in the voice the other quotas of this family are
+        // published in — the limit named, then the table-export section of the guide —
+        // rather than cited, and it is replaced the moment the published one can be sourced.
+        quota("Maximum Incremental Export concurrent data size", 100.0)
+            .code("L-2A593B99")
+            .unit("Terabytes")
+            .describe(&format!(
+                "Maximum limit on concurrent data size of in flight incremental export \
+                 requests. {}",
+                see_developer_guide("ServiceQuotas", "limits-table-export")
+            )),
         account_provisioned("L-34F6A552", "read", "AccountProvisionedReadCapacityUnits"),
         account_provisioned("L-34F8CCC8", "write", "AccountProvisionedWriteCapacityUnits"),
         // The UPPER bound of the period window an incremental export may cover, published
@@ -163,9 +183,9 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
             .code("L-6F30DCE1")
             .fixed()
             .describe(&format!(
-                "The maximum period window, in hours, that an incremental export can \
-                 cover. {}",
-                see_developer_guide("ServiceQuotas", "")
+                "The limit on the maximum export period (in hours) for an incremental export \
+                 request. {}",
+                see_developer_guide("ServiceQuotas", "limits-table-export")
             )),
         // The write-throughput plane of a table WITH STREAMS ENABLED, published under the
         // code the recorded listing states for it: the capacity units a streaming table may
@@ -200,9 +220,9 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
             .code("L-C2098644")
             .fixed()
             .describe(&format!(
-                "The minimum period window, in minutes, that an incremental export can \
-                 cover. {}",
-                see_developer_guide("ServiceQuotas", "")
+                "The limit on the minimum export period (in minutes) for an incremental \
+                 export request. {}",
+                see_developer_guide("ServiceQuotas", "limits-table-export")
             )),
         quota("Table-level read throughput limit", 40_000.0)
             .code("L-CF0CBE56")
@@ -210,15 +230,17 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
                 "read",
                 "for a table or global secondary index",
             )),
-        quota(
-            "Table-level write throughput limit (On-demand mode)",
-            40_000.0,
-        )
-        .code("L-D98E8184")
-        .describe(
-            "The maximum number of write request units that a single on-demand table can \
-             serve per second.",
-        ),
+        // The incremental export requests the account may have IN FLIGHT at once, the
+        // third quota of the incremental-export family: published under the code, at the
+        // limit and with the sentence the recorded listing states for it. The on-demand
+        // table-level write plane this catalog had served under this code names no other
+        // code any source here states, so it is left to the default-quota-set gap.
+        quota("Maximum Incremental Export concurrent requests", 300.0)
+            .code("L-D98E8184")
+            .describe(&format!(
+                "Maximum limit on number of in flight incremental export requests. {}",
+                see_developer_guide("ServiceQuotas", "limits-table-export")
+            )),
         // The throughput-DECREASE rule of a table, which DynamoDB publishes as the rule
         // itself rather than as a count: four decreases are allowed at any time of the day
         // in the GMT zone, and an hour without one earns a further decrease, which is what

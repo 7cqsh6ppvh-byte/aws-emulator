@@ -81,22 +81,30 @@ fn elb_description(counted: &str) -> String {
 /// bindings displaced, the per-Region Network Load Balancer plane the Classic listener
 /// binding displaced and the per-Region target group plane the revocation-list binding
 /// displaced take the codes those bindings vacated, each with that code's published
-/// adjustability; the per-Availability Zone subnet plane of a load balancer and the
-/// condition-wildcard plane of a rule name no other code the listing states and are left to
-/// the default-quota-set gap — a code identifies ONE quota (see
+/// adjustability; the per-Availability Zone subnet plane of a load balancer names no other
+/// code the listing states and is left to the default-quota-set gap — a code identifies ONE
+/// quota (see
 /// [`super::descriptive_quota_code`]).
 ///
-/// That listing also states the quota published under four codes this catalog had bound to
+/// That listing also states the quota published under eight codes this catalog had bound to
 /// other planes: the Region's RESERVED Network Load Balancer capacity (`L-723DCCB6`,
 /// published with nothing reserved and metered under the series that spells its units out),
-/// the CLASSIC Load Balancer plane of the Region (`L-E9E9831D`, at the limit and under the
-/// resource count it states for it), the CA certificates of a trust store (`L-43FE5A42`,
-/// published as `CA certificates per trust store`) and the per-Availability Zone target
-/// plane of a Network Load Balancer, whose sentence it publishes with the availability zone
-/// in lower case. The listener plane of a Network Load Balancer those bindings displaced
-/// and the per-Availability Zone target plane of a Gateway Load Balancer name no code any
-/// source here states, so both join that gap rather than being published under a code whose
-/// own quota this catalog cannot cite.
+/// the CLASSIC Load Balancer plane of the Region (`L-E9E9831D`, at the limit, under the
+/// resource count and with the per-Region sentence it states for it), the CA certificates of
+/// a trust store (`L-43FE5A42`, published as `CA certificates per trust store`), the
+/// per-Availability Zone target plane of a Network Load Balancer, whose sentence it
+/// publishes with the availability zone in lower case, and the CONDITION planes of a rule —
+/// its values under
+/// `L-EBC0C08B` and its wildcards under `L-A012D4E8`, that one as NOT adjustable — and the
+/// target plane of ONE Network Load Balancer (`L-EEF1AD04`), each with
+/// the limit and the resource count it states for the plane. The listener plane of a Network
+/// Load Balancer and the per-Availability Zone target plane of a Gateway Load Balancer name
+/// no code any source here states, so both join that gap rather than being published under a
+/// code whose own quota this catalog cannot cite; the security-group plane of a load
+/// balancer, the per-Region target group plane and the target plane of a Network Load
+/// Balancer target group, which those bindings displaced, are carried by `L-7A15E3C5`,
+/// `L-A8F7060B` and `L-0BB7B635`, codes the listing states in this
+/// catalog whose own quotas no source available here names (see the module header).
 ///
 /// Adjustability is published PER CODE and is not a property of the plane: the recorded
 /// listing reports the trust-store, certificate, condition, security-group, tag and
@@ -133,6 +141,17 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             50.0,
             "ApplicationLoadBalancersPerRegion",
             "Application Load Balancers",
+        ),
+        // The quota this code publishes is one no source available here names, so the row
+        // carries the plane a sourced binding below displaced: the target plane of one
+        // Network Load Balancer target group, with that plane's own resource count. It is
+        // not a claim that AWS publishes that plane under this code — see the module header
+        // — and it is replaced the moment this code's own quota can be sourced.
+        plane(
+            "L-0BB7B635",
+            "Targets per target group per Network Load Balancer",
+            1000.0,
+            "targets per target group per Network Load Balancer",
         ),
         // The listener plane of a Classic Load Balancer, published under the code the
         // recorded listing states for it, with that plane's own resource count; the
@@ -240,11 +259,16 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
         .describe(&elb_description(
             "Reserved Network Load Balancer Capacity Units (LCU) per Region",
         )),
+        // The quota this code publishes is one no source available here names, so the row
+        // carries the plane the target binding below displaced: the security-group plane of
+        // a load balancer. It is not a claim that AWS publishes that plane under this code
+        // — see the module header — and it is replaced the moment this code's own quota can
+        // be sourced.
         unmetered(
             "L-7A15E3C5",
-            "Targets per Network Load Balancer",
-            3000.0,
-            "targets per Network Load Balancer",
+            "Security groups per load balancer",
+            5.0,
+            "security groups per load balancer",
         ),
         unmetered(
             "L-7C45F98A",
@@ -302,19 +326,35 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             1000.0,
             "targets per target group per Application Load Balancer",
         ),
+        // The CONDITION-WILDCARD plane of a rule, published under the code, with the
+        // resource count and as NOT adjustable as the recorded listing states for it, at
+        // the limit the "Quotas for your Application Load Balancers" page publishes for
+        // that plane. The target plane of a Network Load Balancer target group this catalog
+        // had served here is carried by `L-0BB7B635` above.
         plane(
             "L-A012D4E8",
-            "Targets per target group per Network Load Balancer",
-            1000.0,
-            "targets per target group per Network Load Balancer",
-        ),
+            "Condition Wildcards per Rule",
+            5.0,
+            "condition wildcards per rule",
+        )
+        .fixed(),
         plane(
             "L-A0D0B863",
             "Registered instances per Classic Load Balancer",
             1000.0,
             "instances registered with one Classic Load Balancer",
         ),
-        unmetered("L-A8F7060B", "Condition values per rule", 5.0, "condition values per rule"),
+        // The quota this code publishes is one no source available here names, so the row
+        // carries the plane the condition-value binding below displaced: the per-Region
+        // target group plane, with its own resource count and this code's published
+        // adjustability. It is not a claim that AWS publishes that plane under this code.
+        metered(
+            "L-A8F7060B",
+            "Target groups per Region",
+            3000.0,
+            "TargetGroupsPerRegion",
+            "target groups",
+        ),
         // The per-Availability Zone target plane of a Network Load Balancer, published
         // under the code the recorded listing states for it, with that plane's own resource
         // count and with the availability zone in LOWER CASE in its sentence, which is how
@@ -358,22 +398,26 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             20.0,
             "ClassicLoadBalancersPerRegion",
             "Classic Load Balancers",
-        ),
-        // The per-Region target group plane the revocation-list binding above displaced: it
-        // takes the code that binding vacated, with that code's published adjustability.
-        metered(
-            "L-EBC0C08B",
-            "Target groups per Region",
-            3000.0,
-            "TargetGroupsPerRegion",
-            "target groups",
         )
-        .fixed(),
+        .describe(&elb_description("Classic Load Balancers per Region")),
+        // The CONDITION-VALUE plane of a rule, published under the code, at the limit and
+        // with the resource count the recorded listing states for it. The per-Region target
+        // group plane this catalog had served here is carried by `L-A8F7060B` above.
+        plane(
+            "L-EBC0C08B",
+            "Condition Values per Rule",
+            5.0,
+            "condition values per rule",
+        ),
+        // The SECURITY-GROUP plane of a load balancer this catalog had served here is
+        // carried by `L-7A15E3C5` above: the recorded listing states this code for the
+        // target plane of ONE Network Load Balancer, at the limit and with the resource
+        // count it states for that plane.
         plane(
             "L-EEF1AD04",
-            "Security groups per load balancer",
-            5.0,
-            "security groups per load balancer",
+            "Targets per Network Load Balancer",
+            3000.0,
+            "targets per Network Load Balancer",
         ),
         unmetered("L-F31E307C", "Tags per load balancer", 50.0, "tags per load balancer"),
     ]

@@ -47,9 +47,10 @@ struct Catalog {
     service_name: &'static str,
     /// How many quotas the service's published catalog holds — the rows this emulator
     /// publishes for the code, which is the recorded response's row count LESS any code of
-    /// it whose quota nothing available here can name: such a code is left to the
-    /// default-quota-set gap rather than published under a borrowed row (see
-    /// `src/state/quota_rows/ebs.rs`, which leaves `L-C125AE42` and `L-DB2FBAA1` to it).
+    /// it whose quota nothing available here can name and which carries no displaced plane:
+    /// such a code is left to the default-quota-set gap rather than published under a
+    /// borrowed row (see `src/state/quota_rows/rds.rs`, whose catalog leaves most of its
+    /// codes to it).
     quota_count: usize,
     /// Codes no quota of this service is published under: the descriptive stand-ins a
     /// quota name yields (`src/state.rs::descriptive_quota_code`), which AWS publishes
@@ -74,7 +75,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "dynamodb",
         service_name: "Amazon DynamoDB",
-        quota_count: 12,
+        quota_count: 13,
         withdrawn: &[
             "AccountLevelWriteThroughputLimit",
             "GlobalSecondaryIndexesPerTable",
@@ -89,7 +90,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "ecr",
         service_name: "Amazon Elastic Container Registry (Amazon ECR)",
-        quota_count: 21,
+        quota_count: 22,
         withdrawn: &["Repositories", "ImagesPerRepository"],
     },
     Catalog {
@@ -123,7 +124,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "elasticloadbalancing",
         service_name: "Elastic Load Balancing (ELB)",
-        quota_count: 30,
+        quota_count: 31,
         withdrawn: &[
             "ApplicationLoadBalancersPerRegion",
             "ClassicLoadBalancersPerRegion",
@@ -374,17 +375,14 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "elasticfilesystem",
         quota_code: "L-BFB6FB19",
-        quota_name: "Rate of DescribeFileSystems requests",
-        value: 100.0,
-        unit: "None",
+        quota_name: "Provisioned throughput",
+        value: 3414.0,
+        unit: "Megabytes",
         adjustable: false,
-        description: "The maximum number of DescribeFileSystems requests you can make per \
-                      second in this account in the current Region.",
+        description: "The maximum throughput, in MiB/s, that can be provisioned across all of \
+                      the file systems in an account",
         period: Some((1, "SECOND")),
-        metric: Metric::Calls {
-            usage_service: "EFS",
-            api: "DescribeFileSystems",
-        },
+        metric: Metric::None,
     },
     Row {
         service_code: "elasticloadbalancing",

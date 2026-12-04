@@ -72,13 +72,18 @@ fn request_rate_with_invocation_clause(
 /// when that operation is invoked ([`request_rate_with_invocation_clause`]) rather than on
 /// the class sentence alone.
 ///
-/// The listing also states the quota published under two further codes this catalog had
+/// The listing also states the quota published under four further codes this catalog had
 /// bound to other planes: the `BatchGetImage` rate under `L-16E70933`, at the limit it
-/// states for it and with the pull-path clause it publishes for that API, and the
-/// `GetDownloadUrlForLayer` rate under `L-A60A366D`. The lifecycle-policy FILTER plane
-/// and the `DescribeImages` rate those bindings displaced name no code any source here
-/// states, so both are left to the default-quota-set gap rather than published under a code
-/// whose own quota this catalog cannot cite.
+/// states for it and with the pull-path clause it publishes for that API, the
+/// `GetDownloadUrlForLayer` rate under `L-A60A366D`, with the pull-path clause it publishes
+/// for THAT API, the BASIC image scans of a rolling day under `L-0A556EFC` and the
+/// `UploadLayerPart` rate under `L-A1670B10`, at the limit and under the call count it
+/// states for it. The lifecycle-policy FILTER plane and the `DescribeImages` rate two of
+/// those bindings displaced name no code any source here states, so both are left to the
+/// default-quota-set gap rather than published under a code whose own quota this catalog
+/// cannot cite; the image plane of a repository and the `DeleteRepository` rate the other
+/// two displaced are carried by `L-C0B33BA1` and `L-EF8F6F4E`, codes the listing states in
+/// this catalog whose own quotas no source available here names (see the module header).
 ///
 /// Adjustability is published PER CODE rather than per class: the recorded listing reports
 /// part of this service's rate planes and part of its counted planes as not adjustable, so
@@ -93,10 +98,16 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
                 "The maximum number of repositories that can be registered in this account in \
                  the current Region.",
             ),
-        quota("Images per repository", 10_000.0)
+        // The BASIC image scans of the account in a rolling day, published under the code
+        // and at the limit the recorded listing states for it, with that code's published
+        // adjustability. Its sentence is not among the data available here, so it is worded
+        // in the voice this service words a counted plane with rather than cited. The image
+        // plane of a repository this catalog had served here takes the code `L-C0B33BA1`,
+        // whose own quota no source available here names.
+        quota("Basic image scans per 24 hours", 100_000.0)
             .code("L-0A556EFC")
             .fixed()
-            .describe("The maximum number of images in one repository."),
+            .describe("The maximum number of basic image scans in a 24-hour period."),
         quota("Lifecycle policy rules per repository", 50.0)
             .code("L-1165B4AE")
             .fixed()
@@ -162,13 +173,25 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
                  configuration.",
             ),
         rate("L-9C9D5A08", "CreateRepository", 10.0).fixed(),
-        rate("L-A1670B10", "DeleteRepository", 10.0),
+        // The layer-PART upload rate of the push path, published under the code, at the
+        // limit and with the call count the recorded listing states for it; the
+        // `DeleteRepository` rate this catalog had served here takes the code this binding
+        // vacated.
+        rate("L-A1670B10", "UploadLayerPart", 500.0),
         // The layer-download rate of the pull path, published under the code the recorded
-        // listing states for it; the clause that listing publishes for the API is stated by
-        // no source available here, so the row carries the class sentence alone. The
-        // `DescribeImages` rate this catalog had served here names no other code that
-        // listing states, so it is left to the default-quota-set gap.
-        rate("L-A60A366D", "GetDownloadUrlForLayer", 3000.0),
+        // listing states for it, closing on the clause that listing publishes for the API:
+        // a pull downloads each layer that is not already cached, and the manifest read it
+        // follows is throttled by its own quota. The `DescribeImages` rate this catalog had
+        // served here names no other code that listing states, so it is left to the
+        // default-quota-set gap.
+        request_rate_with_invocation_clause(
+            "L-A60A366D",
+            "GetDownloadUrlForLayer",
+            3000.0,
+            "When an image is pulled, the GetDownloadUrlForLayer API is called once per \
+             image layer that is not already cached. If you request a quota increase for \
+             this API, review your BatchGetImage usage as well.",
+        ),
         rate("L-A71EAF5A", "DescribeRepositories", 100.0).fixed(),
         // The push-path image rate, published under the code the recorded listing states
         // for it; the pull-path layer-download rate this catalog had served here takes the
@@ -190,6 +213,17 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
              is skipped.",
         ),
         rate("L-CB63E564", "ListImages", 100.0).fixed(),
-        rate("L-EF8F6F4E", "UploadLayerPart", 1000.0).fixed(),
+        // The quota this code publishes is one no source available here names, so the row
+        // carries the plane a sourced binding above displaced: the image plane of a
+        // repository. It is not a claim that AWS publishes that plane under this code — see
+        // the module header — and it is replaced the moment this code's own quota can be
+        // sourced.
+        quota("Images per repository", 10_000.0)
+            .code("L-C0B33BA1")
+            .fixed()
+            .describe("The maximum number of images in one repository."),
+        // The same, for the `DeleteRepository` rate the layer-part binding above displaced,
+        // at the adjustability the recorded listing reports for this code.
+        rate("L-EF8F6F4E", "DeleteRepository", 10.0).fixed(),
     ]
 }
