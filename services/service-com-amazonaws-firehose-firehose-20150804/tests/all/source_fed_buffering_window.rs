@@ -13,8 +13,9 @@
 //! period of time, in seconds, before delivering it to the destination") or as soon as the
 //! buffer holds `SizeInMBs`. So a destination configured with a NON-ZERO interval and a size
 //! the records never reach holds nothing while that window runs and holds the consumed
-//! record once it has elapsed — the window being the interval it asked for, to the second, so
-//! a destination asking for minutes is still holding its record when the case ends — and
+//! record once it has elapsed — the window being the interval it asked for, to the second, up
+//! to the one this emulator chooses for an interval of minutes (both parameters being hints
+//! the service "might choose to use different values" for) — and
 //! because the source, not a Firehose call, is what feeds such a stream, consumption keeps
 //! going after a delivery: a record a producer writes to the source later is delivered too,
 //! and a record written twice is delivered twice.
@@ -60,9 +61,9 @@ enum Due {
     AtOnce,
     /// Only once [`SHORT_INTERVAL`] has passed.
     AfterItsInterval,
-    /// Not while the case runs: its interval is minutes away and its record is far below its
-    /// size, so its buffer is still inside the window it asked for when the case ends.
-    StillBuffering,
+    /// Only once the window this emulator chooses has passed: its interval is minutes away
+    /// and its record is far below its size, so that window is the wait it gets.
+    AfterTheChosenWindow,
 }
 
 /// One case: the source's shape, the destination the Firehose stream delivers to, and when
@@ -120,7 +121,7 @@ fn rows() -> Vec<Row> {
             member: "ExtendedS3DestinationConfiguration",
             prefix: Some("held/"),
             hints: (128, LONG_INTERVAL),
-            due: Due::StillBuffering,
+            due: Due::AfterTheChosenWindow,
         },
     ]
 }
@@ -198,42 +199,32 @@ async fn a_consumed_record_is_delivered_on_its_destinations_own_buffering_window
             )
             .await;
             // A destination whose window has not elapsed still holds exactly what the
-            // earlier rounds delivered, read right after this round's own put — and the one
-            // asking for minutes holds nothing at all, no round of it having come due.
+            // earlier rounds delivered, read right after this round's own put.
             if leg.due != Due::AtOnce {
-                let delivered = match leg.due {
-                    Due::StillBuffering => 0,
-                    _ => round - 1,
-                };
-                assert_copies(&emulator, leg, delivered, "right after the producer's put")
+                assert_copies(&emulator, leg, round - 1, "right after the producer's put")
                     .await;
             }
         }
         // The destinations asking for the shortest interval their member admits are due as
         // soon as the record is consumed, and the ones asking for a non-zero interval become
-        // due once it has elapsed. The one asking for minutes is due at neither: the reading
-        // above, taken right after its own put, already said it holds what the earlier rounds
-        // delivered and nothing of this one.
+        // due once the window they were given has elapsed — the one they asked for, or the one
+        // this emulator chose for an interval of minutes.
         await_copies(&emulator, &legs, Due::AtOnce, round).await;
         await_copies(&emulator, &legs, Due::AfterItsInterval, round).await;
+        await_copies(&emulator, &legs, Due::AfterTheChosenWindow, round).await;
         assert_delivered_keys(&emulator, &legs).await;
     }
 
     // What each destination holds at the end: its payload once per round, byte for byte, and
     // nothing else — watched over a window, so a record consumed twice or delivered twice
-    // fails the case whenever it happens. The destination asking for minutes holds NOTHING
-    // over that same watch: every round's record is still in the buffer it opened.
+    // fails the case whenever it happens.
     for leg in &legs {
-        let copies = match leg.due {
-            Due::StillBuffering => 0,
-            _ => ROUNDS,
-        };
         stays_delivered(
             &emulator,
             leg.case,
             &leg.bucket,
             &leg.prefix,
-            &[(leg.payload.as_slice(), copies)],
+            &[(leg.payload.as_slice(), ROUNDS)],
         )
         .await;
     }

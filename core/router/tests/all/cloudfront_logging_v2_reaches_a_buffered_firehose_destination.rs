@@ -7,8 +7,9 @@
 //! RULE: `BufferingHints$IntervalInSeconds` is how long a destination's records are held
 //! before they are written — "buffer incoming data for the specified period of time, in
 //! seconds, before delivering it to the destination" — so the window a destination asks for is
-//! the wait its records get, and they are at the destination once that window has passed and
-//! not before. A vended-log pipeline is such a producer — `CreateDelivery`
+//! the wait its records get, up to the window this emulator chooses for a longer one (the
+//! buffering parameters being hints the service "might choose to use different values" for),
+//! and they are at the destination once that wait has passed. A vended-log pipeline is such a producer — `CreateDelivery`
 //! pairs "exactly one delivery source and one delivery destination", and "a delivery
 //! destination can represent a log group in CloudWatch Logs, an Amazon S3 bucket, a delivery
 //! stream in Firehose, or X-Ray" — so each request a CloudFront distribution's edge serves
@@ -27,7 +28,8 @@
 //! pipeline reaches a destination whose stream asked to hold it for minutes.
 //!
 //! The rows span what the rule generalises over: the `IntervalInSeconds` the destination stream
-//! asks for — the published minimum and three non-zero windows a case can wait out — beside the
+//! asks for — the published minimum and three non-zero windows inside the one this emulator
+//! chooses — beside the
 //! `SizeInMBs` next to it, none of which two small records come near (the published ranges are
 //! `SizeInMBs` 1..128 and `IntervalInSeconds` 0..900, `smithy_query(query="shape",
 //! shape="SizeInMBs,IntervalInSeconds")`), and the ANSWER each viewer request got (the origin's
@@ -135,11 +137,11 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "a longer window under a size two small records never come near",
-            hints: Some((64, 6)),
+            hints: Some((64, 2)),
         },
         Row {
-            case: "the longest window a case can wait out, under the largest size it admits",
-            hints: Some((128, 9)),
+            case: "the longest window inside the chosen one, under the largest size it admits",
+            hints: Some((128, 3)),
         },
     ]
 }

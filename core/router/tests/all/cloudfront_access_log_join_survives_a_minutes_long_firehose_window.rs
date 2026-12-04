@@ -2,11 +2,14 @@
 
 //! STANDARD LOGGING v2 into a Firehose delivery destination whose stream asks to hold its
 //! records for MINUTES: the join a consumer makes across the pipeline's destinations survives
-//! it, because that window delays nothing but its own leg.
+//! it, because that window is a hint and nothing waits out the minutes it names.
 //!
 //! RULE: `BufferingHints$IntervalInSeconds` is how long a destination's records are held before
 //! they are written — "buffer incoming data for the specified period of time, in seconds,
-//! before delivering it to the destination" — and a delivery destination is served
+//! before delivering it to the destination" — and the buffering parameters are hints: "these
+//! options are treated as hints, and therefore Firehose might choose to use different values
+//! when it is optimal" (`BufferingHints`), so an interval longer than the window this emulator
+//! chooses gets that window. A delivery destination is served
 //! INDEPENDENTLY of every other destination of the same source: `CreateDelivery` pairs "exactly
 //! one delivery source and one delivery destination", and a delivery destination "can represent
 //! a log group in CloudWatch Logs, an Amazon S3 bucket, a delivery stream in Firehose, or
@@ -14,8 +17,9 @@
 //! exactly the delivery's own `recordFields` in each destination, written there as soon as that
 //! destination's own buffering allows and no sooner: the bucket destination holds it at once, a
 //! destination whose stream asked for a window of seconds holds it once that window has passed,
-//! and a destination whose stream asked for minutes is still buffering — which holds up neither
-//! the edge nor any other leg. The records of one request carry the same `x-edge-request-id`
+//! and a destination whose stream asked for minutes holds it once the window this emulator
+//! chose for it has — none of which holds up the edge or any other leg. The records of one
+//! request carry the same `x-edge-request-id`
 //! ("an encrypted string that uniquely identifies a request", the value the edge handed the
 //! viewer as `X-Amz-Cf-Id`) in every destination that holds them, so the copy the S3 destination
 //! holds and the copy a stream's own destination wrote are the same record.
@@ -42,8 +46,7 @@
 //!
 //! No case sleeps a window out or reads the wall clock. Every wait here is open-handed and waits
 //! on the condition: the stream reaching `ACTIVE`, the distribution reaching `Deployed`, each
-//! destination that is due holding its records. The reading that says a minutes-long window is
-//! still running is taken AFTER those records are in, which is an event and not an instant.
+//! destination holding its records.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -87,24 +90,14 @@ const DELIVERY_DEADLINE: Duration = Duration::from_secs(60);
 /// The role every destination stream's own Amazon S3 delivery is made under.
 const ROLE: &str = "logv2-held-firehose";
 
-/// When the destination of one row holds the records its pipeline owes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Due {
-    /// Once the window its stream asked for has passed, which the case waits out.
-    AfterItsWindow,
-    /// Not while the case runs: its stream asked to hold its records for minutes.
-    StillBuffering,
-}
-
 /// One Firehose delivery destination of the pipeline: the window its stream asks to hold its
-/// records for, and when that window makes them readable.
+/// records for.
 struct Row {
     case: &'static str,
     /// `BufferingHints` as `(SizeInMBs, IntervalInSeconds)`; `None` leaves the member out
     /// altogether, which is the documented defaults ("The default value is 5", "The default
     /// value is 300").
     hints: Option<(i64, i64)>,
-    due: Due,
 }
 
 /// The rows: the windows a case can wait out, beside every window a client can ask for that no
@@ -114,32 +107,26 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a window of one second under the smallest size the member admits",
             hints: Some((1, 1)),
-            due: Due::AfterItsWindow,
         },
         Row {
             case: "a window of a few seconds under the documented default size",
             hints: Some((5, 3)),
-            due: Due::AfterItsWindow,
         },
         Row {
             case: "a window of a minute under the smallest size the member admits",
             hints: Some((1, 60)),
-            due: Due::StillBuffering,
         },
         Row {
             case: "the documented defaults stated explicitly",
             hints: Some((5, 300)),
-            due: Due::StillBuffering,
         },
         Row {
             case: "no BufferingHints member at all, so the documented default stands unstated",
             hints: None,
-            due: Due::StillBuffering,
         },
         Row {
             case: "the longest window the member admits, under the largest size it admits",
             hints: Some((128, 900)),
-            due: Due::StillBuffering,
         },
     ]
 }
@@ -182,7 +169,7 @@ fn requests() -> [Request; 3] {
 }
 
 #[tokio::test]
-async fn a_minutes_long_window_holds_up_only_its_own_leg_of_the_pipeline() {
+async fn a_minutes_long_window_is_not_the_wait_the_joined_records_get() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let setup = emulator(&engine, false);
     let viewers = emulator(&engine, true);
@@ -295,9 +282,9 @@ async fn a_minutes_long_window_holds_up_only_its_own_leg_of_the_pipeline() {
         "case {case:?}: expected a cloudfront {LOG_TYPE} source over {arn:?}, got {answered}"
     );
 
-    // One delivery per leg: the bucket destination, and one Firehose destination per row. The
-    // legs are split by when their own buffering makes the records readable — the bucket holds
-    // them at once, so it is read beside the rows whose window the case waits out.
+    // One delivery per leg: the bucket destination, and one Firehose destination per row. Every
+    // destination is read once its own buffering has made the records readable — the bucket at
+    // once, each stream once the window it was given has passed.
     let mut legs: Vec<Leg> = vec![Leg {
         case: "the destination bucket",
         bucket: VENDED_BUCKET.to_string(),
@@ -305,7 +292,6 @@ async fn a_minutes_long_window_holds_up_only_its_own_leg_of_the_pipeline() {
         prefix: format!("AWSLogs/{account}/cloudfront/"),
         gzipped: true,
     }];
-    let mut buffering: Vec<Leg> = Vec::new();
     let mut wiring: Vec<(&'static str, String, &'static str)> = vec![(
         "the destination bucket",
         format!("arn:aws:s3:::{VENDED_BUCKET}"),
@@ -351,10 +337,6 @@ async fn a_minutes_long_window_holds_up_only_its_own_leg_of_the_pipeline() {
             prefix,
             gzipped: false,
         });
-        if row.due == Due::StillBuffering {
-            let held = legs.pop().expect("the leg just pushed");
-            buffering.push(held);
-        }
     }
     for (index, (leg_case, resource, kind)) in wiring.iter().enumerate() {
         let (status, answered) = logs(
@@ -443,9 +425,9 @@ async fn a_minutes_long_window_holds_up_only_its_own_leg_of_the_pipeline() {
         "case {case:?}: expected one identifier per served request, got {request_ids:?}"
     );
 
-    // Every destination whose own buffering is done holds one record per served request — the
-    // bucket at once, and each stream's own destination once the window that stream asked for
-    // has passed.
+    // Every destination holds one record per served request — the
+    // bucket at once, and each stream's own destination once the window that stream was given
+    // has passed, whether that is the one it asked for or the one this emulator chose for it.
     let mut joined: BTreeMap<&str, Vec<BTreeMap<String, String>>> = BTreeMap::new();
     for leg in &legs {
         let held = records_until(&setup, leg, served.len()).await;
@@ -518,19 +500,6 @@ async fn a_minutes_long_window_holds_up_only_its_own_leg_of_the_pipeline() {
                 request.case, leg.case
             );
         }
-    }
-
-    // And the destinations whose streams asked for minutes are still buffering: the records
-    // above are in, so the clock has run far past the point a shortened window would have
-    // written these — and no other leg of the pipeline waited for them.
-    for leg in &buffering {
-        let held = records(&setup, leg).await;
-        assert!(
-            held.is_empty(),
-            "case {:?}: a window of minutes is still running once every other destination of \
-             this source holds its records, got {held:?}",
-            leg.case
-        );
     }
 }
 

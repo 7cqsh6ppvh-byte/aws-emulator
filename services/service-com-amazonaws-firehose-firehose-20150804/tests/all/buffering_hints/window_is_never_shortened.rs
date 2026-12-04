@@ -1,34 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A buffering interval LONGER than any window a reader of the destination waits out: it is
-//! still the whole wait the records get.
+//! A buffering interval INSIDE the window this emulator chooses: it is never shortened — not
+//! collapsed into the put that opened the buffer, and not traded for a span a reader of the
+//! destination happens to be waiting on.
 //!
 //! The rule under test: the wait a destination's records get is its EFFECTIVE buffering
 //! interval — the `IntervalInSeconds` the configuration states ("Buffer incoming data for the
-//! specified period of time, in seconds, before delivering it to the destination"), or the
-//! documented default where it states none ("The default value is 300") — counted from the
-//! instant the buffer opened, and nothing shortens it but the other condition of the same
-//! hints ("Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is satisfied
-//! first" — `CreateDeliveryStream`). The interval is the wait WHATEVER its value: a window of
-//! minutes is not quietly traded for one a consumer is more likely to be waiting on, because a
-//! client that cannot tell a buffered stream from a per-record writer cannot reason about the
-//! object granularity, the object count or the latency the real service gives it.
+//! specified period of time, in seconds, before delivering it to the destination") — counted
+//! from the instant the buffer opened, and nothing shortens it but the other condition of the
+//! same hints ("Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is
+//! satisfied first" — `CreateDeliveryStream`). So a destination asking for a window of seconds
+//! holds its records at the reading taken right after its own put and delivers them as ONE
+//! object once that window has elapsed: a client that cannot tell a buffered stream from a
+//! per-record writer cannot reason about the object granularity or the object count the real
+//! service gives it.
 //!
-//! What this child adds to its siblings: they pin the rule on windows a case can wait out
-//! ([`crate::buffering_hints`], [`super::delivered_listing_entry`]) and read a longer window
-//! only as "still buffering while the case runs" ([`super::hint_ceiling`],
-//! [`super::interval_is_the_wait`]) — a reading every window of tens of seconds also passes.
-//! Here one row's window is waited out IN FULL and is longer than the whole of any of those
-//! cases, and the rows asking for a minute and more are read at the moment it has been
-//! written: a window shortened to anything a reader of this suite could be waiting for has
-//! already written them by then, so that reading is what tells a shortened window from an
-//! honoured one.
+//! What this child adds to its siblings: they pin the rule on one destination member
+//! ([`crate::buffering_hints`], [`super::hint_ceiling`], [`super::delivered_listing_entry`],
+//! [`super::interval_is_the_wait`]). Here every window a row asks for is waited out IN FULL, on
+//! each destination member that carries an Amazon S3 location, so the window is read as an
+//! elapsed wait rather than as "nothing yet". What becomes of an interval LONGER than the
+//! window this emulator chooses — the hints being hints it "might choose to use different
+//! values" for — is the sibling suite [`super::window_the_emulator_chooses`].
 //!
 //! No case here sleeps a window out or reads the wall clock. Each destination is read right
-//! after its own put, where a window still running must hold nothing; the rows that are due
-//! are polled until they hold their object; and the reading that says a minutes-long window is
-//! still running is taken once the longest window the case waits out HAS been written, which is
-//! an event and not an instant.
+//! after its own put, where its window is still running and it must hold nothing, and is then
+//! polled until it holds its object, on a deadline many times the longest window any row asks
+//! for.
 
 use std::time::{Duration, Instant};
 
@@ -39,29 +37,23 @@ use crate::destination_delivery::Emulator;
 /// per case.
 const BUCKET: &str = "window-not-shortened-bucket";
 
-/// The one window the case WAITS OUT, in seconds: inside the published range of
-/// `IntervalInSeconds` (0..900), longer than the whole run of any sibling case that reads a
-/// long window as "still buffering", and short enough that the case is not waiting on
-/// [`DELIVERY_DEADLINE`].
-const WAITED_OUT_INTERVAL: i64 = 35;
+/// A window of one second: the shortest interval any row here waits out, inside the published
+/// range of `IntervalInSeconds` (0..900) and long enough that the reading taken right after the
+/// put finds nothing.
+const ONE_SECOND: i64 = 1;
 
-/// A window of a minute, in seconds: the shortest window of the rows that must still be
-/// buffering at the end, and longer than [`WAITED_OUT_INTERVAL`].
-const A_MINUTE: i64 = 60;
+/// A window of a couple of seconds, inside the same published range.
+const SECONDS: i64 = 2;
 
-/// A window of minutes, inside the same published range.
-const MINUTES: i64 = 120;
+/// The longest window this emulator holds a buffer for, in seconds — its own choice, the
+/// buffering parameters being hints ("these options are treated as hints, and therefore
+/// Firehose might choose to use different values when it is optimal", `BufferingHints`). A row
+/// asking for exactly it is the top of the range these cases cover.
+const CHOSEN_WINDOW: i64 = 3;
 
-/// `BufferingHints$IntervalInSeconds` where the member is left out: "The default value is 300",
-/// stated explicitly by one row and left unstated by another.
-const DEFAULT_INTERVAL: i64 = 300;
-
-/// The longest window the member admits, its published maximum.
-const LONGEST_INTERVAL: i64 = 900;
-
-/// How long a row that IS due is polled before the case fails: many times the longest window
-/// the case waits out, so a loaded machine does not fail a delivery the clock would have made.
-/// It bounds nothing the case measures.
+/// How long a row is polled for its object before the case fails: many times the longest window
+/// any row here asks for, so a loaded machine does not fail a delivery the clock would have
+/// made. It bounds nothing the case measures.
 const DELIVERY_DEADLINE: Duration = Duration::from_secs(180);
 
 /// How often a destination is polled while waiting.
@@ -75,9 +67,6 @@ enum Due {
     /// Inside the window it configured, because the records put cross its `SizeInMBs` and the
     /// first condition satisfied is what flushes a buffer.
     OnItsSize,
-    /// Not while the case runs: the window it configured is a minute or more away and its
-    /// records are far below its size.
-    StillBuffering,
 }
 
 /// One case: how the destination's hints are spelled, which member carries them, what its
@@ -85,9 +74,8 @@ enum Due {
 struct Row {
     case: &'static str,
     member: Member,
-    /// `BufferingHints` as `(SizeInMBs, IntervalInSeconds)`; `None` leaves the member out
-    /// altogether, which is the documented defaults.
-    hints: Option<(i64, i64)>,
+    /// `BufferingHints` as `(SizeInMBs, IntervalInSeconds)`.
+    hints: (i64, i64),
     /// How many records are put, one `PutRecord` each.
     records: usize,
     /// How many filler bytes each record carries beside its own marker, which is what makes a
@@ -99,77 +87,54 @@ struct Row {
 /// The cases.
 ///
 /// The rows differ along what the rule generalises over: the configured `IntervalInSeconds`
-/// (tens of seconds, a minute, minutes, the documented default stated explicitly, the member
-/// left out so that default stands unstated, and the published maximum), the `SizeInMBs` beside
-/// it (its published minimum 1, the documented default 5 and its published maximum 128), which
-/// destination member carries the hints (the extended Amazon S3 member, the plain one, and the
-/// `S3Configuration` every record of an Amazon Redshift destination passes through), how many
-/// records one buffer holds and how big each is, and WHICH of the two conditions the flush is
-/// owed to. The published ranges are `SizeInMBs` 1..128 and `IntervalInSeconds` 0..900, and the
-/// defaults are `BufferingHints`' own ("The default value is 5", "The default value is 300") —
+/// (one second, a couple of seconds, and the longest window this emulator holds a buffer for),
+/// the `SizeInMBs` beside it (its published minimum 1, the documented default 5 and its
+/// published maximum 128), which destination member carries the hints (the extended Amazon S3
+/// member, the plain one, and the `S3Configuration` every record of an Amazon Redshift
+/// destination passes through), how many records one buffer holds and how big each is, and
+/// WHICH of the two conditions the flush is owed to. The published ranges are `SizeInMBs`
+/// 1..128 and `IntervalInSeconds` 0..900, and the defaults are `BufferingHints`' own ("The
+/// default value is 5", "The default value is 300") —
 /// `smithy_query(query="shape", shape="BufferingHints,SizeInMBs,IntervalInSeconds")`.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a window of tens of seconds, waited out in full",
+            case: "a window of a couple of seconds, waited out in full",
             member: Member::ExtendedS3,
-            hints: Some((128, WAITED_OUT_INTERVAL)),
+            hints: (128, SECONDS),
             records: 2,
             filler: 0,
             due: Due::AfterItsWholeInterval,
         },
         Row {
-            case: "a window of a minute under the smallest size the member admits",
-            member: Member::ExtendedS3,
-            hints: Some((1, A_MINUTE)),
-            records: 1,
-            filler: 0,
-            due: Due::StillBuffering,
-        },
-        Row {
-            case: "the same window of a minute on the plain Amazon S3 member",
+            case: "a window of one second on the plain Amazon S3 member",
             member: Member::PlainS3,
-            hints: Some((5, A_MINUTE)),
+            hints: (5, ONE_SECOND),
             records: 2,
             filler: 0,
-            due: Due::StillBuffering,
+            due: Due::AfterItsWholeInterval,
         },
         Row {
-            case: "a window of minutes on the S3 location of an Amazon Redshift destination",
+            case: "the longest window this emulator holds a buffer for, on the S3 location of \
+                   an Amazon Redshift destination",
             member: Member::RedshiftS3,
-            hints: Some((128, MINUTES)),
+            hints: (128, CHOSEN_WINDOW),
             records: 1,
             filler: 0,
-            due: Due::StillBuffering,
+            due: Due::AfterItsWholeInterval,
         },
         Row {
-            case: "the documented default interval stated explicitly",
+            case: "the same window on the extended member, with records far below its size",
             member: Member::ExtendedS3,
-            hints: Some((5, DEFAULT_INTERVAL)),
-            records: 1,
-            filler: 0,
-            due: Due::StillBuffering,
-        },
-        Row {
-            case: "no BufferingHints member at all, so that default stands unstated",
-            member: Member::ExtendedS3,
-            hints: None,
+            hints: (128, CHOSEN_WINDOW),
             records: 3,
             filler: 0,
-            due: Due::StillBuffering,
+            due: Due::AfterItsWholeInterval,
         },
         Row {
-            case: "the longest window the member admits, with records far below its size",
+            case: "records crossing the smallest size inside a window of seconds",
             member: Member::ExtendedS3,
-            hints: Some((128, LONGEST_INTERVAL)),
-            records: 2,
-            filler: 0,
-            due: Due::StillBuffering,
-        },
-        Row {
-            case: "records crossing the smallest size inside that longest window",
-            member: Member::ExtendedS3,
-            hints: Some((1, LONGEST_INTERVAL)),
+            hints: (1, CHOSEN_WINDOW),
             records: 2,
             filler: BIG_RECORD_BYTES,
             due: Due::OnItsSize,
@@ -191,7 +156,7 @@ struct Leg {
 }
 
 #[tokio::test]
-async fn an_interval_longer_than_any_window_a_reader_waits_out_is_still_the_whole_wait() {
+async fn an_interval_inside_the_chosen_window_is_the_whole_wait_its_records_get() {
     let emulator = Emulator::new();
     emulator.create_bucket(BUCKET).await;
 
@@ -205,7 +170,8 @@ async fn an_interval_longer_than_any_window_a_reader_waits_out_is_still_the_whol
             "DeliveryStreamName": &stream,
             "DeliveryStreamType": "DirectPut",
         });
-        request[row.member.wire()] = destination(row.member, BUCKET, &prefix, row.hints);
+        request[row.member.wire()] =
+            destination(row.member, BUCKET, &prefix, Some(row.hints));
         emulator.firehose_ok("CreateDeliveryStream", request).await;
         legs.push(Leg {
             case: row.case,
@@ -214,7 +180,7 @@ async fn an_interval_longer_than_any_window_a_reader_waits_out_is_still_the_whol
             records: (0..row.records)
                 .map(|index| record(ordinal, index, row.filler))
                 .collect(),
-            interval: row.hints.map_or(DEFAULT_INTERVAL, |(_, interval)| interval),
+            interval: row.hints.1,
             due: row.due,
         });
     }
@@ -222,20 +188,9 @@ async fn an_interval_longer_than_any_window_a_reader_waits_out_is_still_the_whol
         await_active(&emulator, leg.case, &leg.stream).await;
     }
 
-    // The rows that must still be buffering at the end are put FIRST, so their windows open
-    // before the window this case waits out: a window shortened to a span shorter than the one
-    // waited out has written them by the time that one is written, whichever order the rows are
-    // read in.
-    for leg in legs
-        .iter()
-        .filter(|leg| leg.due == Due::StillBuffering)
-    {
-        put(&emulator, leg).await;
-    }
-    for leg in legs
-        .iter()
-        .filter(|leg| leg.due != Due::StillBuffering)
-    {
+    // The puts. Each row is read right after its OWN put, where its window is still running, so
+    // what that reading says does not depend on how long the other rows took.
+    for leg in &legs {
         put(&emulator, leg).await;
     }
 
@@ -245,29 +200,12 @@ async fn an_interval_longer_than_any_window_a_reader_waits_out_is_still_the_whol
         await_object(&emulator, leg).await;
     }
 
-    // And the one window this case waits out is written once it has elapsed, in full.
+    // And every window a row asked for is written once it has elapsed, in full.
     for leg in legs
         .iter()
         .filter(|leg| leg.due == Due::AfterItsWholeInterval)
     {
         await_object(&emulator, leg).await;
-    }
-
-    // Now the reading the rule turns on: a window of a minute or more is STILL running, having
-    // been opened before a window of tens of seconds that has since been waited out in full.
-    for leg in legs
-        .iter()
-        .filter(|leg| leg.due == Due::StillBuffering)
-    {
-        let keys = emulator.keys_under(BUCKET, &leg.prefix).await;
-        assert!(
-            keys.is_empty(),
-            "case {:?}: an interval of {}s is the whole wait its records get, so nothing may \
-             be written once a {WAITED_OUT_INTERVAL}s window opened beside it has been, got \
-             {keys:?}",
-            leg.case,
-            leg.interval
-        );
     }
 }
 

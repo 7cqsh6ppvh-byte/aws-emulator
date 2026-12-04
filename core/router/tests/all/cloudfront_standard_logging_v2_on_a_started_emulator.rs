@@ -14,11 +14,11 @@
 //! delivery's own record fields — so the record one request leaves in an Amazon S3 destination
 //! and the one it leaves in a Firehose destination are the same record, joinable on the
 //! identifier the edge handed the viewer. A destination stream holds what it accepted for the
-//! window its `BufferingHints` state — the configured `IntervalInSeconds`, or the documented
-//! default where it states none — so the leg that travels a stream asking for the shortest
-//! window its member admits is written into that stream's own destination while the case runs,
-//! and a stream whose window is minutes away is still holding its records once every other leg
-//! of the pipeline has delivered.**
+//! window its `BufferingHints` state — the configured `IntervalInSeconds`, up to the window
+//! this emulator chooses, the two buffering parameters being hints the service "might choose
+//! to use different values" for — so every leg of the pipeline is written into its own
+//! destination while the case runs: the one travelling a stream asking for the shortest window
+//! its member admits, and the one travelling a stream that states no window at all alike.**
 //!
 //! Why this suite is on a STARTED emulator rather than on a router a test assembles. The rule is
 //! about an address a client was HANDED: on the emulator a customer runs, the distribution's
@@ -40,8 +40,8 @@
 //! granting only `s3:GetObject` refuses rather than disclosing) — the two KINDS of destination
 //! the one delivery source fans out to, and the window each destination stream asks to hold its
 //! records for before writing them into its own destination (the shortest its member admits,
-//! which the case reads, and none stated at all, which is the documented default of minutes and
-//! is therefore still running when the case ends).
+//! and none stated at all, which is the documented default of minutes and is therefore the
+//! window this emulator chooses for it).
 //!
 //! The pipeline is wired in the Region a CloudFront delivery source lives in, while the origin
 //! and the viewer traffic are in another Region, which is the position a client of a global
@@ -113,17 +113,6 @@ const ABSENT_KEY: &str = "nothing-here.txt";
 /// The role every destination stream's own Amazon S3 delivery is made as.
 const ROLE: &str = "started-logv2-firehose";
 
-/// When a destination's own window makes the records it was handed readable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Due {
-    /// While the case runs: a vended-log delivery's own bucket, and a stream asking for the
-    /// shortest window its member admits.
-    WhileTheCaseRuns,
-    /// Not while it runs: the window the stream states is minutes away and its records are far
-    /// below its size, so it is still holding them when the case ends.
-    MinutesAway,
-}
-
 /// One Firehose delivery destination of the pipeline: the window its stream asks to hold its
 /// records for before writing them into its own destination.
 struct Stream {
@@ -132,12 +121,11 @@ struct Stream {
     /// altogether, which is the documented defaults ("The default value is 5", "The default
     /// value is 300").
     hints: Option<(i64, i64)>,
-    due: Due,
 }
 
 /// The destination streams: the shortest window the member admits, and no window stated at all,
-/// which is the documented default of 300 s — minutes away, so that stream is still buffering
-/// while the case runs. The published range of `IntervalInSeconds` is 0..900
+/// which is the documented default of 300 s — minutes away, so that stream is delivered on the
+/// window this emulator chooses for it. The published range of `IntervalInSeconds` is 0..900
 /// (`smithy_query(query="shape",shape="SizeInMBs,IntervalInSeconds")`); what the window rule
 /// itself does with each value is the Firehose crate's `buffering_hints` suite.
 fn streams() -> Vec<Stream> {
@@ -145,13 +133,11 @@ fn streams() -> Vec<Stream> {
         Stream {
             case: "a destination stream asking for the shortest window its member admits",
             hints: Some((1, 0)),
-            due: Due::WhileTheCaseRuns,
         },
         Stream {
             case: "a destination stream stating no window at all, so the documented default \
                    stands",
             hints: None,
-            due: Due::MinutesAway,
         },
     ]
 }
@@ -217,7 +203,6 @@ struct Leg {
     /// Whether the objects are the gzipped log files a vended-log delivery writes into a
     /// bucket, or the records a delivery stream put into its own destination uncompressed.
     gzipped: bool,
-    due: Due,
 }
 
 #[test]
@@ -298,7 +283,6 @@ fn a_started_emulators_published_edge_address_feeds_every_vended_log_destination
         // files under.
         prefix: "AWSLogs/".to_string(),
         gzipped: true,
-        due: Due::WhileTheCaseRuns,
     }];
     let mut wiring: Vec<(&'static str, String, &'static str)> = vec![(
         "the destination bucket",
@@ -342,7 +326,6 @@ fn a_started_emulators_published_edge_address_feeds_every_vended_log_destination
             bucket: STREAM_BUCKET.to_string(),
             prefix,
             gzipped: false,
-            due: stream.due,
         });
         streams_created.push(name);
     }
@@ -458,14 +441,11 @@ fn a_started_emulators_published_edge_address_feeds_every_vended_log_destination
         "expected one identifier per served request, got {request_ids:?}"
     );
 
-    // And every destination whose own window the case reads holds one record per served request,
+    // And every destination holds one record per served request,
     // carrying exactly the fields the deliveries were created with — the same record in both,
     // joinable on the identifier the edge handed the viewer.
     let mut joined: Vec<Vec<Value>> = Vec::new();
-    for leg in legs
-        .iter()
-        .filter(|leg| leg.due == Due::WhileTheCaseRuns)
-    {
+    for leg in &legs {
         let held = records_until(&started, leg, table.len());
         assert_eq!(
             held.len(),
@@ -518,19 +498,6 @@ fn a_started_emulators_published_edge_address_feeds_every_vended_log_destination
         assert_eq!(
             ordered, &joined[0],
             "the record one request leaves in each destination is the same record, got {joined:?}"
-        );
-    }
-
-    // And the destination whose stream asked for a window of minutes is still holding what it
-    // was handed: the records above are in, so the pipeline fanned every request out to it too,
-    // and the only thing between them and its own destination is the window it stated.
-    for leg in legs.iter().filter(|leg| leg.due == Due::MinutesAway) {
-        let held = records(&started, leg);
-        assert!(
-            held.is_empty(),
-            "case {:?}: a window of minutes is the whole wait its records get, so nothing may \
-             be written while the case runs, got {held:?}",
-            leg.case
         );
     }
 }

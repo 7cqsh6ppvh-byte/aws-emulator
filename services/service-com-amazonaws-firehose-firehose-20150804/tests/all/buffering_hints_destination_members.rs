@@ -5,7 +5,8 @@
 //!
 //! The rule under test is the one the `buffering_hints` suite states and whose table-driver
 //! these rows reuse — a buffer is delivered once the FIRST of the two conditions its
-//! destination's own `BufferingHints` state is met, `IntervalInSeconds` after it opened or
+//! destination's own `BufferingHints` state is met, `IntervalInSeconds` after it opened (up to
+//! the window this emulator chooses for a longer interval, both parameters being hints) or
 //! as soon as it holds `SizeInMBs`, with the documented defaults (300 s, 5 MiB) where the
 //! configuration names neither. What these rows vary is the MEMBER carrying those hints:
 //! every destination member with an Amazon S3 location that every ingested record passes
@@ -15,9 +16,9 @@
 //!
 //! So a record put into a destination configured with a minutes-long interval is in NO
 //! member's bucket at the reading taken right after that put, however the destination was
-//! spelled, and is in none of them later either, while the members configured with a short
-//! interval have delivered theirs — the interval a destination asks for being the window its
-//! records are held for.
+//! spelled, and is in each of them once that destination's own window has passed — the
+//! interval a destination asks for being the window its records are held for, up to the one
+//! this emulator chooses.
 
 use crate::buffering_hints::{
     assert_window_rule, Due, Member, Put, Row, BIG_RECORD_BYTES, LONG_INTERVAL, SHORT_INTERVAL,
@@ -45,7 +46,7 @@ fn rows() -> Vec<Row> {
             hints: Some((128, LONG_INTERVAL)),
             records: (1, 0),
             put: Put::OneCallEach,
-            due: Due::StillBuffering,
+            due: Due::AfterTheChosenWindow,
         },
         Row {
             case: "the plain Amazon S3 member with no BufferingHints at all, so the \
@@ -54,7 +55,7 @@ fn rows() -> Vec<Row> {
             hints: None,
             records: (2, 0),
             put: Put::OneBatch,
-            due: Due::StillBuffering,
+            due: Due::AfterTheChosenWindow,
         },
         Row {
             case: "the plain Amazon S3 member at a short interval, with a payload far below \
@@ -89,7 +90,7 @@ fn rows() -> Vec<Row> {
             hints: Some((128, LONG_INTERVAL)),
             records: (1, 0),
             put: Put::OneCallEach,
-            due: Due::StillBuffering,
+            due: Due::AfterTheChosenWindow,
         },
         Row {
             case: "an Amazon Redshift destination's S3 configuration at a minutes-long \
@@ -98,7 +99,7 @@ fn rows() -> Vec<Row> {
             hints: Some((128, LONG_INTERVAL)),
             records: (1, 0),
             put: Put::OneBatch,
-            due: Due::StillBuffering,
+            due: Due::AfterTheChosenWindow,
         },
         Row {
             case: "an Amazon Redshift destination's S3 configuration at a short interval",
