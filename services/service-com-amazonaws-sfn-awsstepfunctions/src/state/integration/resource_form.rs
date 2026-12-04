@@ -8,8 +8,8 @@
 //! this service's own namespace, an activity of this service, or a function invoked
 //! directly. Text outside those shapes names no task at all, for any execution's data, so
 //! it is a defect of the DEFINITION rather than a failure of one run
-//! ([`super::super::asl::diagnose`] reports it under the documented `INVALID_RESOURCE`
-//! diagnostic).
+//! ([`super::super::asl::diagnose`] reports it as the schema defect it is, stated by the
+//! sentence the service words such a value with).
 //!
 //! This is a reading of the FORM and of nothing else, and it is the create-time reading
 //! rather than the data plane's ([`super::read`]): `read` answers what CALL a `Resource`

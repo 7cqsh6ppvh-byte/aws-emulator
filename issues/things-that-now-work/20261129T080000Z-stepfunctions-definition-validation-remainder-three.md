@@ -13,6 +13,26 @@ Issue-Key: stepfunctions.jsonata-fail-error-and-cause-each-get-their-own-diagnos
 
 # stepfunctions: the definition-validation remainder — four causes and three sentences whose recorded values no report at hand carries
 
+## Resolution
+
+Cause 3 is closed outright. A `Task` state's `Resource` that identifies its work in none of
+the forms the Amazon States Language defines for one is a defect of the language's SCHEMA,
+so it is reported under that diagnosis token with the one FIXED sentence the service states
+such a value by — `SCHEMA_VALIDATION_FAILED: Value is not a valid resource ARN at
+/States/<state>/Resource` — which quotes nothing of the submitted document; the recorded
+sentence was read off a report of the same rule at `CreateStateMachine`
+(`issues/things-that-do-not-work/20261129T182657Z-lambda-stepfunctions-createstatemachine-s-invaliddefinition-for-a-task.md`,
+which quotes the whole recorded message), and this report's `TestState` unit — which
+compares the WHOLE message — replays clean on it, as does cause 1's EXPRESS unit.
+
+What is NOT closed is recorded on its own, with the units that still diverge and with what
+each one needs, in
+`issues/things-that-do-not-work/20261205T000000Z-stepfunctions-definition-validation-remainder-four.md`:
+causes 2 and 4, and the three diagnostic sentences. Four candidate wordings for the
+"no JSONata expression" sentence, each taken from a sentence family a recording of this API
+confirms, were tried against the recorded units and all four diverge, so that sentence is
+still not derivable from anything at hand.
+
 ## Description
 This is the remainder of
 `issues/things-that-now-work/20261124T090000Z-stepfunctions-definition-validation-remainder-two.md`,

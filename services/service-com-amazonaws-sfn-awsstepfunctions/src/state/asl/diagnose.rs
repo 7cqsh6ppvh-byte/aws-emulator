@@ -109,7 +109,11 @@ pub const UNDEFINED_VARIABLE: &str = "UNDEFINED_VARIABLE";
 
 /// `INVALID_RESOURCE`: "The value of a Task-state resource field is invalid" — a
 /// `Task` state's `Resource` names its work in none of the forms the Amazon States
-/// Language defines for one ([`crate::state::integration::names_a_task`]).
+/// Language defines for one ([`crate::state::integration::names_a_task`]) — one of the
+/// codes the model's own list documents, and one no diagnosis here reports: such a
+/// `Resource` is RECORDED as a defect of the language's SCHEMA
+/// ([`SCHEMA_VALIDATION_FAILED`], [`NOT_A_RESOURCE_ARN_MESSAGE`]), which is what the
+/// service answers for it.
 pub const INVALID_RESOURCE: &str = "INVALID_RESOURCE";
 
 /// The most diagnostics `ValidateStateMachineDefinition` reports in one call, which
@@ -2955,8 +2959,9 @@ fn diagnose_declared_objects(
 /// namespace, an activity, or a function invoked directly
 /// ([`crate::state::integration::names_a_task`]). Text outside those forms names no work
 /// for any execution's data, so it is a defect of the submitted document and is reported
-/// under the code the model documents for it ([`INVALID_RESOURCE`]: "The value of a
-/// Task-state resource field is invalid"). WHICH service and which action a well-formed
+/// under the code every defect of the language's SCHEMA is reported under
+/// ([`SCHEMA_VALIDATION_FAILED`]), stated by the one sentence the service words such a
+/// value with ([`NOT_A_RESOURCE_ARN_MESSAGE`]). WHICH service and which action a well-formed
 /// integration ARN names is the published catalogue's fact rather than the language's, so
 /// an integration this emulator makes no call for is created and reported at the state
 /// its execution reaches, which is what the data plane's own reading
@@ -3002,9 +3007,9 @@ fn diagnose_task_resource(
     // nothing else: there is no pattern to judge for work that was never named.
     if !crate::state::integration::names_a_task(resource) {
         into.push(error(
-            INVALID_RESOURCE,
+            SCHEMA_VALIDATION_FAILED,
             at(here, &format!("/{RESOURCE_MEMBER}")),
-            invalid_resource_message(resource),
+            NOT_A_RESOURCE_ARN_MESSAGE.to_string(),
         ));
         return;
     }
@@ -3050,20 +3055,15 @@ fn diagnose_task_resource(
 }
 
 /// What a diagnostic says about a `Resource` naming work in none of the forms the
-/// language defines: the documented sentence for the code it is reported under, and the
-/// value that broke it.
+/// language defines.
 ///
-/// The model documents what this diagnostic is about ("The value of a Task-state resource
-/// field is invalid") and nothing more, so the sentence states that and then the value —
-/// the caller's own, so it is clipped by [`echoed`] exactly as every other value a
-/// sentence here quotes is. No recording of AWS's own sentence is at hand, so nothing the
-/// model does not state is added to it.
-fn invalid_resource_message(resource: &str) -> String {
-    format!(
-        "The value of the '{RESOURCE_MEMBER}' field is invalid: '{}'",
-        echoed(resource)
-    )
-}
+/// RECORDED text, and the WHOLE sentence: it is FIXED. The service states that the value
+/// it was handed is no resource ARN and nothing else, so the only variable part of the
+/// subject built around it is the place the member sits at, which [`Diagnostic::stated`]
+/// writes after it. The submitted value is deliberately NOT quoted in it — the recording
+/// of a `Task` naming a function by name rather than by ARN carries this sentence alone —
+/// so no text of the submitted document reaches a caller through this refusal.
+pub const NOT_A_RESOURCE_ARN_MESSAGE: &str = "Value is not a valid resource ARN";
 
 /// What a diagnostic says about a `Resource` whose AWS SDK integration pair names no API
 /// of that family.

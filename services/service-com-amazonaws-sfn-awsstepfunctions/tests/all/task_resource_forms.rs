@@ -9,9 +9,9 @@
 //! of the integration patterns the language defines), an activity of this service, or a
 //! function invoked directly. Text outside those forms identifies no task for any
 //! execution's data, so it is a defect of the submitted document rather than a failure of
-//! one run: it is refused `InvalidDefinition` under the diagnostic the model documents for
-//! it (`INVALID_RESOURCE`: "The value of a Task-state resource field is invalid"), at the
-//! `Resource` that carries it, by every operation that judges a definition —
+//! one run: it is refused `InvalidDefinition` as the defect of the language's schema it is
+//! (`SCHEMA_VALIDATION_FAILED`), by the one fixed sentence the service states such a value
+//! with, at the `Resource` that carries it, by every operation that judges a definition —
 //! `CreateStateMachine`, `ValidateStateMachineDefinition` and `TestState`, the last of
 //! them BEFORE the members the request itself owes.
 //!
@@ -33,7 +33,9 @@
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_sfn_awsstepfunctions::state::asl::INVALID_RESOURCE;
+use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{
+    NOT_A_RESOURCE_ARN_MESSAGE, SCHEMA_VALIDATION_FAILED,
+};
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
     INVALID_STATE_MACHINE_DEFINITION, VALIDATION_RESULT_FAIL, VALIDATION_RESULT_OK,
 };
@@ -68,20 +70,19 @@ async fn created(emulator: &Emulator, name: &str, definition: &Value) -> (u16, S
     (status, error_code(&answered), message)
 }
 
-/// The refusal message a definition carrying the one problem `resource` is refused for is
-/// stated by: the service's envelope over that one subject.
-fn refusal(resource: &str) -> String {
+/// The refusal message a definition carrying the one problem is refused for is stated by:
+/// the service's envelope over that one subject. Nothing of the submitted `Resource` is in
+/// it — the sentence is fixed, and the place the member sits at is its only variable part.
+fn refusal() -> String {
     format!(
-        "{INVALID_STATE_MACHINE_DEFINITION}: '{INVALID_RESOURCE}: {}'",
-        detail(resource)
+        "{INVALID_STATE_MACHINE_DEFINITION}: '{SCHEMA_VALIDATION_FAILED}: {}'",
+        detail()
     )
 }
 
-/// The one subject of such a refusal: the code, the detail and the place it was found.
-fn detail(resource: &str) -> String {
-    format!(
-        "The value of the 'Resource' field is invalid: '{resource}' at /States/{STATE}/Resource"
-    )
+/// The one subject of such a refusal: the code, the sentence and the place it was found.
+fn detail() -> String {
+    format!("{NOT_A_RESOURCE_ARN_MESSAGE} at /States/{STATE}/Resource")
 }
 
 /// Every `Resource` the rule refuses, each differing from the others along WHAT makes it
@@ -244,7 +245,7 @@ async fn a_resource_outside_the_languages_forms_is_refused_where_it_is_written()
             (400, "InvalidDefinition"),
             "case {case:?}: expected 400 InvalidDefinition, got {status} {code} with {message:?}"
         );
-        let expected = refusal(resource);
+        let expected = refusal();
         assert_eq!(
             message, expected,
             "case {case:?}: expected the message {expected:?}, got {message:?}"
@@ -292,7 +293,7 @@ async fn a_validation_reports_the_resource_rule_as_its_own_diagnostic() {
             reported,
             vec![(
                 "ERROR".to_string(),
-                INVALID_RESOURCE.to_string(),
+                SCHEMA_VALIDATION_FAILED.to_string(),
                 format!("/States/{STATE}/Resource"),
             )],
             "case {case:?}: expected one error at the Resource, got {answered:?}"
@@ -342,9 +343,11 @@ async fn test_state_refuses_the_resource_before_the_members_the_request_owes() {
         );
         let message = string(&answered, "message");
         assert!(
-            message.contains(INVALID_RESOURCE) && message.contains(resource),
-            "case {case:?}: expected the refusal to state {INVALID_RESOURCE} for {resource:?}, \
-             got {message:?}"
+            message.contains(SCHEMA_VALIDATION_FAILED)
+                && message.contains(NOT_A_RESOURCE_ARN_MESSAGE)
+                && !message.contains(resource),
+            "case {case:?}: expected the refusal to state {SCHEMA_VALIDATION_FAILED} and \
+             {NOT_A_RESOURCE_ARN_MESSAGE:?} without quoting {resource:?}, got {message:?}"
         );
     }
 }
