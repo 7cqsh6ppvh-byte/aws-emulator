@@ -2,11 +2,20 @@
 
 //! End-to-end tests for the MEMBER SET each resource envelope of this service carries.
 //!
-//! The rule under test: a response names exactly the members the service's Smithy model
-//! declares for the shape it answers with — every declared member of the resource is
-//! reported, and a name the model does not declare is reported by nothing. The emulator
-//! serializes the modelled member set, so a capability or identity member the model does
-//! not carry is not part of any answer, whichever operation produced it.
+//! The rule under test: a response names the members the service's Smithy model declares
+//! for the shape it answers with — every declared member of the resource is reported, and a
+//! name that is neither declared by the model nor published by the front door itself is
+//! reported by nothing.
+//!
+//! The second half of that sentence is the one qualification. Three of the shapes below are
+//! records of this door's published CATALOGS rather than projections of a stored resource,
+//! and the recorded wire of a catalog read carries, on every record of an engine whose own
+//! control plane publishes a capability catalog, elements no model of this door declares a
+//! member for (`service_common::rds_front_door_catalog_elements`, pinned by
+//! `front_door_catalog_elements.rs`). Those names are therefore asserted in BOTH directions
+//! here: present on a record of that engine, and absent on a record of every other, whose
+//! capabilities this door's own models do carry members for. A name no projection publishes
+//! at all stays absent everywhere.
 //!
 //! The table spans what that rule generalises over: the six shapes whose declared member
 //! set this service projects from its own state or from its reference catalogue
@@ -35,9 +44,33 @@ struct MemberSet {
     undeclared: &'static [&'static str],
 }
 
+/// The engine whose own control plane publishes the capability catalog the front-door
+/// elements below are read from, as its `Engine` member spells it.
+const DOCUMENT_ENGINE: &str = "docdb";
+
+/// The elements the FRONT DOOR publishes on an engine-version record of that engine though
+/// `DBEngineVersion` declares no member for them; see this module's header.
+const FRONT_DOOR_VERSION_ELEMENTS: &[&str] =
+    &["MinorEngineVersion", "SupportsRDSProxy", "SupportsCluster"];
+
+/// The same, on each upgrade target of such a record.
+const FRONT_DOOR_TARGET_ELEMENTS: &[&str] = &[
+    "MajorEngineVersion",
+    "MinorEngineVersion",
+    "SupportsSnapshotUpgrade",
+];
+
+/// The same, on an orderable option of that engine.
+const FRONT_DOOR_OPTION_ELEMENTS: &[&str] = &[
+    "SupportsOptimizedReads",
+    "SupportsOptimizedWrites",
+    "RequiresCustomProcessorFeatures",
+];
+
 /// `DBEngineVersion`: the identity and family of a version, and the capability flags a
-/// client gates on. The undeclared names are the ones no member of the shape carries, so
-/// no entry of the catalogue and no custom engine version may report them.
+/// client gates on. The undeclared names are the ones no projection of this service
+/// publishes at all, so no entry of the catalogue and no custom engine version may report
+/// them.
 ///
 /// Source: `smithy_query(query="shape", shape="DBEngineVersion")`.
 const ENGINE_VERSION: MemberSet = MemberSet {
@@ -58,13 +91,7 @@ const ENGINE_VERSION: MemberSet = MemberSet {
         "SupportsDataGroups",
         "SupportsDBClusterGroup",
     ],
-    undeclared: &[
-        "MinorEngineVersion",
-        "SupportsRDSProxy",
-        "SupportsCluster",
-        "SupportsEnhancedBinlog",
-        "SupportsChangeDataCaptureStreams",
-    ],
+    undeclared: &["SupportsEnhancedBinlog", "SupportsChangeDataCaptureStreams"],
 };
 
 /// `UpgradeTarget`: what a version can be upgraded to, how that upgrade is classified, and
@@ -83,11 +110,7 @@ const UPGRADE_TARGET: MemberSet = MemberSet {
         "SupportsParallelQuery",
         "SupportsDataGroups",
     ],
-    undeclared: &[
-        "MajorEngineVersion",
-        "MinorEngineVersion",
-        "SupportsSnapshotUpgrade",
-    ],
+    undeclared: &[],
 };
 
 /// `OrderableDBInstanceOption`: one orderable combination and the capabilities it offers.
@@ -106,11 +129,7 @@ const ORDERABLE_OPTION: MemberSet = MemberSet {
         "SupportsHttpEndpoint",
         "SupportsDBClusterGroup",
     ],
-    undeclared: &[
-        "SupportsOptimizedReads",
-        "SupportsOptimizedWrites",
-        "RequiresCustomProcessorFeatures",
-    ],
+    undeclared: &[],
 };
 
 /// `DBCluster`: the cluster envelope every operation that answers with a cluster carries.
@@ -192,6 +211,26 @@ fn assert_member_set(case: &str, set: &MemberSet, envelope: &str) {
     }
 }
 
+/// Assert one envelope carries each of the front door's own `elements` exactly when
+/// `publishes` — whether this envelope is a record of the engine whose control plane
+/// publishes the catalog they are read from; see this module's header.
+fn assert_front_door_elements(case: &str, elements: &[&str], publishes: bool, envelope: &str) {
+    for element in elements {
+        let found = texts(envelope, element);
+        assert_eq!(
+            !found.is_empty(),
+            publishes,
+            "case {case:?}: the front door publishes {element} on a record of \
+             {DOCUMENT_ENGINE} and on no other, so it must be {} here, got {found:?} in \
+             {envelope}",
+            match publishes {
+                true => "reported",
+                false => "absent",
+            }
+        );
+    }
+}
+
 /// Every entry `DescribeDBEngineVersions` answers for `engine`, deprecated ones included.
 async fn engine_versions(router: &MultiServiceRouter, case: &str, engine: &str) -> Vec<String> {
     let body = expect_ok(
@@ -237,9 +276,21 @@ async fn an_engine_version_entry_names_only_the_members_the_model_declares() {
         for entry in &entries {
             let case = format!("{engine} {}", text(entry, "EngineVersion"));
             assert_member_set(&case, &ENGINE_VERSION, entry);
+            assert_front_door_elements(
+                &case,
+                FRONT_DOOR_VERSION_ELEMENTS,
+                engine == DOCUMENT_ENGINE,
+                entry,
+            );
             for target in subtrees(entry, "UpgradeTarget") {
                 targets_seen += 1;
                 assert_member_set(&case, &UPGRADE_TARGET, &target);
+                assert_front_door_elements(
+                    &case,
+                    FRONT_DOOR_TARGET_ELEMENTS,
+                    engine == DOCUMENT_ENGINE,
+                    &target,
+                );
             }
         }
     }
@@ -287,6 +338,12 @@ async fn an_orderable_option_names_only_the_members_the_model_declares() {
         );
         for option in &options {
             assert_member_set(&case, &ORDERABLE_OPTION, option);
+            assert_front_door_elements(
+                &case,
+                FRONT_DOOR_OPTION_ELEMENTS,
+                engine == DOCUMENT_ENGINE,
+                option,
+            );
         }
     }
 }

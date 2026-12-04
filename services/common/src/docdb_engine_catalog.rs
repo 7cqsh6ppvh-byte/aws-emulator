@@ -327,6 +327,11 @@ pub struct VersionCapabilities {
     pub data_groups: bool,
     /// `SupportsCertificateRotationWithoutRestart`.
     pub certificate_rotation_without_restart: bool,
+    /// `SupportsSnapshotUpgrade` — reported on each UPGRADE TARGET of a version: whether a
+    /// snapshot can be upgraded straight to that target. Amazon DocumentDB upgrades a
+    /// CLUSTER in place and publishes no snapshot upgrade, which is what the recorded
+    /// upgrade-target list of this engine carries on every target, major ones included.
+    pub snapshot_upgrade: bool,
 }
 
 /// The capabilities every published version of this engine reports; see
@@ -341,6 +346,7 @@ pub const VERSION_CAPABILITIES: VersionCapabilities = VersionCapabilities {
     limitless_database: false,
     data_groups: false,
     certificate_rotation_without_restart: true,
+    snapshot_upgrade: false,
 };
 
 /// What an ORDERABLE INSTANCE OPTION of this engine reports: the capability members the

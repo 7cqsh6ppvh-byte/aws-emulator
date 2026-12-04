@@ -30,6 +30,7 @@ use service_common::management_events::{
     AuditedResource, ManagementEventLog, RecordedSession, ServedApiCall,
 };
 use service_common::query_decimal_floats::DecimalFloatsOperation;
+use service_common::rds_front_door_catalog_elements::CatalogElementsOperation;
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
 /// The `eventSource` every record of this service carries: this service's endpoint prefix
@@ -213,11 +214,18 @@ const fn mutates() -> CallKind {
 /// for an operation that only REPORTS state, `mutates` for one that CHANGES the account's
 /// resources — which is the event's `readOnly`, and what a lookup can filter on.
 ///
-/// Each operation is served behind one more wrapper, OUTSIDE the audited call: this front
-/// door speaks an XML protocol, whose floating-point members carry a fractional part that
-/// the framework's writer drops for a whole value (see
-/// [`service_common::query_decimal_floats`]). It wraps the response's RENDERING only, so
-/// the record the audited call writes still reports the operation's own output.
+/// Each operation is served behind two more wrappers, OUTSIDE the audited call, both of
+/// which rewrite only how the response is RENDERED — so the record the audited call writes
+/// still reports the operation's own output:
+///
+/// * this front door speaks an XML protocol, whose floating-point members carry a
+///   fractional part that the framework's writer drops for a whole value (see
+///   [`service_common::query_decimal_floats`]);
+/// * and a record of this door's published engine-version and orderable-option catalogs
+///   carries capability elements no view's model declares (see
+///   [`service_common::rds_front_door_catalog_elements`]). It is applied to EVERY operation
+///   rather than to the two reports that answer those catalogs today, because what carries
+///   the elements is the RECORD, not the call that reports it.
 macro_rules! audited {
     (
         $table:expr, $engine:expr,
@@ -227,7 +235,12 @@ macro_rules! audited {
             $table.serve_behind(
                 crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
                 $kind(),
-                DecimalFloatsOperation::new,
+                |operation, pre_dispatch| {
+                    DecimalFloatsOperation::new(
+                        CatalogElementsOperation::new(operation, pre_dispatch),
+                        pre_dispatch,
+                    )
+                },
             );
         )*
     }};

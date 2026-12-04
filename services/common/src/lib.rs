@@ -938,6 +938,10 @@ pub mod public_resource_policy;
 /// A floating-point member of a response rendered the way AWS renders one — with a
 /// fractional part — which the framework's XML writer drops for a whole value.
 pub mod query_decimal_floats;
+/// The capability elements the shared `rds` Query front door publishes on a record of its
+/// engine-version and orderable-option catalogs that no view's model declares, read from
+/// the engine's own published catalog.
+pub mod rds_front_door_catalog_elements;
 /// A BOOLEAN member of an `awsQuery` request read in the lexical space the wire carries one
 /// in, with the one fixed sentence the protocol layer refuses text outside it with — where
 /// the framework's own form reader takes two literals and reports its own parser diagnostic.

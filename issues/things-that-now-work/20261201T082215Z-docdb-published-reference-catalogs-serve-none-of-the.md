@@ -12,6 +12,42 @@ Issue-Commit: 743fb76da21a302763cfc3f74f31e15ca25f077c
 
 # DocDB published reference catalogs serve none of the recorded engine-version records and omit OrderableDBInstanceOption elements
 
+## Resolution
+
+Both reports are served by the Amazon RDS view of the shared `rds` front door, because an SDK
+DocumentDB client signs `rds` and the resolved routing key is therefore `rds`
+(`services/service-com-amazonaws-rds-amazonrdsv19/src/service.rs`); the file pointers below name
+the DocumentDB view's own projections, which no recorded client reaches.
+
+* The ELEMENT SET of both reports — what both causes report — is FIXED. A record of this door's
+  published engine-version and orderable-option catalogs now carries, for an engine whose own
+  control plane publishes a capability catalog, every capability that catalog holds, including the
+  ones no model of this door declares a member for: `MinorEngineVersion`, `SupportsRDSProxy` and
+  `SupportsCluster` on a `DBEngineVersion`, `MajorEngineVersion`, `MinorEngineVersion` and
+  `SupportsSnapshotUpgrade` on each of its upgrade targets, and `SupportsOptimizedReads`,
+  `SupportsOptimizedWrites` and `RequiresCustomProcessorFeatures` on an orderable option — each
+  read from the one shared catalog `service_common::docdb_engine_catalog`, which already held
+  them unread. The projection is `services/common/src/rds_front_door_catalog_elements.rs`, pinned
+  by `services/service-com-amazonaws-rds-amazonrdsv19/tests/all/front_door_catalog_elements.rs`
+  and `core/router/tests/all/rds_front_door_catalog_elements.rs`. The engine-version report also
+  publishes all eight recorded releases, so cause 1's "no record at any position" is no longer
+  the behaviour.
+* Two RESIDUALS are DECLINED, and the two replay keys are still red on them:
+  * the orderable-option list's ROW SET: the recording carries 66 option records where the
+    published instance-class table yields 62 for that release, and the first position the two
+    lists disagree at is class index 20 (`db.r6gd.large`). That is the "which records" half,
+    owned by the class-table lineage (20261126T061759Z added the `r6gd` family); the recorded
+    class names are withheld by the replay, and
+    `core/router/tests/all/rds_front_door_document_orderable_classes.rs` pins `db.r6gd.large` as
+    orderable, so the row set cannot be changed on inference. Replay evidence of the element fix:
+    the first divergence of that unit moved from position [0] to position [40], so positions
+    [0]..[39] now match element for element.
+  * the engine-version record's remaining difference: every element this report quotes for the
+    first record is served with the recorded value (verified over the served XML), and so are all
+    nine elements of each of its five upgrade targets, with the recorded eight records; the
+    replay withholds every other recorded value, so what still differs cannot be located from the
+    evidence.
+
 > _Note: this issue was identified against the code base at commit `743fb76da21a302763cfc3f74f31e15ca25f077c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
