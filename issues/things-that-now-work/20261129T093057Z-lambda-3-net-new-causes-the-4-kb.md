@@ -15,6 +15,26 @@ Issue-Commit: a7f1289ebad7ce74bd6f83e124de57863a55586f
 ## Operation
 CreateFunction, ListTags
 
+## Resolution (read this before reading the report below)
+Cause 1 and cause 3 are closed: the environment budget is measured on, and reported from, the
+compact JSON rendering of the variables (`src/state/environment_rules.rs`), and the tagging
+surface's `Resource` pattern carries the layer alternative (`smithy-model/local-additions.json`).
+Both of their replay checks pass.
+
+Cause 2 is closed for the ordering it names: `CreateFunction` now screens the execution role
+BEFORE it follows the deployment package's references (image, Amazon S3 object, signature,
+source key), pinned by `tests/all/create_function_precondition_order.rs`.
+
+Its recorded check `lambda.image-config-working-directory-length-limit-rejected` still fails,
+and NOT on the ordering: that request names a role this account's IAM holds no record of, and
+this tree deliberately SERVES such a role for a function's execution role
+(`services/common/src/iam_role.rs`, `held_role_is_unassumable`). That absent-role policy is the
+subject of its own open report,
+`issues/things-that-do-not-work/20261109T163411Z-cloudformation-iam-lambda-s3-lambda-createfunction-accepts-a-role-arn-that-names.md`,
+and `issues/things-that-now-work/human-lambda-createcapacityprovider-refuses-an-operator-role-absen.md`
+asks that the execution-role reading not be changed from inside another fix. Closing that report
+is what makes this check pass.
+
 ## Description
 Three independent net-new causes in the lambda control plane, clustered from three failing behavioral checks. Each must be closed before this issue is submitted.
 

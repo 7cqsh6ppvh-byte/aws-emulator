@@ -537,6 +537,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .and_then(|config| config.kms_key_arn.clone());
 
+        // "To create a function, you need a deployment package and an execution role."
+        // The function RUNS AS the role the request names, so that role is resolved
+        // BEFORE the deployment package the request points at is followed: a role this
+        // emulator's own IAM HOLDS whose trust policy does not let this service assume it
+        // is the modelled 400 and no function is stored. A role no record is held for is
+        // SERVED — an execution role is normally provisioned outside the client that
+        // creates the function, so an absent record is no evidence about the role (see
+        // [`crate::state::execution_role_is_unassumable`]).
+        //
+        // The ORDER matters to a caller: the role is a precondition of the function
+        // itself, while the image reference, the Amazon S3 object, that object's signature
+        // and the key it was encrypted under are all preconditions of the PACKAGE, which
+        // Lambda only goes looking for once it knows it may run the function at all. So a
+        // request whose role cannot be assumed is refused for the role even when the
+        // package it names cannot be resolved either, and a client with a freshly created
+        // role is told to wait for the role rather than to fix its package.
+        //
+        // The question is put to the emulator's OWN IAM, over the emulator's OWN
+        // in-process transport: `crate::state::execution_role_is_unassumable` asks through
+        // `service_common::iam_role`, whose client is built from
+        // `ctx.callback().http_client()` and the callback's credentials
+        // (`service_common::iam_client`). Nothing here opens a socket, resolves a host or
+        // reads an ambient credential: the request's role string selects which record of
+        // this process's IAM state is looked up, and the region only says which emulated
+        // region is addressed. An emulator with no IAM mounted refuses nothing, so a
+        // missing answer never becomes a refusal. It is awaited with no store guard held.
+        if crate::state::execution_role_is_unassumable(ctx, &region, &input.role).await {
+            return Err(invalid_parameter(
+                crate::state::ROLE_NOT_ASSUMABLE_MESSAGE.to_string(),
+            ));
+        }
+
         // "For a container image, the code property must include the URI of a container
         // image in the Amazon ECR registry": Lambda FOLLOWS that reference when the
         // package is stored, in the function's own Region. A URI that is no image of that
@@ -598,7 +630,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // inside Lambda's own sentence for the key it could not find (see
         // [`crate::state::absent_source_key_refusal`], including the answers that establish
         // nothing about the key and refuse nothing). Asked over the emulator's own in-process
-        // seam with no store guard held, exactly as the role below is.
+        // seam with no store guard held, exactly as the role above is.
         if let Some(message) = crate::state::absent_source_key_refusal(
             ctx.callback(),
             &region,
@@ -607,30 +639,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await
         {
             return Err(invalid_parameter(message));
-        }
-
-        // "To create a function, you need a deployment package and an execution role."
-        // The function RUNS AS the role the request names, so that role is resolved
-        // before anything is written: a role this emulator's own IAM HOLDS whose trust
-        // policy does not let this service assume it is the modelled 400 and no function
-        // is stored. A role no record is held for is SERVED — an execution role is
-        // normally provisioned outside the client that creates the function, so an absent
-        // record is no evidence about the role (see
-        // [`crate::state::execution_role_is_unassumable`]).
-        //
-        // The question is put to the emulator's OWN IAM, over the emulator's OWN
-        // in-process transport: `crate::state::execution_role_is_unassumable` asks through
-        // `service_common::iam_role`, whose client is built from
-        // `ctx.callback().http_client()` and the callback's credentials
-        // (`service_common::iam_client`). Nothing here opens a socket, resolves a host or
-        // reads an ambient credential: the request's role string selects which record of
-        // this process's IAM state is looked up, and the region only says which emulated
-        // region is addressed. An emulator with no IAM mounted refuses nothing, so a
-        // missing answer never becomes a refusal. It is awaited with no store guard held.
-        if crate::state::execution_role_is_unassumable(ctx, &region, &input.role).await {
-            return Err(invalid_parameter(
-                crate::state::ROLE_NOT_ASSUMABLE_MESSAGE.to_string(),
-            ));
         }
 
         // "The ARN of the Key Management Service (KMS) customer managed key that's used to
