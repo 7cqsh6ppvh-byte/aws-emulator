@@ -546,6 +546,11 @@ fn uppercase<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Re
 ///
 /// The indentation is TWO spaces per level, which is the one the language's own
 /// serialization writes.
+///
+/// BOTH forms write one object's members in the order the document carries them
+/// ([`serialized`]), because they are two renderings of the same JSON text: the cast is
+/// how a workflow turns structured data into a payload another call is made with, so a
+/// caller that compares, signs or hashes that text reads the document it handed in.
 fn string_of<'a>(
     context: FunctionContext<'a, '_>,
     args: &[&'a Value<'a>],
@@ -563,73 +568,118 @@ fn string_of<'a>(
     let prettify = handed
         .get(1)
         .is_some_and(|prettify| prettify.is_bool() && prettify.as_bool());
-    let text = match prettify {
-        true => {
-            let mut left = MAX_WALKED_VALUES;
-            prettified(value, 0, &mut left)?
-        }
-        false => value.serialize(false),
-    };
+    let mut left = MAX_WALKED_VALUES;
+    let text = serialized(value, prettify, 0, &mut left)?;
     Ok(Value::string(context.arena, &text))
 }
 
-/// The JSON text of `value`, one line per member and `depth` levels of indentation
-/// already open.
+/// The compact JSON text of `value`, for the seam itself: the value an expression
+/// produced is read back out of this text ([`super::contained`]), so it carries the
+/// member order the document that value came from writes ([`serialized`]) rather than the
+/// engine's own hash order — the same text the language's `$string` writes for it.
+///
+/// The engine's own serialization answers for a value this walk will not follow: its
+/// budget is spent, or it nests past what this seam evaluates over. That text is NOT
+/// order-stable — it is the hash order this exists to avoid — and it is written only for
+/// a value the caller is already being refused for, which is why it is answered rather
+/// than withheld: a value no walk may follow has no order to report.
+pub(super) fn json_text<'a>(value: &'a Value<'a>) -> String {
+    let mut left = MAX_WALKED_VALUES;
+    serialized(value, false, 0, &mut left).unwrap_or_else(|_| value.serialize(false))
+}
+
+/// The JSON text of `value`: `prettified` writes one line per member and indents it by
+/// its depth, of which `depth` levels are already open, and the compact form writes the
+/// same text with no separator whitespace at all.
 ///
 /// Every value that is not a document of its own is written by the engine's own
 /// serialization, so a number, a string and a literal read exactly as they do in the
-/// text the compact form writes. That is also why the indentation is written here rather
-/// than by a JSON serializer: a round trip through one would RE-RENDER every number out
-/// of a double of its own reading, and the text of a value this engine produced is the
-/// text the engine writes for it.
+/// text the engine writes. That is also why the layout is written here rather than by a
+/// JSON serializer: a round trip through one would RE-RENDER every number out of a
+/// double of its own reading, and the text of a value this engine produced is the text
+/// the engine writes for it.
 ///
-/// A document's members are written in one order whatever order the engine holds them in,
-/// by name, which is the order the text of the same document carries everywhere else in
-/// this emulator; the engine's own object does not retain the order a document was
-/// submitted in, and answers two different orders for two reads of one document.
+/// A document's members are written in the order the document the value was read from
+/// writes them ([`super::member_order`]): the engine's own object is a hash map, which
+/// retains neither that order nor the order it was built in and answers two different
+/// orders for two reads of ONE document, so the order comes from the document this seam
+/// was handed. An object no document of this evaluation carries the names of — one an
+/// expression's own constructor built — is written by name, which is the one
+/// deterministic order left for it.
 ///
 /// `left` bounds how many values the walk visits, as every walk over a caller's value in
 /// this seam is bounded, and `depth` bounds the recursion.
-fn prettified<'a>(value: &'a Value<'a>, depth: usize, left: &mut usize) -> Result<String> {
+fn serialized<'a>(
+    value: &'a Value<'a>,
+    prettify: bool,
+    depth: usize,
+    left: &mut usize,
+) -> Result<String> {
     walked(left)?;
     if depth > super::MAX_EVALUATION_DEPTH {
         return Err(Error::U1001StackOverflow);
     }
-    let opened = INDENT.repeat(depth + 1);
-    let closed = INDENT.repeat(depth);
+    // What one level of the layout is: the prettified form opens a line per member and
+    // indents it, and the compact form writes no separator whitespace at all.
+    let (opened, closed, between, after_name) = match prettify {
+        true => (INDENT.repeat(depth + 1), INDENT.repeat(depth), ",\n", ": "),
+        false => (String::new(), String::new(), ",", ":"),
+    };
+    let line = match prettify {
+        true => "\n",
+        false => "",
+    };
     if value.is_array() {
         if value.is_empty() {
             return Ok("[]".to_string());
         }
         let mut written: Vec<String> = Vec::with_capacity(value.len());
         for member in value.members() {
-            written.push(format!("{opened}{}", prettified(member, depth + 1, left)?));
+            written.push(format!(
+                "{opened}{}",
+                serialized(member, prettify, depth + 1, left)?
+            ));
         }
-        return Ok(format!("[\n{}\n{closed}]", written.join(",\n")));
+        return Ok(format!("[{line}{}{line}{closed}]", written.join(between)));
     }
     if value.is_object() {
-        let mut members: Vec<(&str, &Value<'_>)> = value
-            .entries()
-            .map(|(name, member)| (name.as_str(), *member))
-            .collect();
+        let members = ordered_members(value);
         if members.is_empty() {
             return Ok("{}".to_string());
         }
-        // One order for the members, whatever order the engine holds them in: the text
-        // of a document this emulator writes elsewhere orders them by name, so the
-        // prettified text of the same document reads the same way.
-        members.sort_by_key(|(one, _)| *one);
         let mut written: Vec<String> = Vec::with_capacity(members.len());
         for (name, member) in members {
             written.push(format!(
-                "{opened}{}: {}",
+                "{opened}{}{after_name}{}",
                 ::serde_json::Value::String(name.to_string()),
-                prettified(member, depth + 1, left)?
+                serialized(member, prettify, depth + 1, left)?
             ));
         }
-        return Ok(format!("{{\n{}\n{closed}}}", written.join(",\n")));
+        return Ok(format!("{{{line}{}{line}{closed}}}", written.join(between)));
     }
     Ok(value.serialize(false))
+}
+
+/// The members of the object `value`, in the order the document it was read from writes
+/// them.
+///
+/// By NAME where no document of this evaluation carries exactly those names in one order
+/// ([`super::member_order`]), and by name among any members such an order leaves out, so
+/// the order is total however much of it the documents decided.
+fn ordered_members<'a>(value: &'a Value<'a>) -> Vec<(&'a str, &'a Value<'a>)> {
+    let mut members: Vec<(&str, &Value<'_>)> = value
+        .entries()
+        .map(|(name, member)| (name.as_str(), *member))
+        .collect();
+    members.sort_by_key(|(name, _)| *name);
+    let names: Vec<&str> = members.iter().map(|(name, _)| *name).collect();
+    if let Some(places) = super::member_order::places(&names) {
+        let mut placed: Vec<(usize, (&str, &Value<'_>))> =
+            places.into_iter().zip(members).collect();
+        placed.sort_by_key(|(place, _)| *place);
+        return placed.into_iter().map(|(_, member)| member).collect();
+    }
+    members
 }
 
 /// What one level of a prettified document is indented by.

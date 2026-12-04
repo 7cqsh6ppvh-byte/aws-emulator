@@ -520,6 +520,74 @@ fn executing_state(name: &str, entered_at: i64, diagnosis: &str) -> String {
     )
 }
 
+/// The state a diagnosis belongs to, and the event that state was ENTERED at: what
+/// [`executing_state`] words the diagnosis around, kept as the three values it is made of
+/// rather than only as the sentence.
+///
+/// It is kept because the event id in that sentence is an id of this execution's own
+/// HISTORY, and a history's numbering moves: an event another call appends to a history
+/// whose walk still owes events moves each of those owed events one id along
+/// ([`crate::state::Execution::push_state_event`]). The sentence has to go on naming the
+/// failing state's own `StateEntered` event — it is the only pointer from a failure back
+/// into `GetExecutionHistory` — so the id travels with the diagnosis as a NUMBER that the
+/// renumbering moves ([`DiagnosedState::renumbered`]), and the sentence is worded from it
+/// again ([`DiagnosedState::worded`]) rather than edited as text.
+#[derive(Debug, Clone)]
+pub struct DiagnosedState {
+    /// The state the diagnosis is about, as the definition names it.
+    pub state: String,
+    /// The id of the event that state was entered at, in this execution's history.
+    pub entered_event_id: i64,
+    /// What could not be run, with no state named in it: the sentence names the state
+    /// around it.
+    pub diagnosis: String,
+}
+
+impl DiagnosedState {
+    /// The cause this reports, as every reader of a cause sees it: the sentence
+    /// [`executing_state`] words, held to the bytes the modelled `SensitiveCause`
+    /// carries ([`clip_cause`]) exactly as the run and the history events hold their
+    /// own, so a cause re-worded from this is the same bytes the one worded with the
+    /// walk's own id was.
+    pub fn worded(&self) -> String {
+        clip_cause(executing_state(
+            &self.state,
+            self.entered_event_id,
+            &self.diagnosis,
+        ))
+    }
+
+    /// Move the entry event this names one id along, for an entry from `appended` on,
+    /// and say whether it moved.
+    ///
+    /// An id the history ALREADY holds names an event the appended one did not move, so
+    /// it stays as it is.
+    pub fn renumbered(&mut self, appended: i64) -> bool {
+        if self.entered_event_id < appended {
+            return false;
+        }
+        self.entered_event_id = self.entered_event_id.saturating_add(1);
+        true
+    }
+
+    /// Whether `cause` is the sentence this frame words, which is what makes moving the
+    /// event id a RE-WORDING of the same sentence rather than a different cause.
+    ///
+    /// Asked before a reader moves the id: a cause another sentence was worded around
+    /// ([`super::super::state::asl`] words several) keeps whatever it says, so a frame
+    /// that is not what the reader is holding changes nothing.
+    pub fn words(&self, cause: Option<&str>) -> bool {
+        cause == Some(self.worded().as_str())
+    }
+}
+
+/// The bytes a diagnosed state holds, for the records that carry one.
+pub(super) fn diagnosed_state_bytes(diagnosed: Option<&DiagnosedState>) -> usize {
+    diagnosed.map_or(0, |diagnosed| {
+        std::mem::size_of::<DiagnosedState>() + diagnosed.state.len() + diagnosed.diagnosis.len()
+    })
+}
+
 /// The id the FIRST event of an execution's history carries: the service numbers them
 /// from one, which is where every walk's own numbering starts from.
 pub const FIRST_EVENT_ID: i64 = 1;
@@ -875,10 +943,21 @@ fn reported_by_state(name: &str, entered_at: i64, failure: Failure) -> Failure {
     // sentence names it here.
     let failure = produced_by_state(name, failure);
     match failure.cause.as_deref() {
-        Some(cause) if names_its_state(cause) => Failure {
-            cause: Some(executing_state(name, entered_at, cause)),
-            ..failure
-        },
+        Some(cause) if names_its_state(cause) => {
+            // The three values the sentence is made of travel with the failure, so the
+            // id it names can be MOVED where the history's numbering moves
+            // ([`DiagnosedState`]) instead of being read back out of the sentence.
+            let diagnosed = DiagnosedState {
+                state: name.to_string(),
+                entered_event_id: entered_at,
+                diagnosis: cause.to_string(),
+            };
+            Failure {
+                cause: Some(executing_state(name, entered_at, cause)),
+                diagnosed: Some(Box::new(diagnosed)),
+                ..failure
+            }
+        }
         _ => failure,
     }
 }
@@ -1042,12 +1121,14 @@ fn wait_failure(name: &str, failure: Failure) -> Failure {
         error,
         cause,
         also_answers,
+        diagnosed,
     } = failure;
     let Some(why) = cause else {
         return Failure {
             error,
             cause: None,
             also_answers,
+            diagnosed,
         };
     };
     if names_its_state(&why) {
@@ -1055,12 +1136,17 @@ fn wait_failure(name: &str, failure: Failure) -> Failure {
             error,
             cause: Some(why),
             also_answers,
+            diagnosed,
         };
     }
     Failure {
         error,
         cause: Some(format!("state '{name}': {why}")),
         also_answers,
+        // This sentence names the state itself rather than an entry event, so the state
+        // does not word itself around it a second time ([`names_its_state`]) and there
+        // is no entry event in it to move.
+        diagnosed: None,
     }
 }
 
@@ -1526,6 +1612,13 @@ pub struct Run {
     pub output: Option<String>,
     pub error: Option<String>,
     pub cause: Option<String>,
+    /// The state that worded the `cause` above around its own diagnosis, and the event
+    /// it was entered at ([`DiagnosedState`]); `None` for every other outcome.
+    ///
+    /// Carried beside the sentence because the id that sentence names is an id of this
+    /// execution's HISTORY, which the store moves when another call appends an event
+    /// before the events this run still owes.
+    pub diagnosed: Option<Box<DiagnosedState>>,
     pub steps: Vec<Step>,
     /// The offset into the run at which the outcome became due: the total of every
     /// `Wait` the walk passed.
@@ -1941,6 +2034,16 @@ impl Context {
 pub struct Failure {
     pub error: Option<String>,
     pub cause: Option<String>,
+    /// The state that worded the `cause` around its own diagnosis, and the event it was
+    /// entered at, for a cause this module worded ([`reported_by_state`]); `None` for
+    /// every other failure.
+    ///
+    /// The `cause` above is this frame worded, and the frame is what a reader that has to
+    /// MOVE the event id the sentence names works from ([`DiagnosedState`]).
+    ///
+    /// BOXED: a failure travels inside the `Result` every state's turn answers with, and
+    /// what that result costs to move is the size of its largest variant.
+    pub diagnosed: Option<Box<DiagnosedState>>,
     /// The error names this failure ALSO answers to, beside the one it is reported
     /// under: empty for everything that answers to its reported name alone.
     ///
@@ -3491,6 +3594,9 @@ fn interpret(
                 output: None,
                 error: None,
                 cause: None,
+                // A run that is WAITING has failed at nothing, so no state has worded a
+                // diagnosis of its own.
+                diagnosed: None,
                 steps,
                 elapsed: end,
                 waiting,
@@ -3576,7 +3682,7 @@ fn failed(steps: Vec<Step>, elapsed: Duration, failure: Failure) -> Run {
     // reports them through: an over-long error NAME is trimmed where it is reported
     // ([`trimmed_error`]) and an over-long cause is cut to the bytes the cause member
     // carries.
-    terminal(
+    let mut run = terminal(
         steps,
         elapsed,
         super::EVENT_EXECUTION_FAILED,
@@ -3584,7 +3690,12 @@ fn failed(steps: Vec<Step>, elapsed: Duration, failure: Failure) -> Run {
         None,
         failure.error,
         failure.cause.map(clip_cause),
-    )
+    );
+    // And the three values the cause was worded from, for the one reader that has to word
+    // it again: the store, where the history's numbering can still move the event the
+    // sentence names ([`DiagnosedState`]).
+    run.diagnosed = failure.diagnosed;
+    run
 }
 
 /// `error` as a reader bounded by the modelled `SensitiveError` (0..256) reports it: the
@@ -3675,6 +3786,8 @@ fn terminal(
         output,
         error,
         cause,
+        // Set by the caller that knows the failure the cause came from ([`failed`]).
+        diagnosed: None,
         steps,
         elapsed,
         // A run that reached a terminal event is waiting for nothing.

@@ -1892,6 +1892,13 @@ pub struct EventDetails {
     /// it is a MEASUREMENT of the work rather than something the history states about
     /// it.
     pub work_millis: Option<u64>,
+    /// The state that worded the `cause` above around its own diagnosis, and the event
+    /// it was entered at ([`asl::DiagnosedState`]); `None` for every other event.
+    ///
+    /// No modelled detail member reports it: the `cause` IS this frame worded, and the
+    /// frame is what lets a reader that moves the history's numbering word the sentence
+    /// again rather than edit it ([`Execution::renumber_owed_events`]).
+    pub diagnosed_state: Option<Box<asl::DiagnosedState>>,
 }
 
 impl EventDetails {
@@ -1908,6 +1915,7 @@ impl EventDetails {
             + text(&self.location)
             + text(&self.task_role_arn)
             + text(&self.map_run_arn)
+            + asl::diagnosed_state_bytes(self.diagnosed_state.as_deref())
             + self
                 .assigned_variables
                 .iter()
@@ -1935,11 +1943,13 @@ impl EventDetails {
         output: Option<String>,
         error: Option<String>,
         cause: Option<String>,
+        diagnosed_state: Option<Box<asl::DiagnosedState>>,
     ) -> Self {
         Self {
             output,
             error,
             cause,
+            diagnosed_state,
             ..Self::default()
         }
     }
@@ -1976,6 +1986,13 @@ pub struct PendingOutcome {
     pub output: Option<String>,
     pub error: Option<String>,
     pub cause: Option<String>,
+    /// The state that worded the `cause` above around its own diagnosis, and the event it
+    /// was entered at ([`asl::DiagnosedState`]); `None` for every other outcome.
+    ///
+    /// The `cause` is this frame worded, and the frame is what moves when the history's
+    /// numbering does ([`Execution::renumber_owed_events`]): the execution and its
+    /// history then go on naming the same event.
+    pub diagnosed_state: Option<Box<asl::DiagnosedState>>,
     /// The events of this attempt that the history does not hold yet, in the order
     /// the walk numbered them.
     pub events: Vec<HistoryEvent>,
@@ -1988,7 +2005,32 @@ impl PendingOutcome {
             + self.output.as_ref().map_or(0, String::len)
             + self.error.as_ref().map_or(0, String::len)
             + self.cause.as_ref().map_or(0, String::len)
+            + asl::diagnosed_state_bytes(self.diagnosed_state.as_deref())
             + history_bytes(&self.events)
+    }
+}
+
+/// Move the event a DIAGNOSIS names one id along, for a diagnosis whose entry event the
+/// history's numbering moved, and word its sentence again from the moved id.
+///
+/// `cause` is the sentence as the record holds it and `diagnosed` the three values it was
+/// worded from ([`asl::DiagnosedState`]). The frame is used only where it really is what
+/// that sentence says ([`asl::DiagnosedState::words`]), so a record carrying some other
+/// cause is left exactly as it stands — and the sentence is WORDED again rather than
+/// edited as text, so nothing here reads a value back out of a rendered sentence.
+fn renumber_diagnosis(
+    cause: &mut Option<String>,
+    diagnosed: Option<&mut asl::DiagnosedState>,
+    appended: i64,
+) {
+    let Some(diagnosed) = diagnosed else {
+        return;
+    };
+    if !diagnosed.words(cause.as_deref()) {
+        return;
+    }
+    if diagnosed.renumbered(appended) {
+        *cause = Some(diagnosed.worded());
     }
 }
 
@@ -2498,12 +2540,32 @@ impl Execution {
 
     /// Move the ids of the events the clock still owes up by one, for an event just
     /// appended to the history under the id the first of them held.
+    ///
+    /// The event a DIAGNOSIS of one of those events names moves with them: the id a
+    /// cause reports the failing state as entered at is the only pointer from that
+    /// failure back into the history, so it names the id the history really assigns that
+    /// entry rather than the one the walk predicted before this event was appended. The
+    /// id is moved as the NUMBER it is and the sentence is worded again from it
+    /// ([`asl::DiagnosedState`]), never read back out of the text. Both the outcome's
+    /// cause and the cause each owed event carries are moved, because they are the same
+    /// bytes: a caller reading the execution and a caller reading its history are told
+    /// the same thing.
     fn renumber_owed_events(&mut self, appended: i64) {
         let Some(pending) = self.pending.as_mut() else {
             return;
         };
+        renumber_diagnosis(
+            &mut pending.cause,
+            pending.diagnosed_state.as_deref_mut(),
+            appended,
+        );
         for (index, event) in pending.events.iter_mut().enumerate() {
             event.id += 1;
+            renumber_diagnosis(
+                &mut event.details.cause,
+                event.details.diagnosed_state.as_deref_mut(),
+                appended,
+            );
             // The first owed event now follows the appended one; every other goes on
             // following the owed event before it, one id further along.
             event.previous_event_id = match index {

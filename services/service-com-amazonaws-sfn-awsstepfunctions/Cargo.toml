@@ -34,7 +34,13 @@ http = { workspace = true }
 # `raw_value`: a document the DEFINITION writes is reported in the text it was written
 # as, so the walk keeps each sub-document's own bytes rather than re-encoding a parsed
 # copy (`state::asl::echo`).
-serde_json = { workspace = true, features = ["raw_value"] }
+# `preserve_order` is load-bearing, not a preference: a document this service carries —
+# an execution's input, a state's data, the value an expression reads — keeps the MEMBER
+# ORDER the caller wrote it in, which is the order the JSON text of that document carries
+# wherever this service writes one (the JSONata cast `$string`, the text the value an
+# expression produced is read back out of). Without it `serde_json::Map` re-sorts a
+# document's members by name and those texts report an order no caller wrote.
+serde_json = { workspace = true, features = ["raw_value", "preserve_order"] }
 # The deserialization traits the ONE reading of a definition's own member ORDER is
 # written as (`state::asl::member_order`): a seed handed to `serde_json`, so the order
 # the submitted document writes its members in is read off that maintained parser

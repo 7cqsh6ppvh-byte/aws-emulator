@@ -81,6 +81,7 @@ use serde_json::Value;
 
 mod clock;
 mod library;
+mod member_order;
 mod shadowed;
 mod signature;
 
@@ -727,6 +728,14 @@ fn contained(
     // Nothing a previous evaluation on this thread worded is this evaluation's to report
     // ([`worded`]).
     let _forgotten = taken_wording();
+    // The member ORDER the documents this expression reads write their objects in, which
+    // the engine's own object does not retain: recorded before anything is evaluated, so
+    // the JSON text a function of the language writes for such a document carries the
+    // order that document was written in ([`member_order`]).
+    let _orders = member_order::record(
+        ::std::iter::once(expression.input)
+            .chain(expression.variables.iter().map(|(_, value)| *value)),
+    );
     let evaluated = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
         let arena = ::bumpalo::Bump::new();
         arena.set_allocation_limit(Some(MAX_EVALUATION_ARENA_BYTES));
@@ -786,7 +795,13 @@ fn contained(
             )));
         }
         let built = expression.allowance.saturating_sub(allowance);
-        let serialized = answer.serialize(false);
+        // The TEXT the value is read back out of, written with the member order the
+        // documents this expression read carry ([`shadowed::json_text`]): the engine's
+        // own object retains no order at all, so a document an expression merely carried
+        // through would otherwise come back with its members in a hash order — a
+        // different one for every evaluation of the same expression over the same
+        // document.
+        let serialized = shadowed::json_text(answer);
         ::serde_json::from_str::<Value>(&serialized)
             .map(|mut value| {
                 one_zero(&mut value);

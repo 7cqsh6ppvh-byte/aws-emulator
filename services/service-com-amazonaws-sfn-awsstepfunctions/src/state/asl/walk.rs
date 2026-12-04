@@ -586,6 +586,10 @@ impl Interpreter<'_> {
                 error: fault.failure.error.clone(),
                 cause,
                 location,
+                // The three values that cause was worded from, so the event the sentence
+                // names moves with the history's own numbering
+                // ([`super::DiagnosedState`]).
+                diagnosed_state: fault.failure.diagnosed.clone(),
                 ..super::super::EventDetails::default()
             },
         };
@@ -4389,11 +4393,13 @@ impl Interpreter<'_> {
                         error,
                         cause,
                         also_answers,
+                        diagnosed,
                     } = failure;
                     Failure {
                         error,
                         cause: cause.map(|why| member_path_diagnosis(&path_member, path, why)),
                         also_answers,
+                        diagnosed,
                     }
                 })?,
             ),

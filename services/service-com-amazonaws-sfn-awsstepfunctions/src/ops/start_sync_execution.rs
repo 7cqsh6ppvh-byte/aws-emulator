@@ -516,6 +516,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     output: None,
                     error: Some(crate::state::asl::RUNTIME_ERROR.to_string()),
                     cause: Some(unwaitable.to_string()),
+                    // This failure is the OPERATION's own refusal of a run it cannot
+                    // wait for, worded around no state's entry event.
+                    diagnosed_state: None,
                     events: vec![crate::state::HistoryEvent {
                         id,
                         previous_event_id,

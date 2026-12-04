@@ -613,6 +613,9 @@ pub fn plan_task_failure(
             output: None,
             error,
             cause,
+            // What a WORKER reported about the task it was holding: no state worded it
+            // around its own entry event.
+            diagnosed_state: None,
             events: vec![ended],
         }),
         waiting: None,
@@ -677,6 +680,9 @@ pub fn plan_attempt_that_cannot_run(
             output: None,
             error: Some(failed.error.clone()),
             cause: Some(failed.cause.clone()),
+            // Nothing of the definition was entered, so no state worded this failure
+            // around an entry event of its own.
+            diagnosed_state: None,
             events: vec![ended],
         }),
         waiting: None,
@@ -788,6 +794,7 @@ fn plan_from_run(
         run.output.clone(),
         run.error.clone(),
         run.cause.clone(),
+        run.diagnosed.clone(),
     );
     let events: Vec<HistoryEvent> = run
         .steps
@@ -992,6 +999,10 @@ fn plan_from_run(
             output: run.output,
             error: run.error,
             cause: run.cause,
+            // The values that cause was worded from, which the store needs where the
+            // history's numbering moves the event it names
+            // ([`super::Execution::renumber_owed_events`]).
+            diagnosed_state: run.diagnosed,
             events,
         }),
         waiting: aborted,

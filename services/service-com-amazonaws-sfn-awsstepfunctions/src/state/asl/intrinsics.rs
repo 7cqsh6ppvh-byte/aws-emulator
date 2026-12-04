@@ -130,12 +130,14 @@ fn argument_failure(
         error,
         cause,
         also_answers,
+        diagnosed,
     } = failure;
     let Some(why) = cause else {
         return Failure {
             error,
             cause: None,
             also_answers,
+            diagnosed,
         };
     };
     if why.starts_with(INTRINSIC_OPENING)
@@ -146,6 +148,7 @@ fn argument_failure(
             error,
             cause: Some(why),
             also_answers,
+            diagnosed,
         };
     }
     let path = argument.trim();
@@ -160,6 +163,10 @@ fn argument_failure(
         error,
         cause: Some(cause),
         also_answers,
+        // The sentence this words is about the INTRINSIC's own argument, not about a
+        // state naming its entry event, so it carries no frame of its own; one the
+        // failure already had belongs to the state that worded it.
+        diagnosed,
     }
 }
 

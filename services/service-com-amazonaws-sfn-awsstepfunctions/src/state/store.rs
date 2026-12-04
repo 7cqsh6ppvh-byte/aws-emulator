@@ -2757,6 +2757,10 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                     child.output.clone(),
                     child.error.clone(),
                     child.cause.clone(),
+                    // What the ITEM's own run computed, carried as the text it worded:
+                    // this execution's own history is the two events around it, so
+                    // nothing here moves an event the sentence could name.
+                    None,
                 ),
             };
             let record = Execution {
@@ -2785,6 +2789,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                     output: child.output,
                     error: child.error,
                     cause: child.cause,
+                    diagnosed_state: None,
                     events: vec![terminal],
                 }),
                 map_run_arn: Some(map_run_arn.to_string()),
