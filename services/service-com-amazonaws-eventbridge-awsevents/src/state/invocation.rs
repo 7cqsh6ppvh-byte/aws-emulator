@@ -395,14 +395,21 @@ pub fn api_destination_invocation(
     }
 }
 
-/// The authority `uri` addresses — the host it names and the port when it names
-/// one — read by the `http` crate's own parse of a URI rather than by splitting
-/// the text, and `None` for a stored endpoint that is not a URI with an
-/// authority at all.
+/// The authority `uri` ADDRESSES, as the request states it — and `None` for a
+/// stored endpoint that names no authority at all, which addresses nothing.
+///
+/// The tree's shared reading of that question
+/// ([`::service_common::data_plane_addressing::stated_authority_of_url`]), which
+/// every service making a hop to an endpoint of its own configuration states its
+/// authority by, so this service writes no second rule for it: the endpoint's
+/// host together with the port it declares, minus the userinfo and minus a port
+/// that is its scheme's own default. What the field names is the endpoint the
+/// request asked for, so an endpoint that dispatches on it — virtual hosting,
+/// one front door multiplexing several endpoints — can route the request, and a
+/// receiver verifying a signature computed over it reads the value the caller
+/// wrote.
 fn authority_of(uri: &str) -> Option<String> {
-    uri.parse::<::http::Uri>()
-        .ok()
-        .map(|uri| uri.authority().map(::http::uri::Authority::to_string))?
+    ::service_common::data_plane_addressing::stated_authority_of_url(uri)
 }
 
 /// `name` as one header name among the others: lower case, because an HTTP
