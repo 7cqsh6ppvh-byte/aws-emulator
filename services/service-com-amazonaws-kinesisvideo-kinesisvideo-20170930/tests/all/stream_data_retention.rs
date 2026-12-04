@@ -612,3 +612,199 @@ async fn the_update_a_creating_stream_refuses_is_served_once_the_record_settles(
         "case once settled: expected DataRetentionInHours 34, got {stored}"
     );
 }
+
+/// What this service answers when a write addresses a stream the store does NOT hold,
+/// from [`kvs::state::STREAM_NOT_FOUND_MESSAGE`] — the refusal of a record that is gone,
+/// as against [`NOT_ACTIVE_MESSAGE`], the refusal of one that is there in a status a
+/// write is not served in. Spelled out so the assertion is on the bytes a client reads.
+const NOT_FOUND_MESSAGE: &str = "The requested stream is not found or not active.";
+
+/// One retention request, addressed as the row says and quoting `quoted` as the
+/// `CurrentVersion`, so a row sends the SAME request at each point of the record's life.
+fn retention_request(
+    name: &str,
+    arn: &str,
+    by_arn: bool,
+    operation: &str,
+    change: i32,
+    quoted: &str,
+) -> serde_json::Value {
+    let mut request = if by_arn {
+        serde_json::json!({ "StreamARN": arn })
+    } else {
+        serde_json::json!({ "StreamName": name })
+    };
+    request["CurrentVersion"] = serde_json::json!(quoted);
+    request["Operation"] = serde_json::json!(operation);
+    request["DataRetentionChangeInHours"] = serde_json::json!(change);
+    request
+}
+
+/// RULE: a retention write is answered about the state of the record it names at the
+/// moment it arrives — a record the store still HOLDS, in a status a write is not served
+/// in, is the modeled `ResourceInUseException` (HTTP 400) with this service's non-active
+/// sentence and nothing of the record moves, neither the retention nor the `Version` a
+/// caller has to quote, while a record the store no longer holds is the modeled
+/// `ResourceNotFoundException` (HTTP 404) with the missing-stream sentence. So a write
+/// whose record is on its way out is REFUSED rather than accepted and then dropped with
+/// the record, and the removal the delete owed is neither postponed nor cancelled by the
+/// refusals that land while it is owed.
+///
+/// What the sibling cases above do not cover, and this one does: the SEQUENCE a marked
+/// record goes through — repeated writes while the removal is owed, and then the same
+/// request once the store has dropped the record, where the refusal changes from the
+/// in-use one to the missing-resource one. The rows differ along the retention the
+/// stream carries (including the published bounds), the direction and magnitude of the
+/// change, how the stream is addressed (`StreamName`, `StreamARN`) and how many writes
+/// land while the removal is owed.
+#[tokio::test]
+async fn a_retention_write_to_a_record_on_its_way_out_is_refused_and_then_not_found() {
+    let router = harness();
+
+    // (case, the created retention, the operation, the change, addressed by ARN, how
+    //  many writes land while the removal is owed)
+    let rows: Vec<(&str, i32, &str, i32, bool, usize)> = vec![
+        (
+            "the smallest change the model allows, from the published floor, by name",
+            0,
+            "INCREASE_DATA_RETENTION",
+            1,
+            false,
+            1,
+        ),
+        (
+            "a day added, by ARN, with several writes while the removal is owed",
+            10,
+            "INCREASE_DATA_RETENTION",
+            24,
+            true,
+            3,
+        ),
+        (
+            "a decrease back to the published floor, by name",
+            24,
+            "DECREASE_DATA_RETENTION",
+            24,
+            false,
+            2,
+        ),
+        (
+            "a step onto the published ceiling, by ARN",
+            87_599,
+            "INCREASE_DATA_RETENTION",
+            1,
+            true,
+            1,
+        ),
+    ];
+
+    for (index, (case, initial, operation, change, by_arn, marked_writes)) in
+        rows.into_iter().enumerate()
+    {
+        // `StreamName`'s modeled pattern is ^[a-zA-Z0-9_.-]+$, so the row index names the
+        // stream rather than the prose label.
+        let name = format!("lifetime-{index}");
+        let arn = create_unsettled_stream(&router, &name, initial).await;
+
+        // SETUP, not the rule under test: the record is given a retention the store
+        // really accepted, through a write served in the one status that serves it, so
+        // what the refusals below must not move is a stored value rather than the
+        // create's own.
+        crate::stream_configuration::poll_until_active(&router, &name).await;
+        let quoted = version(&router, &name).await;
+        let (status, answered) = call(
+            &router,
+            "/updateDataRetention",
+            retention_request(&name, &arn, by_arn, operation, change, &quoted),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the seeding write of the ACTIVE stream: expected HTTP 200, got \
+             {status} with {answered:?}"
+        );
+        let expected = match operation {
+            "INCREASE_DATA_RETENTION" => i64::from(initial) + i64::from(change),
+            _ => i64::from(initial) - i64::from(change),
+        };
+        let stored = retention(&router, &name).await;
+        assert_eq!(
+            stored, expected,
+            "case {case}: the seeding write: expected DataRetentionInHours {expected}, \
+             got {stored}"
+        );
+
+        // 1. Once the delete has marked the record: the write is the in-use refusal,
+        //    however many times it is sent, and it moves neither the retention nor the
+        //    version the caller's pending delete read.
+        let (status, body) = call(
+            &router,
+            "/deleteStream",
+            serde_json::json!({ "StreamARN": &arn }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: DeleteStream of the settled stream: expected HTTP 200, got \
+             {status} with {body:?}"
+        );
+        let marked = stream_info(&router, &name).await;
+        assert_eq!(
+            marked.get("Status").and_then(serde_json::Value::as_str),
+            Some("DELETING"),
+            "case {case}: an accepted delete marks the record DELETING, got {marked:?}"
+        );
+        let live = marked
+            .get("Version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("case {case}: no Version in {marked:?}"))
+            .to_string();
+        let marked_request = retention_request(&name, &arn, by_arn, operation, change, &live);
+
+        for attempt in 0..marked_writes {
+            let (status, answered) =
+                call(&router, "/updateDataRetention", marked_request.clone()).await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&answered).as_str(),
+                    error_message(&answered).as_str()
+                ),
+                (400, "ResourceInUseException", NOT_ACTIVE_MESSAGE),
+                "case {case}: write {attempt} while the removal is owed: expected HTTP \
+                 400 ResourceInUseException {NOT_ACTIVE_MESSAGE:?}, got {status} with \
+                 {answered:?}"
+            );
+            let after = stream_info(&router, &name).await;
+            assert_eq!(
+                (
+                    after.get("DataRetentionInHours").cloned(),
+                    after.get("Version").cloned()
+                ),
+                (
+                    marked.get("DataRetentionInHours").cloned(),
+                    Some(serde_json::json!(live))
+                ),
+                "case {case}: write {attempt} while the removal is owed: a refused write \
+                 must leave the record as it was, expected {marked:?}, got {after:?}"
+            );
+        }
+
+        // 2. Once the removal the delete owed falls due — which the refusals above
+        //    neither postponed nor cancelled — the SAME request is the missing-resource
+        //    refusal, so a write the store had accepted would have gone with the record.
+        crate::stream_configuration::poll_until_removed(&router, &name).await;
+        let (status, answered) = call(&router, "/updateDataRetention", marked_request).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&answered).as_str(),
+                error_message(&answered).as_str()
+            ),
+            (404, "ResourceNotFoundException", NOT_FOUND_MESSAGE),
+            "case {case}: once the record is gone: expected HTTP 404 \
+             ResourceNotFoundException {NOT_FOUND_MESSAGE:?}, got {status} with \
+             {answered:?}"
+        );
+    }
+}

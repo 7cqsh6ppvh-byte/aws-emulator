@@ -263,6 +263,40 @@ pub(crate) async fn poll_until_active(router: &MultiServiceRouter, name: &str) {
     }
 }
 
+/// How long [`poll_until_removed`] keeps looking before it gives up, under the same rule
+/// as [`ACTIVATION_DEADLINE`]: the removal's own span is not what a case asserts, only
+/// that the removal falls due at all.
+const REMOVAL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Look at `DescribeStream` until the store no longer holds `name`, i.e. until the read
+/// is the missing-resource refusal. The companion of [`poll_until_active`], shared with
+/// the sibling suites of this test target for the same reason.
+///
+/// The CONDITION is what a case waits on, not a stretch of the clock, so a loaded host
+/// only takes longer rather than failing; the deadline is a hung-store bound, not a
+/// timing assertion.
+pub(crate) async fn poll_until_removed(router: &MultiServiceRouter, name: &str) {
+    let deadline = std::time::Instant::now() + REMOVAL_DEADLINE;
+    loop {
+        let answer = call(
+            router,
+            "/describeStream",
+            serde_json::json!({ "StreamName": name }),
+        )
+        .await;
+        if (answer.status, answer.error_code().as_str()) == (404, "ResourceNotFoundException") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "stream {name:?} was never removed: the last read answered {} with {:?}",
+            answer.status,
+            answer.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// The five configuration reads this suite covers, as request paths.
 const CONFIGURATION_READ_PATHS: &[&str] = &[
     "/describeStreamStorageConfiguration",
