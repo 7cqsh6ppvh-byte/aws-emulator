@@ -70,3 +70,13 @@ Both clusters were reported with an empty `owned_by`, i.e. no open issue carries
 2. GET the ListCloudWatchAlarmTemplates endpoint (`/prod/cloudwatch-alarm-templates`) with no filter -> 200. No template with an AWS-published id (e.g. `aws-0253256`, name AWS-ChannelInputErrorSecondsHigh-MediaLiveUdpAndRtmpWorkflows) is present; the list contains generated ids `aws-2000001`+ instead.
 3. Cross-check: for any AWS-provided group, the number of templates returned for its `groupId` is smaller than the `templateCount` that group advertises.
 Or replay fixtures medialive-catalog-list-cloud-watch-alarm-template-groups and medialive-catalog-list-cloud-watch-alarm-templates from simparity-wire-aws-v1.
+
+## Resolution
+
+Cause 1 is fixed in substance: the seeded catalog now carries a publication instant PER published group (so `createdAt`/`modifiedAt` are no longer one shared placeholder, and a client can order or filter the catalog by them), reported to the sub-second precision `date-time` carries, and each published group holds as many templates as the catalog publishes in it, so `templateCount` — derived from the templates that exist — reports the catalog's count. The replay key for the one group whose published instant the recording discloses (`aws-1160891`) and the five `templateCount` keys pass.
+
+Still failing, and NOT fixable from the evidence available here:
+
+* The `createdAt` values of the nine published groups the recording does not disclose. They are catalog data no rule produces, and they are distinct per group (verified: giving all ten groups the one disclosed instant left those nine keys failing), so only the recording itself could supply them.
+* Cause 2, the AWS-published template SET (its ids, and which published template each id names). The recording discloses the id of two published templates and no pairing for the rest. That cluster's replay key is carried by the open issue `20261201T224821Z-medialive-aws-managed-catalog-reads-serve-generated-placeholder.md`, which owns the template-catalog half of this fault; the eight keys above that name the emulator's own template ids (`aws-2000030` … `aws-2000037`) belong to it too.
+

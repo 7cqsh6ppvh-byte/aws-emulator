@@ -28,13 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::support::{is_aws_provided, percent_encoded, GROUPS};
+use crate::support::{is_aws_provided, list_entries, percent_encoded, reported, GROUPS, TEMPLATES};
 use crate::wire::{call_in_region, medialive, DEFAULT_REGION};
-
-/// The template collection (`smithy_query(query="operation",
-/// operation="ListCloudWatchAlarmTemplates")`: GET
-/// /prod/cloudwatch-alarm-templates).
-const TEMPLATES: &str = "/prod/cloudwatch-alarm-templates";
 
 /// The prefix every published monitor template resource's `Name` carries, which
 /// the published group names themselves are published under.
@@ -46,27 +41,9 @@ const PUBLISHED_NAME_PREFIX: &str = "AWS-";
 /// published name read as a LOW alarm rather than a high one.
 const UNDER_THRESHOLD: [&str; 2] = ["LessThanThreshold", "LessThanOrEqualToThreshold"];
 
-/// One listing, answering the entries under `member`.
-async fn list(
-    router: &MultiServiceRouter,
-    region: &str,
-    uri: &str,
-    member: &str,
-) -> Vec<Value> {
-    let (status, body) = call_in_region(router, region, "GET", uri, None).await;
-    assert_eq!(
-        status, 200,
-        "expected GET {uri} to answer 200, got {status}: {body}"
-    );
-    body[member]
-        .as_array()
-        .cloned()
-        .unwrap_or_else(|| panic!("expected a {member} list from GET {uri}, got {body}"))
-}
-
 /// The published groups of `region`, as `Id` -> `Name`.
 async fn published_groups(router: &MultiServiceRouter, region: &str) -> BTreeMap<String, String> {
-    list(router, region, GROUPS, "cloudWatchAlarmTemplateGroups")
+    list_entries(router, region, GROUPS, "cloudWatchAlarmTemplateGroups")
         .await
         .iter()
         .filter(|group| is_aws_provided(group))
@@ -81,7 +58,7 @@ async fn published_groups(router: &MultiServiceRouter, region: &str) -> BTreeMap
 
 /// Every published template of `region`, in the order the listing reports them.
 async fn published_templates(router: &MultiServiceRouter, region: &str) -> Vec<Value> {
-    let templates = list(router, region, TEMPLATES, "cloudWatchAlarmTemplates").await;
+    let templates = list_entries(router, region, TEMPLATES, "cloudWatchAlarmTemplates").await;
     let published: Vec<Value> = templates
         .into_iter()
         .filter(is_aws_provided)
@@ -109,11 +86,6 @@ async fn get_template(
         None,
     )
     .await
-}
-
-/// One member of a reported template, as a string.
-fn reported(template: &Value, member: &str) -> String {
-    template[member].as_str().unwrap_or_default().to_string()
 }
 
 /// The name the rule says this published template is published under, derived

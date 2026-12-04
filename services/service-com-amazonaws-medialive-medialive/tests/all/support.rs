@@ -118,6 +118,40 @@ pub fn account_owned_names(summaries: &[Value]) -> Vec<String> {
     names
 }
 
+/// The cloudwatch alarm TEMPLATE collection URI
+/// (`smithy_query(query="operation", operation="ListCloudWatchAlarmTemplates")`:
+/// GET /prod/cloudwatch-alarm-templates), beside [`GROUPS`], so a suite that
+/// reads both monitor-template collections names each of them once.
+pub const TEMPLATES: &str = "/prod/cloudwatch-alarm-templates";
+
+/// One listing, signed for `region`: the entries it reports under `member`.
+///
+/// The one reading of a monitor-template listing this crate has — a GET of the
+/// collection, the modelled 200, and the list member read out of the body — so
+/// no suite that walks the published catalog keeps a reader of its own.
+pub async fn list_entries(
+    router: &MultiServiceRouter,
+    region: &str,
+    uri: &str,
+    member: &str,
+) -> Vec<Value> {
+    let (status, body) = call_in_region(router, region, "GET", uri, None).await;
+    assert_eq!(
+        status, 200,
+        "expected GET {uri} to answer 200, got {status}: {body}"
+    );
+    body[member]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("expected a {member} list from GET {uri}, got {body}"))
+}
+
+/// One member of a reported resource, as a string — the reading an assertion
+/// about a `@required` string member compares.
+pub fn reported(body: &Value, member: &str) -> String {
+    body[member].as_str().unwrap_or_default().to_string()
+}
+
 /// A timestamp member, read as the instant its RFC 3339 / ISO-8601 string names.
 ///
 /// The model targets every timestamp member of this service at
