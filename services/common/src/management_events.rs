@@ -151,6 +151,39 @@ pub fn recorded_caller(parts: &http::request::Parts) -> RecordedCaller {
     }
 }
 
+/// The address a request this emulator observed no peer for came FROM.
+///
+/// The core hands a handler nothing about the peer of a connection it accepted, and this
+/// emulator's endpoint is a loopback listener, so a request that arrived on it came from
+/// loopback. It is the same reading every other plane of this emulator that reports where a
+/// request came from uses (a function URL's `sourceIp` among them), so one address cannot be
+/// reported two ways.
+pub const LOOPBACK_SOURCE_ADDRESS: &str = "127.0.0.1";
+
+/// The address the call being served came FROM — a record's `sourceIPAddress`.
+///
+/// "The IP address that the request was made from" is part of every CloudTrail record, so it
+/// is read for every call rather than left out: a consumer that keys on it — incident
+/// response telling one client from another — finds the member on every record.
+///
+/// Read off the CONNECTION and never off a header: a header the client wrote is its claim
+/// about the hops ahead of this one, not a statement about where this one came from. A
+/// connection whose client stated where it reaches this emulator from
+/// ([`crate::dialable_data_planes::connected_from`]) is attributed to that address, and a
+/// connection nothing stated one for came from [`LOOPBACK_SOURCE_ADDRESS`].
+///
+/// Call it while the call is being SERVED — that is where the connection is known — and
+/// store what it answers on the record ([`ManagementEvent::source_ip_address`]), so a later
+/// reader of that record reports where the recorded call came from rather than where the
+/// read did.
+#[must_use]
+pub fn recorded_source_address() -> String {
+    crate::dialable_data_planes::connected_from().map_or_else(
+        || LOOPBACK_SOURCE_ADDRESS.to_string(),
+        |from| from.ip().to_string(),
+    )
+}
+
 /// The request's `User-Agent`, when it sent one — an event's `userAgent`.
 pub fn recorded_user_agent(parts: &http::request::Parts) -> Option<String> {
     parts
@@ -1180,6 +1213,10 @@ pub struct ManagementEvent {
     pub event_time: SystemTime,
     /// One of [`EVENT_CATEGORY_MANAGEMENT`] / [`EVENT_CATEGORY_INSIGHT`].
     pub event_category: String,
+    /// Where the call came FROM, as the record's `sourceIPAddress`
+    /// ([`recorded_source_address`]): read off the connection while the call was being
+    /// served, so a later reader of this record reports the recorded call's own address.
+    pub source_ip_address: String,
     /// What the serving service reported.
     pub call: ServedApiCall,
 }
@@ -1197,8 +1234,9 @@ impl ManagementEvent {
     /// The record as the JSON document CloudTrail puts in an event's `CloudTrailEvent`.
     ///
     /// Only what this emulator actually knows is written: a field it cannot determine
-    /// (the caller's source IP, a principal id for an unknown credential) is left out
-    /// rather than filled with a made-up value.
+    /// (a principal id for an unknown credential, the TLS parameters of a connection the
+    /// core hands a handler nothing about) is left out rather than filled with a made-up
+    /// value.
     pub fn to_cloudtrail_event_json(&self) -> serde_json::Value {
         let call = &self.call;
         let mut identity = serde_json::Map::new();
@@ -1364,6 +1402,18 @@ impl ManagementEvent {
         event.insert(
             "awsRegion".to_string(),
             serde_json::Value::String(call.aws_region.clone()),
+        );
+        // "The IP address that the request was made from" — and, for a request an AWS
+        // service made on the caller's behalf, "the DNS name of the service that made the
+        // call" rather than an address, which is what `invokedBy` names. Every record
+        // carries the member.
+        event.insert(
+            "sourceIPAddress".to_string(),
+            serde_json::Value::String(
+                call.invoked_by
+                    .clone()
+                    .unwrap_or_else(|| self.source_ip_address.clone()),
+            ),
         );
         if let Some(user_agent) = &call.user_agent {
             event.insert(
@@ -1653,6 +1703,9 @@ impl ManagementEventLog {
             request_id,
             event_time: at,
             event_category: EVENT_CATEGORY_MANAGEMENT.to_string(),
+            // Where the call came from, read while it is being served — which is here, on
+            // the recording path every served call passes through.
+            source_ip_address: recorded_source_address(),
             call,
         };
         let event_id = event.event_id.clone();
@@ -1778,6 +1831,7 @@ impl ManagementEventLog {
             request_id: request_id.to_string(),
             event_time: at,
             event_category: EVENT_CATEGORY_DATA.to_string(),
+            source_ip_address: recorded_source_address(),
             call,
         }
         .to_cloudtrail_event_json();
@@ -2102,6 +2156,44 @@ mod tests {
             Some(&serde_json::json!("emulator")),
             "case userIdentity: expected the caller's user name, got {json}"
         );
+    }
+
+    /// RULE: a record names the address its call came FROM — and, for a call an AWS service
+    /// made on a principal's behalf, that service's DNS name in place of an address.
+    ///
+    /// The rows differ along who made the call: the client itself, and two services calling
+    /// for it.
+    #[test]
+    fn a_record_names_where_its_call_came_from() {
+        for (case, invoked_by, expected) in [
+            ("a call the client made itself", None, LOOPBACK_SOURCE_ADDRESS),
+            (
+                "a call one service made on the caller's behalf",
+                Some("ecr.amazonaws.com"),
+                "ecr.amazonaws.com",
+            ),
+            (
+                "a call another service made on the caller's behalf",
+                Some("cloudformation.amazonaws.com"),
+                "cloudformation.amazonaws.com",
+            ),
+        ] {
+            let mut served = call("CreateTrail");
+            served.invoked_by = invoked_by.map(ToString::to_string);
+            let mut log = ManagementEventLog::default();
+            log.record(served, SystemTime::now());
+            let json = log
+                .iter()
+                .next_back()
+                .expect("the recorded event")
+                .to_cloudtrail_event_json();
+            let actual = json.get("sourceIPAddress").cloned();
+            assert_eq!(
+                actual,
+                Some(serde_json::json!(expected)),
+                "case {case:?}: expected sourceIPAddress {expected:?}, got {actual:?} in {json}"
+            );
+        }
     }
 
     /// One remembered session, lasting `lasts` from `at` and carrying `source_identity`.
