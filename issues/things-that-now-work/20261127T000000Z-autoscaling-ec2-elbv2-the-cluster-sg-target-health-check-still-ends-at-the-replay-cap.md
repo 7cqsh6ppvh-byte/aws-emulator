@@ -12,6 +12,31 @@ Issue-Commit: 8465be9c60d4839857b29976b5cf2d08632066fc
 > whose two named causes are implemented. It carries that issue's `asghc` replay key so a later
 > scan does not read the check as working._
 
+## Resolution
+
+The investigation below is CLOSED; the sections after this one are the report as it was filed,
+kept for the record.
+
+What the check ended at the cap for was not the loop at all: the workspace did not COMPILE, so
+no emulator was built and nothing answered any call of it — a replay of this key reported
+`build_failed`, which is what a timeout with no graded step looks like. The shared reading
+`service_common::posix_shell_session::stream_text` takes a stream's lines AND whether the
+program's own last write ended a line, and two callers still passed one argument: the Amazon
+Omics task runner (`src/state/workflow_tasks.rs`, the `stdout`/`stderr` files a task leaves) and
+the Amazon ECS container CGI reading (`src/state/container_cgi.rs`, a script's response body).
+With both passing their session's own flag the workspace builds and this key's unit replays and
+PASSES, both verdicts arriving well inside the cap.
+
+The leading candidate named below — a user-data program form the guest reads nothing out of, so
+the checked port answers nothing — is RULED OUT:
+`core/router/tests/all/asg_nlb_target_health_follows_the_guest_program_form.rs` drives this
+check's topology over the forms cloud-init decides from the document itself (a `#!` script
+installing a server with the package manager and starting its unit, a `#cloud-config` whose
+`runcmd` starts the interpreter's own server module, a `#cloud-boothook`, and a MIME multipart
+archive whose part declares the script form) and each reaches `healthy` on its own checked port,
+while a program that leaves nothing listening there reaches `unhealthy` /
+`Target.FailedHealthChecks`.
+
 ## Operation
 DescribeTargetHealth
 
