@@ -113,6 +113,15 @@
 //! organization-level listing cannot select differently on the members the two
 //! entry types carry identically.
 //!
+//! The CATALOG's listing shares three of those filters: `pillar`, `awsService`
+//! and `source` are modelled under the same names on `ListChecks` and select
+//! over members the stored [`Check`] carries just as either recommendation
+//! does, so [`ClassificationFilters`] states those three tests once for all
+//! three listings — read off an entry through [`Check::classification`] and
+//! [`RecommendationClassification::classification`] — and
+//! [`RecommendationFilters`] layers on it the filters only a recommendation
+//! listing models.
+//!
 //! The same ownership test ([`is_foreign_resource`]) SCOPES the account-level
 //! views: [`recommendations`](ComAmazonawsTrustedadvisorTrustedadvisorState::recommendations)
 //! and [`recommendation_resources`](ComAmazonawsTrustedadvisorTrustedadvisorState::recommendation_resources)
@@ -1179,6 +1188,74 @@ impl<'request> ResourceFilters<'request> {
 }
 
 // ---------------------------------------------------------------------------
+// The classification filters the check catalog and the recommendation
+// listings share
+// ---------------------------------------------------------------------------
+
+/// The classification members a `pillar` / `awsService` / `source` filter set
+/// selects on, borrowed from the entry they live on.
+///
+/// The catalog's [`Check`] and either stored recommendation carry these three
+/// under the same names, so an entry states its own classification — through
+/// [`Check::classification`] and
+/// [`RecommendationClassification::classification`] — and the three tests over
+/// them are stated once, by [`ClassificationFilters::keeps`].
+#[derive(Debug, Clone, Copy)]
+pub struct Classification<'entry> {
+    pub pillars: &'entry [String],
+    pub aws_services: &'entry [String],
+    pub source: &'entry str,
+}
+
+/// The three classification filters the check catalog and BOTH recommendation
+/// listings cut their rows on, as one read's request states them: `pillar`,
+/// `awsService` and `source`, each `None` when the request named it not at all.
+///
+/// The three are modelled under those names on `ListChecks`,
+/// `ListRecommendations` and `ListOrganizationRecommendations`, over members
+/// every one of those entries carries identically, so the predicate is stated
+/// once — by [`Self::keeps`] — as [`ResourceFilters`] already states the
+/// resource lists'. [`RecommendationFilters`] layers the filters only a
+/// recommendation listing models on top of this one and reaches it through
+/// [`RecommendationFilters::classification_filters`]; the catalog models these
+/// three alone.
+#[derive(Debug, Clone, Copy)]
+pub struct ClassificationFilters<'request> {
+    pub pillar: Option<&'request str>,
+    pub aws_service: Option<&'request str>,
+    pub source: Option<&'request str>,
+}
+
+impl ClassificationFilters<'_> {
+    /// Whether this read reports an entry classified as `row`: `pillar` and
+    /// `awsService` are MEMBERSHIP tests over the lists the entry holds,
+    /// `source` is an EQUALITY test on the entry's own member, and a filter the
+    /// request omitted keeps every entry.
+    pub fn keeps(&self, row: Classification<'_>) -> bool {
+        self.pillar
+            .is_none_or(|pillar| row.pillars.iter().any(|stored| stored == pillar))
+            && self
+                .aws_service
+                .is_none_or(|service| row.aws_services.iter().any(|stored| stored == service))
+            && self.source.is_none_or(|source| row.source == source)
+    }
+}
+
+impl Check {
+    /// The classification members a listing's `pillar` / `awsService` /
+    /// `source` filters read off this check, borrowed — so the catalog selects
+    /// on them through the ONE predicate those three tests are stated by
+    /// ([`ClassificationFilters::keeps`]).
+    pub fn classification(&self) -> Classification<'_> {
+        Classification {
+            pillars: &self.pillars,
+            aws_services: &self.aws_services,
+            source: &self.source,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The recommendation listings' filters
 // ---------------------------------------------------------------------------
 
@@ -1198,6 +1275,20 @@ pub struct RecommendationClassification<'entry> {
     pub source: &'entry str,
     pub check_arn: Option<&'entry str>,
     pub last_updated_at_millis: i64,
+}
+
+impl<'entry> RecommendationClassification<'entry> {
+    /// The three of these members the `pillar` / `awsService` / `source`
+    /// filters read — the ones the catalog's [`Check`] carries identically — so
+    /// a recommendation listing selects on them through the ONE predicate
+    /// those three tests are stated by ([`ClassificationFilters::keeps`]).
+    pub fn classification(&self) -> Classification<'entry> {
+        Classification {
+            pillars: self.pillars,
+            aws_services: self.aws_services,
+            source: self.source,
+        }
+    }
 }
 
 /// A stored recommendation a `List…Recommendations` operation reports: the
@@ -1281,23 +1372,33 @@ impl RecommendationFilters<'_> {
         )
     }
 
+    /// The three of these filters the check catalog models identically, as the
+    /// ONE predicate that states them ([`ClassificationFilters`]) — so the
+    /// catalog's selection and the recommendation listings' cannot drift apart
+    /// on `pillar`, `awsService` and `source`.
+    pub fn classification_filters(&self) -> ClassificationFilters<'_> {
+        ClassificationFilters {
+            pillar: self.pillar,
+            aws_service: self.aws_service,
+            source: self.source,
+        }
+    }
+
     /// Whether this read reports `entry`: `afterLastUpdatedAt` and
     /// `beforeLastUpdatedAt` are INCLUSIVE bounds on the stored `lastUpdatedAt`,
     /// `pillar` and `awsService` are membership tests over the lists the entry
     /// holds, the remaining filters are equality tests on the entry's own
     /// member, and a filter the request omitted keeps every recommendation.
+    ///
+    /// The three classification tests are the catalog's as well, so they are
+    /// applied here through the predicate that states them for both
+    /// ([`ClassificationFilters::keeps`]) rather than written out again.
     pub fn keeps<Entry: RecommendationFilterable>(&self, entry: &Entry) -> bool {
         let row = entry.classification();
         let (after, before) = self.bounds_millis();
         self.r#type.is_none_or(|kind| row.r#type == kind)
             && self.status.is_none_or(|status| row.status == status)
-            && self
-                .pillar
-                .is_none_or(|pillar| row.pillars.iter().any(|stored| stored == pillar))
-            && self
-                .aws_service
-                .is_none_or(|service| row.aws_services.iter().any(|stored| stored == service))
-            && self.source.is_none_or(|source| row.source == source)
+            && self.classification_filters().keeps(row.classification())
             && self
                 .check_identifier
                 .is_none_or(|check| row.check_arn == Some(check))

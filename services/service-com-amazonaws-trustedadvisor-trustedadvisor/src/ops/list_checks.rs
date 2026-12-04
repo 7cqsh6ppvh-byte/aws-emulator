@@ -7,6 +7,12 @@
 //! shared cursor helper, so the `@paginated(items=checkSummaries)` contract
 //! walks the whole catalog exactly once.
 //!
+//! Those three filters are modelled identically on the recommendation
+//! listings, so the tests they select by are not written here: this handler
+//! applies the crate's ONE predicate for them
+//! ([`crate::state::ClassificationFilters`]), which is what keeps the catalog
+//! and the recommendation listings selecting alike.
+//!
 //! `language` SELECTS the text: the catalog holds each check's `name` and
 //! `description` once per `RecommendationLanguage`
 //! ([`crate::state::TextCatalog`]), and this handler reports the copy the
@@ -194,6 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `ctx` carries only request metadata; this operation reads nothing from it.
         let _ = ctx;
+        // The three filters this read cuts on, and the ONE predicate that
+        // states them — the same one the recommendation listings select with
+        // ([`crate::state::ClassificationFilters`]), since `pillar`,
+        // `awsService` and `source` are modelled identically there over
+        // members a stored check carries identically. So the catalog and the
+        // recommendation listings cannot drift apart on how the three select.
+        let filters = crate::state::ClassificationFilters {
+            pillar: input.pillar.as_deref(),
+            aws_service: input.aws_service.as_deref(),
+            source: input.source.as_deref(),
+        };
         // The cursor's scope: this list and every filter in force, built from the
         // request alone, so the refusal it decides below needs nothing off the
         // store.
@@ -244,21 +261,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::encode_token`]).
         let token_key = state.page_token_key();
 
-        // Every filter is an equality (or membership) test against the stored
-        // check; an absent filter matches every check.
+        // Every check the filters keep, selected through the shared predicate
+        // built above: an absent filter matches every check.
         let matching: Vec<(String, CheckSummary)> = state
             .checks
             .iter()
-            .filter(|(_, check)| {
-                input
-                    .pillar
-                    .as_ref()
-                    .is_none_or(|pillar| check.pillars.iter().any(|stored| stored == pillar))
-                    && input.aws_service.as_ref().is_none_or(|service| {
-                        check.aws_services.iter().any(|stored| stored == service)
-                    })
-                    && input.source.as_ref().is_none_or(|source| &check.source == source)
-            })
+            .filter(|(_, check)| filters.keeps(check.classification()))
             .map(|(id, check)| {
                 (
                     id.clone(),

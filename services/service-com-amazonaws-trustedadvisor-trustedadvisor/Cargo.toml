@@ -30,6 +30,9 @@ tracing = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# `tests/all/main.rs` declares one module per `tests/all/<name>.rs`, so a suite
+# is compiled by existing rather than by being listed.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 
