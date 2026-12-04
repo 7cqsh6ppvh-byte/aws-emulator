@@ -64,6 +64,12 @@ pub struct ValidationException {
     pub message: Option<String>,
 }
 
+// The shape as the MODEL has it, with the model's constraint traits: the boundary reads a
+// reported member's modelled `@length` and `@pattern` off this schema
+// (`crate::service::instance_authorization`). What the flow-execution reads ANSWER with is the
+// reported form, `DataIntegrationFlowExecutionWire` in `types/flow_execution_wire.rs`, which
+// also carries the `arguments` member a recorded response carries and this model does not
+// declare.
 #[smithy_macros::smithy(shape = "com.amazonaws.supplychain#DataIntegrationFlowExecution")]
 #[derive(Debug, Clone, Default)]
 pub struct DataIntegrationFlowExecution {

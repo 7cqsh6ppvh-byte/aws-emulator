@@ -263,6 +263,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         store.flows.insert(key, record);
 
+        // A flow a caller creates carries no trigger of its own: it runs when the data at
+        // its source changes, and the data a data-lake source ALREADY holds is the first
+        // such change this flow sees. So the runs the new definition owes begin here — the
+        // only producer of a flow execution, since the model binds no operation that starts
+        // one — and a client polling the flow's runs finds the one it is waiting for
+        // instead of an empty page.
+        store.start_due_flow_runs(&output.instance_id, &output.name, now);
+
         Ok(output)
     }
 }

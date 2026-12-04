@@ -21,7 +21,11 @@
 //!   flow does not hold are each `ResourceNotFoundException` (HTTP 404), with the
 //!   sentence of the resource that is missing, and a `flowName` outside its modelled
 //!   constraint is `ValidationException` (HTTP 400) naming that member;
-//! * the read changes nothing a later caller sees.
+//! * the read changes nothing a later caller sees;
+//! * a flow WRITE begins the runs the flow's new definition owes — one over each distinct
+//!   data-lake dataset the flow comes to read, in progress from that write and settling to
+//!   SUCCEEDED when the clock owes it — and a source this service holds no data at begins
+//!   none.
 //!
 //! The executions the cases read are seeded into the shared store through the same
 //! `state::service_state` accessor the handler reads it through: a flow execution is
@@ -39,7 +43,8 @@ use service_com_amazonaws_supplychain_galaxypublicapigateway::ops::types::{
     DataIntegrationFlowExecutionSourceInfo, DataIntegrationFlowS3Source,
 };
 use service_com_amazonaws_supplychain_galaxypublicapigateway::state::{
-    flow_execution_key, service_state, DataIntegrationFlowExecutionRecord,
+    flow_execution_key, is_modelled_uuid, service_state, DataIntegrationFlowExecutionRecord,
+    MAX_FLOW_EXECUTIONS_PER_INSTANCE,
 };
 use service_com_amazonaws_supplychain_galaxypublicapigateway::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -232,6 +237,100 @@ impl Emulator {
         )
         .await
     }
+
+    /// `CreateDataIntegrationFlow` for one (instance, name) pair, with `request` as body.
+    async fn create_flow(&self, instance_id: &str, name: &str, request: Value) -> (u16, Value) {
+        self.send(
+            "PUT",
+            &format!(
+                "/api/data-integration/instance/{instance_id}/data-integration-flows/{name}"
+            ),
+            Some(request),
+        )
+        .await
+    }
+
+    /// `UpdateDataIntegrationFlow` for one (instance, name) pair — a PATCH, as the model's
+    /// `http` trait binds this operation.
+    async fn update_flow(&self, instance_id: &str, name: &str, request: Value) -> (u16, Value) {
+        self.send(
+            "PATCH",
+            &format!(
+                "/api/data-integration/instance/{instance_id}/data-integration-flows/{name}"
+            ),
+            Some(request),
+        )
+        .await
+    }
+
+    /// `CreateDataLakeNamespace` for `name`, asserted to succeed.
+    async fn given_namespace(&self, instance_id: &str, name: &str) {
+        let (status, body) = self
+            .send(
+                "PUT",
+                &format!("/api/datalake/instance/{instance_id}/namespaces/{name}"),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "CreateDataLakeNamespace expected 200, got {status} with {body}"
+        );
+    }
+
+    /// `CreateDataLakeDataset` for one triple, returning the ARN the create reported — the
+    /// identifier a flow source names that dataset by, and the one a run over it reports.
+    async fn given_dataset(&self, instance_id: &str, namespace: &str, name: &str) -> String {
+        let (status, body) = self
+            .send(
+                "PUT",
+                &format!(
+                    "/api/datalake/instance/{instance_id}/namespaces/{namespace}/datasets/{name}"
+                ),
+                Some(json!({
+                    "schema": {
+                        "name": "SimSchema",
+                        "fields": [{ "name": "id", "type": "STRING", "isRequired": true }],
+                    }
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "CreateDataLakeDataset expected 200, got {status} with {body}"
+        );
+        body["dataset"]["arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the dataset create carried no arn: {body}"))
+            .to_string()
+    }
+
+    /// Every run flow `flow_name` of `instance_id` holds IN THE STORE, in `executionId`
+    /// order — read through the same accessor the handlers answer from.
+    ///
+    /// Used where a case is about what a WRITE produced: the store is read without asking
+    /// the service for anything, so no clock-owed settlement is materialised by the look and
+    /// the case does not depend on how fast the host got there.
+    fn stored_runs(
+        &self,
+        instance_id: &str,
+        flow_name: &str,
+    ) -> Vec<DataIntegrationFlowExecutionRecord> {
+        let state = service_state(&*self.engine).expect("the supplychain store");
+        let store = state.lock();
+        store
+            .flow_executions_from(instance_id, flow_name, "")
+            .cloned()
+            .collect()
+    }
+
+    /// How many runs `instance_id` holds in the store, across all of its flows — the
+    /// population [`MAX_FLOW_EXECUTIONS_PER_INSTANCE`] caps.
+    fn stored_instance_run_count(&self, instance_id: &str) -> usize {
+        let state = service_state(&*self.engine).expect("the supplychain store");
+        let store = state.lock();
+        store.instance_flow_execution_count(instance_id)
+    }
 }
 
 /// The error code a refusal envelope carries.
@@ -302,6 +401,10 @@ async fn a_stored_flow_execution_is_reported_exactly_as_it_was_persisted() {
                 start_time: Some(started),
                 end_time: None,
                 output_metadata: None,
+                // Seeded runs are owed no clock transition: these cases are about what the
+                // read reports for a run the store already holds, so nothing about them
+                // settles while they are being read.
+                settle_due: None,
             },
             json!({
                 "instanceId": instance_id,
@@ -316,6 +419,11 @@ async fn a_stored_flow_execution_is_reported_exactly_as_it_was_persisted() {
                     },
                 },
                 "startTime": 1_700_000_000,
+                // The S3 object the run read, as the reported `arguments` names it: the
+                // member is RECORDED, not modelled (`types/flow_execution_wire.rs`).
+                "arguments": {
+                    "s3SourceLocations": ["s3://supply-landing/orders/2026-01-01.csv"],
+                },
             }),
         ),
         (
@@ -343,6 +451,7 @@ async fn a_stored_flow_execution_is_reported_exactly_as_it_was_persisted() {
                         "s3://supply-exports/diagnostics/".to_string(),
                     ),
                 }),
+                settle_due: None,
             },
             json!({
                 "instanceId": instance_id,
@@ -363,6 +472,8 @@ async fn a_stored_flow_execution_is_reported_exactly_as_it_was_persisted() {
                 "outputMetadata": {
                     "diagnosticReportsRootS3URI": "s3://supply-exports/diagnostics/",
                 },
+                // A run whose source is a dataset read no S3 object.
+                "arguments": { "s3SourceLocations": [] },
             }),
         ),
         (
@@ -377,6 +488,7 @@ async fn a_stored_flow_execution_is_reported_exactly_as_it_was_persisted() {
                 start_time: Some(started),
                 end_time: Some(ended),
                 output_metadata: None,
+                settle_due: None,
             },
             json!({
                 "instanceId": instance_id,
@@ -386,6 +498,7 @@ async fn a_stored_flow_execution_is_reported_exactly_as_it_was_persisted() {
                 "message": "the source object could not be read",
                 "startTime": 1_700_000_000,
                 "endTime": 1_700_000_090,
+                "arguments": { "s3SourceLocations": [] },
             }),
         ),
     ];
@@ -435,6 +548,7 @@ async fn an_instance_this_account_does_not_hold_is_an_authorization_failure() {
         start_time: None,
         end_time: None,
         output_metadata: None,
+        settle_due: None,
     });
 
     // Rows differ along WHY the instance is not this account's, and along what the rest of
@@ -509,6 +623,7 @@ async fn a_missing_flow_or_execution_is_the_not_found_of_what_is_missing() {
         start_time: None,
         end_time: None,
         output_metadata: None,
+        settle_due: None,
     });
 
     // Rows: (case, the flow the request names, the execution it names, the sentence).
@@ -667,6 +782,7 @@ async fn a_run_does_not_outlive_the_flow_whose_delete_removed_it() {
                 start_time: None,
                 end_time: None,
                 output_metadata: None,
+                settle_due: None,
             });
         }
     }
@@ -739,6 +855,7 @@ fn seed_runs(emulator: &Emulator, instance_id: &str, flow_name: &str, count: u64
                 start_time: None,
                 end_time: None,
                 output_metadata: None,
+                settle_due: None,
             });
             id
         })
@@ -1244,4 +1361,565 @@ async fn a_next_token_this_query_did_not_issue_is_refused() {
             "case {case:?}: expected 400 ValidationException, got {status} with {body}"
         );
     }
+}
+
+/// One `DATASET` source named `source_name` reading the dataset `identifier` names.
+fn dataset_source(source_name: &str, identifier: &str) -> Value {
+    json!({
+        "sourceType": "DATASET",
+        "sourceName": source_name,
+        "datasetSource": { "datasetIdentifier": identifier },
+    })
+}
+
+/// One `S3` source named `source_name`: a bucket and a PREFIX, which is all a flow's own
+/// configuration carries about an S3 end — never an object key.
+fn s3_flow_source(source_name: &str) -> Value {
+    json!({
+        "sourceType": "S3",
+        "sourceName": source_name,
+        "s3Source": { "bucketName": "supply-landing", "prefix": "orders/" },
+    })
+}
+
+/// A flow definition over `sources`, with the pipeline's other two ends held constant: the
+/// rows of the tables below differ only in what the flow READS.
+fn flow_request(sources: Vec<Value>) -> Value {
+    json!({
+        "sources": sources,
+        "transformation": { "transformationType": "NONE" },
+        "target": {
+            "targetType": "S3",
+            "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+        },
+    })
+}
+
+/// The dataset identifier each run of a flow reports, in `datasetIdentifier` order: a run is
+/// held under its own `executionId`, which is no order the sources were given in.
+fn run_datasets(runs: &[DataIntegrationFlowExecutionRecord]) -> Vec<String> {
+    let mut named: Vec<String> = runs
+        .iter()
+        .filter_map(|record| {
+            record
+                .source_info
+                .as_ref()
+                .and_then(|info| info.dataset_source.as_ref())
+                .map(|source| source.dataset_identifier.clone())
+        })
+        .collect();
+    named.sort();
+    named
+}
+
+/// Assert that `record` is a run as a flow write BEGINS one: in progress, started, not
+/// ended, not failed, reporting the dataset it reads and an output with no diagnostic
+/// location, with its terminal status owed at a later instant.
+fn assert_begun_run(case: &str, record: &DataIntegrationFlowExecutionRecord) {
+    assert!(
+        is_modelled_uuid(&record.execution_id),
+        "case {case:?}: executionId must be a lowercase-hex UUID, got {:?}",
+        record.execution_id
+    );
+    assert_eq!(
+        record.status.as_deref(),
+        Some("IN_PROGRESS"),
+        "case {case:?}: a run a write just began is in progress, got {:?}",
+        record.status
+    );
+    let Some(start) = record.start_time else {
+        panic!("case {case:?}: a begun run carries a startTime, got {record:?}");
+    };
+    assert!(
+        record.end_time.is_none() && record.message.is_none(),
+        "case {case:?}: a run that has neither finished nor failed carries no endTime and no \
+         message, got {record:?}"
+    );
+    assert!(
+        record.settle_due.is_some_and(|due| due > start),
+        "case {case:?}: the run's terminal status must be owed at an instant after it began, \
+         got {record:?}"
+    );
+    let Some(info) = record.source_info.as_ref() else {
+        panic!("case {case:?}: a begun run reports the source it read, got {record:?}");
+    };
+    assert_eq!(
+        (info.source_type.as_str(), info.s3_source.is_none()),
+        ("DATASET", true),
+        "case {case:?}: a run over a data-lake dataset reports sourceType DATASET and no S3 \
+         source, got {info:?}"
+    );
+    assert!(
+        record
+            .output_metadata
+            .as_ref()
+            .is_some_and(|output| output.diagnostic_reports_root_s3_uri.is_none()),
+        "case {case:?}: a run reports its output metadata, with no diagnostic-report location \
+         while it has written none, got {record:?}"
+    );
+}
+
+/// Assert that the listed `entry` is a run of `flow_name` whose status and timestamps agree
+/// with each other, and report the dataset it names.
+///
+/// The status is NOT pinned to one value here: the run may have settled between the write
+/// and this read, which is the clock's work. What the listing must never report is a run
+/// outside the modelled enum, a finished run with no `endTime`, or one still in progress
+/// that has already ended or failed.
+fn assert_listed_run(case: &str, instance_id: &str, flow_name: &str, entry: &Value) -> String {
+    assert_eq!(
+        (
+            entry["instanceId"].as_str(),
+            entry["flowName"].as_str(),
+            entry["sourceInfo"]["sourceType"].as_str()
+        ),
+        (Some(instance_id), Some(flow_name), Some("DATASET")),
+        "case {case:?}: a listed run names its instance, its flow and the kind of source it \
+         read, got {entry}"
+    );
+    assert!(
+        entry["startTime"].is_number(),
+        "case {case:?}: a listed run carries its startTime, got {entry}"
+    );
+    match entry["status"].as_str() {
+        Some("IN_PROGRESS") => assert!(
+            entry.get("endTime").is_none() && entry.get("message").is_none(),
+            "case {case:?}: a run still in progress has not ended and has not failed, got {entry}"
+        ),
+        Some("SUCCEEDED") => assert!(
+            entry["endTime"].is_number() && entry.get("message").is_none(),
+            "case {case:?}: a run that succeeded ended and carries no failure message, got \
+             {entry}"
+        ),
+        other => panic!(
+            "case {case:?}: the run of a freshly written flow is in progress or has succeeded, \
+             got {other:?} in {entry}"
+        ),
+    }
+    assert!(
+        entry["outputMetadata"].is_object(),
+        "case {case:?}: a listed run carries its output metadata, got {entry}"
+    );
+    entry["sourceInfo"]["datasetSource"]["datasetIdentifier"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a listed DATASET run names its dataset: {entry}"))
+        .to_string()
+}
+
+/// The runs one page of the listing reports, asserted to be a 200.
+async fn listed_runs(emulator: &Emulator, case: &str, instance_id: &str, flow: &str) -> Vec<Value> {
+    let (status, body) = emulator.list_executions(instance_id, flow, "").await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ListDataIntegrationFlowExecutions expected 200, got {status} with {body}"
+    );
+    body["flowExecutions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: the listing carried no flowExecutions: {body}"))
+        .clone()
+}
+
+/// RULE: a flow a caller writes is triggered by a change at its source, and the data a
+/// data-lake dataset ALREADY holds is the first such change — so the write begins exactly
+/// one run over each distinct dataset of this instance's data lake the flow comes to read,
+/// and the listing reports them. A source this service holds no data at — an S3 prefix,
+/// whose run would have to report an object key no object has yet produced, or an identifier
+/// naming no dataset of the lake — has no run.
+#[tokio::test]
+async fn a_flow_write_begins_one_run_per_dataset_source_the_service_already_holds() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    emulator.given_namespace(&instance_id, "warehouse").await;
+    let orders = emulator
+        .given_dataset(&instance_id, "warehouse", "orders")
+        .await;
+    let returns = emulator
+        .given_dataset(&instance_id, "warehouse", "returns")
+        .await;
+    // The account-less spelling of the same dataset, which the source configuration's own
+    // `DatasetIdentifier` pattern (`^[-_/A-Za-z0-9:]+$`) admits beside the full ARN.
+    let orders_without_account =
+        format!("arn:aws:scn/{instance_id}/namespaces/warehouse/datasets/orders");
+    // A well-formed dataset ARN of this instance that the data lake holds no dataset under.
+    let never_created = format!(
+        "arn:aws:scn:{REGION}:{ACCOUNT}:instance/{instance_id}/namespaces/warehouse/datasets/\
+         shipments"
+    );
+
+    // Rows differ along the source list the flow is written with: how many dataset sources
+    // it has, whether a dataset source sits beside a kind of source the service holds no
+    // data at, whether two sources name one dataset, and how the dataset is spelled.
+    let rows: Vec<(&str, Vec<Value>, Vec<String>)> = vec![
+        (
+            "one dataset source",
+            vec![dataset_source("orders", &orders)],
+            vec![orders.clone()],
+        ),
+        (
+            "two dataset sources",
+            vec![
+                dataset_source("orders", &orders),
+                dataset_source("returns", &returns),
+            ],
+            vec![orders.clone(), returns.clone()],
+        ),
+        ("an S3 source alone", vec![s3_flow_source("landing")], vec![]),
+        (
+            "a dataset source beside an S3 source",
+            vec![s3_flow_source("landing"), dataset_source("orders", &orders)],
+            vec![orders.clone()],
+        ),
+        (
+            "two sources naming one dataset",
+            vec![
+                dataset_source("orders", &orders),
+                dataset_source("orders_again", &orders),
+            ],
+            vec![orders.clone()],
+        ),
+        (
+            "a dataset source spelled without the account",
+            vec![dataset_source("orders", &orders_without_account)],
+            vec![orders.clone()],
+        ),
+        (
+            "a dataset source naming no dataset of this lake",
+            vec![dataset_source("shipments", &never_created)],
+            vec![],
+        ),
+    ];
+
+    for (index, (case, sources, expected)) in rows.iter().enumerate() {
+        let flow = format!("sourced-flow-{index}");
+        let (status, body) = emulator
+            .create_flow(&instance_id, &flow, flow_request(sources.clone()))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateDataIntegrationFlow expected 200, got {status} with {body}"
+        );
+
+        // What the WRITE began, every member of it: read from the store the handlers answer
+        // from, so no clock-owed settlement is materialised by the look.
+        let begun = emulator.stored_runs(&instance_id, &flow);
+        let mut expected_datasets = expected.clone();
+        expected_datasets.sort();
+        assert_eq!(
+            run_datasets(&begun),
+            expected_datasets,
+            "case {case:?}: the write must begin one run per distinct dataset the flow reads, \
+             got {begun:?}"
+        );
+        for record in &begun {
+            assert_begun_run(case, record);
+        }
+
+        // And what a client reads back over the wire for the same flow.
+        let listed = listed_runs(&emulator, case, &instance_id, &flow).await;
+        let mut named: Vec<String> = Vec::new();
+        for entry in &listed {
+            named.push(assert_listed_run(case, &instance_id, &flow, entry));
+            // The single-run read reaches the same record by its id, so the identity the two
+            // report cannot differ. Only the members no clock moves are compared: the run's
+            // status and `endTime` are the clock's to change between the two calls.
+            let id = entry["executionId"].as_str().unwrap_or_default();
+            let (read_status, read_body) = emulator.get_execution(&instance_id, &flow, id).await;
+            assert_eq!(
+                read_status, 200,
+                "case {case:?}: the run {id} the listing reported must be readable, got \
+                 {read_status} with {read_body}"
+            );
+            let run = &read_body["flowExecution"];
+            assert_eq!(
+                (
+                    &run["executionId"],
+                    &run["instanceId"],
+                    &run["flowName"],
+                    &run["sourceInfo"],
+                    &run["startTime"]
+                ),
+                (
+                    &entry["executionId"],
+                    &entry["instanceId"],
+                    &entry["flowName"],
+                    &entry["sourceInfo"],
+                    &entry["startTime"]
+                ),
+                "case {case:?}: the single-run read must report the run the listing did, got \
+                 {run} for {entry}"
+            );
+        }
+        named.sort();
+        let mut expected_sorted = expected.clone();
+        expected_sorted.sort();
+        assert_eq!(
+            named, expected_sorted,
+            "case {case:?}: the listing must report exactly the runs the write began, got \
+             {listed:?}"
+        );
+    }
+}
+
+/// RULE: a run is non-terminal when it begins, and the clock owes it its terminal status: it
+/// settles to SUCCEEDED, with the `endTime` of the instant it was owed and still no failure
+/// message, and nothing about it moves after that — so a client polling the listing for the
+/// run to finish converges, and both reads report the same settled run.
+#[tokio::test]
+async fn a_run_settles_to_succeeded_once_the_clock_owes_it() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    emulator.given_namespace(&instance_id, "warehouse").await;
+    let orders = emulator
+        .given_dataset(&instance_id, "warehouse", "orders")
+        .await;
+    let (status, body) = emulator
+        .create_flow(
+            &instance_id,
+            "orders-flow",
+            flow_request(vec![dataset_source("orders", &orders)]),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the flow under test\": CreateDataIntegrationFlow expected 200, got {status} with \
+         {body}"
+    );
+
+    // Look again until the settlement the clock owes has been materialised, or until the
+    // deadline — which is only there to end a case that can never satisfy it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let settled = loop {
+        let listed = listed_runs(&emulator, "settlement poll", &instance_id, "orders-flow").await;
+        assert_eq!(
+            listed.len(),
+            1,
+            "case \"settlement poll\": the flow's one run must stay one run, got {listed:?}"
+        );
+        let run = listed[0].clone();
+        if run["status"].as_str() == Some("SUCCEEDED") {
+            break run;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case \"settlement poll\": the run never settled, last seen as {run}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    let start = settled["startTime"].as_f64().unwrap_or_default();
+    assert!(
+        settled["endTime"].as_f64().is_some_and(|end| end >= start),
+        "case \"a settled run\": the run ended at or after it started, got {settled}"
+    );
+    assert!(
+        settled.get("message").is_none(),
+        "case \"a settled run\": a run that succeeded carries no failure message, got {settled}"
+    );
+    assert_eq!(
+        settled["sourceInfo"]["datasetSource"]["datasetIdentifier"].as_str(),
+        Some(orders.as_str()),
+        "case \"a settled run\": settling must not change the source the run read, got {settled}"
+    );
+
+    // A settled run is terminal, so nothing more is owed: the listing and the single-run read
+    // report exactly the same record, and a second look reports it unchanged.
+    let id = settled["executionId"].as_str().unwrap_or_default();
+    let (read_status, read_body) = emulator
+        .get_execution(&instance_id, "orders-flow", id)
+        .await;
+    assert_eq!(
+        (read_status, &read_body["flowExecution"]),
+        (200, &settled),
+        "case \"a settled run\": the single-run read must report the settled run the listing \
+         did, got {read_status} with {read_body}"
+    );
+    let again = listed_runs(&emulator, "a settled run read twice", &instance_id, "orders-flow").await;
+    assert_eq!(
+        again,
+        vec![settled.clone()],
+        "case \"a settled run read twice\": a terminal run must not move between reads, got \
+         {again:?}"
+    );
+}
+
+/// RULE: the same rule holds for every write that points a flow at its sources — an update
+/// that gives the flow a dataset source it was not reading begins the run that source change
+/// owes, while one that re-states a source the flow is already running over begins nothing,
+/// so a flow's runs stay one per source it has come to read.
+#[tokio::test]
+async fn an_update_begins_a_run_only_for_a_source_the_flow_was_not_reading() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    emulator.given_namespace(&instance_id, "warehouse").await;
+    let orders = emulator
+        .given_dataset(&instance_id, "warehouse", "orders")
+        .await;
+    let returns = emulator
+        .given_dataset(&instance_id, "warehouse", "returns")
+        .await;
+
+    // Created over a source the service holds no data at, so the flow starts with no run.
+    let (status, body) = emulator
+        .create_flow(
+            &instance_id,
+            "orders-flow",
+            flow_request(vec![s3_flow_source("landing")]),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"created over an S3 source\": expected 200, got {status} with {body}"
+    );
+
+    // Rows: each is one update's source list and the datasets the flow must then have runs
+    // over — the runs accumulate as the flow comes to read new sources, and re-stating a
+    // source adds none.
+    let rows: Vec<(&str, Vec<Value>, Vec<String>)> = vec![
+        (
+            "no run until a write points the flow at a dataset",
+            vec![s3_flow_source("landing")],
+            vec![],
+        ),
+        (
+            "pointed at a dataset it was not reading",
+            vec![dataset_source("orders", &orders)],
+            vec![orders.clone()],
+        ),
+        (
+            "re-stating the source it is already running over",
+            vec![dataset_source("orders", &orders)],
+            vec![orders.clone()],
+        ),
+        (
+            "pointed at a second dataset",
+            vec![
+                dataset_source("orders", &orders),
+                dataset_source("returns", &returns),
+            ],
+            vec![orders.clone(), returns.clone()],
+        ),
+        (
+            "pointed back at an S3 source alone",
+            vec![s3_flow_source("landing")],
+            vec![orders.clone(), returns.clone()],
+        ),
+    ];
+
+    for (case, sources, expected) in &rows {
+        let (status, body) = emulator
+            .update_flow(
+                &instance_id,
+                "orders-flow",
+                json!({ "sources": sources.clone() }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: UpdateDataIntegrationFlow expected 200, got {status} with {body}"
+        );
+        let runs = emulator.stored_runs(&instance_id, "orders-flow");
+        let mut expected_sorted = expected.clone();
+        expected_sorted.sort();
+        assert_eq!(
+            run_datasets(&runs),
+            expected_sorted,
+            "case {case:?}: the flow must hold one run per dataset source it has come to read, \
+             got {runs:?}"
+        );
+        let listed = listed_runs(&emulator, case, &instance_id, "orders-flow").await;
+        assert_eq!(
+            listed.len(),
+            expected.len(),
+            "case {case:?}: the listing must report exactly those runs, got {listed:?}"
+        );
+    }
+}
+
+/// RULE: the store keeps a run for the life of its flow, so the population one instance's
+/// runs reach is capped ([`MAX_FLOW_EXECUTIONS_PER_INSTANCE`]): a run begun while the
+/// instance is at the cap makes room by dropping the instance's OLDEST run, so what a client
+/// can read is always the most recent runs and no sequence of writes grows the store without
+/// limit.
+#[tokio::test]
+async fn a_run_begun_at_the_cap_drops_the_instances_oldest_run() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    emulator.given_namespace(&instance_id, "warehouse").await;
+    let orders = emulator
+        .given_dataset(&instance_id, "warehouse", "orders")
+        .await;
+    emulator.given_flow(&instance_id, "history-flow").await;
+
+    // The instance taken to exactly the cap, each run older than the one after it — seeded
+    // through the store, as the other cases of this suite seed a run, because no operation
+    // of this model starts one.
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for index in 1..=MAX_FLOW_EXECUTIONS_PER_INSTANCE {
+        let seq = u64::try_from(index).expect("the cap fits a u64");
+        emulator.given_execution(DataIntegrationFlowExecutionRecord {
+            instance_id: instance_id.clone(),
+            flow_name: "history-flow".to_string(),
+            execution_id: execution_id(seq),
+            status: Some("SUCCEEDED".to_string()),
+            source_info: None,
+            message: None,
+            start_time: Some(base + Duration::from_secs(seq)),
+            end_time: Some(base + Duration::from_secs(seq)),
+            output_metadata: None,
+            settle_due: None,
+        });
+    }
+    assert_eq!(
+        emulator.stored_instance_run_count(&instance_id),
+        MAX_FLOW_EXECUTIONS_PER_INSTANCE,
+        "case \"the instance at the cap\": the seeded runs must all be held"
+    );
+    let oldest = execution_id(1);
+
+    // One more run begins: the create of a flow over a dataset of this instance's lake.
+    let (status, body) = emulator
+        .create_flow(
+            &instance_id,
+            "orders-flow",
+            flow_request(vec![dataset_source("orders", &orders)]),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a run begun at the cap\": CreateDataIntegrationFlow expected 200, got {status} \
+         with {body}"
+    );
+
+    assert_eq!(
+        emulator.stored_instance_run_count(&instance_id),
+        MAX_FLOW_EXECUTIONS_PER_INSTANCE,
+        "case \"a run begun at the cap\": the instance's run population must stay at the cap"
+    );
+    let begun = emulator.stored_runs(&instance_id, "orders-flow");
+    assert_eq!(
+        run_datasets(&begun),
+        vec![orders.clone()],
+        "case \"a run begun at the cap\": the new run must be the one the write began, got \
+         {begun:?}"
+    );
+    let (read_status, read_body) = emulator
+        .get_execution(&instance_id, "history-flow", &oldest)
+        .await;
+    assert_eq!(
+        (read_status, error_code(&read_body).as_str()),
+        (404, "ResourceNotFoundException"),
+        "case \"a run begun at the cap\": the instance's oldest run must be the one dropped, \
+         got {read_status} with {read_body}"
+    );
+    // Every younger run is still held: only the oldest made room.
+    let kept = emulator.stored_runs(&instance_id, "history-flow");
+    assert_eq!(
+        kept.len(),
+        MAX_FLOW_EXECUTIONS_PER_INSTANCE - 1,
+        "case \"a run begun at the cap\": exactly one run must have been dropped"
+    );
+    assert!(
+        kept.iter().all(|record| record.execution_id != oldest),
+        "case \"a run begun at the cap\": the dropped run must be gone from the store"
+    );
 }

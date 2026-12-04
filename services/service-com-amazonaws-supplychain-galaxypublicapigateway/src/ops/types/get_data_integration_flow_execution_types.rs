@@ -35,6 +35,8 @@ pub struct GetDataIntegrationFlowExecutionInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.supplychain#GetDataIntegrationFlowExecutionResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct GetDataIntegrationFlowExecutionOutput {
-    pub flow_execution: DataIntegrationFlowExecution,
+    // The REPORTED form of the run (`types/flow_execution_wire.rs`): it carries the
+    // `arguments` member a recorded response carries and the on-disk model does not declare.
+    pub flow_execution: DataIntegrationFlowExecutionWire,
 }
 

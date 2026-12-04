@@ -26,6 +26,9 @@ pub mod delete_instance_types;
 /// The schema and the codec for `DataIntegrationEventDatasetTargetDetails`, whose wire form
 /// leaves out a member the on-disk model declares `@required`.
 pub mod event_load_wire;
+/// The reported form of `DataIntegrationFlowExecution`, whose wire form carries a member the
+/// on-disk model does not declare.
+pub mod flow_execution_wire;
 pub mod get_bill_of_materials_import_job_types;
 pub mod get_data_integration_event_types;
 pub mod get_data_integration_flow_execution_types;
@@ -75,6 +78,8 @@ pub use delete_data_lake_namespace_types::*;
 pub use delete_instance_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use event_load_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use flow_execution_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_bill_of_materials_import_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

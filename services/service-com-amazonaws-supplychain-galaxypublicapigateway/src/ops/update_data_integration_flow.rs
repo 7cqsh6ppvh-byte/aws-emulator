@@ -235,6 +235,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.apply_update(Some(sources), Some(transformation), Some(target), now);
         let updated = record.clone();
 
+        // The write may have pointed the flow at a source it was not reading before, which
+        // is a source change like any other: the runs the flow's new definition owes begin
+        // here, on the same rule as the create. A source it was already running over starts
+        // nothing further, so an update that re-states the same pipeline adds no run.
+        store.start_due_flow_runs(&instance_id, &name, now);
+
         // Projected from the record that is now stored — with its dataset ends resolved
         // against this store's data lake — so nothing in the response can differ from what a
         // later `GetDataIntegrationFlow` reports.

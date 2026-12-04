@@ -36,7 +36,9 @@ pub struct ListDataIntegrationFlowExecutionsInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.supplychain#ListDataIntegrationFlowExecutionsResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct ListDataIntegrationFlowExecutionsOutput {
-    pub flow_executions: Vec<DataIntegrationFlowExecution>,
+    // The REPORTED form of a run (`types/flow_execution_wire.rs`), the same projection the
+    // single-run read answers with.
+    pub flow_executions: Vec<DataIntegrationFlowExecutionWire>,
     pub next_token: Option<String>,
 }
 

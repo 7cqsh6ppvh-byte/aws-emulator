@@ -12,13 +12,14 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     DataIntegrationEvent, DataIntegrationEventDatasetLoadExecutionDetails,
-    DataIntegrationEventDatasetTargetDetails, DataIntegrationFlow,
+    DataIntegrationEventDatasetTargetDetails, DataIntegrationFlow, DataIntegrationFlowDatasetSource,
     DataIntegrationFlowDatasetSourceWire, DataIntegrationFlowDatasetTargetWire,
-    DataIntegrationFlowExecution, DataIntegrationFlowExecutionOutputMetadata,
-    DataIntegrationFlowExecutionSourceInfo, DataIntegrationFlowSource,
-    DataIntegrationFlowSourceWire, DataIntegrationFlowTarget, DataIntegrationFlowTargetWire,
-    DataIntegrationFlowTransformation, DataIntegrationFlowTriggerOptions, DataLakeDataset,
-    DataLakeDatasetPartitionSpec, DataLakeDatasetSchema, DataLakeNamespace, Instance,
+    DataIntegrationFlowExecutionArguments, DataIntegrationFlowExecutionOutputMetadata,
+    DataIntegrationFlowExecutionSourceInfo, DataIntegrationFlowExecutionWire,
+    DataIntegrationFlowSource, DataIntegrationFlowSourceWire, DataIntegrationFlowTarget,
+    DataIntegrationFlowTargetWire, DataIntegrationFlowTransformation,
+    DataIntegrationFlowTriggerOptions, DataLakeDataset, DataLakeDatasetPartitionSpec,
+    DataLakeDatasetSchema, DataLakeNamespace, Instance,
 };
 
 /// The sentence AWS Supply Chain refuses the Product Bill Of Materials (BOM) import API
@@ -896,6 +897,26 @@ pub const FLOW_MANAGED_BY_CUSTOMER: &str = "CUSTOMER";
 /// is seeded onto the record for the same reason as [`FLOW_MANAGED_BY_CUSTOMER`].
 pub const FLOW_TRIGGER_TYPE_SOURCE_CHANGE: &str = "SOURCE_CHANGE";
 
+/// The `IN_PROGRESS` value of `DataIntegrationFlowExecutionStatus`
+/// (`smithy_query(query="shape", shape="DataIntegrationFlowExecutionStatus")` lists
+/// `SUCCEEDED`, `IN_PROGRESS` and `FAILED`): a run that has begun and reached no terminal
+/// status yet.
+pub const FLOW_EXECUTION_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
+
+/// The `SUCCEEDED` value of that enum: the terminal status a run that read its source
+/// without failing settles on — which is why such a run carries no `message`, the member
+/// being documented as "The failure message (if any) of failed flow execution".
+pub const FLOW_EXECUTION_STATUS_SUCCEEDED: &str = "SUCCEEDED";
+
+/// How long after a run begins the clock owes it its terminal status.
+///
+/// CHOSEN, not documented: AWS publishes no duration for an ingestion run. The span is
+/// deliberately non-zero, because `IN_PROGRESS` is a status the recorded service lets a
+/// caller OBSERVE — a listing taken straight after the flow write reports the run still in
+/// progress — and short enough that a client polling for the run to finish converges
+/// promptly. Same reasoning, and the same shape, as [`INSTANCE_DELETION_DELAY`].
+pub const FLOW_EXECUTION_SETTLE_DELAY: Duration = Duration::from_secs(3);
+
 /// The `datasetType` a flow read reports for an end reading or writing a dataset a customer
 /// defined — RECORDED: the recorded flow read reports CUSTOM for a dataset of a customer
 /// namespace.
@@ -1044,6 +1065,31 @@ pub fn flow_conflict_message(name: &str) -> String {
 /// ordinary workflow.
 pub const MAX_FLOWS_PER_INSTANCE: usize = 100;
 
+/// The number of flow RUNS one instance holds in this store.
+///
+/// The same reasoning as [`MAX_DATA_INTEGRATION_EVENTS_PER_INSTANCE`], and the same number:
+/// the store keeps every run for the life of the flow it belongs to, so the entry COUNT per
+/// instance is the growth term a caller controls — each record's size is already bounded by
+/// the modelled `@length` constraints on its members, while the number of runs grows with
+/// every source a caller writes into a flow it owns. The bound therefore belongs at the one
+/// site that ADDS a run
+/// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::start_due_flow_runs`]), which
+/// holds the instance to it before each insert; a run begun at the cap EVICTS the
+/// instance's oldest run rather than being dropped itself, so what a client can read is
+/// always the most recent runs and no caller can grow this store without limit. Nothing a
+/// caller sends is refused by the cap: no operation of this model starts a run.
+///
+/// Together with the reclamation on flow and instance deletion
+/// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::remove_flow`],
+/// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::drop_instance_flow_executions`])
+/// this is a bound counted per LIVE instance, so instances coming and going cannot grow the
+/// store past [`MAX_INSTANCES`] times this number. The number is the emulator's own bound,
+/// not a published AWS value: AWS ages a flow's run history out under a retention it does
+/// not publish as a count, and this one is far above any ordinary workflow — a flow reads at
+/// most 40 sources (the modelled `@length` of `DataIntegrationFlowSourceList`), so an
+/// instance at the cap still holds every run of a dozen such flows.
+pub const MAX_FLOW_EXECUTIONS_PER_INSTANCE: usize = 500;
+
 /// One persisted data-integration flow — the whole record, not the wire shape.
 /// [`DataIntegrationFlowRecord::to_wire`] projects it onto the modelled
 /// `DataIntegrationFlow` structure, so every handler answers from exactly these stored
@@ -1162,13 +1208,64 @@ pub struct DataIntegrationFlowExecutionRecord {
     pub start_time: Option<SystemTime>,
     pub end_time: Option<SystemTime>,
     pub output_metadata: Option<DataIntegrationFlowExecutionOutputMetadata>,
+    /// The instant the clock owes this run its terminal status, or `None` for a run that is
+    /// owed no further transition — one that has already settled.
+    ///
+    /// No member of the modelled shape carries it, so it is never projected onto the wire:
+    /// it is how the run's own transition is STORED rather than slept for, read only by
+    /// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::materialize_due_transitions`],
+    /// because the settlement is owed at that instant whether or not anybody reads the run.
+    pub settle_due: Option<SystemTime>,
 }
 
 impl DataIntegrationFlowExecutionRecord {
-    /// This record as the modelled `DataIntegrationFlowExecution` shape the flow-execution
-    /// read returns.
-    pub fn to_wire(&self) -> DataIntegrationFlowExecution {
-        DataIntegrationFlowExecution {
+    /// The run a source-change-triggered flow BEGINS over one source at `now`: in progress
+    /// from this instant, reporting the source it reads, with no end time and no failure
+    /// message yet, and with its terminal status owed [`FLOW_EXECUTION_SETTLE_DELAY`] later.
+    pub fn started(
+        instance_id: &str,
+        flow_name: &str,
+        execution_id: &str,
+        source_info: DataIntegrationFlowExecutionSourceInfo,
+        now: SystemTime,
+    ) -> Self {
+        Self {
+            instance_id: instance_id.to_string(),
+            flow_name: flow_name.to_string(),
+            execution_id: execution_id.to_string(),
+            status: Some(FLOW_EXECUTION_STATUS_IN_PROGRESS.to_string()),
+            source_info: Some(source_info),
+            // "The failure message (if any) of failed flow execution": a run that has not
+            // failed has none.
+            message: None,
+            start_time: Some(now),
+            // A run that has not finished has no end time.
+            end_time: None,
+            // The output metadata of a run that has written no diagnostic files: the
+            // structure is reported, with its one member — the root S3 URI those files
+            // would sit under — absent, because there is no such location.
+            output_metadata: Some(DataIntegrationFlowExecutionOutputMetadata {
+                diagnostic_reports_root_s3_uri: None,
+            }),
+            settle_due: Some(now + FLOW_EXECUTION_SETTLE_DELAY),
+        }
+    }
+
+    /// Settle this run at `at`, the instant the clock owed it its terminal status: it
+    /// SUCCEEDED, so it ends then and still carries no failure message, and nothing further
+    /// is owed — which is what keeps every later read of the run identical.
+    pub fn settle(&mut self, at: SystemTime) {
+        self.status = Some(FLOW_EXECUTION_STATUS_SUCCEEDED.to_string());
+        self.end_time = Some(at);
+        self.settle_due = None;
+    }
+
+    /// This record as the `DataIntegrationFlowExecution` shape the flow-execution reads
+    /// answer with — the REPORTED form
+    /// ([`crate::ops::types::DataIntegrationFlowExecutionWire`]), so a listed run and a
+    /// single-run read cannot differ about any member.
+    pub fn to_wire(&self) -> DataIntegrationFlowExecutionWire {
+        DataIntegrationFlowExecutionWire {
             instance_id: self.instance_id.clone(),
             flow_name: self.flow_name.clone(),
             execution_id: self.execution_id.clone(),
@@ -1178,7 +1275,25 @@ impl DataIntegrationFlowExecutionRecord {
             start_time: self.start_time.map(as_date_time),
             end_time: self.end_time.map(as_date_time),
             output_metadata: self.output_metadata.clone(),
+            arguments: Some(DataIntegrationFlowExecutionArguments {
+                s3_source_locations: self.s3_source_locations(),
+            }),
         }
+    }
+
+    /// The S3 objects this run read, each as an `s3://<bucket>/<key>` URI — the locations
+    /// the reported `arguments` carries (see
+    /// [`crate::ops::types::DataIntegrationFlowExecutionArguments`]).
+    ///
+    /// Projected from the source the run itself records: a run over an S3 object read that
+    /// one object, and a run whose source is a data-lake dataset read no S3 object at all,
+    /// which is the empty list the recorded dataset run reports.
+    fn s3_source_locations(&self) -> Vec<String> {
+        self.source_info
+            .as_ref()
+            .and_then(|info| info.s3_source.as_ref())
+            .map(|source| vec![format!("s3://{}/{}", source.bucket_name, source.key)])
+            .unwrap_or_default()
     }
 }
 
@@ -1327,31 +1442,54 @@ pub struct ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// Every run of a flow this service holds, keyed by [`FlowExecutionKey`]. A
     /// `BTreeMap` so one flow's executions are contiguous and in `executionId` order.
     pub flow_executions: BTreeMap<FlowExecutionKey, DataIntegrationFlowExecutionRecord>,
+    /// The earliest instant a stored run is owed its terminal status, or `None` when no run
+    /// is owed one.
+    ///
+    /// The settlement scan is the clock's work and so belongs in
+    /// [`Self::materialize_due_transitions`], which every operation runs: this is what keeps
+    /// the scan off the calls where there is nothing to do, so a request pays for the runs
+    /// the store holds only at the instants a settlement is actually due. Maintained at the
+    /// two places that can move it — the site that begins a run, and the scan itself, which
+    /// recomputes it from the runs that remain pending.
+    pub next_flow_run_settlement: Option<SystemTime>,
 }
 
 impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// Materialise every state transition the clock already owes at `now`.
     ///
     /// Called at the top of each instance operation — including the reporting ones —
-    /// because both transitions were owed at `now` whether or not anybody called: they
-    /// are the clock's work, not the reader's. Nothing else about a record changes here,
-    /// so repeated reads stay identical once the transitions are done.
+    /// because every transition below was owed at `now` whether or not anybody called:
+    /// they are the clock's work, not the reader's. Nothing else about a record changes
+    /// here, so repeated reads stay identical once the transitions are done.
     ///
-    /// Two transitions are owed:
+    /// Three transitions are owed:
     ///
     /// * `Initializing` -> `Active`, [`INSTANCE_ACTIVATION_DELAY`] after the create;
     /// * the REMOVAL of an instance whose deletion was accepted, together with everything
     ///   addressed by it ([`Self::remove_instance`]), [`INSTANCE_DELETION_DELAY`] after
-    ///   the delete — which is why a `Deleting` record is still readable before then.
+    ///   the delete — which is why a `Deleting` record is still readable before then;
+    /// * the SETTLEMENT of a flow run that is still in progress
+    ///   ([`DataIntegrationFlowExecutionRecord::settle`]),
+    ///   [`FLOW_EXECUTION_SETTLE_DELAY`] after it began — which is why a listing taken
+    ///   straight after the flow write still reports the run `IN_PROGRESS`, and a client
+    ///   polling for it to finish converges.
     ///
-    /// The scan runs under the state lock and touches every stored record, so its cost
-    /// is bounded by [`MAX_INSTANCES`] — the cap `CreateInstance` enforces — and by
-    /// nothing a caller controls beyond it.
+    /// The scan runs under the state lock. Its instance pass is bounded by
+    /// [`MAX_INSTANCES`] — the cap `CreateInstance` enforces — and its run pass is both
+    /// bounded by the per-instance cap on runs ([`MAX_FLOW_EXECUTIONS_PER_INSTANCE`]) and
+    /// skipped entirely unless a settlement is due ([`Self::next_flow_run_settlement`]), so
+    /// a call that has no clock work to do pays nothing for the runs the store holds.
     pub fn materialize_due_transitions(&mut self, now: SystemTime) {
         for record in self.instances.values_mut() {
             if record.state == INSTANCE_STATE_INITIALIZING && record.active_due <= now {
                 record.state = INSTANCE_STATE_ACTIVE.to_string();
             }
+        }
+        if self
+            .next_flow_run_settlement
+            .is_some_and(|due| due <= now)
+        {
+            self.settle_due_flow_runs(now);
         }
         let settled: Vec<String> = self
             .instances
@@ -1362,6 +1500,26 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         for instance_id in settled {
             self.remove_instance(&instance_id);
         }
+    }
+
+    /// Settle every run whose terminal status the clock owes at `now`, and record when the
+    /// next settlement falls due.
+    ///
+    /// Each run settles AT the instant it was owed rather than at `now`, so when a run ended
+    /// does not depend on when it was next read, and the pass leaves
+    /// [`Self::next_flow_run_settlement`] naming the earliest instant still pending — `None`
+    /// once every stored run has settled, which is what keeps later calls off this pass.
+    fn settle_due_flow_runs(&mut self, now: SystemTime) {
+        let mut next: Option<SystemTime> = None;
+        for record in self.flow_executions.values_mut() {
+            if let Some(due) = record.settle_due.filter(|due| *due <= now) {
+                record.settle(due);
+            }
+            if let Some(due) = record.settle_due {
+                next = Some(next.map_or(due, |held: SystemTime| held.min(due)));
+            }
+        }
+        self.next_flow_run_settlement = next;
     }
 
     /// Take `instance_id` out of this store, with everything addressed by it.
@@ -1726,6 +1884,159 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             .get(&flow_execution_key(instance_id, flow_name, execution_id))
     }
 
+    /// The source one run over `source` reports, or `None` when this service holds nothing
+    /// at that source for a run to have read.
+    ///
+    /// A DATASET source names a dataset of this instance's data lake, whose data the service
+    /// already holds, so a run over it reports that dataset by the ARN the DATASET itself
+    /// carries ([`DataLakeDatasetRecord::arn`]) — the full `arn:aws:scn:<region>:<account>:\
+    /// instance/<instanceId>/namespaces/<namespace>/datasets/<dataset>` form the execution
+    /// shape's `datasetIdentifier` is patterned on, whichever of the two forms the flow's own
+    /// configuration spelled ([`tagged_resource`] reads both). An identifier naming no
+    /// dataset of this store names no data to read, and so no run.
+    ///
+    /// An S3 source is different in KIND, not merely unresolved: a run over it reports the
+    /// OBJECT it read (`DataIntegrationFlowS3Source` requires a `key`, "The S3 object key of
+    /// the S3 source", where the flow's own configuration carries only a bucket and a
+    /// prefix), and such an object exists only once one has been put under that prefix —
+    /// which is what the `prefix` member documents as the trigger for ingestion — so an S3
+    /// source has no run until then.
+    pub fn flow_source_run_info(
+        &self,
+        source: &DataIntegrationFlowSource,
+    ) -> Option<DataIntegrationFlowExecutionSourceInfo> {
+        if source.source_type != FLOW_ENDPOINT_TYPE_DATASET {
+            return None;
+        }
+        let identifier = &source.dataset_source.as_ref()?.dataset_identifier;
+        let key = match tagged_resource(identifier)? {
+            TaggedResource::Dataset(key) => key,
+            _ => return None,
+        };
+        let dataset = self.datasets.get(&key)?;
+        Some(DataIntegrationFlowExecutionSourceInfo {
+            source_type: FLOW_ENDPOINT_TYPE_DATASET.to_string(),
+            s3_source: None,
+            dataset_source: Some(DataIntegrationFlowDatasetSource {
+                dataset_identifier: dataset.arn.clone(),
+            }),
+        })
+    }
+
+    /// Whether flow `flow_name` of `instance_id` already holds a run over the source
+    /// `source_info` describes — a run reporting the same source is a run over it.
+    fn flow_has_run_over(
+        &self,
+        instance_id: &str,
+        flow_name: &str,
+        source_info: &DataIntegrationFlowExecutionSourceInfo,
+    ) -> bool {
+        let dataset_of = |info: &DataIntegrationFlowExecutionSourceInfo| {
+            info.dataset_source
+                .as_ref()
+                .map(|source| source.dataset_identifier.clone())
+        };
+        let source = (source_info.source_type.clone(), dataset_of(source_info));
+        self.flow_executions_from(instance_id, flow_name, "")
+            .any(|record| {
+                record.source_info.as_ref().is_some_and(|stored| {
+                    (stored.source_type.clone(), dataset_of(stored)) == source
+                })
+            })
+    }
+
+    /// Begin the runs flow `flow_name` of `instance_id` is owed at `now`, and report how
+    /// many began.
+    ///
+    /// A flow a caller creates is triggered by a change at its source
+    /// ([`FLOW_TRIGGER_TYPE_SOURCE_CHANGE`]) and the model binds no operation that starts a
+    /// run, so this is the only producer of one: a flow that comes to READ a data-lake
+    /// dataset — at the create that defined it over that dataset, or at the update that
+    /// pointed it there — reads the data that dataset already holds, which is the first
+    /// source change the flow sees, so one run begins over each such source
+    /// ([`Self::flow_source_run_info`] decides which sources those are). A source the flow is
+    /// already running over starts nothing further, so re-stating a definition adds no run
+    /// and a flow's runs stay one per source it has come to read.
+    ///
+    /// Growth is bounded at this one site: the instance's run count is held to
+    /// [`MAX_FLOW_EXECUTIONS_PER_INSTANCE`] before each insert, evicting the oldest run when
+    /// a new one is begun at the cap, so no sequence of writes a caller makes — a flow
+    /// pointed at one dataset after another included — grows this store without limit. A run
+    /// also does not outlive its flow ([`Self::remove_flow`]) or its instance
+    /// ([`Self::drop_instance_flow_executions`]).
+    pub fn start_due_flow_runs(
+        &mut self,
+        instance_id: &str,
+        flow_name: &str,
+        now: SystemTime,
+    ) -> usize {
+        let Some(flow) = self.flow(instance_id, flow_name) else {
+            return 0;
+        };
+        // Collected first so the inserts below are not made while the flow is borrowed.
+        let sources: Vec<DataIntegrationFlowExecutionSourceInfo> = flow
+            .sources
+            .iter()
+            .filter_map(|source| self.flow_source_run_info(source))
+            .collect();
+        let mut started = 0;
+        for source_info in sources {
+            // Checked inside the loop, so two sources naming one dataset are one source
+            // change and get one run, exactly as a re-stated definition does.
+            if self.flow_has_run_over(instance_id, flow_name, &source_info) {
+                continue;
+            }
+            // The store keeps every run for the life of its flow, so the one site that adds
+            // one holds the instance to its cap: a run begun at the cap makes room by
+            // dropping the instance's oldest, which is what keeps the stored population
+            // bounded however many sources a caller writes over a flow's life.
+            while self.instance_flow_execution_count(instance_id) >= MAX_FLOW_EXECUTIONS_PER_INSTANCE
+            {
+                let Some(oldest) = self.oldest_instance_flow_run(instance_id) else {
+                    break;
+                };
+                self.flow_executions.remove(&oldest);
+            }
+            let Some(execution_id) = self.fresh_flow_execution_id(instance_id, flow_name) else {
+                continue;
+            };
+            let record = DataIntegrationFlowExecutionRecord::started(
+                instance_id,
+                flow_name,
+                &execution_id,
+                source_info,
+                now,
+            );
+            // The instant this run's settlement falls due, kept beside the store so the
+            // clock's pass over the runs runs only when one is actually owed.
+            if let Some(due) = record.settle_due {
+                self.next_flow_run_settlement = Some(
+                    self.next_flow_run_settlement
+                        .map_or(due, |held| held.min(due)),
+                );
+            }
+            self.flow_executions.insert(
+                flow_execution_key(instance_id, flow_name, &execution_id),
+                record,
+            );
+            started += 1;
+        }
+        started
+    }
+
+    /// A fresh `executionId` for a run of flow `flow_name` of `instance_id`: a lowercase-hex
+    /// v4 UUID, as the model's `UUID` shape requires, that this flow holds no run under.
+    ///
+    /// `None` when [`ID_MINT_ATTEMPTS`] draws collided, for the same reason as
+    /// [`Self::fresh_instance_id`].
+    pub fn fresh_flow_execution_id(&self, instance_id: &str, flow_name: &str) -> Option<String> {
+        (0..ID_MINT_ATTEMPTS).map(|_| new_uuid_v4()).find(|candidate| {
+            !self
+                .flow_executions
+                .contains_key(&flow_execution_key(instance_id, flow_name, candidate))
+        })
+    }
+
     /// Every stored run of flow `flow_name` of instance `instance_id` whose `executionId`
     /// sorts at or after `from` (`""` for the whole flow), in `executionId` order: the
     /// contiguous span of the key space that flow's runs occupy ([`flow_execution_key`] puts
@@ -1744,6 +2055,38 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
                 instance == instance_id && flow == flow_name
             })
             .map(|(_, record)| record)
+    }
+
+    /// Every stored run of `instance_id`, across all of its flows, with the key it is held
+    /// under: the contiguous span of the key space that instance's runs occupy
+    /// ([`flow_execution_key`] puts the instance first).
+    fn instance_flow_executions<'a>(
+        &'a self,
+        instance_id: &'a str,
+    ) -> impl Iterator<Item = (&'a FlowExecutionKey, &'a DataIntegrationFlowExecutionRecord)> + 'a
+    {
+        self.flow_executions
+            .range(flow_execution_key(instance_id, "", "")..)
+            .take_while(move |((instance, _, _), _)| instance == instance_id)
+    }
+
+    /// How many runs `instance_id` holds, across all of its flows — what
+    /// [`MAX_FLOW_EXECUTIONS_PER_INSTANCE`] caps.
+    pub fn instance_flow_execution_count(&self, instance_id: &str) -> usize {
+        self.instance_flow_executions(instance_id).count()
+    }
+
+    /// The key of the run of `instance_id` that began FIRST — the one an instance at
+    /// [`MAX_FLOW_EXECUTIONS_PER_INSTANCE`] drops to make room for a new one.
+    ///
+    /// Ordered by the instant the run began, then by the key it is held under, so the choice
+    /// is definite even between two runs one write began together.
+    fn oldest_instance_flow_run(&self, instance_id: &str) -> Option<FlowExecutionKey> {
+        self.instance_flow_executions(instance_id)
+            .min_by(|(left_key, left), (right_key, right)| {
+                (left.start_time, *left_key).cmp(&(right.start_time, *right_key))
+            })
+            .map(|(key, _)| key.clone())
     }
 
     /// Drop every flow execution of `instance_id`, for the same reason as
