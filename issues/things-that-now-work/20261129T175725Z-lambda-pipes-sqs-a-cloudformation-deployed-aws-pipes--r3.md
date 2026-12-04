@@ -40,3 +40,47 @@ Actual (emulator): the result queue produces no messages for the entire window �
 3. sqs.send_message(QueueUrl=SourceQueueUrl, MessageBody='{"type":"drop","marker":"<drop-marker>"}') and sqs.send_message(QueueUrl=SourceQueueUrl, MessageBody='{"type":"keep","marker":"<keep-marker>"}').
 4. Poll sqs.receive_message(QueueUrl=ResultQueueUrl, MaxNumberOfMessages=10, WaitTimeSeconds=5) for ~90 s, deleting each received message, and collect the `marker` of every JSON body seen.
 5. Expect the collected set to contain the keep marker and NOT the drop marker. On the emulator the set stays empty and the check is terminated with `Check timed out after 60.0s`.
+
+## Resolution
+
+SERVED, and NOT REPRODUCIBLE as reported — nothing in this change repairs a data-plane defect, so
+a later reader must not take the pipes data plane or the `AWS::Pipes::Pipe` provider as having been
+repaired here. The non-delivery this report names — a template-provisioned pipe that reports healthy
+and performs no source receive and no target invocation — was not found in any configuration the
+report's own scenario can be driven in. What the report asks for is served, and the two axes of it
+that no suite covered are now pinned.
+
+What was driven, and what each leg answered:
+
+1. The report's whole deployment, with every detail it states: a template that names NO resource
+   (so every physical id, the pipe's name included, is the deployment's own), both IAM
+   capabilities, an `AWS::IAM::Role` whose inline policy grants `sqs:SendMessage` on the result
+   queue beside `logs:*` on `*`, an inline-`ZipFile` python3.12 forwarder whose `Handler` names its
+   module's `handler` attribute with a 30-second `Timeout` and `RESULT_QUEUE_URL` from
+   `{"Ref": "ResultQueue"}`, the pipe's execution role, and the pipe itself with
+   `SqsQueueParameters.BatchSize` 1, the declared `FilterCriteria` and a
+   `LambdaFunctionParameters.InvocationType` of `REQUEST_RESPONSE` and no `DesiredState`. It
+   deploys to `CREATE_COMPLETE`, the declared pipe rests `RUNNING`, the drop-marked record sent
+   first is consumed from the source without reaching the target, the keep-marked record reaches
+   the Lambda target and the body the handler forwards reads back off the result queue, and the
+   source is drained of both.
+2. The two axes left open are now rows of
+   `core/router/tests/all/cfn_declared_pipe_filter_delivery_to_a_polling_client.rs`: the LANGUAGE a
+   declared `FilterCriteria` is written in (a JSON body; a YAML body with the short-form
+   intrinsics, a `|` block scalar handler and the pattern as a quoted scalar; the same YAML body
+   with the pattern composed by `!Sub` out of a stack parameter) and the READING the consumer
+   downstream of the target does (a `ReceiveMessage` long poll of five seconds, of one second and
+   of none at all, every message DELETED as it is read), beside the `BatchSize` the records are
+   polled under and the share of them the filter admits.
+3. `core/router/tests/all/pipes_declared_filter_delivery_to_a_polling_client_on_a_started_emulator.rs`
+   drives the report's shape against the emulator a client STARTS — the built binary on its own
+   port, request authentication on, every call signed over TLS — read by that same long-polling,
+   deleting consumer, with nothing describing the pipe between the send and the delivery.
+
+The check's own replay key is unchanged: a harness `Timeout` with no assertion reached, which
+reports no status, error code, error message or member that differs. The replay carries no
+step-level evidence of which leg stalls, and every leg the scenario drives is served and asserted
+green by the suites above beside the ones that already pinned this chain
+(`core/router/tests/all/cloudformation_deployed_pipe_filter_lambda_target.rs`,
+`core/router/tests/all/cfn_declared_pipe_delivery_whatever_the_template_states.rs`,
+`core/router/tests/all/pipes_declared_pipe_delivers_on_a_started_emulator.rs`).
