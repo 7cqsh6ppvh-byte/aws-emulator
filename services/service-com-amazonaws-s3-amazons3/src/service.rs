@@ -1107,19 +1107,17 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
             crate::state::INVALID_CONFIGURATION_ID_CODE,
             crate::state::INVALID_CONFIGURATION_ID_MESSAGE.to_string(),
         ),
-        // `UpdateObjectEncryption`'s payload: a KMS key ARN that is not one is an
-        // `InvalidRequest` naming the requirement and then WHY the value does not meet it,
-        // the way S3 quotes an ARN parser's own diagnostic
-        // ([`crate::state::malformed_arn_reason`]); anything else about the container is
-        // the `InvalidRequest` that operation publishes for a payload that names no usable
-        // encryption type.
+        // `UpdateObjectEncryption`'s payload: the target key is named by a full KMS key ARN
+        // and nothing else ("you must specify the full Amazon Web Services KMS key ARN. The
+        // KMS key ID and KMS key alias aren't supported", `SSEKMSEncryption$KMSKeyArn`), so a
+        // value outside the form that member publishes is an `InvalidRequest` naming that
+        // FORM — one sentence for every value outside it, whichever way it falls short
+        // ([`crate::state::INVALID_KMS_KEY_ARN_FORMAT_MESSAGE`]); anything else about the
+        // container is the `InvalidRequest` that operation publishes for a payload that names
+        // no usable encryption type.
         "objectEncryption" => {
             let message = if segments.any(|segment| segment == "kMSKeyArn") {
-                format!(
-                    "Requests modifying object encryption configuration to SSE-KMS require a \
-                     valid target kms key arn: {}",
-                    crate::state::malformed_arn_reason(rejected)
-                )
+                crate::state::INVALID_KMS_KEY_ARN_FORMAT_MESSAGE.to_string()
             } else {
                 "Requests that modify an object encryption configuration require a valid \
                  new encryption type. Valid values are SSEKMS. Modify the request to \
@@ -1636,13 +1634,14 @@ const ID_ADDRESSED_CONFIGURATION_ROUTES: &[(&str, &str, &str)] = &[
 /// The refusal S3 publishes for a body member whose value the validating walk WITHHELD.
 ///
 /// The walk drops the value of a member the model marks `@sensitive`
-/// (`SSEKMSEncryption$KMSKeyArn` is one), and S3's published refusal for that member names
-/// WHY the submitted ARN is not one — a reason read off the value itself
-/// ([`crate::state::malformed_arn_reason`]). So the value half is restored from the door's
-/// own echo of the request and the clause is then worded by [`s3_refusal`], the one place
-/// S3's refusal rules live: a value this service publishes a refusal for keeps that
-/// refusal, and everything else keeps exactly the wording the walk behind the door would
-/// have given it.
+/// (`SSEKMSEncryption$KMSKeyArn` is one), so a refusal it words for such a member quotes a
+/// value that is no longer there. The value half is restored from the door's own echo of the
+/// request and the clause is then worded by [`s3_refusal`], the one place S3's refusal rules
+/// live: a value this service publishes a refusal for keeps that refusal — which for the KMS
+/// key ARN is fixed text naming the FORM the member requires
+/// ([`crate::state::INVALID_KMS_KEY_ARN_FORMAT_MESSAGE`]), so the submitted ARN reaches no
+/// answer of this service — and everything else keeps exactly the wording the walk behind the
+/// door would have given it.
 fn submitted_value_wording(
     refused: &[(Violation, ::service_common::validation::SubmittedEcho)],
 ) -> Option<Refused> {
@@ -1854,9 +1853,9 @@ const TAGGING_DIRECTIVE_HEADER: &str = "x-amz-tagging-directive";
 /// not refuse is handed to the operation, which owns deserialize -> validate -> handle ->
 /// serialize exactly as before.
 ///
-/// * `UpdateObjectEncryption` — the refusal of a KMS key ARN that is not one names WHY, a
-///   reason read off the submitted ARN, which the validating walk withholds because the
-///   model marks that member `@sensitive` ([`submitted_value_wording`]).
+/// * `UpdateObjectEncryption` — its payload's KMS key ARN is `@sensitive`, so the validating
+///   walk withholds the value its refusal would otherwise quote; the door restores it and
+///   this service words the refusal of that member itself ([`submitted_value_wording`]).
 /// * `CopyObject` and `UploadPartCopy` — the refusal of an `x-amz-copy-source` the modelled
 ///   pattern rejects carries the sentence its fault publishes and the argument pair naming
 ///   the header ([`uri_value_wording`]).
@@ -1914,8 +1913,9 @@ fn front_door<Eng: Send + Sync + 'static>(
     // resolves itself.
     let mut table = management_events::audited_table(engine);
     // The one object-plane call this service serves behind a door and records as neither
-    // class: the refusal of a KMS key ARN that is not one names WHY, a reason read off the
-    // submitted ARN ([`submitted_value_wording`]). It acts on one object's contents, so no
+    // class: its payload's KMS key ARN is `@sensitive`, so the refusal of that member is
+    // worded by this service rather than by the walk that withheld the value
+    // ([`submitted_value_wording`]). It acts on one object's contents, so no
     // management record may hold it (see [`management_events`] for which calls are in neither
     // catalog).
     //

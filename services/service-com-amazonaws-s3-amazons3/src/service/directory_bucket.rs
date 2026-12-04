@@ -377,9 +377,41 @@ pub fn refusal_key(operation: &str) -> Option<&'static str> {
 /// It is NOT what a read of a bucket SUBRESOURCE earns ([`SUBRESOURCE_READS`]) or what a PUT
 /// submitting a bucket-configuration document earns
 /// ([`not_a_create_bucket_configuration_message`]): each of those is refused in its own class,
-/// and this sentence answers the calls that are left.
+/// and this sentence answers the calls that are left — bar the few AWS publishes a sentence of
+/// its own for ([`published_refusal_message`]).
 pub fn unsupported_message(feature: &str) -> String {
     format!("This bucket does not support {feature}.")
+}
+
+/// The catalogued operations AWS publishes a refusal sentence of its OWN for, each with that
+/// sentence — which is what S3 answers such a call with, in place of the feature sentence
+/// [`unsupported_message`] words.
+///
+/// The feature sentence is the FAMILY wording: a call asking a directory bucket for a plane
+/// that kind of bucket does not have is told which plane it asked for. A handful of calls are
+/// refused in a sentence AWS writes for the CALL instead, naming the operation and the bucket
+/// kind, and a sentence AWS publishes is the sentence S3 sends — so those are kept here, by
+/// operation, rather than bent into the family's shape.
+///
+/// Recorded behaviour, one entry per sentence recorded: re-keying an object of an S3 Express
+/// One Zone bucket (`UpdateObjectEncryption`, `PUT /{Bucket}/{Key+}?encryption`) is refused
+/// with the sentence below, which names the put of an object's encryption and the bucket kind
+/// that does not serve it. The CODE and STATUS are the family's
+/// ([`crate::state::NOT_IMPLEMENTED_CODE`], HTTP 501): what differs is the sentence alone.
+pub const PUBLISHED_DIRECTORY_BUCKET_REFUSALS: [(&str, &str); 1] = [(
+    "UpdateObjectEncryption",
+    "This Put Encryption operation is not supported for S3 directory buckets.",
+)];
+
+/// The sentence AWS publishes for `operation`'s directory-bucket refusal
+/// ([`PUBLISHED_DIRECTORY_BUCKET_REFUSALS`]), or `None` for a call refused in the feature
+/// sentence ([`unsupported_message`]) — which is every catalogued call this table does not
+/// name.
+pub fn published_refusal_message(operation: &str) -> Option<&'static str> {
+    PUBLISHED_DIRECTORY_BUCKET_REFUSALS
+        .into_iter()
+        .find(|(named, _)| *named == operation)
+        .map(|(_, message)| message)
 }
 
 /// The operation that answers a request asking its directory bucket for something that kind of
@@ -429,9 +461,10 @@ impl RefuseUnsupportedOperation {
     /// * every other catalogued call is refused for the FEATURE the bucket does not have: the
     ///   code S3 answers a request whose address implies functionality it does not implement
     ///   for the resource addressed ([`crate::state::NOT_IMPLEMENTED_CODE`], HTTP 501) and the
-    ///   sentence naming that feature ([`unsupported_message`]). A request that carries no
-    ///   document at all submits none for the first refusal to name, whichever call it
-    ///   addressed, so it is answered here too.
+    ///   sentence naming that feature ([`unsupported_message`]) — or, for a call AWS publishes
+    ///   a sentence of its OWN for, that sentence ([`published_refusal_message`]). A request
+    ///   that carries no document at all submits none for the first refusal to name, whichever
+    ///   call it addressed, so it is answered here too.
     fn refusal(&self, req: &RtRequest) -> Option<RtResponse> {
         let submitted = configuration_document(self.operation)
             .and_then(|_| submitted_document_element(req));
@@ -449,7 +482,8 @@ impl RefuseUnsupportedOperation {
             None => (
                 crate::state::NOT_IMPLEMENTED_CODE,
                 crate::state::NOT_IMPLEMENTED_STATUS,
-                unsupported_message(self.feature),
+                published_refusal_message(self.operation)
+                    .map_or_else(|| unsupported_message(self.feature), str::to_string),
             ),
         };
         let refusal = crate::scaffolded::UnmodeledMessage { message };

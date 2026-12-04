@@ -3283,38 +3283,6 @@ pub fn is_kms_key_arn(value: &str) -> bool {
 /// (`arn:aws:kms:<region>:<account-id>:key/<key-id>`).
 const KMS_KEY_RESOURCE_PREFIX: &str = "key/";
 
-/// Why `value` is not an ARN, as AWS states it where a refusal quotes the reason.
-///
-/// The ARN grammar is the published one [`is_arn_of`] reads —
-/// `arn:<partition>:<service>:<region>:<account-id>:<resource>` — and the diagnostics are
-/// the ones AWS's own ARN parser publishes for each way a value breaks it, in the order it
-/// checks them: the `arn:` prefix, the six sections, then the three sections that may not
-/// be empty. The last arm is for a value that IS an ARN and still does not name the
-/// resource the member requires.
-///
-/// Nothing here is derived from the recorded request: the reason comes from `value`'s own
-/// shape, and `value` itself is not in any of the sentences.
-pub fn malformed_arn_reason(value: &str) -> &'static str {
-    const PREFIX: &str = "arn:";
-    if !value.starts_with(PREFIX) {
-        return "Malformed ARN - doesn't start with 'arn:'";
-    }
-    let fields: Vec<&str> = value.splitn(6, ':').collect();
-    if fields.len() < 6 {
-        return "Malformed ARN - doesn't contain enough sections";
-    }
-    if fields[1].is_empty() {
-        return "Malformed ARN - no AWS partition";
-    }
-    if fields[2].is_empty() {
-        return "Malformed ARN - no AWS service";
-    }
-    if fields[5].is_empty() {
-        return "Malformed ARN - no AWS resource";
-    }
-    "Invalid ARN - the ARN does not name the resource this member requires"
-}
-
 /// Whether `configuration` is one S3 applies to a bucket, and what is wrong with it when
 /// it is not.
 ///

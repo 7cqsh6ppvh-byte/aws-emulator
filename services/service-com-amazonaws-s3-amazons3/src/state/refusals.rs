@@ -1141,6 +1141,22 @@ pub const DEFAULT_BUCKET_KEY_ENABLED: bool = false;
 /// what an upload supplying its own key is judged by.
 pub const SSE_C_ENCRYPTION_TYPE: &str = "SSE-C";
 
+/// The `<Message>` S3 refuses a re-encryption whose target KMS key ARN is not a full KMS key
+/// ARN with: `UpdateObjectEncryption`'s `KMSKeyArn` names one form and one form only.
+///
+/// "Specifies the Amazon Web Services KMS key Amazon Resource Name (ARN) to use for the
+/// updated server-side encryption type … you must specify the full Amazon Web Services KMS key
+/// ARN. The KMS key ID and KMS key alias aren't supported"
+/// (`SSEKMSEncryption$KMSKeyArn`, whose `@pattern` spells that form:
+/// `^arn:aws[a-zA-Z0-9-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$`). So every value
+/// outside that form — a key id, an alias, an alias ARN, another service's ARN, a value that
+/// is no ARN at all, one outside the member's published length — names no key ARN for the
+/// member, and S3 refuses them all with this one sentence: FIXED text naming the FORM the
+/// member requires, with nothing of the submitted value in it.
+pub const INVALID_KMS_KEY_ARN_FORMAT_MESSAGE: &str =
+    "Invalid KMS Key ARN format. You must provide the full KMS Key ARN to make an \
+     UpdateObjectEncryption request";
+
 /// The REASON clause S3 refuses an upload that supplies its own encryption key into a bucket
 /// whose default encryption configuration blocks that type with, as [`authorization_denial`]
 /// words the sentence around it: the setting prevented the write, and what the caller is told

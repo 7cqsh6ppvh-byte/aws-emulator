@@ -30,15 +30,18 @@
 //!   owned by the bucket owner's Amazon Web Services account" (the operation's own
 //!   documentation), so every row that is SERVED names a key KMS really holds for this
 //!   account and Region — created here with KMS's own `CreateKey` over the shared engine —
-//!   and a target ARN KMS resolves to none of this account's keys is refused `AccessDenied`
+//!   and a target ARN naming ANOTHER account is refused `AccessDenied`
 //!   ([`a_target_key_outside_this_account_is_refused_and_re_encrypts_nothing`] spans that
-//!   rule).
+//!   rule). A key ARN of this account that this endpoint resolves no usable key for is a
+//!   different answer — KMS's own failure, relayed — and lives with the rest of this
+//!   operation's target-key and source-object refusal classes in
+//!   [`super::object_encryption_update_refusal_classes`].
 
 use service_com_amazonaws_s3_amazons3::service::wire::XML_NAMED_UNION_MEMBERS;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{create_bucket, router, send, send_bytes, Answer};
-use super::kms_key_references::{created_key, kms_arn, router_with_kms, REGION};
+use super::kms_key_references::{created_key, router_with_kms, REGION};
 use super::object_and_tagging_roundtrip::{expected_etag, get_object, put_object, text};
 use super::object_versioning::set_versioning;
 
@@ -109,7 +112,23 @@ const SSE_KMS: &str = "aws:kms";
 /// bucket owner's own: recorded behaviour, the sentence stating the requirement the key has
 /// to meet, which its `@documentation` paraphrases at greater length
 /// (`smithy_query(query="doc",shape="UpdateObjectEncryption")`).
-const FOREIGN_KEY_MESSAGE: &str = "The KMS key must be from the same account as the bucket";
+///
+/// `pub(crate)`: the suite spanning this operation's other target-key refusal class
+/// ([`super::object_encryption_update_refusal_classes`]) pins the two against each other, so
+/// the ownership sentence is stated once.
+pub(crate) const FOREIGN_KEY_MESSAGE: &str =
+    "The KMS key must be from the same account as the bucket";
+
+/// The `InvalidRequest` sentence this operation publishes for a `KMSKeyArn` outside the form
+/// the member requires \u2014 fixed text naming that form, with nothing of the submitted value in
+/// it: "you must specify the full Amazon Web Services KMS key ARN. The KMS key ID and KMS key
+/// alias aren't supported" (`SSEKMSEncryption$KMSKeyArn`).
+///
+/// Spelled out here rather than read from the crate, so this suite pins the wording a client
+/// branches on and not merely that the handler and the test agree.
+const INVALID_KEY_ARN_FORMAT_MESSAGE: &str =
+    "Invalid KMS Key ARN format. You must provide the full KMS Key ARN to make an \
+     UpdateObjectEncryption request";
 
 /// The `ObjectEncryption` payload naming `key_arn`, with the S3 Bucket Key setting when the
 /// case carries one.
@@ -149,7 +168,11 @@ pub(crate) async fn update_object_encryption(
 }
 
 /// `HEAD /<bucket>/<key>` — `HeadObject`.
-async fn head_object(router: &MultiServiceRouter, bucket: &str, key: &str) -> Answer {
+///
+/// `pub(crate)`: the suite that spans this operation's SOURCE and TARGET refusal classes
+/// ([`super::object_encryption_update_refusal_classes`]) reads back the object a refused call
+/// had to leave alone through this one reader.
+pub(crate) async fn head_object(router: &MultiServiceRouter, bucket: &str, key: &str) -> Answer {
     send_bytes(router, "HEAD", &format!("/{bucket}/{key}"), &[], b"").await
 }
 
@@ -398,39 +421,30 @@ async fn an_update_naming_a_kms_key_arn_that_is_not_one_is_an_invalid_request() 
         stored.status
     );
 
-    // Each row is a value outside `NonEmptyKmsKeyArnString`'s published pattern, paired
-    // with the reason the refusal quotes: the ARN grammar is
-    // `arn:<partition>:<service>:<region>:<account-id>:<resource>`, and the reason names
-    // the first thing about the value that breaks it. The rows differ in WHICH part breaks.
-    for (value, reason) in [
-        (
-            "not-a-valid-kms-key-arn-string",
-            "Malformed ARN - doesn't start with 'arn:'",
-        ),
-        (
-            "1234abcd-12ab-34cd-56ef-1234567890ab",
-            "Malformed ARN - doesn't start with 'arn:'",
-        ),
-        (
-            "arn:aws:kms:us-east-1:0000",
-            "Malformed ARN - doesn't contain enough sections",
-        ),
-        (
-            "arn::kms:us-east-1:000000000000:key/1234abcd",
-            "Malformed ARN - no AWS partition",
-        ),
-        (
-            "arn:aws::us-east-1:000000000000:key/1234abcd",
-            "Malformed ARN - no AWS service",
-        ),
-        (
-            "arn:aws:kms:us-east-1:000000000000:",
-            "Malformed ARN - no AWS resource",
-        ),
-        (
-            "arn:aws:s3:us-east-1:000000000000:key/1234abcd",
-            "Invalid ARN - the ARN does not name the resource this member requires",
-        ),
+    // Each row is a value outside `NonEmptyKmsKeyArnString`'s published pattern
+    // (`^arn:aws[a-zA-Z0-9-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$`, with
+    // `length {min 20, max 2048}`), which is the FULL key ARN the member requires and nothing
+    // else: "you must specify the full Amazon Web Services KMS key ARN. The KMS key ID and KMS
+    // key alias aren't supported" (`SSEKMSEncryption$KMSKeyArn`). The rows differ in WHICH part
+    // of that form the value misses — every field of the ARN grammar in turn, the two other
+    // spellings of a KMS key the member does NOT take (a bare key id, an alias name and an
+    // alias ARN), a key ARN of another service's namespace, a value that is no ARN at all and
+    // one under the published length floor — and S3 answers all of them with the ONE sentence
+    // naming the form.
+    for value in [
+        "not-a-valid-kms-key-arn-string",
+        "1234abcd-12ab-34cd-56ef-1234567890ab",
+        "alias/the-objects-key",
+        "arn:aws:kms:us-east-1:000000000000:alias/the-objects-key",
+        "arn:aws:kms:us-east-1:0000",
+        "arn::kms:us-east-1:000000000000:key/1234abcd",
+        "arn:aws::us-east-1:000000000000:key/1234abcd",
+        "arn:aws:kms:us-east-1:000000000000:",
+        "arn:aws:s3:us-east-1:000000000000:key/1234abcd",
+        "arn:aws:kms:us-east-1:00000000000:key/1234abcd",
+        "arn:aws:kms::000000000000:key/1234abcd",
+        "arn:aws:kms:us-east-1:000000000000:key/",
+        "arn:aws:kms:a",
     ] {
         let answer = update_object_encryption(&router, bucket, key, "", &payload(value, None)).await;
         assert_eq!(
@@ -449,12 +463,9 @@ async fn an_update_naming_a_kms_key_arn_that_is_not_one_is_an_invalid_request() 
         );
         assert_eq!(
             answer.error_message(),
-            format!(
-                "Requests modifying object encryption configuration to SSE-KMS require a \
-                 valid target kms key arn: {reason}"
-            ),
-            "case {value:?}: expected the published message naming the reason {reason:?}, got \
-             {:?}",
+            INVALID_KEY_ARN_FORMAT_MESSAGE,
+            "case {value:?}: expected the published sentence naming the form the member \
+             requires, got {:?}",
             answer.error_message()
         );
 
@@ -498,24 +509,27 @@ async fn a_target_key_outside_this_account_is_refused_and_re_encrypts_nothing() 
     // Each row is a target ARN inside `NonEmptyKmsKeyArnString`'s published pattern
     // (`^arn:aws[a-zA-Z0-9-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$`, so the ARN
     // syntax refusal is not what is under test), paired with whether the update is SERVED.
-    // The refused rows differ in WHY KMS resolves none of this account's keys for them: no
-    // key of this account has that id, the ARN names another account, or it names another
-    // Region. They come FIRST, so each of them is judged against the object as it was
-    // stored; the two served rows close the table as its positive control.
+    // The refused rows name ANOTHER ACCOUNT — the one thing this rule is about — and differ
+    // in which account and which key id they name, including the id of a key this account
+    // really holds, so the refusal is about the account field and not about the key existing.
+    // They come FIRST, so each of them is judged against the object as it was stored; the two
+    // served rows close the table as its positive control. A key ARN of THIS account that
+    // resolves to no usable key is a different class, spanned by
+    // [`super::object_encryption_update_refusal_classes`].
     let rows: &[(&str, String, bool)] = &[
         (
-            "a key ARN of this account and Region that no key has",
-            kms_arn(&format!("key/{unminted}")),
-            false,
-        ),
-        (
-            "the same key id under another account",
+            "an unminted key id under another account",
             format!("arn:aws:kms:{REGION}:111122223333:key/{unminted}"),
             false,
         ),
         (
-            "a key of this account in another Region",
-            held.replace(REGION, "eu-west-1"),
+            "a key this account really holds, named under another account",
+            held.replace(::engine::emulator_account_id(), "444455556666"),
+            false,
+        ),
+        (
+            "a third account, so nothing is keyed to one account id",
+            format!("arn:aws:kms:{REGION}:777788889999:key/{unminted}"),
             false,
         ),
         ("a key this account holds", held.clone(), true),

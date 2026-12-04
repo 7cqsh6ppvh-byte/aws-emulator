@@ -467,6 +467,10 @@ pub enum WriteKey {
 ///   Resource Name (ARN) of the KMS key" (`PutObjectRequest$SSEKMSKeyId`) are three spellings
 ///   of one key, and the value every reader of the object reports is the key itself.
 ///
+/// A key ARN addresses one key at ONE endpoint, its partition included
+/// ([`another_partition`]), so an ARN written for another partition names no key this emulator
+/// can resolve and is refused as the absence it is.
+///
 /// An encryption naming NO key is encrypted under the Amazon Web Services managed key for
 /// this service ([`AWS_MANAGED_KEY_ALIAS`]), whose alias is a PREDEFINED Amazon Web Services
 /// one: such an alias "exists in every account and Region while carrying no target key", and
@@ -503,6 +507,9 @@ pub fn write_key<Eng: Send + Sync + 'static>(
         .kms_key_id
         .as_deref()
         .unwrap_or(AWS_MANAGED_KEY_ALIAS);
+    if let Some(partition) = another_partition(reference) {
+        return WriteKey::Refused(no_endpoint_for(partition));
+    }
     let mut store = kms.lock();
     if kms_store::is_predefined_aws_alias(reference) {
         return match store.associate_predefined_aws_alias(region, reference) {
@@ -512,7 +519,7 @@ pub fn write_key<Eng: Send + Sync + 'static>(
     }
     match store.resolve(region, reference) {
         kms_store::KeyRef::Found(key) if !key.is_usable() => WriteKey::Refused(unusable(key)),
-        kms_store::KeyRef::Found(key) => match wrong_kind_of_key(key) {
+        kms_store::KeyRef::Found(key) => match wrong_kind_of_key(key, GENERATE_DATA_KEY_OPERATION) {
             Some(relay) => WriteKey::Refused(relay),
             None => WriteKey::Resolved(key.arn.clone()),
         },
@@ -549,34 +556,91 @@ pub fn write_key_relay<Eng: Send + Sync + 'static>(
     }
 }
 
-/// Whether KMS, at `region`'s endpoint, resolves `reference` to a key THIS account owns.
+/// The refusal a call that RE-ENCRYPTS an object S3 already holds onto the key `reference`
+/// names meets, or `None` when that key takes the object's envelope.
 ///
-/// The question an operation restricted to the bucket owner's OWN keys asks before it records
-/// a key on a resource: a KMS key ARN names one key in one Region of one account, and KMS
-/// resolves such a reference to a key only when both match the endpoint it was asked of
-/// ([`kms_store::ComAmazonawsKmsTrentserviceState::resolve`]), so a reference another
-/// account's key is named by, one naming a Region this endpoint does not serve, and one no
-/// key exists for all alike resolve nothing here.
+/// The same question [`write_key`] answers for a fresh write, asked of the key the envelope is
+/// moving TO: a key reference this endpoint resolves no key for seals nothing, so the call
+/// fails inside KMS rather than in S3 and S3 relays that failure — the KMS exception's name
+/// qualified by the service that raised it, at this relay family's status, carrying KMS's own
+/// sentence for the reference the request supplied — and the object is left exactly as it was.
+/// The three failures are the write's own, so the two cannot disagree about a key: a reference
+/// no key exists for at this endpoint ([`not_found`]), a key whose key state runs no
+/// cryptographic operation ([`unusable`]), and a key of the wrong KIND to seal an envelope
+/// ([`wrong_kind_of_key`], asked about the operation a re-encryption performs).
 ///
-/// Read-only, unlike [`write_key`]: nothing is materialised for the reference, so asking does
-/// not change what a later caller sees. The reference is taken as given rather than defaulted,
-/// because a member that REQUIRES a key ARN names one.
+/// A KMS key ARN addresses ONE key at ONE endpoint — its partition, its Region and its account
+/// — and KMS resolves such a reference only when the endpoint it is asked of is that one
+/// ([`kms_store::ComAmazonawsKmsTrentserviceState::resolve`] scopes the Region and the account,
+/// [`another_partition`] the partition), so an ARN of another partition, of another Region or
+/// of another account names no key here and is refused rather than recorded.
 ///
-/// An engine carrying no KMS store cannot answer the question at all, which is reported as
-/// nothing contradicting the reference — the same silence [`WriteKey::Unasked`] carries.
+/// Read-only, unlike [`write_key`]: nothing is materialised for the reference — the member this
+/// is asked about REQUIRES a full key ARN, which no predefined alias is — so asking changes
+/// nothing a later caller sees.
+///
+/// An engine carrying no KMS store has no key to resolve and no failure to relay, which is the
+/// silence [`WriteKey::Unasked`] carries.
 ///
 /// LOCKING: this takes the KMS store's lock and no other, under [`write_key`]'s discipline —
 /// a caller holds NONE of this service's own while it asks.
-pub fn resolves_an_owned_key<Eng: Send + Sync + 'static>(
+pub fn target_key_relay<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     reference: &str,
-) -> bool {
-    let Some(kms) = kms_store::service_state(engine) else {
-        return true;
-    };
+) -> Option<Relay> {
+    let kms = kms_store::service_state(engine)?;
+    if let Some(partition) = another_partition(reference) {
+        return Some(no_endpoint_for(partition));
+    }
     let store = kms.lock();
-    matches!(store.resolve(region, reference), kms_store::KeyRef::Found(_))
+    match store.resolve(region, reference) {
+        kms_store::KeyRef::Found(key) if !key.is_usable() => Some(unusable(key)),
+        kms_store::KeyRef::Found(key) => wrong_kind_of_key(key, ENCRYPT_OPERATION),
+        kms_store::KeyRef::NotFound => Some(not_found(region, reference)),
+        // An identifier KMS declines BEFORE resolving anything — one whose account segment is
+        // no account id, or that is no key reference at all — is a want of permission rather
+        // than an absence, which is the caller's own refusal to word and not this relay's.
+        kms_store::KeyRef::MalformedArn | kms_store::KeyRef::UnauthorizedAccount => None,
+    }
+}
+
+/// The PARTITION field of `reference` when `reference` is an ARN written for a partition this
+/// emulator does not serve — so no key it names can be one any endpoint here holds — and `None`
+/// for every other value.
+///
+/// A KMS key ARN addresses one key at one endpoint, and the partition is the first field of
+/// that address: `arn:<partition>:kms:<region>:<account>:key/<key id>`. This emulator serves
+/// one partition, so an ARN written for another names a key no endpoint here can resolve —
+/// whatever its Region, account and key id are — which is reported as the absence it is rather
+/// than silently resolved to a key of this partition that happens to share the id.
+///
+/// The partition this emulator serves is read off an ARN it MINTS, through the tree's one ARN
+/// parse ([`::service_common::arn::parse`]), so this reading and the ARNs the emulator hands
+/// out cannot disagree. A value that is no ARN at all names no partition and is left to KMS to
+/// resolve: a bare key id and an alias carry no endpoint of their own.
+fn another_partition(reference: &str) -> Option<&str> {
+    let parsed = ::service_common::arn::parse(reference)?;
+    let minted = ::engine::emulator_arn(ENDPOINT_PREFIX, "", "x");
+    let served = ::service_common::arn::parse(&minted)?.partition;
+    (parsed.partition != served).then_some(parsed.partition)
+}
+
+/// The relay for an ARN this emulator has NO endpoint for, naming the field that cannot be
+/// served here.
+///
+/// KMS reports such an ARN by naming the part of it that is invalid rather than the resource it
+/// addresses — there is no resource of this endpoint to report — which is the wording its own
+/// failed lookup gives an ARN pinned to another Region ([`kms_store::not_a_key_arn_message`],
+/// the one statement of it), and the same holds one field earlier for an ARN pinned to another
+/// partition. The code and status are this relay family's ([`KMS_NOT_FOUND_CODE`]): what
+/// differs is which part the sentence names.
+fn no_endpoint_for(part: &str) -> Relay {
+    Relay {
+        code: KMS_NOT_FOUND_CODE,
+        status: KMS_NOT_FOUND_STATUS,
+        message: kms_store::not_a_key_arn_message(part),
+    }
 }
 
 /// The relay for a key whose key state mints no data key, worded by KMS for that state.
@@ -634,9 +698,13 @@ fn not_found(region: &str, reference: &str) -> Relay {
 /// ([`kms_store::Cmk::is_symmetric_encryption`], [`kms_store::wrong_key_usage_message`],
 /// [`kms_store::NOT_SYMMETRIC_ENCRYPTION_MESSAGE`]) — the very ones its data-key handler
 /// refuses such a key with — so S3 and KMS cannot disagree about which keys seal a data key.
-fn wrong_kind_of_key(key: &kms_store::Cmk) -> Option<Relay> {
+///
+/// `operation` is the KMS operation the call asked of the key, which the first of the two
+/// sentences names: the data-key call behind a fresh write ([`write_key`]), and the encrypt a
+/// re-encryption of an object S3 already holds performs ([`target_key_relay`]).
+fn wrong_kind_of_key(key: &kms_store::Cmk, operation: &str) -> Option<Relay> {
     let message = if key.key_usage != kms_store::KEY_USAGE_ENCRYPT_DECRYPT {
-        kms_store::wrong_key_usage_message(key, GENERATE_DATA_KEY_OPERATION)
+        kms_store::wrong_key_usage_message(key, operation)
     } else if !key.is_symmetric_encryption() {
         kms_store::NOT_SYMMETRIC_ENCRYPTION_MESSAGE.to_string()
     } else {

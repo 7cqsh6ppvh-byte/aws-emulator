@@ -275,8 +275,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     UpdateObjectEncryptionErrorModeled::NoSuchBucket(NoSuchBucket {}).into(),
                 );
             };
-            let Some(object) = bucket.addressed_object(&input.key, version_id) else {
+            // The VERSION the address resolves to, delete markers among them: the one
+            // `versionId` names, else the key's current version. A version this bucket does
+            // not hold is the 404 ([`no_such_object`]); a version that IS held and is a DELETE
+            // MARKER holds no bytes and carries no encryption, so it is no encryptable source
+            // and is refused as the unencrypted source it is rather than reported as an
+            // address the bucket does not hold.
+            let addressed = match version_id {
+                None => bucket.current_version(&input.key),
+                Some(version_id) => bucket.stored_version(&input.key, version_id),
+            };
+            let Some(held) = addressed else {
                 return Err(no_such_object());
+            };
+            let Some(object) = held.as_object() else {
+                return Err(invalid_request(UNENCRYPTED_SOURCE_MESSAGE.to_string()));
             };
 
             // "The encryption type for the specified object can't be updated because that
@@ -294,36 +307,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // "Source objects that are unencrypted, or encrypted with either dual-layer
             // server-side encryption with KMS keys (DSSE-KMS) or server-side encryption with
-            // customer-provided keys (SSE-C) aren't supported by this operation" — each with
-            // its own published sentence.
-            match object.encryption.sse_algorithm.as_deref() {
-                None => return Err(invalid_request(UNENCRYPTED_SOURCE_MESSAGE)),
-                Some(algorithm) if UNSUPPORTED_SOURCE_ALGORITHMS.contains(&algorithm) => {
-                    return Err(invalid_request(UNSUPPORTED_SOURCE_MESSAGE))
-                }
-                Some(_) => {}
+            // customer-provided keys (SSE-C) aren't supported by this operation" — each kind
+            // with the sentence S3 publishes for it ([`unsupported_source_message`]).
+            if let Some(message) = unsupported_source_message(&object.encryption) {
+                return Err(invalid_request(message));
             }
         }
 
         let region = crate::state::request_region(ctx.parts());
 
-        // WHICH key the object may be re-encrypted onto: "by default, all
+        // WHOSE key the object may be re-encrypted onto: "by default, all
         // UpdateObjectEncryption requests that specify a customer-managed KMS key are
         // restricted to KMS keys that are owned by the bucket owner's Amazon Web Services
-        // account" (this operation's own documentation). This emulator serves ONE account, so
-        // the bucket owner's keys are the keys KMS holds for this account at the Region the
-        // request was signed for, and a target ARN KMS resolves to none of them — another
-        // account's, another Region's, or one no key exists for — is refused with the
-        // `AccessDenied` sentence this operation publishes for exactly that
-        // ([`crate::state::sse_kms::resolves_an_owned_key`] asks KMS, which is the service
-        // that owns the answer). The sentence names no key, so a refusal discloses nothing
-        // about which keys exist, and the object's encryption is left exactly as it was.
-        if !crate::state::sse_kms::resolves_an_owned_key(
-            &*self.engine,
-            &region,
-            &requested.kms_key_arn,
-        ) {
+        // account" (this operation's own documentation). This emulator serves ONE account,
+        // which owns every bucket it holds, so a target ARN naming any other account names a
+        // key the bucket owner does not own and is refused with the `AccessDenied` sentence
+        // this operation publishes for exactly that ([`FOREIGN_KMS_KEY_MESSAGE`]) — the
+        // object's encryption left exactly as it was.
+        if names_another_account(&requested.kms_key_arn) {
             return Err(access_denied(FOREIGN_KMS_KEY_MESSAGE));
+        }
+
+        // WHICH key it may be re-encrypted onto: the envelope is moved onto the key the
+        // request names, so that key is resolved against KMS — the service that owns the
+        // answer — before anything is recorded, and a reference this endpoint resolves no
+        // usable key for fails the call inside KMS. S3 relays KMS's own failure, through the
+        // one seam every write of this service resolves its SSE-KMS key through
+        // ([`crate::state::sse_kms::target_key_relay`]), so a key ARN of another partition or
+        // another Region, one no key exists for, and one whose state or kind seals no
+        // envelope are each answered as KMS answers them — and nothing is written. Asked with
+        // NO guard of this service held, because it reads another service's store through the
+        // shared engine.
+        if let Some(relay) =
+            crate::state::sse_kms::target_key_relay(&*self.engine, &region, &requested.kms_key_arn)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                relay.code,
+                relay.status,
+                relay.message,
+            ));
         }
 
         // Re-encrypting an object S3 already holds moves its ENVELOPE onto the key the
@@ -389,11 +411,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// specified key does not exist", which is the only not-found error this operation publishes
 /// (`smithy_query(query="operation",operation="UpdateObjectEncryption")` reports
 /// `errors: [AccessDenied, InvalidRequest, NoSuchKey]`, and the model carries no
-/// version-specific shape at all). So a version id the bucket never minted, one whose version
-/// has since been permanently deleted, and a key whose current version is a delete marker are
-/// all this one refusal, rather than a code this operation does not publish.
+/// version-specific shape at all). So a version id the bucket never minted and one whose
+/// version has since been permanently deleted are both this one refusal, rather than a code
+/// this operation does not publish.
+///
+/// A key whose addressed version is a DELETE MARKER is NOT one of them: the bucket holds that
+/// version, it just holds no encryptable source — which is the source refusal
+/// ([`unsupported_source_message`]) rather than an address that resolves to nothing.
 fn no_such_object() -> UpdateObjectEncryptionError {
     UpdateObjectEncryptionErrorModeled::NoSuchKey(NoSuchKey {}).into()
+}
+
+/// Whether `key_arn` names a KMS key of an account other than the bucket owner's.
+///
+/// This emulator serves ONE account ([`::engine::emulator_account_id`]), which owns every
+/// bucket it holds, so the bucket owner's account is that one and an ARN whose account field
+/// is any other names a key the bucket owner does not own. Read through the tree's one ARN
+/// parse ([`::service_common::arn::parse`]), so this reading cannot disagree with any other
+/// about which field of an ARN names the account; a value that is no ARN at all names no
+/// account and is left to KMS to resolve, the member's own pattern having already refused
+/// everything but a full key ARN.
+fn names_another_account(key_arn: &str) -> bool {
+    ::service_common::arn::parse(key_arn)
+        .is_some_and(|arn| arn.account != ::engine::emulator_account_id())
 }
 
 /// An `AccessDenied` (403) carrying `message`.
@@ -407,7 +447,7 @@ fn access_denied(message: impl Into<String>) -> UpdateObjectEncryptionError {
 
 /// An `InvalidRequest` (400) carrying `message`, through the unmodelled channel for the
 /// reason [`access_denied`] is.
-fn invalid_request(message: &'static str) -> UpdateObjectEncryptionError {
+fn invalid_request(message: String) -> UpdateObjectEncryptionError {
     crate::scaffolded::Scaffolded::unmodeled(
         crate::state::INVALID_REQUEST_CODE,
         crate::state::INVALID_REQUEST_STATUS,
@@ -425,26 +465,62 @@ const ACCESS_DENIED_STATUS: u16 = 403;
 /// See [`ACCESS_DENIED_CODE`].
 const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
-/// The `ServerSideEncryption` values a SOURCE object this operation will not re-encrypt is
-/// stored under: dual-layer SSE-KMS, and the customer-key encryption whose value the
-/// algorithm enum spells the same way `PutObject`'s header does.
+/// Why the SOURCE object's own encryption stops this operation re-encrypting it, as the
+/// `InvalidRequest` sentence S3 publishes for that kind of source — or `None` for a source
+/// this operation does re-encrypt.
 ///
-/// "Only source objects encrypted with SSE-S3 or SSE-KMS are supported" (this operation's
-/// documentation), so everything else the `ServerSideEncryption` enum publishes is here.
-const UNSUPPORTED_SOURCE_ALGORITHMS: [&str; 2] = ["aws:kms:dsse", "SSE-C"];
+/// "Source objects that are unencrypted, or encrypted with either dual-layer server-side
+/// encryption with KMS keys (DSSE-KMS) or server-side encryption with customer-provided keys
+/// (SSE-C) aren't supported by this operation" and "only source objects encrypted with SSE-S3
+/// or SSE-KMS are supported" (this operation's own documentation): THREE kinds of source,
+/// each refused in its own sentence.
+///
+/// Which kind a stored object is, is read from the encryption it RECORDS rather than from one
+/// member of it: an object stored under a customer-provided key records that key's algorithm
+/// and digest and NO `ServerSideEncryption` at all (`crate::state::sse_customer`, "an SSE-C
+/// object reports no `x-amz-server-side-encryption`"), so reading the algorithm alone would
+/// report such an object as carrying no encryption. The dual-layer kind is the
+/// `ServerSideEncryption` value KMS's second layer is published under
+/// (`crate::state::KMS_SSE_ALGORITHMS`, whose second entry it is), and the single-layer values
+/// beside it — SSE-S3 and SSE-KMS — are the supported sources.
+fn unsupported_source_message(encryption: &crate::state::ObjectEncryption) -> Option<String> {
+    if encryption.sse_customer_algorithm.is_some() || encryption.sse_customer_key_md5.is_some() {
+        return Some(unsupported_source_type_message(
+            crate::state::SSE_C_ENCRYPTION_TYPE,
+        ));
+    }
+    match encryption.sse_algorithm.as_deref() {
+        None => Some(UNENCRYPTED_SOURCE_MESSAGE.to_string()),
+        Some(algorithm) if algorithm == crate::state::KMS_SSE_ALGORITHMS[1] => {
+            Some(unsupported_source_type_message(DSSE_ENCRYPTION_TYPE))
+        }
+        Some(_) => None,
+    }
+}
 
-/// The `InvalidRequest` sentence for a source object that carries no encryption at all,
-/// verbatim from this operation's own list of them.
-const UNENCRYPTED_SOURCE_MESSAGE: &str =
-    "The UpdateObjectEncryption operation doesn't supported unencrypted source objects. Only \
-     source objects encrypted with SSE-S3 or SSE-KMS are supported.";
+/// The `InvalidRequest` sentence for a source object whose encryption TYPE this operation does
+/// not support, naming that type.
+///
+/// FIXED text around the type, which is the one variable part: the sentence states which kind
+/// of source was named and nothing else about the object, the bucket or the request.
+fn unsupported_source_type_message(encryption_type: &str) -> String {
+    format!("Source objects with encryption type '{encryption_type}' are not supported.")
+}
 
-/// The `InvalidRequest` sentence for a source object encrypted with an unsupported type,
-/// from the same list.
-const UNSUPPORTED_SOURCE_MESSAGE: &str =
-    "The UpdateObjectEncryption operation doesn't support source objects with the encryption \
-     type DSSE-KMS or SSE-C. Only source objects encrypted with SSE-S3 or SSE-KMS are \
-     supported.";
+/// How the DUAL-LAYER server-side encryption with KMS keys is named where a refusal names the
+/// encryption TYPE a source object carries, rather than the `ServerSideEncryption` value it is
+/// stored under (`aws:kms:dsse`, `crate::state::KMS_SSE_ALGORITHMS`).
+///
+/// The counterpart of `crate::state::SSE_C_ENCRYPTION_TYPE`, which is the customer-key type's
+/// published name and the one the `EncryptionType` enum carries.
+const DSSE_ENCRYPTION_TYPE: &str = "DSSE";
+
+/// The `InvalidRequest` sentence for a source object that carries no encryption at all —
+/// including a key whose addressed version is a delete marker, which holds nothing to
+/// re-encrypt.
+///
+/// FIXED text, naming neither the object nor the bucket.
+const UNENCRYPTED_SOURCE_MESSAGE: &str = "Unencrypted source objects are not supported.";
 
 /// The `AccessDenied` sentence for a target KMS key that is not the bucket owner's own.
 ///
@@ -454,8 +530,11 @@ const UNSUPPORTED_SOURCE_MESSAGE: &str =
 /// (`smithy_query(query="doc",shape="UpdateObjectEncryption")`), which is a description of
 /// the case rather than the sentence a client reads.
 ///
-/// It names no key: the refusal says the key must be the account's own and nothing about
-/// which keys exist, so an unresolvable reference and another account's are answered alike.
+/// It names no key: the refusal says the key must be the account's own and nothing about which
+/// keys exist, so another account's key and an ARN of that account naming no key at all are
+/// answered alike. A key ARN of the bucket owner's OWN account that resolves to no usable key
+/// is a different answer — KMS's own failure, relayed
+/// ([`crate::state::sse_kms::target_key_relay`]).
 const FOREIGN_KMS_KEY_MESSAGE: &str = "The KMS key must be from the same account as the bucket";
 
 /// The `AccessDenied` sentence for an object S3 Object Lock protects, from this operation's
