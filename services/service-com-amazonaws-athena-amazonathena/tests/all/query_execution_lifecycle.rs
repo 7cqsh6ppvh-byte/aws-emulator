@@ -1154,7 +1154,10 @@ async fn batch_get_query_execution_partitions_known_from_unknown_ids() {
     let first = start(&router, &query("SELECT 1 AS one")).await;
     let second = start(&router, &query("SELECT 2 AS two")).await;
 
-    // Rows differ along how many ids are asked for and how many of them exist.
+    // Rows differ along how many ids are asked for and how many of them exist. Every row
+    // carries at least one id that exists: a batch that resolves not one of its ids names no
+    // execution at all and is refused whole, which
+    // `tests/all/batch_read_partial_failure_contract.rs` asserts.
     let cases: Vec<BatchCase> = vec![
         BatchCase {
             case: "one id that exists",
@@ -1163,9 +1166,9 @@ async fn batch_get_query_execution_partitions_known_from_unknown_ids() {
             unprocessed: Vec::new(),
         },
         BatchCase {
-            case: "one id that does not",
-            asked: vec!["no-such-execution".to_string()],
-            executions: Vec::new(),
+            case: "a held id and one that does not resolve",
+            asked: vec![first.clone(), "no-such-execution".to_string()],
+            executions: vec![first.clone()],
             unprocessed: vec!["no-such-execution".to_string()],
         },
         BatchCase {
@@ -1175,9 +1178,13 @@ async fn batch_get_query_execution_partitions_known_from_unknown_ids() {
             unprocessed: vec!["unknown-a".to_string()],
         },
         BatchCase {
-            case: "every id unknown",
-            asked: vec!["unknown-b".to_string(), "unknown-c".to_string()],
-            executions: Vec::new(),
+            case: "every id but the last unknown",
+            asked: vec![
+                "unknown-b".to_string(),
+                "unknown-c".to_string(),
+                second.clone(),
+            ],
+            executions: vec![second.clone()],
             unprocessed: vec!["unknown-b".to_string(), "unknown-c".to_string()],
         },
     ];

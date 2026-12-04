@@ -22,7 +22,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    named_query_not_found, DEFAULT_WORK_GROUP, ERROR_CODE_NAMED_QUERY_NOT_FOUND,
+    named_query_id_not_found, DEFAULT_WORK_GROUP, ERROR_CODE_NAMED_QUERY_NOT_FOUND,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -285,8 +285,9 @@ async fn an_id_the_registry_does_not_hold_is_reported_as_unprocessed() {
             );
             assert_eq!(
                 entry["ErrorMessage"].as_str(),
-                Some(named_query_not_found(id).as_str()),
-                "case {case:?}: expected the sentence a read of that id states, got {entry:?}"
+                Some(named_query_id_not_found(id).as_str()),
+                "case {case:?}: expected the reason a batch entry states for that id, got \
+                 {entry:?}"
             );
         }
     }

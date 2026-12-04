@@ -157,7 +157,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // listed them: an id the registry holds a query for is reported from that query,
         // and one it does not is "a named query ID that could not be processed", reported
         // under `UnprocessedNamedQueryIds` with its own class for a permanent miss and the
-        // sentence a read of that id states — built in the one place such an entry is
+        // reason Athena words such an entry with — built in the one place such an entry is
         // worded ([`crate::state::unprocessed_named_query`]).
         let mut queries: Vec<NamedQuery> = Vec::new();
         let mut unprocessed: Vec<UnprocessedNamedQueryId> = Vec::new();

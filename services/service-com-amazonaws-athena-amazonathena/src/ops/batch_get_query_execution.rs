@@ -4,6 +4,9 @@
 //! IMPLEMENTED: partitions the requested ids by what this account holds — the stored
 //! execution for each id there is one for, and an unprocessed entry for each there is
 //! not, carrying the class of that id's failure (`crate::state::unprocessed_query_execution`).
+//! A list that names the same id twice is refused before any id is resolved
+//! (`crate::state::duplicate_batch_keys`), and a batch that resolves NOT ONE of its ids is
+//! refused whole as well (`crate::state::NO_VALID_QUERY_EXECUTION_ID`).
 //! Every state a query has moved into and that has not been announced yet is published
 //! onto the account's default EventBridge bus (`crate::state::query_events`); the answer
 //! itself is unchanged by that.
@@ -150,6 +153,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // A batch read resolves a SET of ids: an id the list carries twice asks for one
+        // execution twice, which is the request itself being wrong whatever the ids resolve
+        // to, so it is refused before any of them is looked up and before this service's
+        // store is even read.
+        let mut seen = ::std::collections::HashSet::new();
+        if !input.query_execution_ids.iter().all(|id| seen.insert(id)) {
+            return Err(BatchGetQueryExecutionError::invalid_request(
+                crate::state::ERROR_CODE_INVALID_INPUT,
+                crate::state::duplicate_batch_keys(crate::state::QUERY_EXECUTION_IDS_MEMBER),
+            ));
+        }
+
         // A read: nothing below writes the store. The guard is taken and RELEASED inside
         // this block, so this service's store is not held across the publication after it.
         let output = {
@@ -171,6 +186,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // `crate::state::unprocessed_query_execution`.
                     None => unprocessed.push(crate::state::unprocessed_query_execution(id)),
                 }
+            }
+
+            // A partial answer is what a batch read gives for the ids it could not resolve
+            // BESIDE the ones it could: a batch that resolves NOT ONE of its ids names no
+            // query execution at all, which is the request itself being wrong rather than a
+            // result with nothing in it, so it is refused whole with the class a bad request
+            // carries and nothing is partitioned. The list is required and holds at least one
+            // id, so an empty resolved half means every id missed.
+            if executions.is_empty() {
+                return Err(BatchGetQueryExecutionError::invalid_request(
+                    crate::state::ERROR_CODE_INVALID_INPUT,
+                    crate::state::NO_VALID_QUERY_EXECUTION_ID,
+                ));
             }
 
             BatchGetQueryExecutionOutput {

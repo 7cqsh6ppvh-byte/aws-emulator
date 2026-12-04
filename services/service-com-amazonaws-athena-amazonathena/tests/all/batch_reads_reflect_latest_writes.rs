@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_athena_amazonathena::state::{
-    named_query_not_found, prepared_statement_name_not_found, DEFAULT_WORK_GROUP,
+    named_query_id_not_found, prepared_statement_name_not_found, DEFAULT_WORK_GROUP,
     ERROR_CODE_NAMED_QUERY_NOT_FOUND, ERROR_CODE_STATEMENT_NAME_NOT_FOUND,
 };
 
@@ -405,8 +405,8 @@ async fn batch_get_named_query_answers_the_last_write_in_request_order() {
             );
             assert_eq!(
                 entry["ErrorMessage"].as_str(),
-                Some(named_query_not_found(id).as_str()),
-                "case {case:?}: expected the sentence a single read of that id states, got \
+                Some(named_query_id_not_found(id).as_str()),
+                "case {case:?}: expected the reason a batch entry states for that id, got \
                  {entry:?}"
             );
         }

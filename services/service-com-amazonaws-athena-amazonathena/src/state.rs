@@ -2736,6 +2736,35 @@ pub fn query_execution_not_found(id: &str) -> String {
     format!("QueryExecution {id} was not found")
 }
 
+/// The refusal a BATCH read of query executions states when NOT ONE of the ids it was given
+/// names an execution this account holds.
+///
+/// A batch read reports a miss per entry only beside something it DID resolve: Athena requires
+/// a batch of query executions to resolve at least one of its ids, and refuses a batch that
+/// resolves none as a request the caller must correct ([`ERROR_CODE_INVALID_INPUT`]) rather
+/// than answering a partial result in which every id is unprocessed. Wholly fixed text: no id
+/// of the request is interpolated into it, since the refusal is about the batch and not about
+/// one of its ids.
+pub const NO_VALID_QUERY_EXECUTION_ID: &str = "At least one valid query execution Id is required.";
+
+/// The member a batch read of query executions lists its ids under, as a refusal of that list
+/// names it: the lower-camel spelling of `BatchGetQueryExecutionInput$QueryExecutionIds`,
+/// which is the spelling every refusal of an Athena request member uses.
+pub const QUERY_EXECUTION_IDS_MEMBER: &str = "queryExecutionIds";
+
+/// The refusal a batch read states when the LIST it was given names the same key twice.
+///
+/// A batch read resolves a SET of keys: the same key listed twice asks for one resource twice,
+/// which is the request itself being wrong rather than anything about the resources, so the
+/// whole call is refused ([`ERROR_CODE_INVALID_INPUT`]) before any key is resolved — ahead of
+/// every refusal that depends on what the keys resolve to ([`NO_VALID_QUERY_EXECUTION_ID`]).
+/// The one variable part is the input member the duplicated key was listed under, so a caller
+/// is told WHICH list to correct; the duplicated key itself is the caller's own and is not
+/// echoed back.
+pub fn duplicate_batch_keys(member: &str) -> String {
+    format!("Duplicate keys in {member}")
+}
+
 /// How a batch read of query executions reports ONE requested id it could not resolve.
 ///
 /// A batch read answers in two parts rather than refusing the whole request, and the entry

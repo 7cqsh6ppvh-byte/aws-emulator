@@ -9,11 +9,15 @@
 //! than anything a request wrote — no operation adds to it or takes from it, which is why
 //! two listings of it report the same entries.
 //!
-//! Both sides of an entry come from the model rather than from a reading request:
+//! Each side of an entry has its own source:
 //!
-//! * the runtime id is the notebook version a session may name —
-//!   `StartSessionRequest$NotebookVersion` states "The only valid notebook version is
-//!   `Athena notebook version 1`", so that is the one runtime Athena runs applications on;
+//! * the runtime ids are the RUNTIMES a Spark application of this service is composed of —
+//!   the coordinator that orchestrates the work, the notebook server that serves the
+//!   notebook, and the worker that runs the application code — which is the catalog Athena
+//!   publishes. `ApplicationDPUSizes$ApplicationRuntimeId` names "Athena notebook version 1"
+//!   only as an EXAMPLE of such an id (it is the notebook version a session names under
+//!   `StartSessionRequest$NotebookVersion`), so the member's example is not the catalog's
+//!   content;
 //! * its supported sizes are the DPU counts a unit of that runtime's compute may be asked
 //!   for, which `EngineConfiguration$CoordinatorDpuSize` and
 //!   `EngineConfiguration$DefaultExecutorDpuSize` bound with a `@range` of 1 to 1 — "An
@@ -27,11 +31,20 @@ use super::*;
 
 use crate::ops::types::ApplicationDPUSizes;
 
-/// The one application runtime Athena runs notebook sessions on: the notebook version
-/// `StartSessionRequest$NotebookVersion` calls "the only valid notebook version", which is
-/// also the example `ListApplicationDPUSizes` names for an application runtime. Within the
-/// 1 to 128 characters `ApplicationDPUSizes$ApplicationRuntimeId` admits.
-pub const ATHENA_NOTEBOOK_RUNTIME_ID: &str = "Athena notebook version 1";
+/// The coordinator runtime: "A coordinator is a special executor that orchestrates processing
+/// work and manages other executors in a notebook session"
+/// (`EngineConfiguration$CoordinatorDpuSize`). The id is the service's own spelling, which is
+/// what a client looking a runtime up by id matches on. Within the 1 to 128 characters
+/// `ApplicationDPUSizes$ApplicationRuntimeId` admits.
+pub const PYSPARK_COORDINATOR_RUNTIME_ID: &str = "PySpark Cordinator";
+
+/// The notebook-server runtime: the Jupyter server a session downloads and serves a notebook
+/// through (`EngineConfiguration$AdditionalConfigs`).
+pub const NOTEBOOK_SERVER_RUNTIME_ID: &str = "Notebook Server";
+
+/// The worker runtime: "An executor is the smallest unit of compute that a notebook session
+/// can request from Athena" (`EngineConfiguration$DefaultExecutorDpuSize`).
+pub const PYSPARK_WORKER_RUNTIME_ID: &str = "PySpark Worker";
 
 /// The smallest number of data processing units a unit of a notebook runtime's compute can
 /// be asked for: the `@range` minimum of `CoordinatorDpuSize` and `DefaultExecutorDpuSize`,
@@ -39,19 +52,27 @@ pub const ATHENA_NOTEBOOK_RUNTIME_ID: &str = "Athena notebook version 1";
 pub const MIN_RUNTIME_DPU_SIZE: i32 = 1;
 
 /// The largest such number: the `@range` maximum of those same two members. The range is a
-/// single point today, so the catalog below publishes one size for the notebook runtime.
+/// single point today, so the catalog below publishes one size per runtime.
 pub const MAX_RUNTIME_DPU_SIZE: i32 = 1;
 
 /// Every application runtime this service publishes, in the order a listing reports them,
 /// each paired with the DPU sizes it supports.
 ///
-/// Derived from the modelled bounds above rather than written out, so the sizes a listing
-/// publishes cannot drift from the sizes a session start is accepted with.
+/// One ROW PER RUNTIME, and the sizes of each row are derived from the modelled bounds above
+/// rather than written out, so the sizes a listing publishes cannot drift from the sizes a
+/// session start is accepted with.
 pub fn supported_application_dpu_sizes() -> Vec<ApplicationDPUSizes> {
-    vec![ApplicationDPUSizes {
-        application_runtime_id: Some(ATHENA_NOTEBOOK_RUNTIME_ID.to_string()),
+    [
+        PYSPARK_COORDINATOR_RUNTIME_ID,
+        NOTEBOOK_SERVER_RUNTIME_ID,
+        PYSPARK_WORKER_RUNTIME_ID,
+    ]
+    .into_iter()
+    .map(|runtime| ApplicationDPUSizes {
+        application_runtime_id: Some(runtime.to_string()),
         supported_dpu_sizes: Some((MIN_RUNTIME_DPU_SIZE..=MAX_RUNTIME_DPU_SIZE).collect()),
-    }]
+    })
+    .collect()
 }
 
 /// The cursor a `ListApplicationDPUSizes` page hands back: the catalog it is paging — one

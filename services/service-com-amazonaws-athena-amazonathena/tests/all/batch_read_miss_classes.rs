@@ -117,9 +117,11 @@ impl BatchRead {
     }
 }
 
-/// The sentence a miss of a `NamedQueryId` is stated in.
+/// The sentence a miss of a `NamedQueryId` is stated in by a BATCH read's entry, which words
+/// it as every batch read of this service words a miss and not as the refusal of a single
+/// read of that id.
 fn named_query_miss(id: &str) -> String {
-    state::named_query_not_found(id)
+    state::named_query_id_not_found(id)
 }
 
 /// The sentence a miss of a `QueryExecutionId` is stated in.

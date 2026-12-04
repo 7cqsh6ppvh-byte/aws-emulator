@@ -251,10 +251,30 @@ pub fn new_named_query_id() -> String {
 ///
 /// Amazon Athena's own wording for this error class: the fixed text is `NamedQuery: ` and
 /// ` does not exist`, and the one variable part is the `NamedQueryId` the CALLER supplied. The
-/// ONE place it is worded, so the read of a single query and the per-id report a batch read
-/// carries for an id it could not resolve say the same thing about the same miss.
+/// ONE place the refusal of a SINGLE-resource call is worded, so the read of one query, the
+/// write of one and the delete of one say the same thing about the same miss. A BATCH read
+/// refuses nothing for a well-formed id: it reports that miss per entry, in the wording
+/// Athena gives such an entry ([`named_query_id_not_found`]).
 pub fn named_query_not_found(id: &str) -> String {
     format!("NamedQuery: {id} does not exist")
+}
+
+/// The reason a BATCH read of named queries reports beside
+/// [`ERROR_CODE_NAMED_QUERY_NOT_FOUND`] for an id this account holds no saved query under.
+///
+/// Athena's own wording for that class in a partial answer: the fixed text is `NamedQuery `
+/// and ` was not found`, and the one variable part is the `NamedQueryId` the request carried
+/// — the only place a partial answer reports WHICH of the submitted ids failed, since the
+/// entry's `ErrorCode` carries the class alone.
+///
+/// A sentence of its OWN rather than [`named_query_not_found`], which is how the refusal of a
+/// read, a write or a delete of ONE saved query words the same miss: Athena words a batch
+/// read's per-entry reason as `<resource> <id> was not found` for every resource a batch read
+/// resolves, whatever the single-resource refusal of that id says — the same wording
+/// [`super::query_execution_not_found`] and [`super::prepared_statement_name_not_found`]
+/// carry.
+pub fn named_query_id_not_found(id: &str) -> String {
+    format!("NamedQuery {id} was not found")
 }
 
 /// The error code a miss of a `NamedQueryId` is classified under: the id is well formed and
@@ -276,8 +296,9 @@ pub const ERROR_CODE_NAMED_QUERY_NOT_FOUND: &str = "NAMED_QUERY_NOT_FOUND";
 /// The class and the sentence are paired HERE, in the one place both are named, so the read
 /// of a single query, the write of one and the delete of one cannot classify the same miss
 /// differently: one `NamedQueryId` resolving to nothing is ONE fact about this account's
-/// state, however the request asked about it, and it is the fact the per-id entry a batch
-/// read carries states as well ([`unprocessed_named_query`]). Generic over the operation's
+/// state, however the request asked about it, and it is the CLASS the per-id entry a batch
+/// read carries reports as well ([`unprocessed_named_query`], which words that entry's reason
+/// as Athena words a partial answer's). Generic over the operation's
 /// modeled error, so each handler returns it through its own error channel, beside
 /// [`super::session_not_authorized`].
 pub fn named_query_not_found_refusal<E>(id: &str) -> crate::scaffolded::Scaffolded<E> {
@@ -302,15 +323,15 @@ pub fn named_query_not_found_refusal<E>(id: &str) -> crate::scaffolded::Scaffold
 /// * an id that IS one and that this account holds no saved query under failed only at
 ///   RESOLVING, which is its own class ([`ERROR_CODE_NAMED_QUERY_NOT_FOUND`]).
 ///
-/// So an id reaching this far is well formed and the entry states the miss, in the one
-/// sentence a miss of that id is stated in ([`named_query_not_found`]). The ONE place such
-/// an entry is built, beside [`super::unprocessed_query_execution`], so every batch read of
+/// So an id reaching this far is well formed and the entry states the miss, in the sentence a
+/// batch read's entry states it in ([`named_query_id_not_found`]). The ONE place such an
+/// entry is built, beside [`super::unprocessed_query_execution`], so every batch read of
 /// saved queries classifies a miss the same way.
 pub fn unprocessed_named_query(id: &str) -> UnprocessedNamedQueryId {
     UnprocessedNamedQueryId {
         named_query_id: Some(id.to_string()),
         error_code: Some(ERROR_CODE_NAMED_QUERY_NOT_FOUND.to_string()),
-        error_message: Some(named_query_not_found(id)),
+        error_message: Some(named_query_id_not_found(id)),
     }
 }
 

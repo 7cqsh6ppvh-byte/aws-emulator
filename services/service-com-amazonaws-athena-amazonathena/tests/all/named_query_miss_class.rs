@@ -11,7 +11,9 @@
 //! before any handler sees it. The envelope is `InvalidRequestException` (HTTP 400), the
 //! class travels under both of the names the wire gives it (`AthenaErrorCode` and the
 //! `ErrorCode` alias), and the sentence is `NamedQuery: <id> does not exist`, whose one
-//! variable part is the id the request carried.
+//! variable part is the id the request carried. A batch read shares the CLASS but not the
+//! sentence: it refuses nothing, and words its per-id entry as a batch read's reason
+//! (`tests/all/batch_read_partial_failure_contract.rs`).
 //!
 //! Each test asserts that over a TABLE rather than one request: the rows differ along HOW an
 //! id comes to name nothing (never minted, taken by a delete, taken by an earlier delete of
@@ -113,7 +115,8 @@ async fn assert_every_operation_reports_the_miss(
 
     // The batch read states the SAME class about the same id, in its per-id entry rather
     // than as a refusal of the whole request: one id resolving to nothing is one fact,
-    // however the request asked about it.
+    // however the request asked about it. The REASON that entry carries is a batch read's
+    // own wording rather than this refusal's sentence.
     let (status, body) = call(
         router,
         "BatchGetNamedQuery",
@@ -146,8 +149,8 @@ async fn assert_every_operation_reports_the_miss(
     );
     assert_eq!(
         entry["ErrorMessage"].as_str(),
-        Some(expected.as_str()),
-        "case {case:?}: expected the message {expected:?}, got {entry:?}"
+        Some(state::named_query_id_not_found(id).as_str()),
+        "case {case:?}: expected a batch entry's own reason for that id, got {entry:?}"
     );
 }
 

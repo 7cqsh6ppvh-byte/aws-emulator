@@ -18,6 +18,10 @@
 //!   its own class (`QUERY_EXECUTION_NOT_FOUND`), reported in band beside the sentence a
 //!   single read of that id is refused with.
 //!
+//! Every row therefore asks for an id this account really holds beside the miss: a batch in
+//! which NOT ONE id resolves names no execution at all and is refused whole, which
+//! `tests/all/batch_read_partial_failure_contract.rs` asserts.
+//!
 //! The rule is asserted over TABLES rather than one id: the rows differ along the FORM of
 //! the id (the shortest and the longest the model admits, a hyphenated UUID in either case,
 //! a word, an id carrying punctuation, and a real execution's id with one character
@@ -186,25 +190,33 @@ async fn an_unresolvable_well_formed_id_is_reported_as_a_query_execution_miss() 
         );
     }
 
-    // Every unknown id of the table asked for in ONE request is reported in the order the
-    // request listed them, each with its own entry — a batch of 50 ids is the most the
-    // model admits, and this is well inside it.
-    let asked: Vec<String> = cases.iter().map(|(_, id)| id.clone()).collect();
+    // Every unknown id of the table asked for in ONE request, BESIDE the id this account
+    // holds: a batch that resolves nothing names no execution at all and is refused whole
+    // (`tests/all/batch_read_partial_failure_contract.rs` asserts that refusal), so the
+    // partition of many unknown ids is read from a batch that resolves one.
+    let asked: Vec<String> = std::iter::once(held.clone())
+        .chain(cases.iter().map(|(_, id)| id.clone()))
+        .collect();
     let (status, body) = batch(&router, &asked).await;
     assert_eq!(
         status, 200,
-        "a batch of unknown ids must be answered, got {status} with {body:?}"
+        "a batch of unknown ids beside a held one must be answered, got {status} with {body:?}"
     );
-    assert!(
-        reported(&body).is_empty(),
-        "no unknown id may be reported as an execution, got {body:?}"
+    assert_eq!(
+        reported(&body),
+        vec![held.clone()],
+        "only the held id may be reported as an execution, got {body:?}"
     );
     let echoed: Vec<String> = unprocessed(&body)
         .iter()
         .filter_map(|entry| entry["QueryExecutionId"].as_str().map(str::to_string))
         .collect();
     assert_eq!(
-        echoed, asked,
+        echoed,
+        cases
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect::<Vec<String>>(),
         "expected every unknown id in the order asked for, got {body:?}"
     );
 }
@@ -272,12 +284,15 @@ async fn an_id_outside_the_modelled_identifier_refuses_the_whole_batch_as_invali
     }
 
     // The bounds themselves: the shortest and the longest id the model admits are inside
-    // the constraint, so a batch carrying them is answered rather than refused.
+    // the constraint, so a batch carrying them is answered rather than refused for breaking
+    // it — asked for beside the id this account holds, since a batch that resolves not one of
+    // its ids is refused for naming no execution at all, under the class of a bad request
+    // with the sentence that states that requirement.
     for (case, id) in [
         ("the minimum length", "x".to_string()),
         ("the maximum length", "x".repeat(128)),
     ] {
-        let (status, body) = batch(&router, &[id]).await;
+        let (status, body) = batch(&router, &[held.clone(), id]).await;
         assert_eq!(
             status, 200,
             "case {case:?}: an id at the bound must be answered, got {status} with {body:?}"
