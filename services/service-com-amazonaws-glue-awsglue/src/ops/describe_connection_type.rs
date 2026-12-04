@@ -38,11 +38,11 @@
 //! each environment's own options in `ComputeEnvironmentConfigurations`.
 //!
 //! What the answer carries BESIDE the modelled members is the rest of the document both
-//! connection-type reads answer: the type's publication — the display name and the vendor
-//! the catalogue records, the categories the way it is reached puts it in, and the address
-//! this emulator publishes its logo on — and, for a REGISTERED type, the authentication its
-//! connector declared, which is the declaration the credential descriptors are composed
-//! from. See `smithy-model/LOCAL-ADDITIONS.md` for where each is declared.
+//! connection-type reads answer: the type's publication — the display name the catalogue
+//! records, the vendor id of its connector, the category tokens the way it is reached puts it
+//! in, and the address this emulator publishes its logo on — and, for a REGISTERED type, the
+//! authentication its connector declared, which is the declaration the credential descriptors
+//! are composed from. See `smithy-model/LOCAL-ADDITIONS.md` for where each is declared.
 //!
 //! ## Shape of an operation
 //!

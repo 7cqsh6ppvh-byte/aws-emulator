@@ -80,10 +80,11 @@ here is a stub, because the value is written by its own generated type.
   of the connection types are answered for a read of ONE type as well, and a read of a type
   an account registered additionally answers the authentication the connector declared,
   which is the declaration the credential descriptors are composed from.
-- **Where they are filled**: the connection-type catalog's publication table
-  (`crate::state::connection_type_publication`) and the family's own categories for the
-  first three, `crate::state::connection_type_logo_url` for the logo, and the stored
-  registration for the declaration.
+- **Where they are filled**: the catalog's display-name table
+  (`crate::state::connection_type_display_name`) for the name, the connection type's own name
+  for the vendor id, the family's own category tokens for the categories,
+  `crate::state::connection_type_logo_url` for the logo, and the stored registration for the
+  declaration.
 
 ## The catalog, database and resource identity the catalog answers with
 

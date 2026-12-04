@@ -239,9 +239,8 @@ pub struct ConnectionTypeDetails {
     pub connector_authentication_configuration: Option<ConnectorAuthenticationConfiguration>,
     /// The human-readable name of the type, as the catalog publishes it.
     pub display_name: Option<String>,
-    /// The vendor that created or maintains the type, as the catalog publishes it, or `None`
-    /// where nothing states one — a type an account registered, whose registration names no
-    /// vendor.
+    /// The vendor id of the connector, or `None` where nothing states one — a type an
+    /// account registered, whose registration names no vendor.
     pub vendor: Option<String>,
     /// The categories the type belongs to, which a caller filters the types by.
     pub categories: Vec<String>,
@@ -267,9 +266,9 @@ pub struct ConnectionTypeSummary {
     pub capabilities: Capabilities,
     /// The human-readable name of the type, as the catalog publishes it.
     pub display_name: Option<String>,
-    /// The vendor that created or maintains the type, or `None` where nothing states one.
+    /// The vendor id of the connector, or `None` where nothing states one.
     pub vendor: Option<String>,
-    /// The categories the type belongs to.
+    /// The categories the type belongs to, as the catalog's own category tokens.
     pub categories: Vec<String>,
 }
 
@@ -327,14 +326,19 @@ impl ConnectionTypeEntry {
     /// What the service states about this type wherever it states it: its name, what a
     /// connection of it connects to, and what it supports — the summary a LISTING reports
     /// and a read of this one type is composed from.
+    ///
+    /// The DISPLAY NAME is the product as its vendor writes it, which the catalog records per
+    /// type ([`connection_type_display_name`]). The VENDOR is the vendor id of the connector
+    /// rather than prose naming an organisation, and for a connector the service itself ships
+    /// that id is the connection type's own name — the one the connector is published and
+    /// addressed under — so it is read off the type rather than recorded a second time.
     pub fn summary(&self) -> ConnectionTypeSummary {
-        let published = connection_type_publication(self.connection_type);
         ConnectionTypeSummary {
             connection_type: self.connection_type.to_string(),
             description: Some(self.family.describe(self.source)),
             capabilities: self.capabilities(),
-            display_name: Some(published.display_name.to_string()),
-            vendor: Some(published.vendor.to_string()),
+            display_name: Some(connection_type_display_name(self.connection_type).to_string()),
+            vendor: Some(self.connection_type.to_string()),
             categories: self.family.categories(),
         }
     }
@@ -735,6 +739,10 @@ impl ConnectionFamily {
     /// and find appropriate connection types based on their use cases"
     /// (`ConnectionTypeBrief$Categories`): what a source of this family IS, which is the one
     /// thing every type reached that way has in common.
+    ///
+    /// A category is a TOKEN of the catalog's own filtering vocabulary — the form a client
+    /// filters and groups the listing by, not a label it renders — so each is one word of
+    /// upper-case text ([`CATEGORY_SAAS`] and the constants beside it).
     pub fn categories(self) -> Vec<String> {
         let category = match self {
             Self::GenericJdbc | Self::Relational | Self::DocumentStore => CATEGORY_DATABASE,
@@ -753,21 +761,22 @@ impl ConnectionFamily {
 }
 
 /// A data store a job reads and writes through a driver of this service's own.
-const CATEGORY_DATABASE: &str = "Database";
+const CATEGORY_DATABASE: &str = "DATABASE";
 /// A record stream.
-const CATEGORY_STREAM: &str = "Streaming";
+const CATEGORY_STREAM: &str = "STREAM";
 /// An endpoint files are transferred from and to.
-const CATEGORY_FILE_TRANSFER: &str = "File transfer";
+const CATEGORY_FILE_TRANSFER: &str = "FILE_TRANSFER";
 /// A service of this cloud.
-const CATEGORY_AWS: &str = "Amazon Web Services";
+const CATEGORY_AWS: &str = "AWS";
 /// A path into a VPC, which carries no data source of its own.
-const CATEGORY_NETWORK: &str = "Networking";
+const CATEGORY_NETWORK: &str = "NETWORK";
 /// A connector the customer supplies or subscribes to.
-const CATEGORY_CONNECTOR: &str = "Custom connector";
-/// An application read through the vendor's own API.
-const CATEGORY_SAAS: &str = "Software as a service";
+const CATEGORY_CONNECTOR: &str = "CUSTOM";
+/// An application read through the vendor's own API: the one category token a recorded
+/// listing shows, which is why every other is written in that same token form.
+const CATEGORY_SAAS: &str = "SAAS";
 /// An engine a catalog view's SQL is validated against.
-const CATEGORY_VIEW_VALIDATION: &str = "View validation";
+const CATEGORY_VIEW_VALIDATION: &str = "VIEW_VALIDATION";
 
 /// The path the logo of `connection_type` is published on.
 fn connection_type_logo_path(connection_type: &str) -> String {

@@ -60,9 +60,7 @@ struct Row {
     connection_type: &'static str,
     /// The display name the catalog publishes for it.
     display_name: &'static str,
-    /// The vendor the catalog publishes for it.
-    vendor: &'static str,
-    /// The one category the way it is reached puts it in.
+    /// The one category token the way it is reached puts it in.
     category: &'static str,
     /// Whether a source of it can be queried through a federated catalog.
     catalog_federation: bool,
@@ -83,8 +81,7 @@ const ROWS: &[Row] = &[
         case: "a SaaS source read over the vendor's REST API",
         connection_type: "ADOBEANALYTICS",
         display_name: "Adobe Analytics",
-        vendor: "Adobe",
-        category: "Software as a service",
+        category: "SAAS",
         catalog_federation: false,
         resource_retrieval: false,
         service_managed_authorization: false,
@@ -94,8 +91,7 @@ const ROWS: &[Row] = &[
         case: "a SaaS source reached with a vendor token",
         connection_type: "DATADOG",
         display_name: "Datadog",
-        vendor: "Datadog",
-        category: "Software as a service",
+        category: "SAAS",
         catalog_federation: false,
         resource_retrieval: false,
         service_managed_authorization: false,
@@ -105,8 +101,7 @@ const ROWS: &[Row] = &[
         case: "a relational engine reached over JDBC",
         connection_type: "MYSQL",
         display_name: "MySQL",
-        vendor: "Oracle",
-        category: "Database",
+        category: "DATABASE",
         catalog_federation: true,
         resource_retrieval: false,
         service_managed_authorization: false,
@@ -116,8 +111,7 @@ const ROWS: &[Row] = &[
         case: "an Amazon Web Services service whose entities this emulator serves",
         connection_type: "DYNAMODB",
         display_name: "Amazon DynamoDB",
-        vendor: "Amazon Web Services",
-        category: "Amazon Web Services",
+        category: "AWS",
         catalog_federation: true,
         resource_retrieval: true,
         service_managed_authorization: true,
@@ -127,8 +121,7 @@ const ROWS: &[Row] = &[
         case: "a record stream reached by its bootstrap servers",
         connection_type: "KAFKA",
         display_name: "Apache Kafka",
-        vendor: "Apache Software Foundation",
-        category: "Streaming",
+        category: "STREAM",
         catalog_federation: false,
         resource_retrieval: false,
         service_managed_authorization: true,
@@ -138,8 +131,7 @@ const ROWS: &[Row] = &[
         case: "a VPC path that reaches no data source and takes no credentials",
         connection_type: "NETWORK",
         display_name: "Network",
-        vendor: "Amazon Web Services",
-        category: "Networking",
+        category: "NETWORK",
         catalog_federation: false,
         resource_retrieval: false,
         service_managed_authorization: false,
@@ -149,8 +141,7 @@ const ROWS: &[Row] = &[
         case: "the engine a view's Athena dialect is validated against",
         connection_type: "VIEW_VALIDATION_ATHENA",
         display_name: "Amazon Athena",
-        vendor: "Amazon Web Services",
-        category: "View validation",
+        category: "VIEW_VALIDATION",
         catalog_federation: true,
         resource_retrieval: false,
         service_managed_authorization: true,
@@ -418,9 +409,9 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
     }
 }
 
-/// Both reads of a connection type report the same publication: the display name and the
-/// vendor the catalog records for it, the categories the way it is reached puts it in, and
-/// the address its logo is published on, which is on this emulator's own endpoint.
+/// Both reads of a connection type report the same publication: the display name the catalog
+/// records for it, the vendor id of its connector, the categories the way it is reached puts
+/// it in, and the address its logo is published on, which is on this emulator's own endpoint.
 #[tokio::test]
 async fn a_connection_types_publication_is_reported_by_both_reads() {
     let router = emulator();
@@ -439,13 +430,14 @@ async fn a_connection_types_publication_is_reported_by_both_reads() {
         );
         assert_eq!(
             read.get("Vendor").and_then(Value::as_str),
-            Some(row.vendor),
-            "case {case}: the read must publish the type's vendor, got {read}"
+            Some(row.connection_type),
+            "case {case}: the read must publish the vendor id of the connector, which for a \
+             connector the service ships is the type's own name, got {read}"
         );
         assert_eq!(
             string_list(&read, "Categories"),
             vec![row.category.to_string()],
-            "case {case}: the read must publish the type's categories, got {read}"
+            "case {case}: the read must publish the type's category tokens, got {read}"
         );
         let logo = read.get("LogoUrl").and_then(Value::as_str).unwrap_or_default();
         let expected_path = format!("/connection-types/{}/logo.svg", row.connection_type);
@@ -716,7 +708,7 @@ async fn a_registered_connection_type_is_described_with_its_own_declaration() {
     );
     assert_eq!(
         string_list(&read, "Categories"),
-        vec!["Software as a service".to_string()],
+        vec!["SAAS".to_string()],
         "case {case}: a REST connector is categorised by the way its source is reached, got \
          {read}"
     );

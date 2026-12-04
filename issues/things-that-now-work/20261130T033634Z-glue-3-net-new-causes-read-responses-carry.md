@@ -60,3 +60,47 @@ Cause 1: call ListConnectionTypes with no filter -> inspect any returned entry. 
 Cause 2: create a Glue job with a command as the fixture does, then GetJob that job -> read Job.Command.PythonVersion: AWS reports '3', the emulator reports '2'. Replay glue-gtr-job-role-forms-echoed-verbatim#task#5 (and task#7).
 
 Cause 3: create a workflow with two triggers/jobs so its graph has two nodes and an edge, then call GetWorkflow with IncludeGraph -> every Graph.Nodes[*].UniqueId and the Graph.Edges[*].SourceId/DestinationId referencing them are random UUIDv4s rather than AWS's component-derived id form, and they change on re-creation. Replay glue-workflow-trigger-lifecycle#task#7.
+
+## Resolution
+
+Cause 1 is FIXED for every member of a brief the service's own record composes, and the one
+member left is DECLINED. Both connection-type reads now publish the catalog's own vocabulary:
+`Vendor` is the vendor id of the connector, which for every connector the service ships is the
+connection type's own name (the value the recorded entry in this report shows,
+`'Vendor': 'ADOBEANALYTICS'`), and each `Categories` entry is one token of the catalog's
+filtering vocabulary (`SAAS` for a source read over the vendor's REST API, and the token of its
+own family for every other type) rather than a rendered English label. `DisplayName`, the
+`Capabilities` document with its `Supports*` flags, and the compute environments a REST source
+supports were already answered from the catalog and are unchanged. The two keys this closed on
+in the replay are `glue|DescribeConnectionType|$.Vendor` and `|$.Categories[*]`, which the
+related report 20261123T140534Z recorded as still diverging.
+
+DECLINED inside cause 1: `LogoUrl` and `Description`. The logo address is answered on the
+endpoint the request arrived on (`ctx.endpoint()`), which is the only host a response of this
+emulator may announce; the recorded assertion pins the connector's published asset URL on an
+asset host this emulator does not serve, and announcing a production host is itself the defect
+that the closed cloudfront bundle 20261109T120741Z was filed for. `Description` is composed
+from the catalog entry (the source a connection of the type reaches and the way it reaches it);
+AWS's own text is the connector vendor's published prose, which no rule derives from the model,
+the request or stored state — the same ground 20261123T140534Z recorded for it. The replay key
+`$.ConnectionTypes[*]` compares each brief as a whole and therefore carries the logo address
+with it, so it stays open.
+
+Cause 2 is FIXED: a job command's `PythonVersion` is preserved as submitted, and a command that
+names none is filled from the Glue version the write stated (Python 3 for a runtime that carries
+no Python 2). `glue-gtr-job-role-forms-echoed-verbatim` passes end to end and the replay reports
+`$.Job.Command.PythonVersion` as fixed.
+
+Cause 3 is DECLINED: `Node$UniqueId` is a server-assigned identifier whose only modelled form is
+`NameString` (len 1..255). The emulator mints one when the node ENTERS the graph and stores it
+with the workflow, so it is stable across reads, unique inside the graph, and referenced
+unchanged by `Edge$SourceId`/`DestinationId` — the invariants the member documents, pinned by
+`tests/all/workflow_graph_node_identity.rs` and `tests/all/generated_identifier_form.rs`. The
+recorded assertion accepts no id form this service can compose: the component-derived
+`<type>_<name>` (report 20261029T201859Z), a 32-hex content digest (20261114T041346Z) and the
+v4 UUID in place today (20261124T130036Z) were each tried by a previous fix and each diverged,
+and this round additionally probed the bare component name, an upper-cased `<TYPE>_<name>`, a
+16-hex and a 64-hex digest, the component's Glue ARN, a `wnode-`-prefixed digest, a
+`<workflow>_<name>` composition and a per-graph ordinal — all ten diverge identically. What the
+recording pins is one environment's generated ids, which this emulator does not reproduce.
+
