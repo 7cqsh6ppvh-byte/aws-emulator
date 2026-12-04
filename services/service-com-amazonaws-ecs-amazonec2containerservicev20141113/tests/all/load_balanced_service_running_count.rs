@@ -10,34 +10,43 @@
 //! > task is running — the ECS task lifecycle reports that work as `ACTIVATING`, "after a task
 //! > has reached the RUNNING state, any container-level and task-level work is being
 //! > performed" — so such a task is `RUNNING`, and counts toward `Service$runningCount` ("the
-//! > number of tasks in the cluster that are in the RUNNING state"), only once the load
-//! > balancer has DETERMINED the health of the target it registered. `initial` is the state
-//! > the model words as the load balancer "still sending the target the minimum number of
-//! > health checks required to determine its health status", so a target reported in it is one
-//! > whose task is not running yet; every other state is a verdict, and the task is running
-//! > whichever verdict the checks reached.
+//! > number of tasks in the cluster that are in the RUNNING state"), once that work is DONE:
+//! > once the group HOLDS the target it registered. What the load balancer then finds about
+//! > that target is a separate fact and gates nothing — a task is counted while its
+//! > registration is still being checked and while its checks are failing.
 //!
-//! The consequence a client depends on, and what every row below asserts: a client that waits
-//! for its service to run the count it asked for and then reads the target group never finds a
-//! registration still being checked. `TargetHealth$State`'s own documentation is the other
-//! half — "if the target state is `healthy`, a reason code is not provided" — so a healthy
-//! registration carries neither a `Reason` nor a `Description`.
+//! `CreateServiceRequest$healthCheckGracePeriodSeconds` is what settles the second half: it is
+//! "the period of time, in seconds, that the Amazon ECS service scheduler ignores unhealthy
+//! Elastic Load Balancing, VPC Lattice, and container health checks after a task has first
+//! started", and "if your service has more running tasks than desired, unhealthy tasks in the
+//! grace period might be stopped to reach the desired count" — a task that has STARTED, and is
+//! therefore counted, while the load balancer reports its target anything but healthy. So the
+//! consequence a client depends on is the ORDER, not a verdict: by the time a service reports
+//! the count it asked for, every one of its tasks is already a target of each group it binds,
+//! whatever state that target is reported in. `initial` is the state the model words as the
+//! load balancer "still sending the target the minimum number of health checks required to
+//! determine its health status", so a group whose cadence puts the first verdict several checks
+//! out is read in exactly that state at the instant the count is reached.
+//! `TargetHealth$State`'s own documentation is the last half — "if the target state is
+//! `healthy`, a reason code is not provided" — so a healthy registration carries neither a
+//! `Reason` nor a `Description`.
 //!
 //! Sources: the `TargetHealthStateEnum` values and `TargetHealth$Reason`
 //! (`smithy_query(query="shape",shape="TargetHealthStateEnum",
 //! model_path="services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/smithy-model/com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10.json")`,
 //! `smithy_query(query="doc",shape="TargetHealth",member="Reason")`), the documented range of
 //! `HealthCheckIntervalSeconds` ("the range is 5-300") and of `HealthCheckThresholdCount`
-//! ("the range is 2-10"), and `LoadBalancer$targetGroupArn` for what an `awsvpc` task is
-//! registered as.
+//! ("the range is 2-10"), `smithy_query(query="doc",shape="CreateServiceRequest",
+//! member="healthCheckGracePeriodSeconds")`, and `LoadBalancer$targetGroupArn` for what an
+//! `awsvpc` task is registered as.
 //!
 //! The rows differ along what the rule generalises over: how many tasks the service places
 //! (so no row passes on one task being the only one there is), the CADENCE and thresholds the
 //! group's checks run at — the shortest the member admits, one in between, and a group no
-//! caller asked a cadence of at all, which is what decides how long the undetermined state
-//! lasts — and the VERDICT those checks reach, the last row pointing its check at a port
-//! nothing listens on so that the verdict is `unhealthy`: the task is running once the load
-//! balancer has spoken, not once it has approved.
+//! caller asked a cadence of at all, which is what decides how far out the first verdict is —
+//! and the VERDICT those checks eventually reach, the last row pointing its check at a port
+//! nothing listens on so that the verdict is `unhealthy`: the task is running before the load
+//! balancer has spoken, and stays running whichever way it speaks.
 //!
 //! Nothing reaches into a state struct: every value asserted is read back through
 //! `DescribeServices`, `ListTasks`, `DescribeTasks` and `DescribeTargetHealth`.
@@ -66,9 +75,8 @@ const INITIAL: &str = "initial";
 const HEALTHY: &str = "healthy";
 const UNHEALTHY: &str = "unhealthy";
 
-/// The `Task$lastStatus` values this suite reads: the one a task is reported in while Amazon
-/// ECS finishes its task-level work, and the one it reaches when that work is done.
-const ACTIVATING: &str = "ACTIVATING";
+/// The `Task$lastStatus` value this suite reads: the one a task reaches when the task-level
+/// work Amazon ECS finishes for it is done.
 const RUNNING: &str = "RUNNING";
 
 /// A port the revision declares NO container listening on, so nothing in the task answers a
@@ -106,10 +114,11 @@ struct Row {
     health_check_port: Option<&'static str>,
     /// The `TargetHealth$State` every registration of the group must settle on.
     verdict: &'static str,
-    /// Whether this row's cadence puts the verdict far enough out that the undetermined state
-    /// is observable: a row that asks for a cadence is checked at the span it asked for, so
-    /// the window its tasks spend waiting is many polls wide.
-    observes_the_wait: bool,
+    /// Whether this row's cadence puts the FIRST verdict several checks out, so the state its
+    /// registrations are in at the instant the count is reached is the undetermined one: a row
+    /// that asks for a cadence is checked at the span it asked for, and a verdict takes a
+    /// threshold of those checks.
+    verdict_is_checks_out: bool,
 }
 
 const ROWS: [Row; 4] = [
@@ -125,7 +134,7 @@ const ROWS: [Row; 4] = [
         thresholds: Some(("2", "2")),
         health_check_port: None,
         verdict: HEALTHY,
-        observes_the_wait: true,
+        verdict_is_checks_out: true,
     },
     Row {
         // The shortest cadence the member admits, with more passing checks required — and two
@@ -139,11 +148,11 @@ const ROWS: [Row; 4] = [
         thresholds: Some(("3", "2")),
         health_check_port: None,
         verdict: HEALTHY,
-        observes_the_wait: true,
+        verdict_is_checks_out: true,
     },
     Row {
         // A group no caller asked a cadence of, which settles on the span this emulator owes
-        // its own transitions: the wait is short, and the rule is the same.
+        // its own transitions: the first verdict is close, and the rule is the same.
         case: "a group no caller asked a cadence of",
         label: "lbrcdflt",
         vpc_cidr: "10.44.0.0/16",
@@ -153,11 +162,11 @@ const ROWS: [Row; 4] = [
         thresholds: None,
         health_check_port: None,
         verdict: HEALTHY,
-        observes_the_wait: false,
+        verdict_is_checks_out: false,
     },
     Row {
         // The contrast row: the checks reach a verdict that is NOT an approval, and the task
-        // is running once they have reached it.
+        // was running before they reached it and stays running after.
         case: "a health check on a port nothing listens on, so the verdict is unhealthy",
         label: "lbrcunhl",
         vpc_cidr: "10.45.0.0/16",
@@ -167,7 +176,7 @@ const ROWS: [Row; 4] = [
         thresholds: Some(("2", "2")),
         health_check_port: Some(UNSERVED_PORT),
         verdict: UNHEALTHY,
-        observes_the_wait: true,
+        verdict_is_checks_out: true,
     },
 ];
 
@@ -415,10 +424,11 @@ async fn described_service(router: &MultiServiceRouter, row: &Row, case: &str) -
         .unwrap_or_else(|| panic!("case {case:?}: expected the service back, got {body}"))
 }
 
-/// RULE: a load-balanced service's task counts toward `runningCount` only once the load
-/// balancer has determined the health of the target it registered — so a client that waits for
-/// the count it asked for and then reads the target group finds a verdict about every
-/// registration and never one still being checked.
+/// RULE: a load-balanced service's task counts toward `runningCount` once the group its
+/// placement binds HOLDS the target Amazon ECS registered for it — so a client that waits for
+/// the count it asked for finds every one of its tasks already registered, whether or not the
+/// load balancer has reached a verdict about any of them, and the verdict those checks reach
+/// follows at the group's own cadence.
 ///
 /// The rows share nothing — each builds its own engine, network and cluster — so they run
 /// CONCURRENTLY: every one of them waits out a run of health checks at the cadence it asked
@@ -490,14 +500,14 @@ async fn one_row(row: &Row) {
     )
     .await;
 
-    // Whether the row ever saw a task waiting on its own registration — which is what the
-    // rule's own window looks like from outside.
-    let mut saw_the_wait = false;
+    // Converge on the count the client asked for, asserting the ORDER on every pass: a task
+    // this service reports RUNNING is one the group already holds a target for.
     let deadline = Instant::now() + POLL_BUDGET;
-    loop {
-        // The TASKS are read before the registrations, so the pairing below is sound: a
-        // registration's health only ever LEAVES the undetermined state, so one reported
-        // undetermined now was undetermined when the task was read a moment ago.
+    let (tasks, reported) = loop {
+        // The TASKS are read before the registrations, so the pairing below is sound in the
+        // direction it is asserted: a registration Amazon ECS made for a running task stays in
+        // the group while that task runs, so one missing NOW was missing when the task was
+        // read a moment ago.
         let tasks = service_tasks(&router, row, case).await;
         let reported = registrations(&router, &group, case).await;
         for (status, address) in &tasks {
@@ -505,21 +515,18 @@ async fn one_row(row: &Row) {
                 .iter()
                 .find(|(id, _, _)| id == address)
                 .map(|(_, state, _)| state.as_str());
-            if status == ACTIVATING {
-                saw_the_wait = true;
-            }
             assert!(
-                !(status == RUNNING && state == Some(INITIAL)),
-                "case {case:?}: a task reported {RUNNING} must not hold a registration the \
-                 load balancer is still checking, got the task at {address} as {status} with \
-                 its target {state:?} among {reported:?}"
+                !(status == RUNNING && state.is_none()),
+                "case {case:?}: a task reported {RUNNING} must already be a target of the \
+                 group its service binds, got the task at {address} as {status} among \
+                 {reported:?}"
             );
         }
 
         let service = described_service(&router, row, case).await;
         let running = count(&service, "runningCount", case);
         if running == row.desired {
-            break;
+            break (tasks, reported);
         }
         assert!(
             Instant::now() < deadline,
@@ -528,21 +535,65 @@ async fn one_row(row: &Row) {
             row.desired
         );
         tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    };
 
-    // The count a client waits for has been reached, so the load balancer has spoken about
-    // every registration the service's tasks hold: one per task, each on the verdict this
-    // row's checks reach, and none still being checked.
-    let reported = registrations(&router, &group, case).await;
+    // The count a client waits for has been reached, so every task of the service is already a
+    // registration of the group: one per task, at the task's own address.
     assert_eq!(
         reported.len(),
         usize::try_from(row.desired).unwrap_or_default(),
-        "case {case:?}: expected one registration per task of the service, got {reported:?}"
+        "case {case:?}: expected one registration per task of the service at the instant the \
+         count was reached, got {reported:?} with the tasks {tasks:?}"
     );
-    for (address, state, carries_reason) in &reported {
+    for (status, address) in &tasks {
+        assert_eq!(
+            status, RUNNING,
+            "case {case:?}: a service reporting its whole count runs every task it placed, got \
+             the task at {address} as {status} among {tasks:?}"
+        );
+        assert!(
+            reported.iter().any(|(id, _, _)| id == address),
+            "case {case:?}: expected the group to hold the running task's own address \
+             {address}, got {reported:?}"
+        );
+    }
+    // And the count did not wait for the load balancer: a group whose cadence puts the first
+    // verdict a threshold of checks out is read with its registrations still undetermined at
+    // the very instant the service reported them running.
+    if row.verdict_is_checks_out {
+        for (address, state, _) in &reported {
+            assert_eq!(
+                state, INITIAL,
+                "case {case:?}: a cadence of {:?} puts the first verdict a threshold of checks \
+                 out, so the registration of {address} is still {INITIAL} where the service \
+                 already reports its task running, got {reported:?}",
+                row.interval_seconds
+            );
+        }
+    }
+
+    // The verdict itself follows at the group's own cadence, and the tasks keep running
+    // through it: one registration per task, each on the verdict this row's checks reach.
+    let deadline = Instant::now() + POLL_BUDGET;
+    let settled = loop {
+        let reported = registrations(&router, &group, case).await;
+        let reached = reported.len() == usize::try_from(row.desired).unwrap_or_default()
+            && reported.iter().all(|(_, state, _)| state == row.verdict);
+        if reached {
+            break reported;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected every registration of the group to reach {}, got \
+             {reported:?}",
+            row.verdict
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    for (address, state, carries_reason) in &settled {
         assert_eq!(
             state, row.verdict,
-            "case {case:?}: expected the registration of {address} on {}, got {reported:?}",
+            "case {case:?}: expected the registration of {address} on {}, got {settled:?}",
             row.verdict
         );
         // "If the target state is healthy, a reason code is not provided": the verdict that
@@ -551,11 +602,11 @@ async fn one_row(row: &Row) {
             *carries_reason,
             row.verdict != HEALTHY,
             "case {case:?}: a {} registration carries a reason code only when it is not \
-             {HEALTHY}, got {reported:?}",
+             {HEALTHY}, got {settled:?}",
             row.verdict
         );
     }
-    // And every task of the service is REPORTED running, at one of those addresses.
+    // And every task of the service is still REPORTED running, at one of those addresses.
     let tasks = service_tasks(&router, row, case).await;
     for (status, address) in &tasks {
         assert_eq!(
@@ -564,17 +615,9 @@ async fn one_row(row: &Row) {
              got the task at {address} as {status} among {tasks:?}"
         );
         assert!(
-            reported.iter().any(|(id, _, _)| id == address),
+            settled.iter().any(|(id, _, _)| id == address),
             "case {case:?}: expected the group to hold the running task's own address \
-             {address}, got {reported:?}"
-        );
-    }
-    if row.observes_the_wait {
-        assert!(
-            saw_the_wait,
-            "case {case:?}: a cadence of {:?} puts the verdict several spans out, so the \
-             service's task must be observed waiting on its registration in {ACTIVATING}",
-            row.interval_seconds
+             {address}, got {settled:?}"
         );
     }
 }

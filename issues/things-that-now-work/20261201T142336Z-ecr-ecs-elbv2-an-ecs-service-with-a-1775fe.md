@@ -42,3 +42,46 @@ Actual (emulator): the wired target group's target count never reaches 1 — the
 7. Poll ecs.describe_services until runningCount == 1 for both services.
 8. Poll elbv2.describe_target_health(TargetGroupArn=TG_WIRED): on AWS one ip target (task ENI IP, port 80) appears; on the emulator it stays [] until the budget ends.
 9. Poll elbv2.describe_target_health(TargetGroupArn=TG_UNUSED) for a sustained window: must stay [] on both.
+
+## Resolution
+Cause 1 of 1 — "no component ever registers the placed task's ENI address/port into the named
+target group" — is DECLINED: the registration effect is present, and the ORDER the issue states as
+its observable is now what the task lifecycle implements rather than something that happened to
+hold.
+
+What the registration effect is: `services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/load_balancer_targets.rs`
+(`load_balancer_target_registrations`, `reconcile_target_group_registrations`,
+`settle_load_balancer_targets`), settled after the clock pass by every door that moves a task and
+between calls by the clock pump (`state/task_events.rs`). It is pinned over sets of inputs by
+`core/router/tests/all/ecs_service_registers_its_task_in_every_bound_group.rs`,
+`core/router/tests/all/ecs_target_registration_over_every_path_to_the_registry.rs`,
+`core/router/tests/all/elbv2_unbound_group_stays_empty_beside_its_registered_ecs_task.rs` and, as of
+this change, `core/router/tests/all/ecs_load_balanced_task_runs_once_its_target_is_registered.rs`.
+
+What WAS wrong, and is fixed here: a load-balanced task was held in `ACTIVATING` until the load
+balancer had reached a health VERDICT about the target Amazon ECS registered for it, so
+`Service$runningCount` lagged the start of the task by that group's whole checking run — up to the
+span the Elastic Load Balancing v2 crate bounds a verdict by, and with a client's own cadence and
+threshold deciding it. AWS does not gate the status on the verdict:
+`CreateServiceRequest$healthCheckGracePeriodSeconds` is "the period of time, in seconds, that the
+Amazon ECS service scheduler ignores unhealthy Elastic Load Balancing, VPC Lattice, and container
+health checks after a task has first started", and "if your service has more running tasks than
+desired, unhealthy tasks in the grace period might be stopped to reach the desired count" — a task
+that has STARTED while its target is still being checked or already failing. The `ACTIVATING` stage
+now ends when the registration has been MADE (the group HOLDS the target), which is the task-level
+work that stage is for, so the issue's observable — "once the wired service reports runningCount ==
+1, DescribeTargetHealth on the wired group returns exactly one TargetHealthDescription" — holds by
+construction, and a load-balanced service converges in about 1.5 s instead of 24 s.
+
+Why the replay key cannot clear, and why a later scan should not re-file this as a missing
+registration: the check body ENDS with a sustained-emptiness window over the unreferenced group
+(`_wait_running_count` -> `_wait_target_count(tg_wired, 1, 180)` -> a 60 s loop asserting
+`describe_target_health(tg_unused) == []`, with `time.sleep(2)` between looks), while the replay
+harness kills a check at 60.0 s, so the check cannot complete inside its own budget however fast the
+emulator converges. The replay confirms where the budget goes: the kill lands in that trailing loop
+(`run#14`, moving between its `while time.monotonic() < deadline:` and its `time.sleep(2)` lines
+between runs) and never in the poll helpers earlier filings of this same check named
+(`_poll_until#9`, `_poll_until#11`) — i.e. both `runningCount` waits and the positive-control target
+poll are satisfied first. Earlier filings of the same check reached the same conclusion
+(`issues/things-that-now-work/20261128T225213Z-ecr-ecs-elbv2-an-ecs-service-with-a.md`,
+`issues/things-that-now-work/20261121T212846Z-ecr-ecs-elbv2-the-no-loadbalancers-target-registration.md`).

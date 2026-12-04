@@ -4758,12 +4758,13 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Entries of tasks this store no longer holds are dropped as the registrations are
     /// recorded, so this is bounded by the tasks themselves ([`MAX_TASKS`]).
     pub placed_load_balancer_registrations: BTreeMap<String, BTreeSet<PlacedRegistration>>,
-    /// `taskArn` -> what the load balancer has said about the registrations that task's
-    /// placement owes ([`load_balancer_target_health`]).
+    /// `taskArn` -> which of the registrations that task's placement owes are IN PLACE
+    /// ([`load_balancer_target_health`]).
     ///
     /// What the `ACTIVATING` -> `RUNNING` move of a load-balanced task waits for: the task's
-    /// registration is work Amazon ECS finishes before the task is running, and the load
-    /// balancer has finished checking it once the state it reports is no longer `initial`.
+    /// registration is work Amazon ECS finishes before the task is running, and that work is
+    /// finished once each group the placement binds HOLDS the target it registered — never
+    /// what the load balancer's checks then find about it.
     /// Read out of the Elastic Load Balancing v2 store with no guard of this one held and
     /// recorded here ([`settle_load_balancer_target_health`]), because that is the lock order
     /// every cross-store read of this service follows. Entries of tasks this store no longer

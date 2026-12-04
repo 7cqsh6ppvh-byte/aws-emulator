@@ -332,9 +332,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 }
             }
         }
-        // The `ACTIVATING` tasks whose target registrations the load balancer has now
-        // determined the health of, which is where the task-level work Amazon ECS was
-        // finishing for them ends ([`super::load_balancer_target_health`]). Run before the
+        // The `ACTIVATING` tasks whose target registrations are now IN PLACE, which is where
+        // the task-level work Amazon ECS was finishing for them ends
+        // ([`super::load_balancer_target_health`]). Run before the
         // container pass below, so a task this move brought to `RUNNING` has its containers
         // started by the same pass, and before every reader of the service's counts.
         self.settle_activating_tasks(now);

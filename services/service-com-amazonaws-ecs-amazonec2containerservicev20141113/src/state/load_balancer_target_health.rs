@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the LOAD BALANCER has decided about the targets a load-balanced service's tasks
-//! occupy, and the stage a task of such a service is reported in until it has decided.
+//! Which of the registrations a load-balanced service's tasks owe are IN PLACE, and the stage
+//! a task of such a service is reported in until its own are.
 //!
 //! Registering a task with the target group its service binds is task-level work Amazon ECS
 //! finishes AFTER the task's containers are up and BEFORE the task is running: the ECS task
@@ -12,23 +12,25 @@
 //! is reported in while the same registration is being taken OUT again
 //! ([`STATUS_DEACTIVATING`], [`super::load_balancer_targets`]).
 //!
-//! So a task whose placement binds a target group is `ACTIVATING` until the load balancer has
-//! DETERMINED the health of the registration it owes there, and `RUNNING` only then — which
-//! is what makes `Service$runningCount`, "the number of tasks in the cluster that are in the
-//! RUNNING state", a count of the tasks the load balancer has finished checking. A client
-//! that waits for its service to run the count it asked for and then reads the target group
-//! therefore finds a verdict about every target rather than a registration still being
-//! checked.
+//! So a task whose placement binds a target group is `ACTIVATING` until that very work is
+//! done — until the registration it owes has been MADE in each group its placement names —
+//! and `RUNNING` from then on. What the load balancer then FINDS about that registration is
+//! none of this status's business: `CreateService$healthCheckGracePeriodSeconds` is "the
+//! period of time, in seconds, that the Amazon ECS service scheduler ignores unhealthy
+//! Elastic Load Balancing, VPC Lattice, and container health checks after a task has first
+//! started", and adds that "if your service has more running tasks than desired, unhealthy
+//! tasks in the grace period might be stopped to reach the desired count" — a task that has
+//! STARTED, and is counted by `Service$runningCount`, "the number of tasks in the cluster
+//! that are in the RUNNING state", while the load balancer reports its target anything but
+//! healthy. A status that waited for the verdict instead would hold every load-balanced task
+//! out of `RUNNING` for as long as that group's checks take to reach one — a cadence and a
+//! threshold the target group's own configuration decides — and leave a service whose target
+//! nothing answers reporting no running task at all.
 //!
-//! The verdict itself is the load balancer's and is never decided here: `initial` is the
-//! state the model words as the load balancer "still sending the target the minimum number of
-//! health checks required to determine its health status" (`TargetHealth$Reason`), so a
-//! registration reported in it is one whose checks have not spoken, and every other state is
-//! a verdict — the `healthy` its passing checks found, the `unhealthy` its failing ones
-//! decided, or the state of a registration that is leaving the group. The question is asked
-//! of the Elastic Load Balancing v2 store through its own reading of a registration's health
-//! (`ELBv2 state::TargetGroupRecord::health_determined`), so what holds a task back is
-//! exactly what `DescribeTargetHealth` reports for it.
+//! Whether the registration is in place is asked of the Elastic Load Balancing v2 store,
+//! which OWNS it: the group holds exactly the registrations `DescribeTargetHealth` reports
+//! (`ELBv2 state::TargetGroupRecord::targets`), so what a task's `ACTIVATING` ends on is
+//! exactly what a client reading that group sees appear in it.
 //!
 //! LOCK ORDER: [`settle_load_balancer_target_health`] takes this store's lock to read the
 //! registrations its services need, releases it, reads the Elastic Load Balancing v2 store
@@ -37,40 +39,38 @@
 //! (see [`super::load_balancer_targets`]).
 //!
 //! The move out of `ACTIVATING` is owed whether or not anybody calls, so the instant to look
-//! again at an undetermined registration is recorded WITH it ([`TaskTargetHealth`]) and is one
-//! of the instants the clock pump waits for: the next check of that registration is the load
-//! balancer's own schedule, and nothing is ever slept for here.
+//! again at a registration that is not in place yet is recorded WITH it
+//! ([`TaskTargetHealth`]) and is one of the instants the clock pump waits for: nothing is ever
+//! slept for here.
 
 use ::std::collections::{BTreeMap, BTreeSet};
 use ::std::time::{Duration, SystemTime};
 
 use super::*;
 
-/// How long this store waits before looking again at an undetermined registration whose next
-/// check is already due, or which has not been made yet.
+/// How long this store waits before looking again at a registration a task owes that is not in
+/// place yet.
 ///
-/// The look costs a read of the other service's store, so a check that is due but has not been
-/// performed yet is looked at again on a span rather than over and over: the load balancer's
-/// own clock is what performs it ([`settle_load_balancer_target_health`] reads the finding),
-/// and this is only how often this store asks.
+/// The look costs a read of the other service's store, so a registration this scheduler still
+/// owes is looked at again on a span rather than over and over: the reconcile that makes it is
+/// what puts it in place ([`super::load_balancer_targets`]), and this is only how often this
+/// store asks whether it is there.
 pub const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(250);
 
-/// What the load balancer has said about the registrations ONE task owes.
+/// Which of the registrations ONE task owes are in place.
 #[derive(Debug, Default, Clone)]
 pub struct TaskTargetHealth {
-    /// The ARN of each target group whose registration of this task the load balancer has
-    /// DETERMINED the health of — the question a task's move out of `ACTIVATING` turns on
+    /// The ARN of each target group that HOLDS this task's registration — the question a
+    /// task's move out of `ACTIVATING` turns on
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::settle_activating_tasks`]).
-    pub determined: BTreeSet<String>,
-    /// When to look again, for a task that still owes an undetermined registration: the
-    /// earliest instant one of them is next CHECKED at, which is the load balancer's own
-    /// schedule, and [`LOOK_AGAIN_AFTER`] from now where that instant has already passed.
-    /// `None` for a task nothing is left to determine about.
+    pub registered: BTreeSet<String>,
+    /// When to look again, for a task that still owes a registration nothing holds yet:
+    /// [`LOOK_AGAIN_AFTER`] from the instant it was read. `None` for a task owing none.
     pub look_again_at: Option<SystemTime>,
 }
 
-/// Record what the load balancer has DETERMINED about the registrations Amazon ECS owns — the
-/// one call a door, or the clock pump, makes for it
+/// Record which of the registrations Amazon ECS owns are IN PLACE — the one call a door, or the
+/// clock pump, makes for it
 /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::load_balancer_target_health`]).
 ///
 /// Reporting only: it reads the Elastic Load Balancing v2 store and writes nothing to it, and
@@ -91,16 +91,15 @@ pub fn settle_load_balancer_target_health<Eng: Send + Sync + 'static>(engine: &E
     state.lock().load_balancer_target_health = read;
 }
 
-/// What the load balancer says about each of `wanted`, gathered per task.
+/// Which of `wanted` the groups they name HOLD, gathered per task.
 ///
-/// A registration the group HOLDS is answered by that group's own reading of its health
-/// (`ELBv2 state::TargetGroupRecord::health_determined`). One the group does NOT hold is
-/// determined exactly when Amazon ECS has already made it
-/// ([`TargetRegistration::already_placed`]): from then on the membership of the group is
-/// whatever the Elastic Load Balancing callers left there, so a registration one of them took
-/// out is nothing the task still waits for — while one this scheduler has not made yet is
-/// work it still owes. A binding naming a target group that store does not hold is determined
-/// too: there is no group left to check anything.
+/// A registration the group holds is in place, whatever health the load balancer's checks have
+/// since found for it. One the group does NOT hold is in place exactly when Amazon ECS has
+/// already made it ([`TargetRegistration::already_placed`]): from then on the membership of the
+/// group is whatever the Elastic Load Balancing callers left there, so a registration one of
+/// them took out is nothing the task still waits for — while one this scheduler has not made
+/// yet is work it still owes. A binding naming a target group that store does not hold is in
+/// place too: there is no group left to register anything into.
 fn read_target_health<Eng: Send + Sync + 'static>(
     engine: &Eng,
     wanted: &[TargetRegistration],
@@ -121,41 +120,39 @@ fn read_target_health<Eng: Send + Sync + 'static>(
     let store = state.lock();
     for registration in wanted {
         let held = store.target_groups.get(&registration.target_group_arn);
-        let key = held.map(|group| {
-            (
-                registration.target_id.clone(),
-                registration.port.or(group.port),
-            )
-        });
-        let settled = match (held, key.as_ref()) {
-            (Some(group), Some(key)) => group
-                .health_determined(key, now)
-                .unwrap_or(registration.already_placed),
+        let settled = match held {
+            Some(group) => {
+                // The key the group holds a registration of this target under — a binding that
+                // names no port takes the group's own, exactly as the reconcile that makes the
+                // registration reads it ([`super::load_balancer_targets`]).
+                let key = (
+                    registration.target_id.clone(),
+                    registration.port.or(group.port),
+                );
+                group.targets.contains_key(&key) || registration.already_placed
+            }
             // A binding naming a group this store does not hold.
-            _ => true,
+            None => true,
         };
         let entry = read.entry(registration.task_arn.clone()).or_default();
         if settled {
             entry
-                .determined
+                .registered
                 .insert(registration.target_group_arn.clone());
             continue;
         }
-        // The next CHECK of this registration is when the load balancer may determine it, so
-        // that is when this store looks again — never sooner than one span of its own, so a
-        // check that is due but has not been performed yet is not asked about over and over.
-        let next = held
-            .and_then(|group| key.as_ref().and_then(|key| group.targets.get(key)))
-            .map_or(look_again, |target| target.checks_due_at.max(look_again));
-        entry.look_again_at = Some(entry.look_again_at.map_or(next, |held| held.min(next)));
+        // Still owed: the reconcile that makes it runs on this store's own passes, so the look
+        // is owed again one span of this store's own from here rather than over and over. Every
+        // binding of this read is looked at again at that same instant.
+        entry.look_again_at = Some(look_again);
     }
     read
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Whether the placement that placed `task` binds an Elastic Load Balancing v2 target
-    /// group at all — so the task owes a registration there, and is `ACTIVATING` until the
-    /// load balancer has determined its health.
+    /// group at all — so the task owes a registration there, and is `ACTIVATING` until that
+    /// registration is in place.
     ///
     /// The bindings are the PLACEMENT's, read exactly as the registrations themselves are
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::load_balancer_target_registrations`]):
@@ -186,12 +183,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .collect()
     }
 
-    /// Whether the load balancer has determined the health of EVERY registration `task` owes.
+    /// Whether EVERY registration `task` owes is in place.
     ///
     /// `false` while any binding of its placement is missing from what was recorded for the
     /// task, which is also where a task that has only just come up stands: nothing has been
-    /// read about its registration yet, so nothing of it is determined.
-    fn target_registrations_determined(&self, task: &TaskRecord) -> bool {
+    /// read about its registration yet, so none of it is known to be in place.
+    fn target_registrations_made(&self, task: &TaskRecord) -> bool {
         let Some(service) = task.service_name.as_deref().and_then(|name| {
             self.services
                 .get(&(task.cluster_name.clone(), name.to_string()))
@@ -202,7 +199,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         self.placement_load_balancers(service, task)
             .iter()
             .filter_map(|binding| binding.target_group_arn.as_deref())
-            .all(|arn| read.is_some_and(|held| held.determined.contains(arn)))
+            .all(|arn| read.is_some_and(|held| held.registered.contains(arn)))
     }
 
     /// When this store owes `task` another look at the registrations it is waiting on, which
@@ -213,11 +210,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .filter(|_| task.last_status == STATUS_ACTIVATING)
     }
 
-    /// Move every `ACTIVATING` task whose registrations the load balancer has now determined
-    /// into `RUNNING`.
+    /// Move every `ACTIVATING` task whose registrations are now in place into `RUNNING`.
     ///
     /// The transition the CLOCK owes such a task: the task-level work Amazon ECS was
-    /// finishing for it is finished once the load balancer has checked the target it
+    /// finishing for it is finished once each group its placement binds holds the target it
     /// registered, and it was finished at that instant whether or not anybody called — so a
     /// reporting operation may materialise it, and it happens at most once because the status
     /// it moves out of is what selects the task.
@@ -227,8 +223,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// so (`SubmitTaskStateChange`) — is one nothing of this store put there, so it is left
     /// exactly where the report left it.
     pub(super) fn settle_activating_tasks(&mut self, now: SystemTime) {
-        // Every `ACTIVATING` task that owes a registration, and whether the load balancer has
-        // determined all of them — read before the task map is walked mutably.
+        // Every `ACTIVATING` task that owes a registration, and whether all of them are in
+        // place — read before the task map is walked mutably.
         let waiting: Vec<(String, bool, Option<SystemTime>)> = self
             .tasks
             .values()
@@ -240,21 +236,21 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .map(|task| {
                 (
                     task.task_arn.clone(),
-                    self.target_registrations_determined(task),
+                    self.target_registrations_made(task),
                     self.load_balancer_target_health
                         .get(&task.task_arn)
                         .and_then(|held| held.look_again_at),
                 )
             })
             .collect();
-        for (arn, determined, look_again_at) in waiting {
+        for (arn, made, look_again_at) in waiting {
             let Some(task) = self.tasks.get_mut(&arn) else {
                 continue;
             };
-            if !determined {
-                // Still waiting: the look is owed again at the instant the load balancer's own
-                // schedule next decides anything, and never sooner than one span of this
-                // store's own, so the pump keeps waking for this task.
+            if !made {
+                // Still waiting: the look is owed again one span of this store's own from
+                // here, so the pump keeps waking for this task until the registration it owes
+                // is in place.
                 task.target_health_due_at =
                     Some(look_again_at.unwrap_or_else(|| now + LOOK_AGAIN_AFTER));
                 continue;
