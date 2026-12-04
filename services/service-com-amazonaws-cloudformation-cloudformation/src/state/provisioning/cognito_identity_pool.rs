@@ -47,9 +47,13 @@
 //! `AWS::Cognito::IdentityPoolRoleAttachment` is `SetIdentityPoolRoles` in template form: its
 //! `Roles` and `RoleMappings` are that call's own members, and its `IdentityPoolId` is the
 //! pool they are set on. The attachment is not a resource of its own in the owning API — a
-//! pool has at most one role configuration, which each call REPLACES — so its physical id
-//! stays CloudFormation's own, its update is the same call again, and its deletion is the
-//! call that leaves the pool with no roles at all.
+//! pool has at most one role configuration, which each call REPLACES — so that service mints
+//! no identifier for one and the pool it configures IS its identity: the physical id of an
+//! attachment is the `IdentityPoolId` its declaration states
+//! ([`super::super::template::composite_identity_properties`] is the one place that is
+//! computed), which is the `REGION:GUID` the pool's own create answered, so a `Ref` of one
+//! resolves to a value `GetIdentityPoolRoles` can be called with. Its update is the same call
+//! again, and its deletion is the call that leaves the pool with no roles at all.
 //!
 //! ## The principal-tag attribute map
 //!
@@ -515,8 +519,12 @@ pub(super) async fn update(
                 ROLE_ATTACHMENT_PROPERTIES,
             )?;
             // The pool this resource CONFIGURED, read off the record. A declaration that
-            // names another one is a different attachment: the pool this one is on would
-            // keep the roles it put there, so the change is reported as not applied.
+            // names another one asks for a DIFFERENT attachment — that pool IS this
+            // resource's identity, so such a declaration is replaced rather than updated
+            // ([`super::super::template::composite_identity_properties`]) and never reaches
+            // here — and the pool this one is on would keep the roles it put there, so a
+            // move that did reach here is reported as not applied rather than as a success
+            // that left the old pool configured.
             let configured = attachment_pool(resource)?;
             let moved = declared
                 .get(IDENTITY_POOL_ID)

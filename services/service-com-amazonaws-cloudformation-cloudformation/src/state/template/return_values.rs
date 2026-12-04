@@ -2201,6 +2201,9 @@ pub const COMPOSITE_IDENTITY_SEPARATOR: &str = "|";
 /// * `AWS::Cognito::IdentityPoolPrincipalTag` is `<IdentityPoolId>|<IdentityProviderName>`,
 ///   the pair `SetPrincipalTagAttributeMap` and `GetPrincipalTagAttributeMap` address one
 ///   provider's attribute map by;
+/// * `AWS::Cognito::IdentityPoolRoleAttachment` is the `IdentityPoolId` alone, the one value
+///   `SetIdentityPoolRoles` and `GetIdentityPoolRoles` address a pool's role configuration
+///   by, there being at most one per pool;
 /// * `AWS::ACMPCA::Permission` is `<CertificateAuthorityArn>|<Principal>`, the pair
 ///   `DeletePermission` takes and `ListPermissions` reports a grant under.
 ///
@@ -2237,6 +2240,16 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         WAFV2_WEB_ACL_ASSOCIATION => &["ResourceArn", "WebACLArn"],
         EKS_ACCESS_ENTRY => &["ClusterName", "PrincipalArn"],
         COGNITO_IDENTITY_POOL_PRINCIPAL_TAG => &["IdentityPoolId", "IdentityProviderName"],
+        // An `AWS::Cognito::IdentityPoolRoleAttachment` is identified by the ONE pool whose
+        // roles it sets. The attachment is no resource of Amazon Cognito Identity's own — a
+        // pool has at most one role configuration, which `SetIdentityPoolRoles` REPLACES and
+        // `GetIdentityPoolRoles` reports, each addressed by the `IdentityPoolId` and nothing
+        // else — so that service mints no identifier for one and the type declares no name of
+        // its own. What identifies the attachment is therefore the pool it is on, which is
+        // what its `Ref` returns (a `REGION:GUID` pool id, the handle every call of that
+        // service takes), and re-pointing it at another pool asks for a DIFFERENT attachment:
+        // the pool this one is on would keep the roles it put there.
+        COGNITO_IDENTITY_POOL_ROLE_ATTACHMENT => &["IdentityPoolId"],
         ACMPCA_PERMISSION => &["CertificateAuthorityArn", "Principal"],
         GLUE_TABLE_OPTIMIZER => &["CatalogId", "DatabaseName", "TableName", "Type"],
         // The two INLINE policy types, each identified by the ONE resource whose policy it is:

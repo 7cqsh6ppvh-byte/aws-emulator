@@ -2312,10 +2312,16 @@ pub const COGNITO_IDENTITY_POOL: &str = "AWS::Cognito::IdentityPool";
 /// The type of the role attachment that binds an identity pool's IAM roles and role
 /// mappings to it — the `SetIdentityPoolRoles` call in template form.
 ///
-/// It carries no [`return_values`] arm either, and its identity is NOT service-assigned: the
+/// It carries no [`return_values`] arm, and its identity is not service-assigned either: the
 /// attachment is not a resource of its own in the owning API (a pool has at most one role
-/// configuration, which each call replaces), so CloudFormation's own generated identifier is
-/// the physical id and the pool it configures stays a declared PROPERTY.
+/// configuration, which each call replaces), so Amazon Cognito Identity mints no identifier
+/// for one and the type declares no name. What identifies the attachment is the POOL it
+/// configures, which is the single part of its primary identifier
+/// ([`composite_identity_properties`]) and what its `Ref` returns — the `REGION:GUID` the
+/// pool's own create answered, so a stack's reference to the attachment hands its caller a
+/// value `GetIdentityPoolRoles` can be called with. A declaration that keeps the pool and
+/// changes the roles keeps that identity; one that re-points the pool names a different
+/// attachment ([`crate::state::template::replacement_properties`]).
 pub const COGNITO_IDENTITY_POOL_ROLE_ATTACHMENT: &str =
     "AWS::Cognito::IdentityPoolRoleAttachment";
 

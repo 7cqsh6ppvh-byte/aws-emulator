@@ -130,6 +130,15 @@ const MAX_LAUNCH_REFERENCE_NESTING: usize = 16;
 /// name the template asks for is the name the resource has, and CloudFormation replaces such a
 /// resource only when the template renames it — or for a type that takes no name at all, whose
 /// create carries none.
+///
+/// Nor for a type whose primary identifier is COMPOSITE
+/// ([`template::composite_identity_properties`]): such a resource is the BINDING its own
+/// identifier names, so its identity is a function of the declaration rather than of a name —
+/// the very declaration that re-points one of its parts is what makes it a replacement, and
+/// the identity the deployment already gave it ([`template::adopt_composite_identity`]) is the
+/// one the owning service's own calls address the new binding by. A generated name carries no
+/// part of such an identifier, so giving one to the replacement would publish a value no call
+/// of that service takes.
 pub(super) fn rename_replacements(
     declared: &template::Template,
     resources: &mut [StoredResource],
@@ -150,6 +159,9 @@ pub(super) fn rename_replacements(
                     && existing.resource_type == resource.resource_type
             })?;
             if super::stack::declared_name(resource).is_some() {
+                return None;
+            }
+            if !template::composite_identity_properties(&resource.resource_type).is_empty() {
                 return None;
             }
             let declaration = declared
