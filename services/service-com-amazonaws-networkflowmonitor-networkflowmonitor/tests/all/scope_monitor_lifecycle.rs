@@ -197,8 +197,12 @@ async fn a_scope_arn_carries_the_region_the_request_is_signed_for() {
     }
 }
 
+/// Setting a scope up is finished by the time `CreateScope` answers, so the
+/// terminal status is owed from the create instant: the create reports the model's
+/// non-terminal `IN_PROGRESS`, and the FIRST read after it reports `SUCCEEDED` —
+/// `scope_provisioning_convergence.rs` spans the class this is one case of.
 #[tokio::test]
-async fn a_scope_reaches_succeeded_once_the_clock_owes_it() {
+async fn a_scope_is_succeeded_for_the_first_read_after_its_create() {
     let emulator = Emulator::new();
     let created = emulator
         .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
@@ -210,22 +214,12 @@ async fn a_scope_reaches_succeeded_once_the_clock_owes_it() {
         "a fresh scope reports IN_PROGRESS, got {:?}",
         created.text("status")
     );
-    // A caller acting straight after the create still sees the transient status.
-    let immediate = emulator.get_scope(&scope_id).await;
-    assert_eq!(
-        immediate.text("status"),
-        "IN_PROGRESS",
-        "case {scope_id:?}: the transient status is observable, got {:?}",
-        immediate.text("status")
-    );
-
-    tokio::time::sleep(PAST_PROVISIONING).await;
 
     let settled = emulator.get_scope(&scope_id).await;
     assert_eq!(
         settled.text("status"),
         "SUCCEEDED",
-        "case {scope_id:?}: the clock owes the scope SUCCEEDED, got {:?}",
+        "case {scope_id:?}: the first read after the create owes SUCCEEDED, got {:?}",
         settled.text("status")
     );
     // A read never changes what the next reader sees.
@@ -1207,9 +1201,8 @@ async fn a_create_past_the_store_s_ceiling_is_refused() {
 /// other scope is touched.
 ///
 /// The table is the create table (`scope_rows`) — scopes differing in target
-/// count, tags and `clientToken` — plus the status dimension: the first row is
-/// deleted while the clock still has it `IN_PROGRESS`, the rest once the clock owes
-/// them `SUCCEEDED`.
+/// count, tags and `clientToken` — every one of them read back in the `SUCCEEDED`
+/// the create instant owes it before the delete.
 #[tokio::test]
 async fn a_deleted_scope_is_gone_for_every_later_reader() {
     let emulator = Emulator::new();
@@ -1229,23 +1222,12 @@ async fn a_deleted_scope_is_gone_for_every_later_reader() {
         live.push((created.text("scopeId"), row.case.to_string()));
     }
 
-    for (index, (scope_id, case)) in live.clone().into_iter().enumerate() {
-        // Row 0 is deleted inside the provisioning span, so a scope is deletable in
-        // the transient status too; from row 1 on the clock has settled every
-        // remaining scope into its terminal status.
-        if index == 1 {
-            tokio::time::sleep(PAST_PROVISIONING).await;
-        }
+    for (scope_id, case) in live.clone().into_iter() {
         let before = emulator.get_scope(&scope_id).await;
-        let expected_status = if index == 0 {
-            "IN_PROGRESS"
-        } else {
-            "SUCCEEDED"
-        };
         assert_eq!(
             before.text("status"),
-            expected_status,
-            "case {case:?}: expected the scope to be {expected_status} before the delete, got {:?}",
+            "SUCCEEDED",
+            "case {case:?}: expected the scope to be SUCCEEDED before the delete, got {:?}",
             before.text("status")
         );
 

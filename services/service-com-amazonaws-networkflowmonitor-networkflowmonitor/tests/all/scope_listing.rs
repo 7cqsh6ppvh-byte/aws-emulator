@@ -181,12 +181,13 @@ async fn list_scopes_reports_every_created_scope_once_per_page_size() {
 async fn every_summary_matches_what_get_scope_reports() {
     let emulator = Emulator::new();
     let created = create_scopes(&emulator, 4).await;
-    // Before the provisioning span every scope is still IN_PROGRESS; after it the
-    // clock owes each one SUCCEEDED. Both are read through the listing and
-    // through `GetScope`, so a summary reports the status a reader sees at that
-    // instant rather than the status the create answered with.
-    for (phase, want_status) in [("fresh", "IN_PROGRESS"), ("settled", "SUCCEEDED")] {
-        if phase == "settled" {
+    // A scope's terminal status is owed from the instant its create returns, so
+    // every summary reports SUCCEEDED from the first listing on, and keeps
+    // reporting it later. Both phases are read through the listing and through
+    // `GetScope`, so a summary reports the status a reader sees at that instant
+    // rather than the status the create answered with.
+    for (phase, want_status) in [("fresh", "SUCCEEDED"), ("later", "SUCCEEDED")] {
+        if phase == "later" {
             tokio::time::sleep(PAST_PROVISIONING).await;
         }
         let (listed, _) = page_through(&emulator, Some(25)).await;

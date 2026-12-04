@@ -52,16 +52,19 @@ pub const SCOPE_RESOURCE: &str = "scope";
 /// ([`PERFORMANCE_MONITOR_RESOURCE`]).
 pub const MONITOR_RESOURCE: &str = "monitor";
 
-/// How long a freshly created resource stays in the non-terminal status the model
-/// documents for it (`ScopeStatus` `IN_PROGRESS`, `MonitorStatus` `PENDING`: "The
-/// monitor is in the process of being created") before the clock owes it the
-/// terminal one (`SUCCEEDED`, `ACTIVE`).
+/// How long a freshly created MONITOR stays in the non-terminal status the model
+/// documents for it (`MonitorStatus` `PENDING`: "The monitor is in the process of
+/// being created") before the clock owes it the terminal `ACTIVE`.
 ///
-/// AWS does not document how long either takes, so this span is chosen rather than
-/// cited: long enough that a caller acting straight after the create still observes
-/// the transient status, short enough that a client script does not wait. The due
-/// instant is stored on the record ([`Scope::succeeded_at`], [`Monitor::active_at`])
-/// and materialized by whichever call runs after it falls due — nothing ever sleeps.
+/// AWS does not document how long a monitor takes, so this span is chosen rather
+/// than cited: long enough that a caller acting straight after the create still
+/// observes the transient status, short enough that a client script does not wait.
+/// The due instant is stored on the record ([`Monitor::active_at`]) and materialized
+/// by whichever call runs after it falls due — nothing ever sleeps.
+///
+/// A SCOPE has no such span: its terminal status is owed from the instant its create
+/// returns ([`Scope::succeeded_at`]), so the status a caller reads back never depends
+/// on how it spaces its polls.
 pub const PROVISIONING_DELAY: Duration = Duration::from_millis(500);
 
 /// The most items a `@paginated` list in this service returns in one page,
@@ -280,7 +283,13 @@ pub struct Scope {
     pub targets: Vec<TargetResource>,
     /// The tags the create request carried.
     pub tags: BTreeMap<String, String>,
-    /// When the clock owes this scope its terminal status.
+    /// When the clock owes this scope its terminal status: the instant the create
+    /// that minted it returned, because setting a scope up is finished by the time
+    /// the create answers — the create reports the non-terminal `IN_PROGRESS` the
+    /// record is minted with, and the first read that follows it reports
+    /// `SUCCEEDED`. A scope therefore has no provisioning span of the host clock
+    /// for a caller's polling cadence to miss ([`PROVISIONING_DELAY`], which is the
+    /// monitor's).
     pub succeeded_at: SystemTime,
     /// When this scope was created.
     pub created_at: SystemTime,

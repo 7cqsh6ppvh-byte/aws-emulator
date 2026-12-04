@@ -12,7 +12,7 @@
 //!
 //! The table spans what the rule generalizes over: how MANY monitors reference the
 //! scope, what those monitors hold (local resource type, remote resources, tags),
-//! which lifecycle status the clock has the scope and the monitors in, and how many
+//! which lifecycle status the clock has the monitors in, and how many
 //! monitors are still left when the delete is retried. The recorded case — one
 //! `ACTIVE` monitor over a `SUCCEEDED` scope — is one row of it.
 
@@ -43,9 +43,10 @@ struct Row {
     /// The monitors created under the row's scope: one `CreateMonitor` body each,
     /// minus the `scopeArn`, which is the scope this row mints.
     monitors: Vec<Value>,
-    /// Whether the row waits for the terminal statuses the clock owes before the
-    /// delete, so its scope is `SUCCEEDED` and its monitors `ACTIVE` rather than
-    /// still `IN_PROGRESS` and `PENDING`.
+    /// Whether the row waits for the terminal status the clock owes its monitors
+    /// before the delete, so they are `ACTIVE` rather than still `PENDING`. The
+    /// scope is `SUCCEEDED` for every row either way: its terminal status is owed
+    /// from the instant its create returned.
     settled: bool,
 }
 
@@ -61,7 +62,7 @@ fn monitor(name: &str, local_type: &str, local_identifier: &str) -> Value {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "one monitor, scope still IN_PROGRESS and monitor still PENDING",
+            case: "one monitor still PENDING",
             monitors: vec![monitor("ref-in-progress", "AWS::EC2::VPC", "vpc-0a1b2c3d")],
             settled: false,
         },
@@ -202,24 +203,19 @@ async fn delete_scope_is_refused_while_a_monitor_references_the_scope() {
             names.push(answer.text("monitorName"));
         }
 
-        // A settled row waits for the terminal statuses the clock owes — the
-        // recorded case's ACTIVE monitor over a SUCCEEDED scope — while an unsettled
-        // row deletes straight away, so the table covers both lifecycle phases.
+        // The scope reads back in the terminal status the create instant owes it —
+        // the recorded case's SUCCEEDED scope — and a settled row also waits for the
+        // ACTIVE its monitors are owed, while an unsettled row deletes while they
+        // are still PENDING, so the table covers both monitor lifecycle phases.
+        await_scope_succeeded(&emulator, &scope_id, row.case).await;
         if row.settled {
-            await_scope_succeeded(&emulator, &scope_id, row.case).await;
             for name in &names {
                 await_monitor_active(&emulator, name, row.case).await;
             }
         }
         // What the rule forbids is a status the DELETE moved the scope to
-        // (`DEACTIVATING`/`DEACTIVATED`) or the scope being gone; an unsettled row
-        // may have been settled by the clock in the meantime, which is the store's
-        // own doing and not the delete's.
-        let live_statuses: &[&str] = if row.settled {
-            &["SUCCEEDED"]
-        } else {
-            &["IN_PROGRESS", "SUCCEEDED"]
-        };
+        // (`DEACTIVATING`/`DEACTIVATED`) or the scope being gone.
+        let live_statuses: &[&str] = &["SUCCEEDED"];
 
         // The refusal, once per still-referencing monitor: each round deletes one
         // monitor, and while any is left the delete is refused and the scope is

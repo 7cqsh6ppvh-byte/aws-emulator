@@ -242,13 +242,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             scope_arn: scope_arn.clone(),
             region,
             // A scope is being set up — permissions are enabled and the topology
-            // is discovered — so it reports the model's non-terminal IN_PROGRESS
-            // until the clock owes it SUCCEEDED.
+            // is discovered — so the create answers with the model's non-terminal
+            // IN_PROGRESS.
             status: crate::state::ScopeStatus::InProgress,
             targets: input.targets,
             tags: crate::state::tags_of(input.tags.as_ref()),
             created_at: now,
-            succeeded_at: now + crate::state::PROVISIONING_DELAY,
+            // Setting the scope up is done by the time this create returns, so the
+            // terminal status is owed from this very instant: the create reports
+            // IN_PROGRESS, and every read that follows it reports SUCCEEDED. A
+            // caller that polls `GetScope` therefore converges on its first probe,
+            // whatever cadence it polls at.
+            succeeded_at: now,
         };
 
         state
