@@ -12,6 +12,19 @@
 //! connected entity to stop — so a start brings the databases of this application to
 //! `STARTING` now and `RUNNING` one span later, whatever stopped them.
 //!
+//! A start re-runs no DISCOVERY, so the discovery result the application is going to
+//! report and the sentence explaining it are both carried forward unchanged
+//! ([`crate::state::StoredApplication::owed_discovery_status`],
+//! [`crate::state::StoredApplication::owed_status_message`]) — the same way
+//! `StopApplication`, the other call that moves an application's own `Status` without
+//! re-discovering it, carries them. Only a re-discovery
+//! (`StartApplicationRefresh`) produces a new result, and only a successful one clears
+//! the sentence a failed one left behind. A registration that has SETTLED as failed
+//! discovered nothing, so there is no SAP system behind the application to start: the
+//! call is refused with the modelled `ValidationException` every call that moves an
+//! application's own `Status` states that outcome with
+//! ([`crate::state::application_status_move_available`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -197,11 +210,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::PendingChange::Status {
                 status: crate::state::APPLICATION_STATUS_ACTIVATED.to_string(),
                 // Starting an application does not re-run discovery, so the discovery
-                // status it already reached is the one it keeps.
-                discovery_status: application.discovery_status.clone(),
-                // A start that completes leaves the application ACTIVATED, a status that
-                // explains itself: there is nothing for `StatusMessage` to state.
-                status_message: None,
+                // result it is going to report is the one it keeps — carried forward with
+                // the same helper every other call that moves this application's own
+                // `Status` without re-discovering it carries it forward with.
+                discovery_status: application.owed_discovery_status().to_string(),
+                // `StatusMessage` explains the application's LATEST DISCOVERY RESULT, and
+                // this start neither produces a new one nor clears the old one: the
+                // sentence goes forward with the discovery result it explains, so a start
+                // made after a re-discovery that could not be carried out leaves that
+                // refusal readable beside the failed result it explains. A discovery
+                // result that explains itself carries nothing, which is what leaves the
+                // application explaining nothing here.
+                status_message: application.owed_status_message(),
             },
         );
 
