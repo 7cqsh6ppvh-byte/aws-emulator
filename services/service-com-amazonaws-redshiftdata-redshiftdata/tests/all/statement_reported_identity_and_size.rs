@@ -13,7 +13,8 @@
 //!   database user that identity maps to, which every record of it reports; one
 //!   that names a database user runs as the user it named;
 //! * `ResultSize` is the size in bytes of the result a statement returned — the
-//!   bytes the warehouse sent back for its rows — and 0 for a statement that
+//!   bytes the warehouse sent back for the records of its rows — and 0 for a
+//!   statement that
 //!   finished returning none, the -1 null marker being for a statement with no
 //!   size to report at all;
 //! * `RedshiftQueryId` is the identifier the WAREHOUSE generated for the query,
@@ -154,9 +155,9 @@ struct SizeCase {
     label: &'static str,
     sql: &'static str,
     status: &'static str,
-    /// Counted by hand from the rows the warehouse returned: per row its own
-    /// two-byte field count, and per value four bytes of length and the value's
-    /// text.
+    /// Counted by hand from the rows the warehouse returned: per value its text
+    /// between the two delimiters that enclose it, one separator between two
+    /// neighbouring values, and the two-byte line break that ends the record.
     expected: i64,
 }
 
@@ -181,27 +182,28 @@ async fn result_size_is_the_size_of_the_result_the_statement_returned() {
         },
         SizeCase {
             label: "one computed column of one row",
-            // One row of one value: 2 bytes of row framing, 4 bytes of length
-            // and the one byte of `1`.
+            // One record of one value: the one byte of `1` between its two
+            // delimiters, no separator, and the two-byte line break.
             sql: "SELECT 1",
             status: "FINISHED",
-            expected: 7,
+            expected: 5,
         },
         SizeCase {
             label: "three typed columns of two rows",
-            // `1`, `bolt`, `2.50` (1 + 4 + 4) and `22`, `washer`, `10.75`
-            // (2 + 6 + 5): 35 bytes of text in two rows of three values, so
-            // 2 * 2 bytes of row framing and 6 * 4 bytes of value lengths.
+            // `1`, `bolt`, `2.50` (3 + 6 + 6) and `22`, `washer`, `10.75`
+            // (4 + 8 + 7) with their delimiters, each record carrying two
+            // separators and its line break: 19 bytes and 23.
             sql: "SELECT id, label, amount FROM gear ORDER BY id",
             status: "FINISHED",
-            expected: 50,
+            expected: 42,
         },
         SizeCase {
             label: "a NULL, which carries no text at all",
-            // One row of two values, `x` and nothing: 2 + 4 + 1 + 4 + 0.
+            // One record of two values, `x` and nothing: 3 + 2, one separator
+            // and the line break.
             sql: "SELECT 'x' AS a, NULL AS b",
             status: "FINISHED",
-            expected: 11,
+            expected: 8,
         },
         SizeCase {
             label: "an empty result set, which returned no row at all",
@@ -269,9 +271,9 @@ async fn each_statement_of_a_batch_reports_its_own_size() {
         "a batch has no result of its own, so its own size is null, got {described}"
     );
 
-    // Two rows of one value, `bolt` (4) and `washer` (6): 2 * 2 bytes of row
-    // framing, 2 * 4 bytes of value lengths and the 10 bytes of text.
-    let expected = [0, 0, 22];
+    // Two records of one value, `bolt` (4) and `washer` (6): each value between
+    // its two delimiters, no separator, and a line break per record.
+    let expected = [0, 0, 18];
     let subs = list(&described, "SubStatements");
     assert_eq!(
         subs.len(),

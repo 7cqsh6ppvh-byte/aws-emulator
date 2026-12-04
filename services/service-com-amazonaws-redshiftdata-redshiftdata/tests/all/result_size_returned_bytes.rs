@@ -4,23 +4,26 @@
 //! result, driven over the wire — every call below is a real `POST /` with
 //! `X-Amz-Target: RedshiftData.<Operation>` dispatched through the router.
 //!
-//! The rule under test: a result is returned to the client as one data row per
-//! row of the result, each carrying the number of fields it holds (a two-byte
-//! count) and then each value preceded by its own four-byte length, so the size a
-//! statement reports is
+//! The rule under test: a result is returned to the client as one record per row
+//! of the result, each value's text enclosed by the pair of delimiters that
+//! bounds it, one separator between two neighbouring values, and the two-byte
+//! line break that ends the record, so the size a statement reports is
 //!
 //! ```text
-//! sum over returned rows of (2 + sum over that row's values of (4 + bytes of the value's text))
+//! sum over returned rows of
+//!     (sum over that row's values of (2 + bytes of the value's text)
+//!      + (values in the row - 1) + 2)
 //! ```
 //!
 //! and the column names — described once, ahead of the rows, rather than in a
-//! row — are no part of it. Every case below is one row of a table that varies
+//! record — are no part of it. Every case below is one row of a table that varies
 //! what the rule generalises over: how many columns a row carries, how many rows
-//! the result has, which TYPE each value is and how many bytes its text takes,
-//! and a result that returned no row at all. Each case is checked twice: against
-//! the number counted by hand from the rule, and against the same number derived
-//! from the rows the result reader actually serves, so the size reported and the
-//! bytes a caller reads back cannot disagree.
+//! the result has, which TYPE each value is and how many bytes its text takes, a
+//! value whose text carries the separator itself, and a result that returned no
+//! row at all. Each case is checked twice: against the number counted by hand
+//! from the rule, and against the same number derived from the rows the result
+//! reader actually serves, so the size reported and the bytes a caller reads back
+//! cannot disagree.
 
 use serde_json::{json, Value};
 
@@ -33,12 +36,16 @@ const PARTS_DDL: &str = "CREATE TABLE parts (id INTEGER NOT NULL, label VARCHAR(
                          amount DECIMAL(8,2) NOT NULL)";
 const PARTS_ROWS: &str = "INSERT INTO parts VALUES (1, 'bolt', 2.50), (22, 'washer', 10.75)";
 
-/// What one row of a result costs beyond its values: the count of the fields it
-/// carries.
-const ROW_FRAMING_BYTES: usize = 2;
+/// What one value of a record costs beyond its text: the two delimiters that
+/// enclose it.
+const VALUE_DELIMITER_BYTES: usize = 2;
 
-/// What one value costs beyond its text: the length that precedes it.
-const FIELD_LENGTH_BYTES: usize = 4;
+/// What one value costs for standing next to another: the separator between it
+/// and its neighbour, which a record of one value does not carry.
+const VALUE_SEPARATOR_BYTES: usize = 1;
+
+/// What one record costs beyond its values: the line break that ends it.
+const RECORD_TERMINATOR_BYTES: usize = 2;
 
 /// One row of the sizing table: the statements that prepare the relation, the
 /// statement whose result is sized, and the size its record must report —
@@ -54,75 +61,80 @@ struct SizeRow {
 const ROWS: &[SizeRow] = &[
     SizeRow {
         label: "two columns of two rows",
-        // `1`, `bolt` (1 + 4) and `22`, `washer` (2 + 6): two rows of two
-        // values, so 2 * 2 bytes of row framing and 4 * 4 bytes of lengths.
+        // `1`, `bolt` (3 + 6 + 1 + 2) and `22`, `washer` (4 + 8 + 1 + 2).
         setup: &[PARTS_DDL, PARTS_ROWS],
         sql: "SELECT id, label FROM parts ORDER BY id",
-        expected: 33,
-    },
-    SizeRow {
-        label: "three columns of two rows, one of them an exact-numeric column",
-        // `1`, `bolt`, `2.50` (1 + 4 + 4) and `22`, `washer`, `10.75`
-        // (2 + 6 + 5): 2 * 2 bytes of framing and 6 * 4 bytes of lengths.
-        setup: &[PARTS_DDL, PARTS_ROWS],
-        sql: "SELECT id, label, amount FROM parts ORDER BY id",
-        expected: 50,
-    },
-    SizeRow {
-        label: "one column of one row",
-        setup: &[],
-        sql: "SELECT 1",
-        expected: 7,
-    },
-    SizeRow {
-        label: "five columns of one row, which costs four bytes more per column",
-        setup: &[],
-        sql: "SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d, 5 AS e",
         expected: 27,
     },
     SizeRow {
-        label: "three rows of one column, which costs six bytes more per row",
-        // `1`, `22` and `333`: 3 * 2 bytes of framing, 3 * 4 bytes of lengths
-        // and 6 bytes of digits.
-        setup: &[],
-        sql: "SELECT 1 AS n UNION ALL SELECT 22 UNION ALL SELECT 333",
-        expected: 24,
+        label: "three columns of two rows, one of them an exact-numeric column",
+        // `1`, `bolt`, `2.50` (3 + 6 + 6 + 2 + 2) and `22`, `washer`, `10.75`
+        // (4 + 8 + 7 + 2 + 2).
+        setup: &[PARTS_DDL, PARTS_ROWS],
+        sql: "SELECT id, label, amount FROM parts ORDER BY id",
+        expected: 42,
     },
     SizeRow {
-        label: "a NULL, which carries its length and no text at all",
+        label: "one column of one row, which carries no separator at all",
+        setup: &[],
+        sql: "SELECT 1",
+        expected: 5,
+    },
+    SizeRow {
+        label: "five columns of one row, which costs three bytes more per column",
+        setup: &[],
+        sql: "SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d, 5 AS e",
+        expected: 21,
+    },
+    SizeRow {
+        label: "three rows of one column, which costs four bytes more per row",
+        // `1` (5), `22` (6) and `333` (7).
+        setup: &[],
+        sql: "SELECT 1 AS n UNION ALL SELECT 22 UNION ALL SELECT 333",
+        expected: 18,
+    },
+    SizeRow {
+        label: "a NULL, which carries its delimiters and no text at all",
         setup: &[],
         sql: "SELECT 'x' AS a, NULL AS b",
-        expected: 11,
+        expected: 8,
     },
     SizeRow {
         label: "text counted in the bytes it takes, not the characters it spells",
         // `é` is one character of two bytes, so this value's text is 3 bytes.
         setup: &[],
         sql: "SELECT 'hé' AS t",
-        expected: 9,
+        expected: 7,
+    },
+    SizeRow {
+        label: "a value whose own text carries the separator, counted as its bytes",
+        // `a,b` is three bytes of text like any other three.
+        setup: &[],
+        sql: "SELECT 'a,b' AS t",
+        expected: 7,
     },
     SizeRow {
         label: "an approximate-numeric value, which carries the digits it prints",
         setup: &[],
         sql: "SELECT 1.5 AS ratio",
-        expected: 9,
+        expected: 7,
     },
     SizeRow {
         label: "booleans, which carry the text they print",
-        // `true` (4) and `false` (5), one row each.
+        // `true` (6 + 2) and `false` (7 + 2), one row each.
         setup: &[
             "CREATE TABLE flags (flag BOOLEAN)",
             "INSERT INTO flags (flag) VALUES (1), (0)",
         ],
         sql: "SELECT flag FROM flags ORDER BY flag DESC",
-        expected: 21,
+        expected: 17,
     },
     SizeRow {
         label: "binary, which carries its bytes as hexadecimal",
         // Two bytes print as the four characters `6162`.
         setup: &[],
         sql: "SELECT x'6162' AS raw",
-        expected: 10,
+        expected: 8,
     },
     SizeRow {
         label: "an empty result set, which returned no row and so no byte",
@@ -132,9 +144,9 @@ const ROWS: &[SizeRow] = &[
     },
 ];
 
-/// `ResultSize` is the bytes the warehouse returned for the result: the row
-/// framing and the value lengths of every row it sent, and the text each value
-/// carries.
+/// `ResultSize` is the bytes the warehouse returned for the result: every value
+/// of every record it sent between the delimiters that enclose it, the separators
+/// between neighbouring values, and the line break that ends each record.
 #[tokio::test]
 async fn result_size_is_the_bytes_the_rows_were_returned_in() {
     for case in ROWS {
@@ -192,9 +204,8 @@ async fn a_batch_statement_reports_the_bytes_its_own_rows_were_returned_in() {
     let described = wait_for_terminal(&emulator, "a batch", &id).await;
 
     // The statements that returned no result set returned no bytes; the third
-    // returned two rows of two values — 2 * 2 bytes of framing, 4 * 4 bytes of
-    // lengths and the 13 bytes of `1`, `bolt`, `22` and `washer`.
-    let expected = [0, 0, 33];
+    // returned two records — `1`, `bolt` (12 bytes) and `22`, `washer` (15).
+    let expected = [0, 0, 27];
     let subs = list(&described, "SubStatements");
     assert_eq!(
         subs.len(),
@@ -239,14 +250,16 @@ async fn a_batch_statement_reports_the_bytes_its_own_rows_were_returned_in() {
     }
 }
 
-/// The rule, applied to the rows a reader served: per row its framing, per value
-/// its length and the bytes of its text.
+/// The rule, applied to the rows a reader served: per value its text between its
+/// delimiters, per neighbouring pair of values a separator, and per record the
+/// line break that ends it.
 fn returned_bytes(records: &[Value]) -> i64 {
     let mut bytes: usize = 0;
     for row in records {
-        bytes += ROW_FRAMING_BYTES;
-        for field in row.as_array().map(Vec::as_slice).unwrap_or_default() {
-            bytes += FIELD_LENGTH_BYTES + text_bytes(field);
+        let values = row.as_array().map(Vec::as_slice).unwrap_or_default();
+        bytes += RECORD_TERMINATOR_BYTES + values.len().saturating_sub(1) * VALUE_SEPARATOR_BYTES;
+        for field in values {
+            bytes += VALUE_DELIMITER_BYTES + text_bytes(field);
         }
     }
     i64::try_from(bytes).unwrap_or(i64::MAX)
