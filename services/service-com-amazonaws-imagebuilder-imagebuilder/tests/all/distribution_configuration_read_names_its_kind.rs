@@ -10,12 +10,11 @@
 //! The rule under test: a lookup this service resolves to nothing is refused with the error it
 //! models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")` gives the shape and no
-//! message text) and reports it as the required resource it is, naming the KIND that ARN
-//! identifies — "The following required resource '<Kind>' cannot be found: '<arn>'." — on every
-//! route of this service, the distribution configuration's own read included. The one exception
-//! is the INFRASTRUCTURE configuration's own routes, which quote the ARN by itself — "The
-//! resource ARN '<arn>' was not found." — so which sentence a refusal carries follows the ROUTE
-//! that looked the resource up, not the shape of the request.
+//! message text), and a CONFIGURATION's own read — the route whose whole subject is that ARN,
+//! on either configuration family — quotes the ARN by itself: "The resource ARN '<arn>' was not
+//! found." The kind-naming sentence — "The following required resource '<Kind>' cannot be found:
+//! '<arn>'." — reports a resource some other request REFERENCED or mutated, so which sentence a
+//! refusal carries follows the ROUTE that looked the resource up, not the shape of the request.
 //!
 //! The rows span what the rule generalises over: why the ARN resolves to nothing (nothing ever
 //! created it, it was created and deleted, it was created and then updated and deleted, its name
@@ -45,7 +44,7 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence the INFRASTRUCTURE configuration's own routes carry: the ARN alone.
+/// The sentence a CONFIGURATION's own read carries: the ARN alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -207,10 +206,11 @@ async fn assert_read_reports(
     );
 }
 
-/// RULE: the distribution configuration's own read names the KIND its ARN identifies, whatever
-/// the reason the ARN resolves to nothing and whatever form the ARN takes.
+/// RULE: the distribution configuration's own read quotes the ARN it could not resolve and
+/// names no kind, whatever the reason the ARN resolves to nothing and whatever form the ARN
+/// takes.
 #[tokio::test]
-async fn a_distribution_configuration_read_names_the_kind_its_arn_identifies() {
+async fn a_distribution_configuration_read_quotes_the_arn_it_could_not_resolve() {
     let router = emulator();
 
     // One stored configuration per name form the modelled pattern admits, each read back, so
@@ -313,7 +313,7 @@ async fn a_distribution_configuration_read_names_the_kind_its_arn_identifies() {
             row,
             region,
             &distribution_read(arn),
-            &kind_sentence("DistributionConfiguration", arn),
+            &arn_sentence(arn),
         )
         .await;
     }
@@ -326,7 +326,7 @@ async fn a_distribution_configuration_read_names_the_kind_its_arn_identifies() {
         "the same absent ARN read twice",
         REGION,
         &distribution_read(&repeated),
-        &kind_sentence("DistributionConfiguration", &repeated),
+        &arn_sentence(&repeated),
     )
     .await;
     for arn in &stored[1..] {

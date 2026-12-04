@@ -14,7 +14,7 @@
 //! one `message` member), every resource of this service is reported as the required resource
 //! it is, naming the kind its ARN identifies — "The following required resource '<Kind>'
 //! cannot be found: '<arn>'." — on the routes that resolve it as something their request
-//! required; the INFRASTRUCTURE configuration's read and its delete are the
+//! required; a CONFIGURATION's own read, and the INFRASTRUCTURE configuration's delete, are the
 //! recorded exception, quoting the ARN by
 //! itself: "The resource ARN '<arn>' was not found."
 //!
@@ -263,7 +263,7 @@ fn routes_of(kind: &str, region: &str, arn: &str) -> Vec<Route> {
                 method: "GET",
                 uri: format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 body: None,
-                sentence: Sentence::Kind,
+                sentence: Sentence::Arn,
             },
             Route {
                 operation: "DeleteDistributionConfiguration",

@@ -4704,13 +4704,13 @@ pub const FILTERS_MEMBER: &str = "filters";
 /// resource that does exist. The type token is the kind the ARN itself names
 /// ([`arn_resource_type`]).
 ///
-/// The sentence every missing-resource report of this service carries except where
-/// [`resource_arn_not_found_message`] states otherwise: the components, recipes, pipelines,
-/// images and workflows are reported this way on every route that looks one up — a read, a
-/// delete, an update, a tagging write or a reference a create resolves — and so is either
-/// configuration a request only REFERENCED or mutated, and a DISTRIBUTION configuration's
-/// own read. The INFRASTRUCTURE configuration's routes addressed by that ARN alone are
-/// where [`resource_arn_not_found_message`] states otherwise.
+/// The sentence every missing-resource report of this service carries except on the routes
+/// [`resource_arn_not_found_message`] lists: the components, recipes, pipelines, images and
+/// workflows are reported this way on every route that looks one up — a read, a delete, an
+/// update, a tagging write or a reference a create resolves — and so is either configuration a
+/// request only REFERENCED, a tagging write on one, a DISTRIBUTION configuration's delete and
+/// an update of either family. Which sentence a route carries is recorded per route; see
+/// [`resource_arn_not_found_message`] for the ones that quote the ARN alone.
 #[must_use]
 pub fn required_resource_not_found_message(arn: &str) -> String {
     missing_resource_message(&arn_resource_type(arn), arn)
@@ -4730,15 +4730,18 @@ pub fn missing_resource_message(resource_type: &str, identifier: &str) -> String
 
 /// Why a call addressing a CONFIGURATION this Region holds nothing under reports it missing.
 ///
-/// The sentence the INFRASTRUCTURE configuration's own routes carry — the ones whose whole
-/// subject is that ARN, `GetInfrastructureConfiguration` and
-/// `DeleteInfrastructureConfiguration`: it quotes the ARN the request carried and names no
-/// kind. Every other report of this service — the components, recipes, pipelines, images and
-/// workflows, a configuration a request only referenced or mutated, a tagging write on
-/// either configuration, and a DISTRIBUTION configuration's own read — names the kind its
-/// ARN identifies, through [`required_resource_not_found_message`]. Which sentence a refusal
-/// carries therefore follows the ROUTE that looked the resource up rather than the resource
-/// kind alone; see the note there.
+/// The sentence THREE routes of this service carry, each on its own recorded answer: the READ
+/// of either configuration family (`GetDistributionConfiguration`,
+/// `GetInfrastructureConfiguration`) and `DeleteInfrastructureConfiguration`. It quotes the ARN
+/// the request carried and names no kind.
+///
+/// Which sentence a route carries is a fact of THAT route, recorded by its caller rather than
+/// derived from the resource kind: the two reads are addressed by that ARN and resolve nothing
+/// else, and the infrastructure configuration's delete is recorded answering its read's
+/// sentence, while the DISTRIBUTION configuration's delete — the route that would complete the
+/// symmetry — is recorded with the kind-naming sentence instead. Every other report of this
+/// service, that delete and both updates among them, names the kind its ARN identifies through
+/// [`required_resource_not_found_message`]; a route added here needs its own recorded answer.
 #[must_use]
 pub fn resource_arn_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")

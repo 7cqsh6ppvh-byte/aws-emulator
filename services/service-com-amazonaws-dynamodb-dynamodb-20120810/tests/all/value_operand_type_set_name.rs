@@ -5,9 +5,9 @@
 //!
 //! RULE: a value operand of an update action that is outside the closed set of types that
 //! action accepts is refused `400 ValidationException` naming the OPERATOR the expression
-//! wrote, the operand's own type in ONE vocabulary — the NAME the data model gives that
-//! `AttributeValue` type (`Binary` for "An attribute of type Binary", written as the one
-//! word its target shape is named by), whichever set the clause names — and the
+//! wrote, the operand's own type in ONE vocabulary — the type's own name in UPPER case
+//! (`BINARY` for a binary scalar, `BOOL` for a boolean), whichever set the clause names — and
+//! the
 //! value-operand type set the operand's own TYPE names: the ADD-operand set for a NUMBER or
 //! a STRING, whichever operator refused it, and otherwise the set the refusing operator's
 //! own domain is published under. The clause is a statement about the REQUEST, so it does
@@ -80,15 +80,15 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 /// types, so a number is refused by `DELETE` alone.
 fn refused_types(operator: &str) -> Vec<(&'static str, bool, Value)> {
     let mut refused: Vec<(&'static str, bool, Value)> = vec![
-        ("String", true, json!({"S": "text"})),
-        ("Binary", false, json!({"B": "AQI="})),
-        ("Map", false, json!({"M": {"inner": {"S": "v"}}})),
-        ("List", false, json!({"L": [{"S": "v"}]})),
-        ("Null", false, json!({"NULL": true})),
-        ("Boolean", false, json!({"BOOL": true})),
+        ("STRING", true, json!({"S": "text"})),
+        ("BINARY", false, json!({"B": "AQI="})),
+        ("MAP", false, json!({"M": {"inner": {"S": "v"}}})),
+        ("LIST", false, json!({"L": [{"S": "v"}]})),
+        ("NULL", false, json!({"NULL": true})),
+        ("BOOL", false, json!({"BOOL": true})),
     ];
     if operator == "DELETE" {
-        refused.push(("Number", true, json!({"N": "3"})));
+        refused.push(("NUMBER", true, json!({"N": "3"})));
     }
     refused
 }
@@ -179,12 +179,12 @@ async fn the_type_set_does_not_depend_on_the_surface_that_carried_the_expression
     // stated it. One row per operator, each given a type that operator refuses, including
     // both sets a `DELETE` clause can name.
     for (operator, operand_type, names_the_add_set, expression, operand) in [
-        ("ADD", "String", true, "ADD n :v", json!({"S": "x"})),
-        ("DELETE", "Number", true, "DELETE ss :v", json!({"N": "3"})),
-        ("DELETE", "String", true, "DELETE ss :v", json!({"S": "x"})),
+        ("ADD", "STRING", true, "ADD n :v", json!({"S": "x"})),
+        ("DELETE", "NUMBER", true, "DELETE ss :v", json!({"N": "3"})),
+        ("DELETE", "STRING", true, "DELETE ss :v", json!({"S": "x"})),
         (
             "DELETE",
-            "List",
+            "LIST",
             false,
             "DELETE ss :v",
             json!({"L": [{"S": "v"}]}),

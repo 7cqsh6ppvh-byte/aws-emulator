@@ -4,13 +4,18 @@
 //!
 //! One rule, asserted over a table: `SourceArn` is "the Amazon Resource Name (ARN) of the
 //! snapshot or cluster to export to Amazon S3", so the export's source is resolved against
-//! this Region's stored resources BEFORE the encryption key, the destination bucket or the
-//! export role is probed — a value this Region holds no such resource for is refused with the
-//! not-found fault of the ARN's own resource type (HTTP 404: `DBSnapshotNotFound`,
-//! `DBClusterSnapshotNotFoundFault`, `DBClusterNotFoundFault`) whatever else the request
-//! carries, and a value that names no exportable Amazon RDS resource at all is refused as the
-//! parameter it is. Nothing about a key, a bucket or a role the request DID supply is reported
-//! for a request whose source is the broken part.
+//! this Region's stored resources BEFORE the destination bucket or the export role is probed —
+//! a value this Region holds no such resource for is refused with the not-found fault of the
+//! ARN's own resource type (HTTP 404: `DBSnapshotNotFound`, `DBClusterSnapshotNotFoundFault`,
+//! `DBClusterNotFoundFault`) whatever destination or role the request carries, and a value that
+//! names no exportable Amazon RDS resource at all is refused as the parameter it is. Nothing
+//! about a bucket or a role the request DID supply is reported for a request whose source is
+//! the broken part.
+//!
+//! The ONE condition decided ahead of the source is the encryption KEY's own: recorded
+//! behaviour answers a request whose `KmsKeyId` resolves to nothing usable with
+//! `KMSKeyNotAccessibleFault` even where the source resolves to nothing either, so a key the
+//! export could never be encrypted under is reported whatever `SourceArn` names.
 //!
 //! The rows differ along what the rule generalises over: the KIND of source the ARN names and
 //! the identifier it carries (two DB snapshots, two DB cluster snapshots — one of them
@@ -359,6 +364,18 @@ fn other_refusal(fixture: &Fixture, broken: AlsoBroken) -> Expected {
     }
 }
 
+/// What one row requires, over both axes: the KEY's own condition is answered first, then the
+/// SOURCE, then everything else the request carries.
+fn expected_answer(fixture: &Fixture, source: Source, broken: AlsoBroken) -> Expected {
+    if matches!(broken, AlsoBroken::KeyAbsent | AlsoBroken::KeyDisabled) {
+        return other_refusal(fixture, broken);
+    }
+    match source {
+        Source::HeldSnapshot => other_refusal(fixture, broken),
+        named => source_refusal(fixture, named),
+    }
+}
+
 /// Stand the fixture up: an available DB instance, an available snapshot of it, the
 /// destination bucket, the two keys and the three roles.
 async fn fixture() -> Fixture {
@@ -515,24 +532,17 @@ async fn drive(
 }
 
 /// Rule: a `SourceArn` this Region resolves no exportable resource for is refused with that
-/// resource type's own not-found fault, whatever else the request carries.
+/// resource type's own not-found fault, whatever destination or role the request carries —
+/// the encryption key's own condition being the one answered ahead of it.
 #[tokio::test]
-async fn an_unresolvable_export_source_is_answered_before_the_key_bucket_and_role() {
+async fn an_unresolvable_export_source_is_answered_before_the_bucket_and_role() {
     let fixture = fixture().await;
     for (source_index, (source, source_case)) in SOURCES.iter().enumerate() {
-        let expected = source_refusal(&fixture, *source);
         for (broken_index, (broken, broken_case)) in ALSO_BROKEN.iter().enumerate() {
             let case = format!("{source_case}, with {broken_case}");
             let identifier = format!("emu-source-order-{source_index}-{broken_index}");
-            drive(
-                &fixture,
-                &case,
-                &identifier,
-                *source,
-                *broken,
-                expected.clone(),
-            )
-            .await;
+            let expected = expected_answer(&fixture, *source, *broken);
+            drive(&fixture, &case, &identifier, *source, *broken, expected).await;
         }
     }
 }
@@ -546,7 +556,7 @@ async fn a_source_that_resolves_leaves_the_rest_of_the_request_to_answer() {
     for (index, (broken, broken_case)) in ALSO_BROKEN.iter().enumerate() {
         let case = format!("a source this Region holds, with {broken_case}");
         let identifier = format!("emu-source-order-control-{index}");
-        let expected = other_refusal(&fixture, *broken);
+        let expected = expected_answer(&fixture, Source::HeldSnapshot, *broken);
         drive(
             &fixture,
             &case,

@@ -14,11 +14,12 @@
 //!    `FeatureName` given and omitted, with another cluster stored throughout so no 404 can
 //!    come from an empty store.
 //!
-//! 2. `StartExportTask` resolves the SOURCE its `SourceArn` names before it probes the
-//!    `KmsKeyId` the export would be encrypted under: a source this Region holds nothing
-//!    under carries its own not-found fault whatever the key is, and only a request whose
-//!    source resolves is judged on its key — the modelled `KMSKeyNotAccessibleFault` (HTTP
-//!    400) and its own sentence. What IS decided from the request alone stays there: a
+//! 2. `StartExportTask` probes the `KmsKeyId` the export would be encrypted under BEFORE it
+//!    resolves the SOURCE its `SourceArn` names: a key this Region holds nothing usable under
+//!    carries the modelled `KMSKeyNotAccessibleFault` (HTTP 400) and its own sentence whatever
+//!    the source is, and only a request whose key IS usable is judged on its source, which
+//!    then carries its own not-found fault. What IS decided from the request alone stays
+//!    there: a
 //!    `SourceArn` whose ARN names another Region is refused with `InvalidParameterValue` and
 //!    the sentence that names the ARN, whatever the key is. Asserted over a TABLE spanning
 //!    the forms a `KmsKeyId` takes (key ARN, bare key id, alias) and both halves of the key
@@ -364,7 +365,7 @@ fn export_request(
 }
 
 #[tokio::test]
-async fn the_source_is_resolved_before_an_inaccessible_export_key_is_probed() {
+async fn an_inaccessible_export_key_is_probed_before_the_source_is_resolved() {
     let fixture = fixture().await;
     for key_row in key_rows() {
         let key_id = match (&key_row.key_id, key_row.disabled_key) {
@@ -374,8 +375,9 @@ async fn the_source_is_resolved_before_an_inaccessible_export_key_is_probed() {
         };
         for source_row in source_rows() {
             let case = format!("{} with {}", key_row.case, source_row.case);
-            // The SOURCE is what is broken about every one of these requests, and the key the
-            // request did supply is never what they are answered with.
+            // The KEY is what the export could never be encrypted under, so it is what every
+            // one of these requests is answered with — the source the request also broke is
+            // never reported.
             expect_refusal(
                 &case,
                 call(
@@ -389,9 +391,9 @@ async fn the_source_is_resolved_before_an_inaccessible_export_key_is_probed() {
                     ),
                 )
                 .await,
-                source_row.status,
-                source_row.code,
-                &source_row.message,
+                400,
+                "KMSKeyNotAccessibleFault",
+                &key_not_accessible(&key_id),
             );
         }
     }

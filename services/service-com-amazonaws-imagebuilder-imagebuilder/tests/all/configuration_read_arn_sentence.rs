@@ -10,13 +10,13 @@
 //! The rule under test: WHICH of the two sentences a refusal carries follows the ROUTE that
 //! looked the resource up, under the error this service models for a resource it does not hold
 //! (`ResourceNotFoundException`, HTTP 404; the model defines the shape and no message text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). The INFRASTRUCTURE
-//! configuration's own routes — the ones whose whole subject is that ARN, its read and its
-//! delete — report the ARN they could not resolve, quoted and by itself: "The resource ARN
-//! '<arn>' was not found.", while every other lookup — the distribution configuration's own
-//! read, a delete, an update, a tagging write, a reference a create resolves, and the reads of
-//! the versioned families — is reported in the kind-naming sentence "The following required
-//! resource '<Kind>' cannot be found: '<arn>'."
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). A CONFIGURATION's own
+//! routes — the ones whose whole subject is that ARN, either family's read and the
+//! infrastructure configuration's delete — report the ARN they could not resolve, quoted and
+//! by itself: "The resource ARN '<arn>' was not found.", while every other lookup — a
+//! distribution configuration's delete, an update, a tagging write, a reference a create
+//! resolves, and the reads of the versioned families — is reported in the kind-naming sentence
+//! "The following required resource '<Kind>' cannot be found: '<arn>'."
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names,
 //! why the ARN resolves to nothing (nothing ever created it, it was deleted, its name only
@@ -50,10 +50,11 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence the DISTRIBUTION configuration's own read carries: the kind-naming one, for
-/// the kind that family's ARN identifies.
+/// The sentence the DISTRIBUTION configuration's own read carries: the ARN-quoting one, the
+/// same sentence the infrastructure configuration's read carries, because a configuration's
+/// own read is addressed by that ARN and resolves nothing else.
 fn distribution_read_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
+    arn_sentence(arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.

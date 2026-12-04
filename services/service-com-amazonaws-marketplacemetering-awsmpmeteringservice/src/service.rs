@@ -184,11 +184,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// `^…$` in the model — so it is reference data about the shape, keyed by the expression and
 /// holding for every member that targets it.
 ///
-/// The one row here is the expression a tag's two members share
-/// (`smithy_query(query="shape", shape="Tag")`: `TagKey` and `TagValue` carry the same
-/// `@pattern`); every other expression of this service is quoted with the pair dropped, which
-/// is the shared default.
-const PUBLISHED_AS_DECLARED: &[&str] = &[r"^[a-zA-Z0-9+ -=._:\/@]+$"];
+/// The rows are the expressions whose refusals are recorded with the model's own text: the one
+/// a tag's two members share (`smithy_query(query="shape", shape="Tag")`: `TagKey` and
+/// `TagValue` carry the same `@pattern`), and the one every `ProductCode` member targets
+/// (`smithy_query(query="shape", shape="ProductCode")`, the shape `RegisterUsage`,
+/// `MeterUsage`, `BatchMeterUsage` and `ResolveCustomer` all name). Every other expression of
+/// this service is quoted with the pair dropped, which is the shared default.
+const PUBLISHED_AS_DECLARED: &[&str] = &[
+    r"^[a-zA-Z0-9+ -=._:\/@]+$",
+    r"^[-a-zA-Z0-9/=:_.@]*$",
+];
 
 /// How a clause of this service quotes the expression a `@pattern` requirement names.
 fn quoted_expression(expression: &str) -> String {

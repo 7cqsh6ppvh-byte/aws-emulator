@@ -897,10 +897,9 @@ async fn an_arn_nothing_was_stored_under_is_reported_missing() {
         let arn = arn_of(REGION, name);
         let (status, read) = get(&router, &arn).await;
         assert_refused(case, status, &read, 404, "ResourceNotFoundException");
-        // A READ of a distribution configuration reports it as the required resource it is,
-        // naming the KIND its ARN identifies.
-        let expected =
-            format!("The following required resource 'DistributionConfiguration' cannot be found: '{arn}'.");
+        // A configuration's OWN read is addressed by that ARN and resolves nothing else, so
+        // it reports the ARN quoted by itself and names no kind.
+        let expected = format!("The resource ARN '{arn}' was not found.");
         let actual = error_message(case, &read);
         assert_eq!(
             actual, expected,

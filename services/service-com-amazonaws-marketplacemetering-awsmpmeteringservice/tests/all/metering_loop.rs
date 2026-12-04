@@ -2842,7 +2842,7 @@ async fn a_batch_over_the_record_cap_quotes_the_records_it_carried() {
 
 /// A `@pattern` requirement is quoted as the API publishes the expression for the
 /// member's shape: without the whole-value anchors the model wraps it in, except for the
-/// shape this service publishes the model's own text for.
+/// shapes this service publishes the model's own text for.
 ///
 /// The rows differ along the operation, the member, the nesting of the member and which
 /// of the two renderings the shape is published with.
@@ -2867,7 +2867,7 @@ async fn a_pattern_requirement_is_quoted_as_the_api_publishes_it() {
                    "UsageQuantity": 1, "Timestamp": now - 60}),
             "1 validation error detected: Value 'not a product code!' at 'productCode' failed \
              to satisfy constraint: Member must satisfy regular expression pattern: \
-             [-a-zA-Z0-9/=:_.@]*",
+             ^[-a-zA-Z0-9/=:_.@]*$",
         ),
         (
             "MeterUsage with a tag key the shape's characters exclude",
@@ -2894,6 +2894,139 @@ async fn a_pattern_requirement_is_quoted_as_the_api_publishes_it() {
             *clause,
             "case {case:?}: expected {clause:?}, got {:?}",
             error_message(&answered)
+        );
+    }
+}
+
+/// WHICH expression a `@pattern` clause publishes is a fact of the member's SHAPE, so the
+/// same expression is quoted whichever operation carried the member and however deeply the
+/// member is nested — and a value INSIDE the published expression earns no pattern clause at
+/// all.
+///
+/// The rows span the operations that name the `ProductCode` shape (the member every one of
+/// them declares), the shape a tag's key and value share two list levels down, and the
+/// `NonEmptyString` the token read names — the one of the three published with the
+/// whole-value pair dropped.
+#[tokio::test]
+async fn the_published_expression_is_a_fact_of_the_shape_not_of_the_operation() {
+    let (router, _engine) = seeded();
+    let now = now_secs();
+
+    // The expression each shape publishes, spelled out here rather than taken from the crate
+    // so a reworded rendering fails.
+    let product_code = r"^[-a-zA-Z0-9/=:_.@]*$";
+    let tag = r"^[a-zA-Z0-9+ -=._:\/@]+$";
+    let non_empty = r"[\s\S]+";
+
+    // (case, the operation, the request, the value the clause quotes, the member path it
+    // names, the expression it publishes)
+    let rows: &[(&str, &str, Value, &str, &str, &str)] = &[
+        (
+            "RegisterUsage's own product code",
+            "RegisterUsage",
+            json!({"ProductCode": "product code!", "PublicKeyVersion": KEY_VERSION_CURRENT}),
+            "product code!",
+            "productCode",
+            product_code,
+        ),
+        (
+            "MeterUsage's own product code",
+            "MeterUsage",
+            json!({"ProductCode": "a product code?", "UsageDimension": "Users",
+                   "UsageQuantity": 1, "Timestamp": now - 60}),
+            "a product code?",
+            "productCode",
+            product_code,
+        ),
+        (
+            "BatchMeterUsage's request-level product code",
+            "BatchMeterUsage",
+            json!({"ProductCode": "batch code!", "UsageRecords": []}),
+            "batch code!",
+            "productCode",
+            product_code,
+        ),
+        (
+            "a tag key two list levels down",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now - 60, "UsageAllocations": [
+                       {"AllocatedUsageQuantity": 1,
+                        "Tags": [{"Key": "team?", "Value": "platform"}]},
+                   ]}),
+            "team?",
+            "usageAllocations.1.member.tags.1.member.key",
+            tag,
+        ),
+        (
+            "a tag VALUE beside it, which targets the same shape",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now - 60, "UsageAllocations": [
+                       {"AllocatedUsageQuantity": 1,
+                        "Tags": [{"Key": "team", "Value": "platform?"}]},
+                   ]}),
+            "platform?",
+            "usageAllocations.1.member.tags.1.member.value",
+            tag,
+        ),
+        (
+            "the token read's own member, published with the pair dropped",
+            "ResolveCustomer",
+            json!({"RegistrationToken": ""}),
+            "",
+            "registrationToken",
+            non_empty,
+        ),
+    ];
+
+    for (case, operation, body, value, path, expression) in rows {
+        let (status, answered) = call(&router, operation, body).await;
+        let expected = format!(
+            "1 validation error detected: Value '{value}' at '{path}' failed to satisfy \
+             constraint: Member must satisfy regular expression pattern: {expression}"
+        );
+        assert!(
+            status == 400 && error_code(&answered).ends_with("ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status}: {answered}"
+        );
+        assert_eq!(
+            error_message(&answered),
+            expected,
+            "case {case:?}: expected {expected:?}, got {status}: {answered}"
+        );
+    }
+
+    // The control: a value INSIDE each published expression is not refused for its pattern.
+    // What answers it is the handler's own decision, which is another rule's subject.
+    let inside: &[(&str, &str, Value)] = &[
+        (
+            "a product code of the shape's punctuation",
+            "RegisterUsage",
+            json!({"ProductCode": "a-b/c=d:e_f.g@h",
+                   "PublicKeyVersion": KEY_VERSION_CURRENT}),
+        ),
+        (
+            "a tag key and value of the tag shape's punctuation",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now - 60, "UsageAllocations": [
+                       {"AllocatedUsageQuantity": 1,
+                        "Tags": [{"Key": "team+a b=c.d_e:f/g@h", "Value": "platform"}]},
+                   ]}),
+        ),
+        (
+            "a registration token of one character",
+            "ResolveCustomer",
+            json!({"RegistrationToken": "t"}),
+        ),
+    ];
+    for (case, operation, body) in inside {
+        let (_, answered) = call(&router, operation, body).await;
+        let stated = error_message(&answered);
+        assert!(
+            !stated.contains("regular expression pattern"),
+            "case {case:?}: expected no pattern clause, got {stated:?}"
         );
     }
 }

@@ -312,21 +312,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
-        // WHAT would be exported, and the database the export reads — resolved FIRST of
-        // everything the request names. `SourceArn` is "the Amazon Resource Name (ARN) of the
-        // snapshot or cluster to export to Amazon S3", and the one thing an export cannot be
-        // started without is a source to read: a value this Region resolves no such resource
-        // for is refused with the not-found fault of the ARN's own resource type — the
-        // condition the operation models `DBSnapshotNotFoundFault`,
-        // `DBClusterSnapshotNotFoundFault` and `DBClusterNotFoundFault` for — ahead of
-        // anything the encryption key, the destination bucket or the export role would be
-        // reported for, each of which the request DID supply. Reporting one of those instead
-        // would move the refusal into another class and name a resource that is not the
-        // broken one.
+        // "The ID of the Amazon Web Services KMS key to use to encrypt the data exported to
+        // Amazon S3": a key KMS holds nothing under, or one it holds disabled, cannot encrypt
+        // the export — the modelled `KMSKeyNotAccessibleFault`. The KEY'S OWN condition is
+        // decided BEFORE the source the export would read is resolved: recorded behaviour
+        // answers a request that is broken in both ways at once — a key that resolves to
+        // nothing usable and a source that was never created — with the key's fault, so a key
+        // the export could never be encrypted under is reported whatever `SourceArn` resolves
+        // to, while a request whose key IS usable still earns the source's own not-found
+        // fault below.
         //
-        // Resolved under the lock, which is then released: the key, the destination and the
-        // role below are other services' answers and cannot be asked while this service's
-        // store is held.
+        // It is also decided ahead of the role the grant on it would be created for: an export
+        // that could not be encrypted under the key it named is reported as that key's own
+        // absence rather than as the identity it would have run as.
+        if crate::state::kms_key_is_inaccessible(ctx, &region, &input.kms_key_id).await {
+            return Err(StartExportTaskErrorModeled::KMSKeyNotAccessibleFault(
+                KMSKeyNotAccessibleFault {
+                    message: Some(crate::state::export_kms_key_not_accessible_message(
+                        &input.kms_key_id,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // WHAT would be exported, and the database the export reads. `SourceArn` is "the Amazon
+        // Resource Name (ARN) of the snapshot or cluster to export to Amazon S3", and the one
+        // thing an export cannot be started without is a source to read: a value this Region
+        // resolves no such resource for is refused with the not-found fault of the ARN's own
+        // resource type — the condition the operation models `DBSnapshotNotFoundFault`,
+        // `DBClusterSnapshotNotFoundFault` and `DBClusterNotFoundFault` for — ahead of
+        // anything the destination bucket or the export role would be reported for, each of
+        // which the request DID supply. Reporting one of those instead would move the refusal
+        // into another class and name a resource that is not the broken one.
+        //
+        // Resolved under the lock, which is then released: the destination and the role below
+        // are other services' answers and cannot be asked while this service's store is held.
         let source = {
             let mut store = state.lock();
             // The transitions the clock already made due, so the export is judged against
@@ -351,25 +372,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 InvalidS3BucketFault {
                     message: Some(crate::state::invalid_s3_bucket_message(
                         &input.s3_bucket_name,
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // "The ID of the Amazon Web Services KMS key to use to encrypt the data exported to
-        // Amazon S3": a key KMS holds nothing under, or one it holds disabled, cannot
-        // encrypt the export — the modelled `KMSKeyNotAccessibleFault`. The condition of THE
-        // KEY ITSELF is decided ahead of the role the grant on it would be created for: an
-        // export that could not be encrypted under the key it named is reported as that key's
-        // own absence rather than as the identity it would have run as. It is asked only of a
-        // request whose SOURCE resolved, so a key is never blamed for an export that had
-        // nothing to read.
-        if crate::state::kms_key_is_inaccessible(ctx, &region, &input.kms_key_id).await {
-            return Err(StartExportTaskErrorModeled::KMSKeyNotAccessibleFault(
-                KMSKeyNotAccessibleFault {
-                    message: Some(crate::state::export_kms_key_not_accessible_message(
-                        &input.kms_key_id,
                     )),
                 },
             )
