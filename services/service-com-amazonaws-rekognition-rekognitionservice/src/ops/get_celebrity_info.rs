@@ -15,10 +15,12 @@
 //!
 //! It answers the three members the model carries for a catalogue entry — its `Name`, its
 //! `KnownGender` and its `Urls`, "an array of URLs pointing to additional celebrity
-//! information" — and nothing else, since nothing else is known about one. An `Id` the
-//! catalogue does not hold is a resource that cannot be found, which is the class this API
-//! models for it; it reads the catalogue and writes nothing, so two identical calls answer
-//! identically.
+//! information" — and nothing else, since nothing else is known about one. A BLANK `Id` —
+//! which `RekognitionUniqueId`'s own pattern admits, so the boundary walk passes it — is a
+//! violated constraint on that parameter and is refused before the catalogue is read at all;
+//! an `Id` the catalogue does not hold is a resource that cannot be found, which is the class
+//! this API models for it. It reads the catalogue and writes nothing, so two identical calls
+//! answer identically.
 //!
 //! ---
 //!
@@ -144,15 +146,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Nothing about the request beyond the `Id` it names is read: the catalogue is this
         // service's own, the same for every caller.
         let _ = ctx;
+        // `Id` is required, and `RekognitionUniqueId`'s `pattern ^[0-9A-Za-z]*$` ADMITS the
+        // empty string (`smithy_query(query="shape",shape="RekognitionUniqueId")`), so the
+        // boundary walk hands a blank one straight through. A parameter the operation has to
+        // resolve a celebrity BY cannot be blank, so the service applies its own non-blank
+        // check here — before any catalogue is read, because what is wrong is the parameter
+        // and not the catalogue's contents.
+        if input.id.trim().is_empty() {
+            return Err(GetCelebrityInfoErrorModeled::InvalidParameterException(
+                crate::state::modeled_error::parameter_cannot_be_blank("Id"),
+            )
+            .into());
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetCelebrityInfoErrorModeled::InternalServerError(
                 crate::state::modeled_error::store_unavailable(),
             )
         })?;
         let store = state.lock();
-        // The modelled `pattern ^[0-9A-Za-z]*$` is refused before this handler runs, so an
-        // `Id` that reaches here is well formed and the only question left is whether this
-        // service holds a celebrity under it.
+        // The modelled `pattern ^[0-9A-Za-z]*$` is refused before this handler runs and the
+        // blank one above, so an `Id` that reaches here names something and the only question
+        // left is whether this service holds a celebrity under it.
         let Some(entry) = store.celebrities.by_id(&input.id) else {
             return Err(GetCelebrityInfoErrorModeled::ResourceNotFoundException(
                 crate::state::modeled_error::celebrity_not_found(),

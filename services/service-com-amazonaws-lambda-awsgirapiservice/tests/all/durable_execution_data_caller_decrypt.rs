@@ -361,6 +361,13 @@ async fn execution_data_is_served_only_to_a_caller_that_may_decrypt_it() {
         Read {
             case: "GetDurableExecutionState",
             path: |arn, token| {
+                // The token is standard base64, so the characters a query string reserves are
+                // percent-encoded the way the sibling suites encode them — a raw `+` in a
+                // query value decodes to a space, which the member's own pattern refuses.
+                let token = token
+                    .replace('+', "%2B")
+                    .replace('/', "%2F")
+                    .replace('=', "%3D");
                 format!("/2025-12-01/durable-executions/{arn}/state?CheckpointToken={token}")
             },
             asks_for_data: true,

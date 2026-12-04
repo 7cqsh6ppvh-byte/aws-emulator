@@ -149,6 +149,25 @@ pub fn collection_id_does_not_exist(collection_id: &str) -> ResourceNotFoundExce
     ))
 }
 
+/// The fixed text a required parameter submitted BLANK is refused with: the member's own
+/// name in front of the fixed sentence, and nothing else from the request.
+///
+/// A parameter the operation has to resolve something BY cannot be blank, and the service
+/// states that as a violated constraint on that parameter — the class
+/// `InvalidParameterException` documents, "input parameter violated a constraint" — rather
+/// than looking the blank value up and reporting what it did not find: the two classes mean
+/// opposite things to a caller, one "your request is malformed", the other "the id you named
+/// does not exist". The member's name is the only variable part; the value is not
+/// interpolated, since a blank one has nothing to show.
+pub fn blank_parameter_message(member: &str) -> String {
+    format!("{member} cannot be blank")
+}
+
+/// A required parameter the request submitted blank; see [`blank_parameter_message`].
+pub fn parameter_cannot_be_blank(member: &str) -> InvalidParameterException {
+    InvalidParameterException::with_message(blank_parameter_message(member))
+}
+
 /// The fixed text an `Id` naming no celebrity of this service's catalogue is refused with:
 /// AWS's own wording for that class, which interpolates nothing — not even the id, which the
 /// caller sent. The class is `ResourceNotFoundException`: a celebrity is the resource
