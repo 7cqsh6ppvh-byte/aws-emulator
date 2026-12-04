@@ -8,15 +8,19 @@
 //!
 //! The rules under test:
 //!
-//! 1. an ARN member is read as an ARN BEFORE the modelled constraints of the request it
-//!    sits in — so long as the value IS an ARN: a value carrying the ARN prefix whose
-//!    SHAPE is not that of an ARN of this service is the modelled `InvalidArn` whatever
-//!    bound the same value also falls outside of, and the diagnosis is the one the ARN
-//!    reading states — `Resource path not valid: <the submitted ARN>` for a resource path
-//!    the type it names does not write. A value that IS well shaped and only breaks a
-//!    bound keeps the constraint refusal, the REGION it names included: which region an
-//!    ARN belongs to is asked once the request has reached the handler — and so does a
-//!    value carrying no ARN prefix at all, which is no ARN to screen;
+//! 1. the member an operation addresses an EXECUTION by is read as an ARN BEFORE the
+//!    modelled constraints of the request it sits in — so long as the value IS an ARN: a
+//!    value carrying the ARN prefix whose SHAPE is not that of an ARN of this service is
+//!    the modelled `InvalidArn` whatever bound the same value also falls outside of, and
+//!    the diagnosis is the one the ARN reading states — `Resource path not valid: <the
+//!    submitted ARN>` for a resource path the type it names does not write. A value that IS
+//!    well shaped and only breaks a bound keeps the constraint refusal, the REGION it names
+//!    included: which region an ARN belongs to is asked once the request has reached the
+//!    handler — and so does a value carrying no ARN prefix at all, which is no ARN to
+//!    screen. Every OTHER ARN member of this service is subject to the constraint walk
+//!    first, so a value of it outside a modelled bound is reported by that bound even where
+//!    it is a malformed ARN, and its ARN is read by the handler once the walk lets the
+//!    request through;
 //! 2. a `Task` state's `Resource` of the AWS SDK integration family must name an API that
 //!    family publishes — a service AWS publishes an SDK under that name, an action spelled
 //!    as an SDK operation, and (for a service whose APIs the tree states) an action that
@@ -78,10 +82,11 @@ fn past_the_bound(prefix: &str, text: &str) -> String {
 // Rule 1: the ARN is read before the bound
 // ---------------------------------------------------------------------------
 
-/// A value that is an ARN and is both outside the modelled `@length` bound and malformed
-/// as an ARN of this service is the ARN refusal, with the diagnosis the ARN reading
-/// states; a value that is a well-formed ARN and only too long, and one that is no ARN at
-/// all, keep the constraint refusal.
+/// A value in the EXECUTION member that is an ARN and is both outside the modelled
+/// `@length` bound and malformed as an ARN of this service is the ARN refusal, with the
+/// diagnosis the ARN reading states; a value that is a well-formed ARN and only too long,
+/// and one that is no ARN at all, keep the constraint refusal — and so does a malformed,
+/// over-long ARN in a member that addresses anything else.
 ///
 /// The rows differ along WHICH component of the ARN is wrong (the resource path, the
 /// prefix, the service, the region), along the operation and the member the value sits
@@ -208,8 +213,10 @@ async fn an_arn_is_read_before_the_modelled_bound() {
         }
     }
 
-    // And the same rule on a `stateMachineArn`, whose own resource path is a name: the
-    // member decides which path is read, not whether the ARN is read first.
+    // And the counterpart on a `stateMachineArn`, which is no execution member: the
+    // constraint walk is what runs first there, so the same malformed-and-over-long ARN is
+    // reported by the bound it broke, while INSIDE the bound it reaches the handler's own
+    // reader and earns the ARN diagnosis.
     let empty_name = format!("{prefix}:stateMachine:");
     for operation in ["DescribeStateMachine", "ListExecutions", "StartExecution"] {
         let value = format!("{empty_name}{}", past_the_bound(&empty_name, ":"));
@@ -218,14 +225,31 @@ async fn an_arn_is_read_before_the_modelled_bound() {
             .await;
         let answered = error_code(&body);
         let stated = message(&body);
+        let clause = format!(
+            "1 validation error detected: Value '{value}' at 'stateMachineArn' failed to satisfy \
+             constraint: Member must have length less than or equal to {MAX_ARN_CHARS}"
+        );
+        assert_eq!(
+            (status, answered.as_str(), stated.as_str()),
+            (400, VALIDATION_EXCEPTION, clause.as_str()),
+            "case {value:?} on {operation}: expected the constraint refusal {clause:?}, got \
+             {status} {answered} with body {body:?}"
+        );
+
+        let inside = format!("{empty_name}:");
+        let (status, body) = emulator
+            .call(operation, &json!({ "stateMachineArn": &inside }))
+            .await;
+        let answered = error_code(&body);
+        let stated = message(&body);
         assert_eq!(
             (status, answered.as_str(), stated.as_str()),
             (
                 400,
                 INVALID_ARN,
-                format!("Invalid Arn: 'Resource path not valid: {value}'").as_str()
+                format!("Invalid Arn: 'Resource path not valid: {inside}'").as_str()
             ),
-            "case {value:?} on {operation}: expected the ARN refusal, got {status} {answered} \
+            "case {inside:?} on {operation}: expected the ARN refusal, got {status} {answered} \
              with body {body:?}"
         );
     }

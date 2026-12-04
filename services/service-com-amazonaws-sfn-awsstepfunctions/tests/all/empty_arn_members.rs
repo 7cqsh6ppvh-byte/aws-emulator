@@ -5,12 +5,15 @@
 //! `X-Amz-Target: AWSStepFunctions.<Operation>`) through the production
 //! `MultiServiceRouter`.
 //!
-//! The rule under test: the member an operation addresses its resource by is read as an
-//! ARN BEFORE the modelled constraints of the request it sits in are reported, and an
-//! EMPTY member carries no ARN at all — so what the service states about it is the ARN it
-//! could not read, the modelled `InvalidArn` (client, HTTP 400) carrying the prefix
-//! diagnosis over the value the request sent (`Invalid Arn: 'Invalid ARN prefix: '`), and
-//! not the clause about the member's modelled length minimum.
+//! The rule under test: the ARN reading that runs AHEAD of a request's modelled
+//! constraints is this service's EXECUTION addressing, and only that. The member an
+//! operation names an execution by is read as an ARN first, and an EMPTY member carries no
+//! ARN at all — so what the service states about it is the ARN it could not read, the
+//! modelled `InvalidArn` (client, HTTP 400) carrying the prefix diagnosis over the value
+//! the request sent (`Invalid Arn: 'Invalid ARN prefix: '`). Every OTHER ARN member of
+//! this service is subject to the constraint walk first, so the same empty value there is
+//! reported by that member's own modelled length MINIMUM, in the standard validation
+//! envelope.
 //!
 //! The rows span what the rule generalises over: which operation is called, which member
 //! it names its resource in (an execution, a state machine, a Map Run, an activity, an
@@ -33,6 +36,21 @@ use crate::state_machine_lifecycle::{error_code, Emulator, ACCOUNT, REGION};
 /// value the request sent — nothing, for an empty member.
 fn prefix_diagnosis(submitted: &str) -> String {
     format!("Invalid Arn: 'Invalid ARN prefix: {submitted}'")
+}
+
+/// The member this service names an EXECUTION by, which is the one member read as an ARN
+/// ahead of the request's modelled constraints
+/// (`smithy_query(query="operation",operation="DescribeExecution,GetExecutionHistory,StopExecution")`
+/// declares it on each of those).
+const EXECUTION_MEMBER: &str = "executionArn";
+
+/// The clause the framework states for a value short of a member's `@length` minimum: the
+/// whole submitted value, the member it sat at, and the bound it broke.
+fn too_short(value: &str, member: &str, min: usize) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: Member must have length greater than or equal to {min}"
+    )
 }
 
 /// One member an operation addresses its resource by.
@@ -151,20 +169,28 @@ fn request(row: &Addressed, value: &str) -> Value {
     body
 }
 
-/// An empty ARN member is the modelled `InvalidArn` with the prefix diagnosis, whichever
-/// operation and whichever member carries it.
+/// An empty EXECUTION member is the modelled `InvalidArn` with the prefix diagnosis, and
+/// an empty value in any other ARN member of this service is the clause about that
+/// member's own modelled minimum — whichever operation carries it.
 #[tokio::test]
-async fn an_empty_arn_member_is_the_malformed_arn_it_is() {
+async fn an_empty_arn_member_is_answered_by_whichever_stage_judges_it_first() {
     let emulator = Emulator::new();
-    let expected = prefix_diagnosis("");
+    let diagnosis = prefix_diagnosis("");
 
     for row in addressed() {
         let case = format!("{}.{}", row.operation, row.member);
+        // Every ARN shape of this model is `@length` 1..max, so the empty value breaks the
+        // minimum of whichever member carries it.
+        let clause = too_short("", row.member, 1);
+        let (code, message) = match row.member == EXECUTION_MEMBER {
+            true => ("InvalidArn", diagnosis.as_str()),
+            false => ("ValidationException", clause.as_str()),
+        };
         let (status, answer) = emulator.call(row.operation, &request(&row, "")).await;
         assert_eq!(
             (status, error_code(&answer).as_str(), answer.get("message").and_then(Value::as_str)),
-            (400, "InvalidArn", Some(expected.as_str())),
-            "case {case:?}: expected the ARN diagnosis {expected:?}, got {status} with {answer:?}"
+            (400, code, Some(message)),
+            "case {case:?}: expected 400 {code} {message:?}, got {status} with {answer:?}"
         );
     }
 }

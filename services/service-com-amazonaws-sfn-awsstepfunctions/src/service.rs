@@ -137,8 +137,8 @@ pub mod identity_authorization;
 /// tests.
 pub mod request_conditions;
 
-/// WHEN an ARN member's syntax is judged: ahead of the modelled constraints of the
-/// request it sits in, which is the order the service screens the two in.
+/// WHICH ARN member's syntax is judged ahead of the modelled constraints of the request it
+/// sits in — the execution the request addresses — and which is left to those constraints.
 pub(crate) mod arn_syntax;
 
 /// How this service words the input-constraint refusals the framework hands

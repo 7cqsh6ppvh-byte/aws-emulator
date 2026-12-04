@@ -14,7 +14,7 @@
 //! * [`resource_path`] states, ONCE, the path each of this service's resource types
 //!   writes after it, and is what both the typed readers below and the whole-ARN screen
 //!   ([`states_arn_syntax`], which the request boundary runs ahead of the modelled
-//!   constraints) judge a path by;
+//!   constraints for the member an operation addresses an EXECUTION by) judge a path by;
 //! * [`arn_within_region`] asks the LAST question, whether the ARN belongs to the region
 //!   the endpoint serves.
 //!
@@ -205,8 +205,11 @@ pub(super) fn resource_path(arn: &str, resource: &str) -> Result<(), String> {
 /// The whole-ARN screen: the same checks on the ARN's SHAPE the typed readers run, over
 /// the resource type the ARN itself names rather than over the one an operation expects.
 /// It is what lets that shape be screened where a request is refused before any handler
-/// runs, so a value that is both outside a modelled bound and MALFORMED AS AN ARN is
-/// reported as the ARN defect — which is the order the service screens those two in.
+/// runs, so a value in the member an operation addresses an EXECUTION by that is both
+/// outside a modelled bound and MALFORMED AS AN ARN is reported as the ARN defect — which
+/// is the order the service screens those two in for that member
+/// ([`crate::service::arn_syntax`] states WHICH member the boundary reads this way, and
+/// cites the recordings on both sides of that split).
 ///
 /// A value carrying no ARN PREFIX is deliberately not screened here: there is no ARN to
 /// diagnose, so what is wrong with such a value is its own bound. RECORDED
@@ -224,7 +227,9 @@ pub(super) fn resource_path(arn: &str, resource: &str) -> Result<(), String> {
 /// request boundary and the handler answer one empty ARN alike (RECORDED:
 /// `describe-execution-arn-length-bounds` answers an empty `executionArn` with
 /// `InvalidArn`, "Invalid Arn: 'Invalid ARN prefix: '", rather than with the clause about
-/// its modelled minimum).
+/// its modelled minimum, while the three fixtures above answer an empty value of the other
+/// ARN members with the clause about THEIR modelled minimum — which is the same split
+/// over WHICH member the boundary screens, not a second reading of one value).
 ///
 /// The ARN's REGION is deliberately not part of it: RECORDED
 /// (`describe-state-machine-for-execution-arn-length-bound#task#8` answers an

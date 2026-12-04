@@ -440,11 +440,11 @@ async fn a_job_that_could_not_be_started_reports_the_services_own_refusal() {
     let absent = format!("arn:aws:states:{REGION}:000000000000:stateMachine:no-such-machine");
     let rows: [(&str, Value, &str); 2] = [
         (
-            // An empty ARN member states no ARN at all, which the service answers as the
-            // malformed ARN it is rather than by the member's own length bound
+            // A value that is no ARN at all, inside the member's modelled length: the
+            // service reads it as an ARN and answers the malformed ARN it is
             // (`crate::arn_validation`).
             "a request the service refuses",
-            json!({ "stateMachineArn": "", "input": "{}" }),
+            json!({ "stateMachineArn": "not-an-arn", "input": "{}" }),
             "StepFunctions.InvalidArnException",
         ),
         (

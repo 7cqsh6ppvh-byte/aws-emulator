@@ -167,9 +167,10 @@ where
                 None => (self.restate)(svc.definition().protocol(), req),
             };
             if let Some(Refusing { violations, restated, stated_here, lists }) = restated {
-                // The ARN screen first: a member this operation names an ARN in that is
-                // not a well-formed ARN of this service is the modelled `InvalidArn`,
-                // whatever modelled bound the same value also falls outside of
+                // The ARN screen first: the member this operation names an EXECUTION in,
+                // carrying a value that is not a well-formed ARN of this service, is the
+                // modelled `InvalidArn`, whatever modelled bound the same value also falls
+                // outside of; every other ARN member is reported by that bound
                 // ([`super::arn_syntax`]). It is asked of EVERY refusal this layer
                 // collected, not only of one whose clause it restates, because the
                 // order the two are screened in is not a property of how a clause

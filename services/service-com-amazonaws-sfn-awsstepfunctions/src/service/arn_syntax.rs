@@ -1,44 +1,48 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHEN an ARN member's syntax is judged: before the modelled constraints of the
-//! request it sits in, not after them.
+//! WHICH ARN member of this service is read as an ARN BEFORE the modelled constraints of
+//! the request it sits in — and which is left to those constraints.
 //!
 //! # The rule
 //!
-//! A value an ARN member of this service carries is read as an ARN BEFORE the modelled
-//! constraints of the request it sits in are reported — so long as there is an ARN to
-//! read: a value that IS an ARN and is MALFORMED as one is the modelled `InvalidArn`,
-//! whatever bound the same value also falls outside of. An `executionArn` that is both
-//! longer than its modelled `@length` maximum and names no execution path is therefore
-//! reported as the ARN defect — the diagnosis points at the resource path rather than at
-//! the length — because the ARN screen is what the service runs first.
+//! The ARN reading that runs AHEAD of a request's modelled constraint walk is this
+//! service's EXECUTION addressing, and only that: the value of the member an operation
+//! names an EXECUTION by is read as an ARN before any bound of the request is reported, so
+//! a value that is an ARN and is MALFORMED as one is the modelled `InvalidArn` whatever
+//! bound the same value also falls outside of, and a value carrying no ARN at all is the
+//! ARN it could not be read as. Every OTHER ARN member of this service is subject to the
+//! constraint walk FIRST: a value of it outside a modelled bound is reported by that
+//! bound, with the member it was measured on and the limit it broke, and its ARN is read
+//! by the handler that serves the request once the walk has let it through.
 //!
-//! A value carrying no ARN prefix at all is NOT screened: there is no ARN to diagnose, so
-//! what is wrong with such a value is its own bound, and the constraint clause is the
-//! whole answer ([`crate::state::states_arn_syntax`], where the recordings for both
-//! readings are cited). Inside its bound it reaches the handler, whose own reader states
-//! the prefix diagnosis.
+//! RECORDED, on both sides of that split. For an `executionArn`: an over-long value that
+//! IS an ARN whose resource path names no execution is answered with the ARN diagnosis
+//! rather than with its bound (`describe-state-machine-for-execution-arn-length-bound#task#9`),
+//! and an EMPTY one — which carries no ARN and no text to measure either — is answered
+//! `InvalidArn`, "Invalid Arn: 'Invalid ARN prefix: '", rather than with the clause about
+//! the member's modelled minimum (`describe-execution-arn-length-bounds`). For the other
+//! ARN members: a `mapRunArn`, a `stateMachineArn` and a `stateMachineVersionArn` left
+//! EMPTY are each answered with the clause about that member's modelled minimum, and the
+//! same three members carrying a value past their modelled maximum are answered with the
+//! clause about that maximum (`describe-map-run-arn-length-bounds`,
+//! `states-delete-state-machine-arn-length-bounds`,
+//! `states-delete-state-machine-version-arn-length-bounds`).
 //!
-//! An EMPTY member is the one value with no bound left to report: it carries no ARN and
-//! no text to measure either, so what the service states about it is the ARN it could not
-//! read — the prefix diagnosis, over the value the request sent. RECORDED
-//! (`describe-execution-arn-length-bounds` answers `executionArn: ""` with `InvalidArn`,
-//! "Invalid Arn: 'Invalid ARN prefix: '", where an over-long value that is no ARN is
-//! answered with the `@length` clause), and it is the same sentence the handlers' own
-//! readers state for an empty ARN that reaches them ([`crate::state::states_arn_syntax`]),
-//! so the boundary and the handler cannot judge one empty ARN differently.
+//! Within the execution member, what is screened is the ARN's SHAPE and nothing else: a
+//! value carrying no `arn:` prefix has no ARN to diagnose, so a bound it breaks is the
+//! whole answer, and the ARN's REGION stays the handler's own question — both of those
+//! readings, and the empty value that is the one exception to the first, are stated once
+//! in [`crate::state::states_arn_syntax`], where their recordings are cited.
 //!
-//! Every handler of this service already reads its ARN member that way before it
-//! resolves anything ([`crate::state::read_execution_arn`] and its siblings), so the
-//! only requests the rule was not stated for are the ones that never reach a handler:
-//! the centralized constraint walk refuses them at the boundary, where no handler of
-//! this service has run and the framework's own clause is all that is left. This module
-//! is that one stage, applied to the member the operation ADDRESSES its resource by
-//! ([`super::identity_authorization::ADDRESSED_BY`], the catalog of which member each
-//! operation names its resource in, checked against the Smithy model by this crate's
-//! tests), over the whole-ARN reading the handlers' own readers are built from
-//! ([`crate::state::states_arn_syntax`]) — so the boundary and the handler cannot judge
-//! one ARN differently, and no other member is read as an ARN of this service.
+//! Every handler of this service reads its ARN member that way before it resolves anything
+//! ([`crate::state::read_execution_arn`] and its siblings), so the only requests the rule
+//! had to be stated for at the boundary are the ones that never reach a handler: the
+//! centralized constraint walk refuses them where no handler has run. This module is that
+//! one stage, applied to the execution member of the operation being served — read off
+//! [`super::identity_authorization::ADDRESSED_BY`], the catalog of which member each
+//! operation names its resource in, checked against the Smithy model by this crate's tests
+//! — over the whole-ARN reading the handlers' own readers are built from, so the boundary
+//! and the handler cannot judge one ARN differently.
 //!
 //! The refusal it answers is the modelled `InvalidArn` (client, HTTP 400), reached
 //! through the framework's refusal channel because the stage runs in front of the
@@ -56,28 +60,36 @@ use ::smithy_server_runtime::{Refused, Violation};
 /// answers that code and not the constraint walk's `ValidationException`.
 const INVALID_ARN_CODE: &str = "InvalidArn";
 
-/// The ARN refusal `violations` earn, or `None` when none of them is about a member
-/// this operation names an ARN of this service in — which is every refusal this stage
-/// leaves to [`super::validation`] untouched.
+/// The input member this service names an EXECUTION by, which is the one member whose ARN
+/// is read ahead of the request's modelled constraints.
 ///
-/// The FIRST such member decides, in the order the catalog states them, exactly as the
-/// first component of one ARN decides its diagnosis: one defect is the whole answer,
-/// because the ARN screen runs ahead of the constraint walk and the walk's other
-/// clauses were therefore never reported.
+/// Source: the member every operation of this model that addresses an execution declares
+/// it under — `DescribeExecution`, `DescribeStateMachineForExecution`,
+/// `GetExecutionHistory`, `StopExecution`, `RedriveExecution` and `ListMapRuns`
+/// (`smithy_query(query="operation",operation="DescribeExecution,DescribeStateMachineForExecution,GetExecutionHistory,StopExecution,RedriveExecution,ListMapRuns",model_path="services/service-com-amazonaws-sfn-awsstepfunctions/smithy-model/com-amazonaws-sfn-awsstepfunctions.json")`),
+/// each of them `Arn`, `@length` 1..256. No other member of this model names an
+/// execution, so this one name is the whole catalog of what the stage screens.
+const EXECUTION_MEMBER: &str = "executionArn";
+
+/// The ARN refusal `violations` earn, or `None` when none of them is about the member this
+/// operation names an EXECUTION in — which is every refusal this stage leaves to
+/// [`super::validation`] untouched, the refusals about this service's other ARN members
+/// included.
 pub(super) fn invalid_arn_refusal(operation: &str, violations: &[Violation]) -> Option<Refused> {
     let addressed = super::identity_authorization::addressed_by(operation);
-    addressed.iter().find_map(|member| {
-        let value = violations
-            .iter()
-            // The whole path, not its last segment: every member of this catalog is a
-            // TOP-LEVEL member of its operation's input, and nothing nested under
-            // another member is this stage's business.
-            .find(|violation| violation.path == *member)?
-            .value
-            .as_deref()?;
-        crate::state::states_arn_syntax(value).map(|message| Refused {
-            code: INVALID_ARN_CODE.to_string(),
-            message,
-        })
+    if !addressed.contains(&EXECUTION_MEMBER) {
+        return None;
+    }
+    let value = violations
+        .iter()
+        // The whole path, not its last segment: the member is a TOP-LEVEL member of its
+        // operation's input, and nothing nested under another member is this stage's
+        // business.
+        .find(|violation| violation.path == EXECUTION_MEMBER)?
+        .value
+        .as_deref()?;
+    crate::state::states_arn_syntax(value).map(|message| Refused {
+        code: INVALID_ARN_CODE.to_string(),
+        message,
     })
 }
