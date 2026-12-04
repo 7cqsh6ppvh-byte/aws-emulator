@@ -6,19 +6,26 @@
 //! `service.rs` STRUCTURALLY — one [`Violation`] per offending member, carrying the dotted
 //! path it sits at, what it failed and what it held — because no model records the sentence
 //! a service says. This module is the choices this service makes about that sentence, and it
-//! makes each of them for a CLASS of members or for an enumerated TYPE rather than for an
-//! operation:
+//! makes each of them for a CLASS of members, for one of this API's PLANES or for an
+//! enumerated TYPE rather than for a single operation or a single member:
 //!
-//! * the clause of a parameter this API's READ/WRITE DATA PLANE reads off the request line
+//! * the clause of a parameter this API's READ/WRITE DATA PLANE reads off the REQUEST LINE
 //!   names the offending member and the requirement it broke and NOTHING of the value —
 //!   `Value at '<member path>' failed to satisfy constraint: …` — while the control plane's
 //!   path labels and body members keep quoting the value the request carried, which is the
 //!   half a caller fixes the request from. The data plane is the set of operations the model
-//!   serves on its own `storage-` endpoint ([`DATA_PLANE_INPUT_SCHEMAS`]), and the
-//!   parameters in question are the ones it binds to the QUERY STRING, read off the model so
-//!   a member whose binding changes there changes here with it. A member ABSENT from the
-//!   request is not one of them wherever it sits: there was no value to drop, and the `null`
-//!   such a clause states is a fact of the request's shape;
+//!   serves on its own `storage-` endpoint ([`super::data_plane`]), and the parameters in
+//!   question are the ones each of them binds to the URI — its PATH LABELS and its QUERY
+//!   STRING — read off the model so a member whose binding changes there changes here with
+//!   it. Which plane is serving the request is a fact about the OPERATION rather than about
+//!   the constraint, and a member path is all a refusal carries, so it is read from the
+//!   operation the data plane's own layer put in scope
+//!   ([`super::data_plane::served_data_plane_input`]). A member ABSENT from the request is
+//!   not one of them wherever it sits: there was no value to drop, and the `null` such a
+//!   clause states is a fact of the request's shape. ONE member NAME is stated the data
+//!   plane's way wherever it is reached, the control plane included
+//!   ([`DATA_PLANE_QUERY_MEMBERS`]): a deliberate deviation from the sentence above rather
+//!   than a consequence of it, kept for the reason stated there;
 //! * an enumerated type's value SET is listed in the order this front door walks its own
 //!   table of the admissible values — a table keyed on each value's own text, read bucket by
 //!   bucket ([`in_hashed_enum_order`]) — and not in the order the model declares them. The
@@ -72,8 +79,9 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
     aws_validation_refusal_withholding_violations(&stated, states_no_value)
 }
 
-/// Whether the clause for `violation` states no value: a parameter the data plane reads off
-/// the request line, and nothing else.
+/// Whether the clause for `violation` states no value: a parameter the DATA PLANE operation
+/// in scope reads off the request line, or one of the member names that deviation is kept
+/// for wherever it is reached ([`DATA_PLANE_QUERY_MEMBERS`]).
 ///
 /// A member the request OMITTED is excluded whatever it is bound to: its clause states the
 /// `null` the request's shape had rather than a value, so there is nothing for this to drop.
@@ -82,8 +90,38 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
 /// value, and the clause it hands over already names the member alone, so this decision
 /// cannot put one back.
 fn states_no_value(violation: &Violation) -> bool {
-    !matches!(violation.kind, ViolationKind::MissingRequiredMember)
-        && DATA_PLANE_QUERY_MEMBERS.contains(violation.path.as_str())
+    if matches!(violation.kind, ViolationKind::MissingRequiredMember) {
+        return false;
+    }
+    read_off_the_served_data_planes_request_line(&violation.path)
+        || DATA_PLANE_QUERY_MEMBERS.contains(violation.path.as_str())
+}
+
+/// Whether `path` names a member the DATA PLANE operation serving this request reads off the
+/// request line.
+///
+/// The binding is the MODEL's, read off that operation's own generated input schema, so this
+/// covers every path label and every query parameter it declares and follows the model when
+/// one of them moves. `false` when a control plane is serving the request, or when nothing
+/// is being served at all — neither has a data-plane parameter to state.
+fn read_off_the_served_data_planes_request_line(path: &str) -> bool {
+    let Some(input) = super::data_plane::served_data_plane_input() else {
+        return false;
+    };
+    input.members().iter().any(|member| {
+        member
+            .member_name()
+            .is_some_and(|name| constraints::path::member(name) == path)
+            && reads_off_the_request_line(member)
+    })
+}
+
+/// Whether `member` is one an operation reads off the request's URI: a path label or a query
+/// parameter, as opposed to a header or a member of the body.
+fn reads_off_the_request_line(member: &Schema) -> bool {
+    member.http_label().is_some()
+        || member.http_query().is_some()
+        || member.http_query_params().is_some()
 }
 
 /// The value sets this service publishes for an enumerated type whose published set is not
@@ -100,21 +138,27 @@ fn states_no_value(violation: &Violation) -> bool {
 static PUBLISHED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> =
     &[(&["STATIC", "DYNAMIC"], &["S3", "STATIC", "DYNAMIC"])];
 
-/// The member paths whose value this API's data plane reads off the QUERY STRING.
+/// The member NAMES stated the data plane's way wherever they are reached — the one
+/// deliberate deviation from the plane rule above.
 ///
 /// Built once off the generated schemas of the operations the model serves on its own
-/// `storage-` endpoint, so the binding is the MODEL's: a member that stops being a query
-/// parameter there stops being one here.
+/// `storage-` endpoint ([`super::data_plane::DATA_PLANE`]), taking the ones each binds to its
+/// QUERY STRING, so the binding is the MODEL's.
 ///
-/// A member NAME the control plane also declares cannot be told apart from this one by the
-/// violation's path — the path is all a refusal carries — so such a name is stated this way
-/// wherever it is reached. `partSource` is the one such name in this model (a query
-/// parameter of the data plane's part upload, a body member of the control plane's part
-/// listing); the alternative, dropping it, would state the data plane's own refusal of it
-/// the control plane's way, which is the refusal the recordings pin.
+/// For the data plane itself this set decides nothing any more: the operation in scope
+/// already names every parameter it reads off the request line
+/// ([`read_off_the_served_data_planes_request_line`]), query parameters included. What it
+/// keeps is the CONTROL plane's refusal of a member of the same name, which the recordings
+/// of this API show one way round only: `partSource` is a query parameter of the data plane's
+/// part upload AND a body member of the control plane's part listing, and the recorded
+/// refusals cover the former. Dropping the set would state the listing's refusal of that
+/// member the control plane's way, which is a new claim about an operation no recording of
+/// this API words — so the deviation stands until one does, and
+/// `tests/all/constraint_violation_messages.rs` pins it as a deviation rather than as the
+/// rule.
 static DATA_PLANE_QUERY_MEMBERS: LazyLock<HashSet<String>> = LazyLock::new(|| {
     let mut query: HashSet<String> = HashSet::new();
-    for schema in DATA_PLANE_INPUT_SCHEMAS {
+    for (_, schema) in super::data_plane::DATA_PLANE {
         for member in schema.members() {
             let Some(name) = member.member_name() else {
                 continue;
@@ -126,22 +170,6 @@ static DATA_PLANE_QUERY_MEMBERS: LazyLock<HashSet<String>> = LazyLock::new(|| {
     }
     query
 });
-
-/// The INPUT shapes of the operations this model serves on its `storage-` endpoint — the
-/// read/write data plane, as opposed to the `control-storage-` and `workflows-` control
-/// planes.
-///
-/// Source: the `@endpoint` trait of each operation
-/// (`smithy_query(query="operation", operation="<op>")` reports it as
-/// `endpoint.hostPrefix`). `CompleteMultipartReadSetUpload` is listed although it binds
-/// nothing to the query string, so the set stays the data plane's rather than a list of the
-/// operations that happen to have query parameters today.
-const DATA_PLANE_INPUT_SCHEMAS: &[&Schema] = &[
-    crate::ops::types::COMPLETE_MULTIPART_READ_SET_UPLOAD_INPUT_SCHEMA,
-    crate::ops::types::GET_READ_SET_INPUT_SCHEMA,
-    crate::ops::types::GET_REFERENCE_INPUT_SCHEMA,
-    crate::ops::types::UPLOAD_READ_SET_PART_INPUT_SCHEMA,
-];
 
 #[cfg(test)]
 mod tests {

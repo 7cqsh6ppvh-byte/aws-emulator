@@ -2745,6 +2745,8 @@ pub enum AuditOutcome {
     ReferenceStoreCreated,
     /// A stored sequence store was removed from the store, with everything held inside it.
     SequenceStoreDeleted,
+    /// A stored reference store was removed from the store, with the tags held on it.
+    ReferenceStoreDeleted,
     /// A multipart read set upload was initiated and stored against a sequence store.
     MultipartReadSetUploadCreated,
     /// A part was stored against a multipart read set upload, replacing whatever that
@@ -2809,6 +2811,7 @@ impl AuditOutcome {
             Self::SequenceStoreCreated => "sequence-store-created",
             Self::ReferenceStoreCreated => "reference-store-created",
             Self::SequenceStoreDeleted => "sequence-store-deleted",
+            Self::ReferenceStoreDeleted => "reference-store-deleted",
             Self::MultipartReadSetUploadCreated => "multipart-read-set-upload-created",
             Self::ReadSetUploadPartStored => "read-set-upload-part-stored",
             Self::ReadSetCreated => "read-set-created",

@@ -38,7 +38,7 @@ use crate::sequence_stores::{create_store as create_sequence_store, created_stor
 
 /// The published bounds of the modelled `ReferenceStoreId` length (10..36).
 /// Source: the `id` member of `CreateReferenceStoreResponse`.
-const REFERENCE_STORE_ID_WIDTH: (usize, usize) = (10, 36);
+pub(crate) const REFERENCE_STORE_ID_WIDTH: (usize, usize) = (10, 36);
 
 /// The published upper bound of the modelled `ReferenceStoreDescription` length (1..255).
 /// Source: the `description` member of `CreateReferenceStoreRequest`.
@@ -53,17 +53,20 @@ const NAME_BOUND: usize = 127;
 const KEY_ARN: &str = "arn:aws:kms:us-west-2:000000000000:key/omics-emulator-key";
 
 /// `POST /referencestore` — `CreateReferenceStore`.
-async fn create_reference_store(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
+pub(crate) async fn create_reference_store(
+    router: &MultiServiceRouter,
+    body: &Value,
+) -> (u16, Value) {
     call(router, "POST", "/referencestore", Some(body)).await
 }
 
 /// `GET /referencestore/{id}` — `GetReferenceStore`.
-async fn get_reference_store(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+pub(crate) async fn get_reference_store(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     call(router, "GET", &format!("/referencestore/{id}"), None).await
 }
 
 /// The `id` member of a 200 create response, after asserting the status and the id's form.
-fn created_reference_store_id(case: &str, status: u16, body: &Value) -> String {
+pub(crate) fn created_reference_store_id(case: &str, status: u16, body: &Value) -> String {
     assert_eq!(status, 200, "case {case:?}: expected 200, got {body:?}");
     let id = body
         .get("id")

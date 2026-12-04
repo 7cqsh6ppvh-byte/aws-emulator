@@ -48,15 +48,20 @@
 //! this service's constraint-violation messages differ from the framework's by are stated
 //! there, for a constraint CLASS rather than for an operation or a member.
 //!
-//! `override_operation` is taken for the reason stated in [`payload_media_type`]: the reads
-//! whose body is a stored file's bytes are labelled with the media type this API's storage
-//! endpoint announces rather than with the one the payload's blob implies. It is NOT a
+//! `override_operation` is taken for the two reasons stated in [`data_plane`]: a refusal of
+//! this API's READ/WRITE DATA PLANE is worded differently from a control plane's, which the
+//! member path a refusal carries cannot tell apart, and the reads whose body is a stored
+//! file's bytes are labelled with the media type this API's storage endpoint announces
+//! rather than with the one the payload's blob implies ([`payload_media_type`]). It is NOT a
 //! re-route — the operation served is the one the generated routing table names.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+/// Which of this API's planes is serving the request, and the layer that puts it in scope.
+mod data_plane;
 
 /// The media type a read answering with a stored file's bytes labels that body with.
 mod payload_media_type;
@@ -74,10 +79,6 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: service_common::date_time_json::DateTimeRestJson,
-    /// The walk of one modelled read, with the media type this API announces on a stored
-    /// file's bytes. Held in a field because [`Service::override_operation`] hands back a
-    /// borrow of it; see [`payload_media_type`].
-    file_payload: service_common::response_media_type::ResponseMediaTypeOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -88,7 +89,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             protocol: service_common::date_time_json::DateTimeRestJson::new(),
-            file_payload: payload_media_type::ANNOUNCED_FILE_PAYLOAD,
         }
     }
 }
@@ -116,14 +116,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: the key is the one the generated table's own protocol resolves,
-        // and the operation it names is the one served — the wrapper runs that very walk
-        // and owns ONE response header, the media type a stored file's bytes are labelled
-        // with (see [`payload_media_type`]). Only the two reads whose body is such a
-        // payload are claimed; every other key resolves to `None` here, so every other
-        // request walks the generated table exactly as before.
-        let key = self.entry.protocol().routing_key(req).ok()?;
-        payload_media_type::answers_with_a_file_payload(key)
-            .then_some(&self.file_payload as &dyn ErasedOperation)
+        // read with the protocol THIS REQUEST is served in — the same resolution the layer's
+        // own run performs — so the request this claims and the operation it delegates to
+        // cannot drift apart. The operation it names is the one served: the layer runs that
+        // very walk with the served operation in scope, so this service's refusal wording
+        // can be the data plane's own, and owns ONE response header, the media type a stored
+        // file's bytes are labelled with (see [`data_plane`]). Only this API's data plane is
+        // claimed; every control-plane key resolves to `None` here, so every other request
+        // walks the generated table exactly as before.
+        let definition = self.definition();
+        let key = definition.wire_protocol(req).protocol().routing_key(req).ok()?;
+        (data_plane::serves_the_data_plane(key) && definition.routing_table().get(key).is_some())
+            .then_some(&data_plane::DATA_PLANE_LAYER as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

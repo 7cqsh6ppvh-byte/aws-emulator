@@ -88,6 +88,18 @@ impl ComAmazonawsOmicsOmicsState {
         self.reference_stores.get_mut(&numeric_id(id)?)
     }
 
+    /// Remove the reference store the modelled `ReferenceStoreId` `id` names, and answer the
+    /// record that was removed (`None` when no store carries that id).
+    ///
+    /// A deleted store is GONE, not a record in a terminal status: nothing resolves its id
+    /// afterwards, so every later call that names it answers "not found" rather than
+    /// reporting a store a caller has already retired. The store's own tags go with it —
+    /// they live ON the record ([`ReferenceStore::tags`]) — which is the same reclamation
+    /// `DeleteSequenceStore` documents for a sequence store's tags.
+    pub fn remove_reference_store(&mut self, id: &str) -> Option<ReferenceStore> {
+        self.reference_stores.remove(&numeric_id(id)?)
+    }
+
     /// Mint the next reference store id, from [`FIRST_SEQUENCE_STORE_ID`] plus
     /// [`REFERENCE_STORE_ID_OFFSET`] so every one is the ten-digit decimal the modelled
     /// `ReferenceStoreId` length admits and no reference store shares an id with a

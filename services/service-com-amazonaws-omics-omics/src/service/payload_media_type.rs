@@ -25,12 +25,11 @@
 //! only the payload-implied value is replaced.
 //!
 //! Where this service takes it: `Service::override_operation`, which serves the modelled
-//! operation the routing key names through
-//! [`ResponseMediaTypeOperation`](service_common::response_media_type::ResponseMediaTypeOperation)
-//! and announces the media type on what that walk answered. Nothing of the walk — the
-//! deserialize/validate/handle/serialize sequence, this service's refusal wording, or its
-//! date-time codec — is bypassed, and a request naming any other operation is not claimed
-//! here at all.
+//! operation the routing key names through the data plane's own layer
+//! ([`super::data_plane`]) and announces the media type on what that walk answered. Nothing
+//! of the walk — the deserialize/validate/handle/serialize sequence, this service's refusal
+//! wording, or its date-time codec — is bypassed, and an answer of any operation but these
+//! two reads is handed back exactly as its producer wrote it.
 
 use aws_smithy_schema::Schema;
 use service_common::response_media_type::{ResponseMediaType, ResponseMediaTypeOperation};

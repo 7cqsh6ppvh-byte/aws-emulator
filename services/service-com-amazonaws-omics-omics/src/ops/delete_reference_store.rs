@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteReferenceStore
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteReferenceStore`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteReferenceStore::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Retires the reference store `id` names from [`crate::state`]: the record and the tags
+//! held on it leave the registry, so every later call that resolves the id answers the
+//! modelled `ResourceNotFoundException` instead of reporting a store a caller has already
+//! deleted. An id the registry does not hold is that same 404.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +146,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteReferenceStore` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteReferenceStoreErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // Every branch below records the call through `crate::state::audit`: a delete
+        // leaves no trace in the registry, so the log is the only place its effect is
+        // attributable afterwards.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            DeleteReferenceStoreErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics reference store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        // Settle first, so the record this call retires is the one every other reader would
+        // report at this instant.
+        registry.settle(now_ms);
+
+        // The record goes in one step, under the state module's own rule, so nothing is
+        // left holding an id no later call can reach. A store this emulator does not hold
+        // is "not found" — which is what a second delete of the same store answers too,
+        // the first having retired it.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteReferenceStore"))
+        // No `ConflictException` branch: this operation refuses a store that still holds
+        // reference genomes, and no operation of this emulator stores one yet (the
+        // reference import and the reference reads are still scaffolded), so every store
+        // the registry holds is empty. A reference record this emulator gains is reclaimed
+        // with its store the way `remove_sequence_store` reclaims a sequence store's
+        // contents, and the emptiness check belongs with it.
+        let Some(store) = registry.remove_reference_store(&input.id) else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            return Err(DeleteReferenceStoreErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::ReferenceStoreDeleted,
+            Some(&store.id),
+        );
+
+        // The modelled response carries no members: the deletion itself is the answer.
+        Ok(DeleteReferenceStoreOutput {})
     }
 }
