@@ -517,6 +517,24 @@ pub fn emulator_with_ec2() -> Emulator {
     Emulator { router, engine }
 }
 
+/// The same emulator with the account's own Route 53 Profiles service mounted
+/// beside this one, on an engine the caller keeps a handle to.
+///
+/// A DNS Firewall rule group reaches a VPC either through an association of its
+/// own or through a Route 53 PROFILE associated with that VPC
+/// (`state::dns_firewall`), and the Profile, the resource association that
+/// carries a rule group to it and the association that carries it to a VPC are
+/// all that service's own records — so a suite that asserts what a Profile's
+/// push decides creates them through the Profiles API, over the wire exactly as
+/// an account does, and the two services read the one inventory because they
+/// share the engine.
+pub fn emulator_with_profiles_on(engine: Arc<engine::InMemoryEngine>) -> Emulator {
+    let mut router = MultiServiceRouter::new();
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(profiles::EmulatedService::new(Arc::clone(&engine)));
+    Emulator { router, engine }
+}
+
 /// A fresh emulator with this service AND the account's own AWS Outposts
 /// service on ONE shared engine.
 ///
