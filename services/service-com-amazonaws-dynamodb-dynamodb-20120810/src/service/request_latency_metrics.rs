@@ -155,7 +155,7 @@ pub fn publish_served_request<Eng: Send + Sync + 'static>(
     let Some(body) = req.body().bytes() else {
         return;
     };
-    let Ok(document) = ::serde_json::from_slice::<Value>(body) else {
+    let Some(document) = super::request_body_document::document(body) else {
         return;
     };
     // A table name is unique within one region, and the region is the one this request's

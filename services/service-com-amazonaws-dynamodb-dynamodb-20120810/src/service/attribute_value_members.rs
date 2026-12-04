@@ -133,7 +133,7 @@ pub fn enveloped_refusal(operation: &str, req: &RtRequest) -> Option<String> {
         return None;
     }
     let body = req.body().bytes()?;
-    let document = ::serde_json::from_slice::<Value>(body).ok()?;
+    let document = super::request_body_document::document(body)?;
     let members = document.as_object()?;
     ENVELOPED_VALUE_MEMBERS.iter().find_map(|(member, stated)| {
         let carried = members.get(*member)?.as_object()?;
@@ -284,7 +284,7 @@ pub fn value_refusal(operation: &str, req: &RtRequest) -> Option<String> {
         return None;
     }
     let body = req.body().bytes()?;
-    let document = ::serde_json::from_slice::<Value>(body).ok()?;
+    let document = super::request_body_document::document(body)?;
     first_carried_defect(&document)
 }
 

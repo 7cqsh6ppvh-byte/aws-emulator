@@ -1,17 +1,33 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: dynamodb.batch-write-item-and-delete-item-index-capacity-arms-follow-item-estate dynamodb.update-item-index-capacity-ladder-follows-key-vs-projected-change dynamodb.validation-messages-are-customer-intelligible dynamodb.hot-partition-key-throttled-while-distributed-keys-at-same-rate-rejected
+Issue-Trace-Ids: dynamodb.validation-messages-are-customer-intelligible
 Issue-Shape-Id: com.amazonaws.dynamodb#DynamoDB_20120810
-Issue-Key: dynamodb.batch-write-item-and-delete-item-index-capacity-arms-follow-item-estate|_wait_active#6|AssertionError|raise AssertionError(f"table {table} did not reach ACTIVE with its GSI before the deadline")
-Issue-Key: dynamodb.update-item-index-capacity-ladder-follows-key-vs-projected-change|_wait_active#6|AssertionError|raise AssertionError(f"table {table} did not reach ACTIVE with its GSI before the deadline")
 Issue-Key: dynamodb.validation-messages-are-customer-intelligible|_error#7|AssertionError|raise AssertionError(f'real AWS rejects this call, but it SUCCEEDED and returned {result!r}')
-Issue-Key: dynamodb.hot-partition-key-throttled-while-distributed-keys-at-same-rate-rejected|_paced_arm#16|Timeout|f.result()
 Issue-Related: 20261118T031500Z-dynamodb-a-secondary-index-table-never-reaches-active-and-updateitem-clause-overhead.md
+Issue-Related: 20261205T000000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-checks-wait-and-the-paced-hot-key-load.md
 Issue-Commit: a3ab195fc5eb983e3efe64ad285cb6c5857ef9e4
 
 # dynamodb: a table with a secondary index still does not settle inside the suite's wait, one BatchWriteItem shape AWS refuses is still served, and the paced hot-key load still runs out its budget (3 causes)
 
+> _Resolution: this report is the ONE cause of it that is fixed — cause 2, the `BatchWriteItem`
+> shape AWS refuses that was answered 200. The shape the check sends is a `PutRequest` item whose
+> string set lists one member twice, and the refusal it earned echoed that collection with its
+> members unquoted where AWS double-quotes each of them. The item write path no longer has a
+> rendering of its own: one renderer names a refused set's collection wherever the request carried
+> it (`tests/all/duplicate_set_member_one_rendering.rs`), and
+> `dynamodb.validation-messages-are-customer-intelligible` now replays green. Only that cause's
+> `Issue-Key` and `Issue-Trace-Ids` line remain above._
+>
+> _Causes 1 and 3 below are NOT fixed. They are re-filed, with their own three `Issue-Key` and
+> their `Issue-Trace-Ids` lines, as
+> `issues/things-that-do-not-work/20261205T000000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-checks-wait-and-the-paced-hot-key-load.md`,
+> so their three checks are not recorded as working; everything the fixing attempt established
+> about each — including the measurements that rule out the remaining "something accumulates"
+> explanations for cause 1, and the per-request cost breakdown and the body-reading refactor for
+> cause 3 — is written down there. Read that file, not the two cause descriptions below, which
+> are kept only for the provenance._
+>
 > _Provenance: these are causes 4, 6 and the wall-clock half of cause 5 of
 > `20261111T170613Z-dynamodb-consumedcapacity-numbers-diverge-on-index-reads-and.md`. That
 > report's causes 1, 2 and 3 are fixed and it now sits under `issues/things-that-now-work/`;
@@ -20,11 +36,16 @@ Issue-Commit: a3ab195fc5eb983e3efe64ad285cb6c5857ef9e4
 > `20261118T031500Z` is the same defect as cause 1 below, over six more checks._
 
 ## Operation
-DescribeTable
+BatchWriteItem (cause 2, the fixed one) / DescribeTable (cause 1, re-filed)
 
 ## Description
 
-Cause 1 of 3 — a table created with a global secondary index does not reach `ACTIVE` with
+Cause 1 of 3 — RE-FILED, NOT FIXED: see
+`issues/things-that-do-not-work/20261205T000000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-checks-wait-and-the-paced-hot-key-load.md`,
+which carries this cause with everything four attempts have established about it. The original
+description follows, for the provenance only.
+
+A table created with a global secondary index does not reach `ACTIVE` with
 that index inside the suite's wait, so two checks fail at setup, before any assertion about
 the per-index capacity arms they exist to grade.
 AWS: `CreateTable` answers `TableStatus` `CREATING`, and the table becomes `ACTIVE` with each
@@ -58,8 +79,8 @@ span.
 Traces: dynamodb.batch-write-item-and-delete-item-index-capacity-arms-follow-item-estate,
 dynamodb.update-item-index-capacity-ladder-follows-key-vs-projected-change.
 
-Cause 2 of 3 — one `BatchWriteItem` request shape AWS refuses is answered HTTP 200 with
-`UnprocessedItems {}`.
+Cause 2 of 3 — FIXED. One `BatchWriteItem` request shape AWS refuses was answered HTTP 200
+with `UnprocessedItems {}`.
 AWS: the shape this check sends is refused with a 400 `ValidationException` whose message
 names the concept the request broke.
 Emulator: it succeeds.
@@ -78,7 +99,13 @@ account is resolved to this account's table, where AWS makes a cross-account acc
 What the next attempt needs: the shape, or the message, disclosed from the recording.
 Traces: dynamodb.validation-messages-are-customer-intelligible.
 
-Cause 3 of 3 — the paced hot-key load never reports an arm result inside the harness's 60 s
+Cause 3 of 3 — RE-FILED, NOT FIXED: see
+`issues/things-that-do-not-work/20261205T000000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-checks-wait-and-the-paced-hot-key-load.md`,
+which carries this cause, the per-request cost breakdown asked for below and what the
+body-reading refactor that answered it changed. The original description follows, for the
+provenance only.
+
+The paced hot-key load never reports an arm result inside the harness's 60 s
 budget.
 AWS: on a `PROVISIONED` table (3,000 RCU / 4,000 WCU), 2,500 writes/s of 1 KB items spread
 over 50 partition keys is admitted whole, while the same rate aimed at ONE partition key is
@@ -99,10 +126,16 @@ the batch write path goes (about 0.33 ms per item in-process, beside 0.8 ms per 
 Traces: dynamodb.hot-partition-key-throttled-while-distributed-keys-at-same-rate-rejected.
 
 ## Evidence
-Verbatim from the replay of the fix attempt that filed this report:
+Verbatim from the replay of the attempt that FIXED cause 2, where its check passes:
+- `dynamodb.validation-messages-are-customer-intelligible` — passed; the duplicate-set-member
+  row now reads
+  `1 validation error detected: One or more parameter values were invalid: Input collection ["a", "a"] contains duplicates.`
+  where it read `Input collection [a, a] contains duplicates.` before (`"a"` is the check's own
+  input and only fills the template; the quoting and the separators are the requirement).
+
+From the replay of the attempt that filed this report, for the two causes now re-filed:
 - `AssertionError: table sim2real-behav-ddbbwdl-e3b8c7277986 did not reach ACTIVE with its GSI before the deadline`
 - `AssertionError: table sim2real-behav-ddbupl-2cbeb800112b did not reach ACTIVE with its GSI before the deadline`
-- `AssertionError: real AWS rejects this call, but it SUCCEEDED and returned {'UnprocessedItems': {}, ... 'HTTPStatusCode': 200 ...}`
 - `Check timed out after 60.0s`
 (The table names and the 60 s budget are that run's values; the settling of a table with its
 index, the refusal of a request AWS cannot serve, and the per-partition-key rate are the

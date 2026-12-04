@@ -334,12 +334,12 @@ fn value_reading<Eng: Send + Sync + 'static>(
         let held = match &mut forms {
             Some(held) => held,
             None => {
-                let Ok(document) = ::serde_json::from_slice::<Value>(body) else {
+                let Some(document) = super::request_body_document::document(body) else {
                     // A body the reader cannot read is no body this layer describes a value
                     // of: the refusal it earns is the body-level one ([`body_reading`]).
                     return ValueReading::AsSent;
                 };
-                let held = forms.insert(Forms::of(document));
+                let held = forms.insert(Forms::of((*document).clone()));
                 // A body that states an absence is ASKED about the copy without it, so the
                 // round that follows reaches the values standing behind that absence.
                 if held.states_an_absence() {
@@ -548,6 +548,20 @@ fn null_target<Eng: Send + Sync + 'static>(
     for_served_input!(null_read_target, key, protocol, req)
 }
 
+/// Whether `req`'s body READS into the input of the operation `key` names, with the
+/// framework's own deserializer — the one read the two questions [`body_reading`] asks are
+/// both answered by.
+///
+/// `false` for a body that does not read AND for one that cannot be reached at all, so a
+/// request this cannot decide is asked both questions in full exactly as it was before.
+fn body_reads<Eng: Send + Sync + 'static>(
+    key: &str,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> bool {
+    for_served_input!(reads_input, key, protocol, req).unwrap_or(false)
+}
+
 /// How many top-level members the input of the operation `key` names declares, as the
 /// generated input SCHEMA states them — the count that bounds the rounds a body with members
 /// to fill may take ([`StatedAbsences::violations`]).
@@ -588,6 +602,18 @@ fn walked_violations<O: Operation>(
         &input,
         O::INPUT_SCHEMA,
     ))
+}
+
+/// Read `req`'s body into `O`'s input with the framework's own deserializer and report
+/// whether it read at all — the whole answer, because a body that reads carries no value this
+/// layer would read in another form and leaves out no member the input requires: either would
+/// have stopped this read.
+fn reads_input<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Option<bool> {
+    let mut deserializer = protocol.deserialize_input(req, O::INPUT_SCHEMA).ok()?;
+    Some(<O::Input as DeserializableStruct>::deserialize(&mut *deserializer).is_ok())
 }
 
 /// Count `O`'s input schema's members. The protocol and the request are not read: a member
@@ -733,8 +759,10 @@ pub fn body_reading<Eng: Send + Sync + 'static>(
     };
     // ONE complete JSON object, which is what this protocol carries an input as. The reader
     // is the maintained JSON parser, so what counts as complete is its answer rather than a
-    // second parser's: bytes it leaves over are bytes that are not part of the document.
-    let document = match ::serde_json::from_slice::<Value>(body) {
+    // second parser's: bytes it leaves over are bytes that are not part of the document. Read
+    // through the one reading of this body every layer ahead of the operation shares
+    // ([`super::request_body_document`]).
+    let document = match super::request_body_document::read(body) {
         Ok(document) => document,
         // Except for the one refusal that is not about the body's FORM: a document nesting
         // deeper than the reader descends is a document, and how deep a value a request
@@ -746,23 +774,34 @@ pub fn body_reading<Eng: Send + Sync + 'static>(
     if !document.is_object() {
         return BodyReading::Unreadable(None);
     }
+    // THE ONE READ both questions below are answered by. A body that READS into the input as
+    // it stands carries no value the protocol would read in another form — that read would
+    // have stopped at it ([`value_reading`]) — and leaves out no member the input requires,
+    // which would have stopped it too ([`StatedAbsences::unstated_members`]), so neither
+    // question has anything left to decide and the request is served exactly as it arrived.
+    // It is asked only of a body that states no explicit `null`, because such an absence is
+    // answered by REWRITING the body rather than by reading it as it stands.
+    if absences_stated(&document) == 0 && body_reads::<Eng>(key, protocol, req) {
+        return BodyReading::AsSent;
+    }
     let read = match value_reading::<Eng>(key, protocol, req) {
         ValueReading::AsSent => None,
         ValueReading::Read(read) => Some(read),
         ValueReading::Unreadable(refused) => return BodyReading::Unreadable(refused.prose()),
     };
     let Some(served) = read else {
-        return StatedAbsences::of::<Eng>(key, protocol, req, body, document).reading::<Eng>();
+        return StatedAbsences::of::<Eng>(key, protocol, req, body, (*document).clone())
+            .reading::<Eng>();
     };
     // The absences are a fact of the body the values were read in, so they are asked about
     // that one rather than about the body as it arrived.
     let Some(read) = served.body().bytes().map(<[u8]>::to_vec) else {
         return BodyReading::AsSent;
     };
-    let Ok(document) = ::serde_json::from_slice::<Value>(&read) else {
+    let Ok(document) = super::request_body_document::read(&read) else {
         return BodyReading::AsSent;
     };
-    let stated = StatedAbsences::of::<Eng>(key, protocol, &served, &read, document);
+    let stated = StatedAbsences::of::<Eng>(key, protocol, &served, &read, (*document).clone());
     match stated.reading::<Eng>() {
         // The body was rewritten for the values it carries in another form even where it
         // states no absence, so the request the operation is served is that one.

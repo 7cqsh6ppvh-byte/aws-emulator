@@ -211,7 +211,9 @@ fn refused_tables(answered: &Value, req: &RtRequest, region: &str) -> Vec<String
     if !tables.is_empty() {
         return tables;
     }
-    document_of(req.body().bytes())
+    req.body()
+        .bytes()
+        .and_then(super::request_body_document::document)
         .map(|document| addressed_tables(&document, region))
         .unwrap_or_default()
 }

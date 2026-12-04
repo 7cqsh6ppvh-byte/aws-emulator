@@ -424,9 +424,9 @@ async fn a_transactional_action_list_past_its_cap_quotes_what_was_rejected() {
     .await;
 }
 
-/// RULE 4: the collection a duplicate-member refusal names follows the surface that carried
-/// the set — plain in an item a request writes, quoted where the request reads or compares
-/// with it — over the members collected before the repeat.
+/// RULE 4: the collection a duplicate-member refusal names is the members collected before
+/// the repeat, each double-quoted — the same rendering wherever the request carried the set,
+/// in an item it writes as in a key or an operand it compares with.
 #[tokio::test]
 async fn a_duplicate_set_member_names_the_collection_the_surface_renders() {
     let router = seeded().await;
@@ -438,30 +438,27 @@ async fn a_duplicate_set_member_names_the_collection_the_surface_renders() {
     };
 
     // The rows span the set's listing order (already in order, and a repeat behind an
-    // out-of-order member), how many distinct members precede the repeat, and the surface.
-    // (case, the set, the collection an ITEM names, the collection a READ's key names).
-    let rows: Vec<(&str, Value, &str, &str)> = vec![
+    // out-of-order member) and how many distinct members precede the repeat.
+    // (case, the set, the collection every surface names).
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
             "a set repeating its only member",
             json!({"SS": ["a", "a"]}),
-            "[a, a] ",
             "[\"a\", \"a\"] ",
         ),
         (
             "a set repeating a member behind an out-of-order one",
             json!({"SS": ["z", "a", "a"]}),
-            "[a, z, a] ",
             "[\"a\", \"z\", \"a\"] ",
         ),
         (
             "a set of three distinct members whose last repeats the first",
             json!({"SS": ["b", "c", "b"]}),
-            "[b, c, b] ",
             "[\"b\", \"c\", \"b\"] ",
         ),
     ];
 
-    for (case, value, in_an_item, in_a_key) in rows {
+    for (case, value, collection) in rows {
         // A WRITE's item, on the single-item surface and on the batched one: the batched
         // write states the sentence alone, the single-item write inside the envelope.
         let stated = refusal(
@@ -471,7 +468,7 @@ async fn a_duplicate_set_member_names_the_collection_the_surface_renders() {
             json!({"TableName": TABLE, "Item": {KEY: {"S": "one"}, "tags": value.clone()}}),
         )
         .await;
-        let expected = validation_envelope(&[sentence(in_an_item)]);
+        let expected = validation_envelope(&[sentence(collection)]);
         assert_eq!(
             stated, expected,
             "case {case:?} (PutItem item): expected {expected:?}, got {stated:?}"
@@ -486,13 +483,13 @@ async fn a_duplicate_set_member_names_the_collection_the_surface_renders() {
             }}}]}}),
         )
         .await;
-        let expected = sentence(in_an_item);
+        let expected = sentence(collection);
         assert_eq!(
             stated, expected,
             "case {case:?} (BatchWriteItem item): expected {expected:?}, got {stated:?}"
         );
 
-        // A READ's key and a read's filter operand: each member quoted.
+        // A READ's key and a read's filter operand: the same collection again.
         let stated = refusal(
             &router,
             case,
@@ -500,7 +497,7 @@ async fn a_duplicate_set_member_names_the_collection_the_surface_renders() {
             json!({"TableName": TABLE, "Key": {KEY: value.clone()}}),
         )
         .await;
-        let expected = sentence(in_a_key);
+        let expected = sentence(collection);
         assert_eq!(
             stated, expected,
             "case {case:?} (GetItem key): expected {expected:?}, got {stated:?}"
@@ -516,7 +513,7 @@ async fn a_duplicate_set_member_names_the_collection_the_surface_renders() {
         .await;
         assert_eq!(
             stated,
-            sentence(in_a_key),
+            sentence(collection),
             "case {case:?} (Scan filter operand): expected the quoted collection, got {stated:?}"
         );
     }

@@ -221,6 +221,11 @@ mod submitted_collections;
 /// cannot read never reaches a handler that could name its member.
 mod attribute_value_members;
 
+/// One request's body read ONCE, for every layer below that asks about it: the layers ahead
+/// of an operation each read the same bytes into the same document, so the document is read
+/// where they share it rather than once per layer.
+mod request_body_document;
+
 /// The layer BEFORE every constraint: a body value whose JSON class the member it is bound
 /// to cannot be read from, which is a marshalling failure rather than a constraint
 /// violation and is answered as a different error class.

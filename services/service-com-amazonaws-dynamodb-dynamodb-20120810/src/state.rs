@@ -3808,14 +3808,9 @@ pub use streams_seam::{
 /// states each rule once, and a value this only reads must come out of it unchanged. The
 /// copy is bounded: the caller sizes the value against the documented item ceiling first.
 ///
-/// The form a refused SET's collection is named in is the CALLER's
-/// ([`SetCollection`]): the surface that carried the value chooses it.
-pub(crate) fn check_value_rules_in(
-    value: &AttributeValue,
-    collection: SetCollection,
-) -> Result<(), RequestError> {
+pub(crate) fn check_value_rules_in(value: &AttributeValue) -> Result<(), RequestError> {
     let mut probe = value.clone();
-    canonicalize_attribute_value_in(&mut probe, collection)
+    canonicalize_attribute_value(&mut probe)
 }
 
 /// What a refused tagging write would have done to the resource, as
@@ -4157,25 +4152,15 @@ fn duplicate_set_member(collection: String) -> RequestError {
     ))
 }
 
-/// The collection as the `SS` message echoes it where the set arrived in an ITEM: the
-/// members as they were sent, `, `-separated, in the order the request listed them and with
-/// NO quoting.
-///
-/// The two surfaces a set reaches this store through name the collection differently, and
-/// that is the only thing that differs between them: a set an item carries is named the way
-/// the WRITE path renders a collection of strings — the members plain — while a set supplied
-/// OUTSIDE an item (a key, a condition's operand) is named with each member quoted
-/// ([`echoed_strings`]). Both keep the order the request listed.
-fn echoed_item_strings(values: &[String]) -> String {
-    format!(
-        "[{}] ",
-        joined(values.iter().map(|member| clipped(member)), ", ")
-    )
-}
-
 /// The collection as the `SS` message echoes it: quoted members, `, `-separated, over the
 /// collection the read had COLLECTED when it met the duplicate
 /// ([`members_up_to_the_duplicate`]).
+///
+/// ONE rendering, wherever the request carried the set: an item's attribute, a key, a
+/// condition's operand and a statement's parameter all name the collection the same way,
+/// because the collection a refusal echoes is a fact of the SET and not of the member that
+/// carried it. A member is echoed as a double-quoted string, so a set of two empty strings is
+/// named `["", ""]`.
 ///
 /// Which is the same rule the binary wording follows, over that type's own order: a set
 /// orders its members, so the collection a refusal names is the distinct members ahead of
@@ -4347,32 +4332,6 @@ pub(crate) fn canonical_number_text(text: &str) -> Result<String, RequestError> 
         .map_err(|fault| number_rejection(text, fault))
 }
 
-/// Which rendering a refusal names the collection of a refused SET in.
-///
-/// The two surfaces a set reaches this store through name it differently, and that is the
-/// only thing that differs between them: a set carried by an ITEM a request writes is named
-/// with its members PLAIN, and a set supplied OUTSIDE an item — a key, a condition's operand,
-/// a statement's parameter — with each member quoted. So the surface that carried the value
-/// chooses, exactly as it chooses whether the sentence is stated inside the counting envelope
-/// ([`unenveloped`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SetCollection {
-    /// Each member quoted ([`echoed_strings`]).
-    Quoted,
-    /// The members as the request sent them ([`echoed_item_strings`]).
-    Plain,
-}
-
-impl SetCollection {
-    /// `members` as this form names a STRING set's collection.
-    fn strings(self, members: &[String]) -> String {
-        match self {
-            Self::Quoted => echoed_strings(members),
-            Self::Plain => echoed_item_strings(members),
-        }
-    }
-}
-
 /// Canonicalize every number inside one attribute value, and hold every set to the
 /// documented set rules.
 ///
@@ -4388,12 +4347,10 @@ impl SetCollection {
 /// the reason [`attribute_value_size`]'s is: how deeply a value nests is the caller's
 /// choice, so recursing on it would make stack use a function of the request.
 ///
-/// The collection a duplicate-member refusal names is rendered in the form the SURFACE that
-/// carried the value states it in ([`SetCollection`]), which is why the surface is a
-/// parameter and not a fact of this walk.
-pub(crate) fn canonicalize_attribute_value_in(
+/// The collection a duplicate-member refusal names is rendered the same way wherever the
+/// request carried the set ([`echoed_strings`]).
+pub(crate) fn canonicalize_attribute_value(
     value: &mut AttributeValue,
-    collection: SetCollection,
 ) -> Result<(), RequestError> {
     let mut pending = vec![value];
     while let Some(value) = pending.pop() {
@@ -4412,7 +4369,7 @@ pub(crate) fn canonicalize_attribute_value_in(
             AttributeValue::Ss(members) => {
                 check_set_not_empty(SetType::String, members.len())?;
                 if let Some(named) = members_up_to_the_duplicate(members) {
-                    return Err(duplicate_set_member(collection.strings(&named)));
+                    return Err(duplicate_set_member(echoed_strings(&named)));
                 }
             }
             AttributeValue::Bs(members) => {
@@ -4428,14 +4385,6 @@ pub(crate) fn canonicalize_attribute_value_in(
         }
     }
     Ok(())
-}
-
-/// That walk for a value supplied OUTSIDE an item — a key, an operand, a parameter — which
-/// is the surface most callers of it are ([`SetCollection::Quoted`]).
-pub(crate) fn canonicalize_attribute_value(
-    value: &mut AttributeValue,
-) -> Result<(), RequestError> {
-    canonicalize_attribute_value_in(value, SetCollection::Quoted)
 }
 
 /// Refuse a `NULL` attribute value whose boolean is anything but `true`.
@@ -4484,9 +4433,7 @@ pub fn canonicalize_item(item: &mut Item) -> Result<(), RequestError> {
         let Some(value) = item.get_mut(&name) else {
             continue;
         };
-        // The ITEM surface: a set this walk refuses is named with its members plain
-        // ([`SetCollection::Plain`]).
-        canonicalize_attribute_value_in(value, SetCollection::Plain)?;
+        canonicalize_attribute_value(value)?;
     }
     Ok(())
 }

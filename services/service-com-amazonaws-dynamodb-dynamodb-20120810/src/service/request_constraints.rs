@@ -69,7 +69,7 @@ pub fn table_name_form_clauses(operation: &str, req: &RtRequest) -> Vec<String> 
     let Some(body) = req.body().bytes() else {
         return Vec::new();
     };
-    let Ok(document) = ::serde_json::from_slice::<Value>(body) else {
+    let Some(document) = super::request_body_document::document(body) else {
         return Vec::new();
     };
     let Some(name) = document.get(TABLE_NAME_MEMBER).and_then(Value::as_str) else {
@@ -93,7 +93,7 @@ pub fn service_checked_clauses(operation: &str, req: &RtRequest) -> Vec<String> 
     let Some(body) = req.body().bytes() else {
         return Vec::new();
     };
-    let Ok(document) = ::serde_json::from_slice::<Value>(body) else {
+    let Some(document) = super::request_body_document::document(body) else {
         return Vec::new();
     };
     transact_items_clauses(&document)
@@ -363,7 +363,7 @@ impl ReadableBody {
     /// Empty for every request that breaks none of them. The order several of them are
     /// stated in is the refusal's ([`super::in_stated_member_order`]), like the walk's own.
     pub fn violations(&self) -> Vec<Violation> {
-        let Ok(document) = ::serde_json::from_slice::<Value>(&self.body) else {
+        let Some(document) = super::request_body_document::document(&self.body) else {
             return Vec::new();
         };
         self.input
@@ -433,7 +433,7 @@ pub fn table_name_form_violations(req: &RtRequest) -> Vec<Violation> {
     let Some(body) = req.body().bytes() else {
         return Vec::new();
     };
-    let Ok(document) = ::serde_json::from_slice::<Value>(body) else {
+    let Some(document) = super::request_body_document::document(body) else {
         return Vec::new();
     };
     let Some(submitted) = document.get(TABLE_NAME_MEMBER).and_then(Value::as_str) else {
