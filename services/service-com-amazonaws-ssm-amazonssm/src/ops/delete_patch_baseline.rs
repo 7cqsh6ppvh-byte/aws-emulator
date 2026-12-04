@@ -18,13 +18,16 @@
 //! This operation's modelled error set carries NO refusal for an id that reaches no record
 //! of the account's — unlike `GetPatchBaseline` and `UpdatePatchBaseline`, which model
 //! `DoesNotExistException`, and unlike the baseline reads, which model `InvalidResourceId`.
-//! So a delete reports "the ID of the deleted patch baseline" for the id it was given
-//! whether or not this endpoint still held a record under it — the way this service's other
-//! delete of a record addressed by a server-minted id does
-//! ([`crate::ops::delete_maintenance_window`]) — which also makes a repeated delete of one
-//! baseline report the same thing the first one did. A baseline Systems Manager predefines
-//! is Patch Manager's own rather than the account's, so this endpoint holds no record of one
-//! to remove and a later read still reports it: it never stopped existing.
+//! So a delete answers "the ID of the deleted patch baseline" whether or not this endpoint
+//! still held a record under the id — the way this service's other delete of a record
+//! addressed by a server-minted id does ([`crate::ops::delete_maintenance_window`]) — which
+//! also makes a repeated delete of one baseline report the same thing the first one did.
+//! What it names there is the `BaselineId` the REQUEST handed over, in the spelling it handed
+//! it over in: the call says which baseline to delete and the answer names that same baseline
+//! back, so an id is answered with that id and an ARN with that ARN. A baseline Systems
+//! Manager predefines is Patch Manager's own rather than the account's, so this endpoint
+//! holds no record of one to remove and a later read still reports it: it never stopped
+//! existing.
 //!
 //! ## Shape of an operation
 //!
@@ -185,27 +188,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
-        let deleted = match resolved {
-            // A baseline this endpoint resolves: the record the account created under that
-            // id is removed, together with any default registration that named it, so a
-            // later read of the id reports no baseline and the default of its operating
-            // system is the predefined one again. A baseline Systems Manager predefines
-            // resolves here too and no record of it is held, so nothing is removed for one.
-            Some(resolved) => {
-                store.remove_patch_baseline(&region, &resolved.baseline_id);
-                // How this service NAMES the baseline: its own id for one the account
-                // created, and the full ARN for one Systems Manager predefined.
-                resolved.reference
-            }
-            // A value that reaches no baseline at this endpoint — one already deleted, an
-            // ARN of another service, account or Region. Nothing is held under it, so
-            // nothing is removed and the id the request named is what is reported back.
-            None => input.baseline_id,
-        };
+        // A baseline this endpoint resolves: the record the account created under that id is
+        // removed, together with any default registration and any patch-group registration
+        // that named it, so a later read of the id reports no baseline and the default of its
+        // operating system is the predefined one again. A baseline Systems Manager
+        // predefines resolves here too and no record of it is held, so nothing is removed for
+        // one — and neither is anything for a value that reaches no baseline at all (one
+        // already deleted, an ARN of another service, account or Region).
+        if let Some(resolved) = resolved {
+            store.remove_patch_baseline(&region, &resolved.baseline_id);
+        }
 
-        // "The ID of the deleted patch baseline."
+        // "The ID of the deleted patch baseline": the `BaselineId` the request handed over,
+        // in the spelling it handed it over in — its own id, or the full ARN that names it.
+        // The call says which baseline to delete and the answer names that same baseline back,
+        // so a client that keeps what a delete reported holds the identifier it asked with
+        // rather than a second name the service chose for it; and because this operation
+        // models no refusal for an id reaching no record, the value is reported back whether
+        // or not a baseline was held under it.
         Ok(DeletePatchBaselineOutput {
-            baseline_id: Some(deleted),
+            baseline_id: Some(input.baseline_id),
         })
     }
 }

@@ -509,10 +509,6 @@ async fn a_register_of_an_unheld_baseline_is_refused_and_writes_nothing() {
             "the ARN of an id nothing minted",
             baseline_arn(REGION, &format!("pb-{}", "1".repeat(17))),
         ),
-        (
-            "a name that is not an id at all",
-            "AWS-DefaultPatchBaselineXXX".to_string(),
-        ),
     ];
     for (case, baseline_id) in cases {
         let (status, response) = register(&router, REGION, &baseline_id).await;

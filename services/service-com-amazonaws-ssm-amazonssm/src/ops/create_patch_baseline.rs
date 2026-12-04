@@ -283,7 +283,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: input.description,
             sources: input.sources.unwrap_or_default(),
             available_security_updates_compliance_status: input
-                .available_security_updates_compliance_status,
+                .available_security_updates_compliance_status
+                .unwrap_or_else(|| {
+                    crate::state::patch_baselines::DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS
+                        .to_string()
+                }),
             client_token: input.client_token,
             tags: crate::state::to_btree_map(input.tags),
             created_date: now,

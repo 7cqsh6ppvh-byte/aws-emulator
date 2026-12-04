@@ -73,6 +73,21 @@ pub const DEFAULT_OPERATING_SYSTEM: &str = "WINDOWS";
 /// modelled `PatchComplianceLevel` values.
 pub const DEFAULT_APPROVED_PATCHES_COMPLIANCE_LEVEL: &str = "UNSPECIFIED";
 
+/// The compliance status a baseline reports for the security patches that are available but
+/// were not approved, when the write that persisted the baseline named none: Patch Manager
+/// assigns one whether or not a caller chose it, so every baseline the account writes
+/// carries a status and a read of one reports it.
+///
+/// `NON_COMPLIANT` is the status Patch Manager assigns of its own accord — a security patch
+/// a baseline leaves unapproved makes the nodes it applies to non-compliant unless the
+/// baseline says otherwise — and is one of the modelled `PatchComplianceStatus` values
+/// (`crate::ops::types::PATCH_COMPLIANCE_STATUS_VALUES`: `COMPLIANT` | `NON_COMPLIANT`).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-patch-baseline-global-filter-value-count-bounds` step `task#2`): a `GetPatchBaseline`
+/// of a baseline whose create named no status reports `NON_COMPLIANT`.
+pub const DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS: &str = "NON_COMPLIANT";
+
 /// What Patch Manager does with a rejected patch when the create named no action: "This
 /// is the default action if no option is specified"
 /// (`CreatePatchBaseline$RejectedPatchesAction`, `ALLOW_AS_DEPENDENCY`). One of the
@@ -538,7 +553,8 @@ pub fn predefined_baseline_record(region: &str, baseline: &PredefinedBaseline) -
         rejected_patches_action: DEFAULT_REJECTED_PATCHES_ACTION.to_string(),
         description: None,
         sources: Vec::new(),
-        available_security_updates_compliance_status: None,
+        available_security_updates_compliance_status:
+            DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS.to_string(),
         client_token: None,
         tags: BTreeMap::new(),
         created_date: SystemTime::UNIX_EPOCH,
@@ -677,8 +693,10 @@ pub struct PatchBaselineRecord {
     /// create's order.
     pub sources: Vec<PatchSource>,
     /// "Indicates the status you want to assign to security patches that are available
-    /// but not approved", or `None` for a create that carried none.
-    pub available_security_updates_compliance_status: Option<String>,
+    /// but not approved", defaulted to
+    /// [`DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS`] for a write that named
+    /// none — Patch Manager assigns a status whether or not the write chose one.
+    pub available_security_updates_compliance_status: String,
     /// The "user-provided idempotency token" the create carried, or `None` when it
     /// carried none: what makes a retry of that create report the baseline it already
     /// minted rather than minting a second one.
@@ -762,9 +780,7 @@ impl PatchBaselineRecord {
             self.approved_patches_enable_non_security,
             self.rejected_patches.join(","),
             self.rejected_patches_action,
-            self.available_security_updates_compliance_status
-                .as_deref()
-                .unwrap_or_default(),
+            self.available_security_updates_compliance_status,
         );
         rendered.push_str("global_filters=");
         render_filter_group(&mut rendered, self.global_filters.as_ref());

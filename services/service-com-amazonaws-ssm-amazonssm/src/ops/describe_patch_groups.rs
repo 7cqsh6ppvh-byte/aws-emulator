@@ -166,8 +166,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // A filter narrows the listing by a property of the baseline a group is registered
-        // with, so it has to name the key it filters on and a value to search for. BOTH
+        // A filter narrows the listing by a property of the registration it reports — the
+        // group's own name, or the operating system of the baseline that group is registered
+        // with ([`PatchGroupMappingRecord::matches_filter`]) — so it has to name the key it
+        // filters on and a value to search for. BOTH
         // members of a `PatchOrchestratorFilter` are optional in the model, so an entry
         // carrying neither reaches here and names nothing the listing could be narrowed by.
         // The key vocabulary is this operation's own — the filter shape is shared by several
@@ -210,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|mapping| {
                 filters
                     .iter()
-                    .all(|(key, values)| mapping.baseline.matches_filter(key, values))
+                    .all(|(key, values)| mapping.matches_filter(key, values))
             })
             .collect();
 

@@ -255,8 +255,9 @@ async fn a_deleted_baseline_is_no_longer_readable() {
         };
         let reported = delete_ok(&router, case, region, &named).await;
         assert_eq!(
-            reported, baseline_id,
-            "case {case}: a delete reports the id of the baseline it removed, got {reported:?}"
+            reported, named,
+            "case {case}: a delete reports the id it was given for the baseline it removed, \
+             got {reported:?}"
         );
 
         assert_absent(&router, case, region, &baseline_id).await;
@@ -549,14 +550,14 @@ async fn a_predefined_baseline_is_not_the_accounts_to_remove() {
         );
 
         // Either spelling of that baseline: the full ARN a read names it by, and the bare id
-        // that ARN carries. Both reach the same baseline, and the delete reports it in the
-        // spelling this service NAMES a baseline of Patch Manager's by — its full ARN.
+        // that ARN carries. Both reach the same baseline, and the delete reports back the
+        // spelling it was given.
         for named in [predefined.clone(), id_of_arn(&predefined)] {
             let reported = delete_ok(&router, case, REGION, &named).await;
             assert_eq!(
-                reported, predefined,
-                "case {case}: a delete naming {named:?} reports the ARN the service names that \
-                 baseline by, got {reported:?}"
+                reported, named,
+                "case {case}: a delete naming {named:?} reports that value back, got \
+                 {reported:?}"
             );
 
             let (status, after) = get(&router, REGION, &predefined).await;

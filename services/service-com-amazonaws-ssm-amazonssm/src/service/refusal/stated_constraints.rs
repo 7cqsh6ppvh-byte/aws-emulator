@@ -283,6 +283,27 @@ const CLOUD_CONNECTOR_ID_PATTERN: &str =
 /// expression does not admit is refused with it quoted that way.
 const PARAMETER_KEY_ID_PATTERN: &str = "^([a-zA-Z0-9:/_-]+)$";
 
+/// The grammar Patch Manager publishes for the `baselineId` of a patch-baseline operation:
+/// the id it mints for a baseline, or an ARN.
+///
+/// This checkout's model bounds `BaselineId` by the characters an id or an ARN is spelled
+/// with and by their shared length band alone
+/// (`smithy_query(query="shape",shape="BaselineId")`: `length 20..128`,
+/// `pattern ^[a-zA-Z0-9_\-:/]{20,128}$`), while the live service holds the value to the two
+/// FORMS a baseline can be named by — `pb-` and seventeen lowercase hexadecimal digits,
+/// which is the id this emulator mints too
+/// (`crate::state::patch_baselines::mint_baseline_id`), or a value opening with `arn` — and
+/// publishes that alternation with the pair it is written in. Matched as a WHOLE value
+/// ([`Constraint::WholeValuePattern`]), because the pair the service publishes does not
+/// enclose the alternation: a value that merely OPENS with a well-formed id is not one.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-patch-baseline-delete-id-charset-grammar` steps `task#2` and `task#4`): a
+/// `baselineId` carrying a character after a well-formed id is refused with this expression
+/// quoted, the pair included — and refused at all, where the character set the model
+/// declares admits it.
+const BASELINE_ID_PATTERN: &str = "^(pb-[0-9a-f]{17})|(arn.*)$";
+
 /// The run of characters a NAME a caller chooses is held to, as the model declares it
 /// (`smithy_query(query="shape",shape="PatchGroup")`; `ActivationDefaultInstanceName`
 /// carries the same text), and as this service publishes it: a refusal of a patch group
@@ -459,6 +480,7 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     RESOURCE_DATA_SYNC_KMS_KEY_ARN_PATTERN,
     PARAMETER_KEY_ID_PATTERN,
     MAX_CONCURRENCY_PATTERN,
+    BASELINE_ID_PATTERN,
 ];
 
 /// The expressions this service publishes as the bare expression the model's own GROUP
@@ -504,6 +526,15 @@ enum Constraint {
     /// The expression a value has to satisfy, as the model writes it where the model
     /// declares one and as the service publishes it where it does not.
     Pattern(&'static str),
+    /// The expression a value has to satisfy AS A WHOLE, for a member the live service
+    /// matches the published expression against the entire value rather than finding it
+    /// anywhere inside one.
+    ///
+    /// Quoted exactly as [`Self::Pattern`] is — the clause is the same sentence about the
+    /// same expression — and differs only in the CHECK: an expression whose own `^`…`$` pair
+    /// does not enclose every branch of an alternation would accept a value that merely
+    /// opens with one of them under a find ([`satisfies`]), while the service refuses it.
+    WholeValuePattern(&'static str),
     /// The VALUES an enumerated type admits, as the model declares them — listed in a clause
     /// in the order this service lists a value set ([`in_hashed_enum_order`]'s derivation).
     EnumValues(&'static [&'static str]),
@@ -522,6 +553,7 @@ impl Constraint {
             Self::MaxValue(max) => ViolationKind::MaxValue(max.to_string()),
             Self::MinValue(min) => ViolationKind::MinValue(min.to_string()),
             Self::Pattern(regex) => ViolationKind::Pattern(quoted_pattern(regex)),
+            Self::WholeValuePattern(regex) => ViolationKind::Pattern(quoted_pattern(regex)),
             // The ORDER a value set is listed in belongs to the enumerated type and is
             // derived from the values themselves, so a set nested inside a clause is listed
             // exactly as the clause about one value of that type lists it.
@@ -550,6 +582,7 @@ impl Constraint {
             Self::MaxValue(max) => value.parse::<i64>().is_ok_and(|number| number > max),
             Self::MinValue(min) => value.parse::<i64>().is_ok_and(|number| number < min),
             Self::Pattern(regex) => !satisfies(regex, value),
+            Self::WholeValuePattern(regex) => !satisfies_as_a_whole(regex, value),
             Self::EnumValues(values) => !values.contains(&value),
             Self::Present => false,
         }
@@ -1008,6 +1041,21 @@ const OPS_METADATA_ARN: &[Constraint] = &[
 ];
 
 /// Every SHAPE of this service whose stated constraint set is its own.
+///
+/// `com.amazonaws.ssm#BaselineId`: the grammar the live service publishes for the
+/// `baselineId` of a patch-baseline operation ([`BASELINE_ID_PATTERN`]), then the length band
+/// the model declares beside it — the EXPRESSION FIRST, the ceiling before the floor, which
+/// is the order every other id of this service whose set carries both is stated in
+/// ([`MAINTENANCE_WINDOW_ID`], [`EXECUTION_PREVIEW_ID`]).
+///
+/// The band admits every value the grammar does: a bare id is exactly 20 characters and an
+/// ARN of a baseline of this service is 60-odd.
+const BASELINE_ID: &[Constraint] = &[
+    Constraint::WholeValuePattern(BASELINE_ID_PATTERN),
+    Constraint::MaxLength(128),
+    Constraint::MinLength(20),
+];
+
 const STATED_SHAPES: &[StatedShape] = &[
     StatedShape {
         shapes: &["com.amazonaws.ssm#OpsMetadataArn"],
@@ -1300,6 +1348,32 @@ const STATED_SHAPES: &[StatedShape] = &[
         members: &[],
         operations: &[],
         constraints: PARAMETER_KEY_ID,
+    },
+    StatedShape {
+        // The grammar belongs to the `baselineId` PARAMETER of Patch Manager's own
+        // operations — the seven that take one, which are every operation of this model
+        // carrying that member — so the row names them rather than holding for every member
+        // this model gives the shape (an identity a listing REPORTS is no request value, and
+        // this service states no set for one).
+        shapes: &["com.amazonaws.ssm#BaselineId"],
+        declared: Declared {
+            pattern: Some(r"^[a-zA-Z0-9_\-:/]{20,128}$"),
+            min_length: Some(20),
+            max_length: Some(128),
+            min_value: None,
+            max_value: None,
+        },
+        members: &["baselineId"],
+        operations: &[
+            "DeletePatchBaseline",
+            "GetPatchBaseline",
+            "UpdatePatchBaseline",
+            "RegisterDefaultPatchBaseline",
+            "RegisterPatchBaselineForPatchGroup",
+            "DeregisterPatchBaselineForPatchGroup",
+            "DescribeEffectivePatchesForPatchBaseline",
+        ],
+        constraints: BASELINE_ID,
     },
 ];
 
@@ -1792,12 +1866,7 @@ const ACCOUNT_ID: &[Constraint] = &[
 /// one (`vendor/smithy-schema-server/src/constraints.rs`), so no value is refused for an
 /// expression nothing evaluated.
 static COMPILED: LazyLock<HashMap<&'static str, ::regex::Regex>> = LazyLock::new(|| {
-    let stated = STATED_SHAPES
-        .iter()
-        .flat_map(|row| row.constraints.iter())
-        .chain(STATED_PATHS.iter().flat_map(|row| row.constraints.iter()))
-        .chain(STATED_ELEMENTS.iter().flat_map(|row| row.constraints.iter()));
-    stated
+    stated_constraint_set()
         .filter_map(|constraint| match constraint {
             Constraint::Pattern(regex) => Some(*regex),
             _ => None,
@@ -1806,10 +1875,51 @@ static COMPILED: LazyLock<HashMap<&'static str, ::regex::Regex>> = LazyLock::new
         .collect()
 });
 
+/// Every expression a row states as a WHOLE-VALUE requirement, compiled once as the
+/// whole-value match it is: the published expression inside a `^`…`$` pair of this reading's
+/// own, which is what makes the match cover the whole value whatever anchors the expression
+/// itself carries (an anchor inside it holds at the same position either way).
+///
+/// Compiled apart from [`COMPILED`] rather than rewritten into the row, so the text a clause
+/// QUOTES stays the one the service publishes ([`quoted_pattern`] keys by it).
+static COMPILED_AS_A_WHOLE: LazyLock<HashMap<&'static str, ::regex::Regex>> = LazyLock::new(|| {
+    stated_constraint_set()
+        .filter_map(|constraint| match constraint {
+            Constraint::WholeValuePattern(regex) => Some(*regex),
+            _ => None,
+        })
+        .filter_map(|regex| {
+            ::regex::Regex::new(&format!("^(?:{regex})$"))
+                .ok()
+                .map(|re| (regex, re))
+        })
+        .collect()
+});
+
+/// Every constraint every row of this module states, in no particular order: what the two
+/// compiled sets above are built from.
+fn stated_constraint_set() -> impl Iterator<Item = &'static Constraint> {
+    STATED_SHAPES
+        .iter()
+        .flat_map(|row| row.constraints.iter())
+        .chain(STATED_PATHS.iter().flat_map(|row| row.constraints.iter()))
+        .chain(STATED_ELEMENTS.iter().flat_map(|row| row.constraints.iter()))
+}
+
 /// Whether `value` satisfies `regex` as a Smithy `@pattern` is applied: a find rather than a
 /// whole-value match, which is what the framework's own walk makes of one.
 fn satisfies(regex: &str, value: &str) -> bool {
     COMPILED.get(regex).is_none_or(|re| re.is_match(value))
+}
+
+/// Whether the WHOLE of `value` satisfies `regex` ([`COMPILED_AS_A_WHOLE`]) — the reading the
+/// live service applies to the expressions it publishes for a member whose value it holds to
+/// one of several forms. An expression this engine cannot compile is absent, which leaves it
+/// satisfied, exactly as [`satisfies`] treats one.
+fn satisfies_as_a_whole(regex: &str, value: &str) -> bool {
+    COMPILED_AS_A_WHOLE
+        .get(regex)
+        .is_none_or(|re| re.is_match(value))
 }
 
 /// The expression a `@pattern` clause of this service quotes for `regex`: the model's text
@@ -2171,10 +2281,11 @@ mod tests {
         ::serde_json::from_str(&read).expect("the model that generated this crate is JSON")
     }
 
-    /// The expression a row states for its shape, if it states one.
+    /// The expression a row states for its shape, if it states one — whichever reading the
+    /// service applies it with.
     fn row_pattern(constraints: &'static [Constraint]) -> Option<&'static str> {
         constraints.iter().find_map(|constraint| match constraint {
-            Constraint::Pattern(regex) => Some(*regex),
+            Constraint::Pattern(regex) | Constraint::WholeValuePattern(regex) => Some(*regex),
             _ => None,
         })
     }

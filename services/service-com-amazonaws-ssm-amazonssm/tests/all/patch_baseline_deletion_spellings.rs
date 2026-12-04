@@ -113,10 +113,10 @@ async fn an_arn_of_another_account_region_or_resource_removes_nothing() {
 }
 
 /// The delete removes whatever the record holds when it runs: a baseline an update rewrote
-/// goes the way one nothing has written since its create does, it is reported by its own id
-/// from the ARN spelling, and the default recorded for its operating system falls back to the
-/// baseline Patch Manager predefines — at whichever Region's endpoint, and for whichever
-/// operating system, the register recorded it.
+/// goes the way one nothing has written since its create does, it is reported back by the
+/// value the delete named it with, and the default recorded for its operating system falls
+/// back to the baseline Patch Manager predefines — at whichever Region's endpoint, and for
+/// whichever operating system, the register recorded it.
 ///
 /// The rows differ along the Region the endpoint is and the operating system the baseline
 /// applies to.
@@ -190,9 +190,10 @@ async fn a_rewritten_baseline_and_the_default_that_named_it_both_go() {
 
         let reported = delete_ok(&router, case, region, &baseline_arn(region, &own)).await;
         assert_eq!(
-            reported, own,
-            "case {case}: the delete must report the own id of the baseline it removed, got \
-             {reported:?}"
+            reported,
+            baseline_arn(region, &own),
+            "case {case}: the delete must report the value it was given for the baseline it \
+             removed, got {reported:?}"
         );
         assert_absent(&router, case, region, &own).await;
         assert_eq!(

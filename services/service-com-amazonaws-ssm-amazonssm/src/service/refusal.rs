@@ -868,6 +868,23 @@ fn states_a_name_requirement(kind: &ViolationKind) -> bool {
     )
 }
 
+/// The read whose filter KEY Patch Manager judges against its own vocabulary rather than
+/// against the length the model publishes for that member.
+const DESCRIBE_AVAILABLE_PATCHES: &str = "DescribeAvailablePatches";
+
+/// Whether `path` names the KEY of one `Filters` entry — `filters.<n>`, the list position the
+/// validating walk reports an element at, then that element's `key`.
+///
+/// Matched as the member it is rather than by its last segment, the way
+/// [`names_a_batch_entry_document`] is.
+fn names_a_filter_key(path: &str) -> bool {
+    path.strip_prefix("filters.")
+        .and_then(|rest| rest.strip_suffix(".member.key"))
+        .is_some_and(|position| {
+            !position.is_empty() && position.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
 /// The refusal the OPERATION words itself for one of `violations`, or `None` when the
 /// envelope of clauses states the whole refusal.
 ///
@@ -878,10 +895,35 @@ fn states_a_name_requirement(kind: &ViolationKind) -> bool {
 /// on the message, or on the member path a clause names, is reading a service-level name
 /// validation in both cases.
 ///
+/// Patch Manager judges the KEY of an available-patch read's filter the same way: a key is
+/// held to the VOCABULARY the service searches on
+/// (`crate::state::available_patches::unknown_patch_filter_key`) and not to the length
+/// ceiling the model publishes for the member, so a key too long for that ceiling is answered
+/// with the unknown-key sentence the handler words for every other key outside the vocabulary
+/// rather than with the clause the schema would report — the length a key may have is no part
+/// of what that read accepts. The floor is the model's own and stays the schema's: an EMPTY
+/// key is a member the caller left blank rather than a key naming nothing.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-available-patches-filter-key-length-bounds` steps `task#1` and `task#2`): a
+/// filter key at the published ceiling and one past it are refused with the same
+/// unknown-filter-key sentence, quoting the whole key either way.
+///
 /// The sentence is the WHOLE message when it applies, so a refusal is never half in this
 /// voice and half in the clause envelope's; the code is the one every refusal of this
 /// service travels with ([`VALIDATION_EXCEPTION`]).
 fn service_worded_refusal(operation: &str, violations: &[Violation]) -> Option<Refused> {
+    if operation == DESCRIBE_AVAILABLE_PATCHES {
+        let refused = violations.iter().find(|violation| {
+            names_a_filter_key(&violation.path)
+                && matches!(violation.kind, ViolationKind::MaxLength(_))
+        })?;
+        let key = refused.value.as_deref()?;
+        return Some(Refused {
+            code: VALIDATION_EXCEPTION.to_string(),
+            message: crate::state::available_patches::unknown_patch_filter_key(key),
+        });
+    }
     if operation != CREATE_ASSOCIATION_BATCH {
         return None;
     }

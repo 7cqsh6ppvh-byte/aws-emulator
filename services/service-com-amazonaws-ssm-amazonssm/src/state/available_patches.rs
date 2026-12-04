@@ -21,10 +21,10 @@
 //!   the catalogues that publish them, and one naming none walks the Windows catalogue —
 //!   the one set of patches that can be asked for without naming a product.
 //!
-//! The filter keys are the two lists that doc publishes ([`AVAILABLE_PATCH_FILTER_KEYS`]),
-//! each selecting on a patch property the catalogue holds ([`super::patch_catalog`]), so
-//! what a filtered read reports is a projection of the one published catalogue and no call
-//! of this service's model adds a patch to it.
+//! The filter keys are the whole patch-property vocabulary Patch Manager accepts
+//! ([`AVAILABLE_PATCH_FILTER_KEYS`]), each selecting on a patch property the catalogue holds
+//! ([`super::patch_catalog`]), so what a filtered read reports is a projection of the one
+//! published catalogue and no call of this service's model adds a patch to it.
 
 use std::time::SystemTime;
 
@@ -34,9 +34,10 @@ use super::patch_catalog::{
     FILTER_KEY_PATCH_ID, FILTER_KEY_PATCH_SET, FILTER_KEY_RELEASE, FILTER_KEY_REPOSITORY,
     FILTER_KEY_VERSION, FILTER_VALUE_WILDCARD,
 };
+use super::patch_filter_keys::{FILTER_KEY_SECTION, FILTER_KEY_SECURITY};
 use super::patch_properties::{
-    PATCH_SET_OPERATING_SYSTEM, PROPERTY_CLASSIFICATION, PROPERTY_MSRC_SEVERITY, PROPERTY_PRODUCT,
-    PROPERTY_PRODUCT_FAMILY, PROPERTY_SEVERITY, PUBLISHED_PATCH_METADATA,
+    PATCH_SET_OPERATING_SYSTEM, PROPERTY_CLASSIFICATION, PROPERTY_MSRC_SEVERITY, PROPERTY_PRIORITY,
+    PROPERTY_PRODUCT, PROPERTY_PRODUCT_FAMILY, PROPERTY_SEVERITY, PUBLISHED_PATCH_METADATA,
 };
 use crate::ops::types::PatchOrchestratorFilter;
 
@@ -84,28 +85,55 @@ pub const LINUX_AVAILABLE_PATCH_FILTER_KEYS: &[&str] = &[
     FILTER_KEY_BUGZILLA_ID,
 ];
 
-/// Every key an available-patch read searches on: the Windows keys, then the Linux keys the
-/// Windows list does not already hold. The `PatchOrchestratorFilter$Key` member is a plain
-/// string in the model, so the vocabulary is enforced here, and this is also what a refusal
-/// names back to the caller.
+/// Every key an available-patch read searches on: the whole patch-property vocabulary Patch
+/// Manager accepts, which is the modelled `PatchFilterKey` value set
+/// (`crate::ops::types::PATCH_FILTER_KEY_VALUES`) — the keys the member's own doc lists for
+/// Windows patches, then the ones it lists for Linux patches, then the three remaining
+/// package properties (`SECTION`, `PRIORITY`, `SECURITY`) that doc's two lists leave out.
+///
+/// The ORDER is the one the service PUBLISHES when it refuses a key outside the set
+/// ([`unknown_patch_filter_key`]): the sequence is fixed text of that sentence, so it is
+/// stated here as the data it is rather than derived from the model's declaration order,
+/// which differs. A key naming a property the patches a read walks carry no value for
+/// selects none of them ([`super::patch_catalog::PublishedPatch::matches_filter`]), which is
+/// what a read of a catalogue publishing no such property can report — so the vocabulary is
+/// the service's and the narrowing is each catalogue's.
 pub const AVAILABLE_PATCH_FILTER_KEYS: &[&str] = &[
     FILTER_KEY_PATCH_SET,
     PROPERTY_PRODUCT,
     PROPERTY_PRODUCT_FAMILY,
-    PROPERTY_MSRC_SEVERITY,
     PROPERTY_CLASSIFICATION,
+    PROPERTY_MSRC_SEVERITY,
     FILTER_KEY_PATCH_ID,
-    FILTER_KEY_NAME,
+    FILTER_KEY_SECTION,
+    PROPERTY_PRIORITY,
     PROPERTY_SEVERITY,
+    FILTER_KEY_SECURITY,
+    FILTER_KEY_NAME,
     FILTER_KEY_EPOCH,
     FILTER_KEY_VERSION,
     FILTER_KEY_RELEASE,
     FILTER_KEY_ARCH,
     FILTER_KEY_REPOSITORY,
     FILTER_KEY_ADVISORY_ID,
-    FILTER_KEY_CVE_ID,
     FILTER_KEY_BUGZILLA_ID,
+    FILTER_KEY_CVE_ID,
 ];
+
+/// How Patch Manager states that a filter key names no patch property it searches on: the
+/// key the request handed over, then the whole vocabulary it accepts, comma-separated with
+/// no spaces and no closing punctuation ([`AVAILABLE_PATCH_FILTER_KEYS`]).
+///
+/// Patch Manager's OWN sentence rather than the one Parameter Store words that class of
+/// mistake with (`super::parameter_filters::invalid_filter_key_message`): the key member is
+/// a plain string in the model (`PatchOrchestratorFilter$Key`), so the vocabulary is the
+/// service's to state and this is how it states it.
+pub fn unknown_patch_filter_key(key: &str) -> String {
+    format!(
+        "{key} is not a known filter key, allowed keys are {}",
+        AVAILABLE_PATCH_FILTER_KEYS.join(",")
+    )
+}
 
 /// What a `Filters` entry naming no filter key at all is refused with. Both members of a
 /// `PatchOrchestratorFilter` are optional in the model, so such an entry reaches the
@@ -194,10 +222,7 @@ pub fn available_patch_filters(
             return Err(AVAILABLE_PATCH_FILTER_KEY_MISSING.to_string());
         }
         if !is_available_patch_filter_key(key) {
-            return Err(super::invalid_filter_key_message(
-                key,
-                AVAILABLE_PATCH_FILTER_KEYS,
-            ));
+            return Err(unknown_patch_filter_key(key));
         }
         let values = filter.values.as_deref().unwrap_or_default();
         if values.is_empty() {

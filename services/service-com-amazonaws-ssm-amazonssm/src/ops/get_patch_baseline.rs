@@ -246,9 +246,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 modified_date: Some(crate::state::wire_instant(record.modified_date)),
                 description: record.description.clone(),
                 sources: Some(record.sources.clone()),
-                available_security_updates_compliance_status: record
-                    .available_security_updates_compliance_status
-                    .clone(),
+                // "Indicates the compliance status of managed nodes for which
+                // security-related patches are available but were not approved. This
+                // preference is specified when the CreatePatchBaseline or
+                // UpdatePatchBaseline commands are run": the write of this baseline
+                // persisted one, defaulted where it named none, so a read of it always
+                // reports a status.
+                available_security_updates_compliance_status: Some(
+                    record.available_security_updates_compliance_status.clone(),
+                ),
             });
         }
 
@@ -291,6 +297,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // baseline the account created: a group can be registered with one Systems
                 // Manager predefines too.
                 patch_groups: Some(store.patch_groups_of_patch_baseline(&region, &baseline_id)),
+                // The available-security-updates compliance status is a preference "specified
+                // when the CreatePatchBaseline or UpdatePatchBaseline commands are run", and
+                // neither was ever run for a baseline Patch Manager predefines, so a read of
+                // one reports none — as it reports none of the members whose values are Patch
+                // Manager's own.
                 ..GetPatchBaselineOutput::default()
             });
         }

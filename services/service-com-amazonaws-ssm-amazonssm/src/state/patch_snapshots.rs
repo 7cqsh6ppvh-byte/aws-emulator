@@ -57,7 +57,7 @@ use std::time::{Duration, SystemTime};
 
 use super::patch_baselines::{
     PatchBaselineRecord, DEFAULT_APPROVED_PATCHES_COMPLIANCE_LEVEL,
-    DEFAULT_REJECTED_PATCHES_ACTION,
+    DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS, DEFAULT_REJECTED_PATCHES_ACTION,
 };
 use super::patch_properties::{PATCH_SET_OS, PUBLISHED_PATCH_METADATA};
 use super::ComAmazonawsSsmAmazonssmState;
@@ -315,7 +315,10 @@ pub fn baseline_from_override(
         sources: overridden.sources.clone().unwrap_or_default(),
         available_security_updates_compliance_status: overridden
             .available_security_updates_compliance_status
-            .clone(),
+            .clone()
+            .unwrap_or_else(|| {
+                DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS.to_string()
+            }),
         client_token: None,
         tags: BTreeMap::new(),
         created_date: at,

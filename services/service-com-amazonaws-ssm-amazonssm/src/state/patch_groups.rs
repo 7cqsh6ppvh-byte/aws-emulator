@@ -313,12 +313,11 @@ impl ComAmazonawsSsmAmazonssmState {
 /// values: AWS- | My-. OPERATING_SYSTEM Sample values: AMAZON_LINUX | SUSE | WINDOWS"
 /// (`smithy_query(query="doc", shape="DescribePatchGroupsRequest", member="Filters")`).
 ///
-/// Both name a property of the BASELINE a group is registered with — the sample values of
-/// `NAME_PREFIX` are baseline names and `OPERATING_SYSTEM` is the operating system a
-/// baseline applies to — so a filter narrows the listing to the registrations whose baseline
-/// meets it ([`super::patch_baselines::PatchBaselineIdentityRecord::matches_filter`], the one
-/// matcher a baseline listing uses). `OWNER` is a key of the baseline listing and NOT of
-/// this one, so it is refused here.
+/// `NAME_PREFIX` names the start of the PATCH GROUP's own name and `OPERATING_SYSTEM` the
+/// operating system of the baseline that group is registered with, so a filter narrows the
+/// listing to the registrations meeting it
+/// ([`PatchGroupMappingRecord::matches_filter`]). `OWNER` is a key of the baseline listing
+/// and NOT of this one, so it is refused here.
 pub const PATCH_GROUP_FILTER_KEYS: &[&str] =
     &[FILTER_KEY_NAME_PREFIX, FILTER_KEY_OPERATING_SYSTEM];
 
@@ -346,6 +345,31 @@ pub struct PatchGroupMappingRecord {
 }
 
 impl PatchGroupMappingRecord {
+    /// Whether this registration meets the filter `key` searching for any of `values`.
+    ///
+    /// A listing's `NAME_PREFIX` names the start of the name of the thing the listing
+    /// ENUMERATES, which here is the patch group itself — a patch group listing reports
+    /// registrations of patch groups, and the baseline is what each one resolves to, so the
+    /// prefix is matched against the group's name and not against the baseline's (a baseline
+    /// listing matches it against the baseline's name, which is the name IT enumerates:
+    /// [`super::patch_baselines::PatchBaselineIdentityRecord::matches_filter`]).
+    /// `OPERATING_SYSTEM` is no property of a group — a group is a value a node carries as a
+    /// tag — so it is matched against the operating system of the baseline the group is
+    /// registered with.
+    ///
+    /// A filter entry carries a list of values, so a registration meets the entry when ANY
+    /// of them selects it, and a value naming nothing this registration carries selects
+    /// none.
+    pub fn matches_filter(&self, key: &str, values: &[String]) -> bool {
+        values.iter().any(|value| match key {
+            FILTER_KEY_NAME_PREFIX => self.patch_group.starts_with(value.as_str()),
+            FILTER_KEY_OPERATING_SYSTEM => self.baseline.operating_system == value.as_str(),
+            // A key outside the vocabulary is refused before anything is matched, so this
+            // is unreachable through the wire.
+            _ => false,
+        })
+    }
+
     /// The `NextToken` a page hands out to resume AT this registration.
     ///
     /// A listing walks `(patch group, baseline id)` pairs in ascending order, so the position

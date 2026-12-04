@@ -15,7 +15,8 @@
 //! RULE under test: the listing reports every patch-group registration recorded at the
 //! endpoint's Region — one mapping per pairing a register persisted — as the group's name
 //! beside the CURRENT basic information of the baseline it is registered with, narrowed to
-//! the registrations whose baseline meets EVERY filter the request carries and served a page
+//! the registrations meeting EVERY filter the request carries (the group's own name for
+//! `NAME_PREFIX`, the baseline's operating system for `OPERATING_SYSTEM`) and served a page
 //! at a time; a pairing nothing registered, one a deregister took away, and one recorded at
 //! another Region are not reported. The suites are tables whose rows differ along what the
 //! rule generalises over: the form and length of the group's name, the operating system the
@@ -38,10 +39,10 @@ const OTHER_REGION: &str = "eu-central-1";
 /// member="OperatingSystem")`).
 const DEFAULT_OPERATING_SYSTEM: &str = "WINDOWS";
 
-/// The filter key that narrows the listing by the start of the baseline's name:
-/// "Supported keys for DescribePatchGroups include the following: NAME_PREFIX Sample values:
-/// AWS- | My-" (`smithy_query(query="doc", shape="DescribePatchGroupsRequest",
-/// member="Filters")`).
+/// The filter key that narrows the listing by the start of the PATCH GROUP's name — the name
+/// of the thing this listing enumerates: "Supported keys for DescribePatchGroups include the
+/// following: NAME_PREFIX Sample values: AWS- | My-" (`smithy_query(query="doc",
+/// shape="DescribePatchGroupsRequest", member="Filters")`).
 const FILTER_KEY_NAME_PREFIX: &str = "NAME_PREFIX";
 
 /// The filter key that narrows it by the operating system the baseline applies to, from the
@@ -696,7 +697,8 @@ async fn the_listing_reports_only_the_registrations_of_its_own_region() {
 }
 
 /// Every filter the request carries narrows the listing, and a registration is reported only
-/// when its baseline meets all of them.
+/// when it meets all of them: `NAME_PREFIX` against the patch group's own name, and
+/// `OPERATING_SYSTEM` against the operating system of the baseline it is registered with.
 #[tokio::test]
 async fn a_listing_is_narrowed_by_every_filter_the_request_carries() {
     let router = router();
@@ -733,35 +735,46 @@ async fn a_listing_is_narrowed_by_every_filter_the_request_carries() {
             },
         ),
         (
-            "a name prefix shared by every baseline of the table",
-            json!([filter(FILTER_KEY_NAME_PREFIX, &["Groups."])]),
-            {
-                let mut all: Vec<(String, String)> =
-                    rows.iter().map(|row| pair_of(row.baseline_name)).collect();
-                all.sort();
-                all
-            },
-        ),
-        (
-            "a name prefix naming one baseline",
-            json!([filter(FILTER_KEY_NAME_PREFIX, &["Groups.Punct"])]),
+            "a group-name prefix naming one registration",
+            json!([filter(FILTER_KEY_NAME_PREFIX, &["team/"])]),
             vec![pair_of("Groups.Punctuated")],
         ),
         (
-            "a name prefix carrying two values",
-            json!([filter(
-                FILTER_KEY_NAME_PREFIX,
-                &["Groups.Floor", "Groups.Ceiling"]
-            )]),
+            // One group registered with a baseline of each of two operating systems: the
+            // prefix names the GROUP, so both of its registrations are reported.
+            "a group-name prefix naming both registrations of one group",
+            json!([filter(FILTER_KEY_NAME_PREFIX, &["web"])]),
             {
-                let mut expected = vec![pair_of("Groups.Floor"), pair_of("Groups.Ceiling")];
+                let mut expected = vec![pair_of("Groups.Spaced"), pair_of("Groups.SecondOs")];
                 expected.sort();
                 expected
             },
         ),
         (
-            "a prefix is the START of a name and not the whole of it",
-            json!([filter(FILTER_KEY_NAME_PREFIX, &["roups.Floor"])]),
+            "a whole group name as the prefix",
+            json!([filter(FILTER_KEY_NAME_PREFIX, &["unstated os fleet"])]),
+            vec![pair_of("Groups.DefaultOs")],
+        ),
+        (
+            "a group-name prefix carrying two values",
+            json!([filter(FILTER_KEY_NAME_PREFIX, &["team/", "unstated"])]),
+            {
+                let mut expected =
+                    vec![pair_of("Groups.Punctuated"), pair_of("Groups.DefaultOs")];
+                expected.sort();
+                expected
+            },
+        ),
+        (
+            "a prefix is the START of a group's name and not a run inside it",
+            json!([filter(FILTER_KEY_NAME_PREFIX, &["eb servers"])]),
+            vec![],
+        ),
+        (
+            // The baseline NAMES are no part of what this key filters on: every baseline of
+            // the table is named `Groups.…`, and no group is.
+            "a prefix of the baselines' names rather than of a group's",
+            json!([filter(FILTER_KEY_NAME_PREFIX, &["Groups."])]),
             vec![],
         ),
         (
@@ -804,7 +817,7 @@ async fn a_listing_is_narrowed_by_every_filter_the_request_carries() {
         (
             "both keys, met by the same registration",
             json!([
-                filter(FILTER_KEY_NAME_PREFIX, &["Groups.S"]),
+                filter(FILTER_KEY_NAME_PREFIX, &["web"]),
                 filter(FILTER_KEY_OPERATING_SYSTEM, &["AMAZON_LINUX_2023"]),
             ]),
             vec![pair_of("Groups.Spaced")],
@@ -814,7 +827,7 @@ async fn a_listing_is_narrowed_by_every_filter_the_request_carries() {
             // none.
             "both keys, met by no one registration",
             json!([
-                filter(FILTER_KEY_NAME_PREFIX, &["Groups.Floor"]),
+                filter(FILTER_KEY_NAME_PREFIX, &["web"]),
                 filter(FILTER_KEY_OPERATING_SYSTEM, &["MACOS"]),
             ]),
             vec![],

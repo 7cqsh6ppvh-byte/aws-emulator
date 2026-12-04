@@ -295,13 +295,13 @@ async fn a_refused_delete_leaves_the_baseline_and_its_registration_exactly_as_th
         }
 
         // Once the registration is taken away nothing holds the baseline: the delete goes
-        // through, reporting the baseline's own id whichever spelling named it, and the
-        // readers that model an absent baseline report it absent.
+        // through, reporting back the value that named the baseline, and the readers that
+        // model an absent baseline report it absent.
         deregister(&router, case, REGION, &baseline_id, row.group).await;
         let reported = delete_ok(&router, case, REGION, &named).await;
         assert_eq!(
-            reported, baseline_id,
-            "case {case:?}: a delete reports the id of the baseline it removed, got {reported:?}"
+            reported, named,
+            "case {case:?}: a delete reports the value it was given, got {reported:?}"
         );
         assert_absent(&router, case, REGION, &baseline_id).await;
         let listed = listed_registrations(&router, case, REGION, row.group).await;

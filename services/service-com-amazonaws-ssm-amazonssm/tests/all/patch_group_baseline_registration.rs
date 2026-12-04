@@ -551,11 +551,6 @@ async fn a_register_is_refused_for_a_baseline_this_endpoint_holds_nothing_under(
             "DoesNotExistException",
         ),
         (
-            "a bare value that is no baseline id at all",
-            "no-such-patch-baseline".to_string(),
-            "DoesNotExistException",
-        ),
-        (
             "an ARN of another service",
             format!("arn:aws:ec2:{REGION}:{account}:patchbaseline/{existing}"),
             "InvalidResourceId",

@@ -31,9 +31,10 @@ use crate::parameter_store::{call, error_code, error_message, router};
 /// `DefaultInstanceName` carries too), anchors included.
 const CHOSEN_NAME_EXPRESSION: &str = r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$";
 
-/// A `BaselineId` the modelled expression and length band admit, so a row that breaks the
-/// patch-group expression breaks nothing else.
-const A_BASELINE_ID: &str = "pb-0123456789abcdef0123";
+/// A `BaselineId` the grammar this service publishes for that member admits — `pb-` and
+/// seventeen lowercase hexadecimal digits — so a row that breaks the patch-group expression
+/// breaks nothing else.
+const A_BASELINE_ID: &str = "pb-0123456789abcdef0";
 
 /// The greatest length the shape admits (`@length` 1..256), which the longest served row
 /// is built to.

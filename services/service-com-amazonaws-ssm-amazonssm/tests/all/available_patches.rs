@@ -50,29 +50,35 @@ const MAX_RESULTS_MAX: i64 = 100;
 /// The filter value that "matches all values" of its key (`PatchFilter`).
 const WILDCARD: &str = "*";
 
-/// Every key this read searches on, in the order the two lists of the member's own doc
-/// publish them (`DescribeAvailablePatchesRequest$Filters`: the Windows keys `PATCH_SET`,
-/// `PRODUCT`, `PRODUCT_FAMILY`, `MSRC_SEVERITY`, `CLASSIFICATION`, `PATCH_ID`, then the
-/// Linux keys `PRODUCT`, `NAME`, `SEVERITY`, `EPOCH`, `VERSION`, `RELEASE`, `ARCH`,
-/// `REPOSITORY`, `ADVISORY_ID`, `CVE_ID`, `BUGZILLA_ID`). Spelled out here rather than read
-/// from the crate, so the vocabulary itself is what the assertions check.
+/// Every key this read searches on, in the order the service PUBLISHES them when it refuses
+/// a key outside the set: the keys the member's own doc lists for Windows patches
+/// (`DescribeAvailablePatchesRequest$Filters`: `PATCH_SET`, `PRODUCT`, `PRODUCT_FAMILY`,
+/// `MSRC_SEVERITY`, `CLASSIFICATION`, `PATCH_ID`), the ones it lists for Linux patches
+/// (`PRODUCT`, `NAME`, `SEVERITY`, `EPOCH`, `VERSION`, `RELEASE`, `ARCH`, `REPOSITORY`,
+/// `ADVISORY_ID`, `CVE_ID`, `BUGZILLA_ID`) and the three package properties those two lists
+/// leave out, which together are the whole `PatchFilterKey` value set
+/// (`smithy_query(query="shape", shape="PatchFilterKey")`: 19 values). Spelled out here
+/// rather than read from the crate, so the vocabulary itself is what the assertions check.
 const FILTER_KEYS: &[&str] = &[
     "PATCH_SET",
     "PRODUCT",
     "PRODUCT_FAMILY",
-    "MSRC_SEVERITY",
     "CLASSIFICATION",
+    "MSRC_SEVERITY",
     "PATCH_ID",
-    "NAME",
+    "SECTION",
+    "PRIORITY",
     "SEVERITY",
+    "SECURITY",
+    "NAME",
     "EPOCH",
     "VERSION",
     "RELEASE",
     "ARCH",
     "REPOSITORY",
     "ADVISORY_ID",
-    "CVE_ID",
     "BUGZILLA_ID",
+    "CVE_ID",
 ];
 
 /// The keys of that vocabulary a request may search on without naming a product, which are
@@ -110,11 +116,11 @@ fn filter_value_missing_message(key: &str) -> String {
 }
 
 /// What a `Filters` entry naming a key this read does not search on is refused with: the
-/// key it carried and the vocabulary it may ask for instead.
+/// key it carried and the whole vocabulary it may ask for instead, comma-separated.
 fn invalid_filter_key_message(key: &str) -> String {
     format!(
-        "The following filter key is not valid: {key}. Valid filter keys include: [{}].",
-        FILTER_KEYS.join(", ")
+        "{key} is not a known filter key, allowed keys are {}",
+        FILTER_KEYS.join(",")
     )
 }
 

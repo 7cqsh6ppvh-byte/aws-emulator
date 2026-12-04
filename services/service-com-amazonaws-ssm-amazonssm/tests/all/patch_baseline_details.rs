@@ -75,6 +75,13 @@ const DEFAULT_COMPLIANCE_LEVEL: &str = "UNSPECIFIED";
 /// (`CreatePatchBaselineRequest$RejectedPatchesAction`).
 const DEFAULT_REJECTED_PATCHES_ACTION: &str = "ALLOW_AS_DEPENDENCY";
 
+/// The status a baseline whose write named none assigns the security patches that are
+/// available but were not approved: Patch Manager assigns one whether or not the write chose
+/// it, so a read of a baseline reports a status either way. One of the two
+/// `PatchComplianceStatus` values (`smithy_query(query="shape",
+/// shape="PatchComplianceStatus")`: `COMPLIANT` | `NON_COMPLIANT`).
+const DEFAULT_AVAILABLE_SECURITY_UPDATES_STATUS: &str = "NON_COMPLIANT";
+
 /// The published ceiling of `ApprovedPatches` and `RejectedPatches`
 /// (`smithy_query(query="shape", shape="PatchIdList")`: `length 0..50`).
 const MAX_PATCH_IDS: usize = 50;
@@ -322,11 +329,16 @@ fn expected_members(body: &Value) -> Map<String, Value> {
     // A patch group is included in a baseline by registering it there, and this create
     // registered none.
     expected.insert("PatchGroups".to_string(), json!([]));
-    // The members with no documented default: reported exactly when the create supplied
+    expected.insert(
+        "AvailableSecurityUpdatesComplianceStatus".to_string(),
+        defaulted(
+            "AvailableSecurityUpdatesComplianceStatus",
+            json!(DEFAULT_AVAILABLE_SECURITY_UPDATES_STATUS),
+        ),
+    );
+    // The one member with no default of any kind: reported exactly when the create supplied
     // one, and reported by nothing when it did not.
-    for member in ["Description", "AvailableSecurityUpdatesComplianceStatus"] {
-        expected.insert(member.to_string(), supplied(member));
-    }
+    expected.insert("Description".to_string(), supplied("Description"));
     expected
 }
 
@@ -639,10 +651,6 @@ async fn a_read_of_an_unheld_baseline_is_refused_as_absent() {
             "an id at the published floor of the member",
             "pb-00000000000000000".to_string(),
         ),
-        (
-            "a name-like value no baseline carries",
-            "AWS-DefaultPatchBaselineXXX".to_string(),
-        ),
     ];
     for (case, baseline_id) in cases {
         let (status, response) = get(&router, REGION, &baseline_id).await;
@@ -749,18 +757,24 @@ async fn a_baseline_id_outside_the_modelled_member_is_refused() {
     }
 
     // Both published bounds themselves are values the member allows, so they reach the
-    // lookup and are answered as absent rather than as malformed.
+    // lookup and are answered as absent rather than as malformed: at the floor a bare id,
+    // which is exactly `pb-` and 17 digits, and at the ceiling an ARN, which is the other
+    // form the service's own grammar for the member admits
+    // (`^(pb-[0-9a-f]{17})|(arn.*)$`).
+    let at_ceiling = {
+        let prefix = format!("arn:aws:ssm:{REGION}:{ACCOUNT}:patchbaseline/pb-");
+        format!("{prefix}{}", "0".repeat(MAX - prefix.len()))
+    };
     let at_bounds = [
-        ("at the floor", "0".repeat(MIN - 3)),
-        ("at the ceiling", "0".repeat(MAX - 3)),
+        ("at the floor", format!("pb-{}", "0".repeat(MIN - 3))),
+        ("at the ceiling", at_ceiling),
     ];
-    for (case, digits) in at_bounds {
-        let baseline_id = format!("pb-{digits}");
+    for (case, baseline_id) in at_bounds {
         let (status, response) = get(&router, REGION, &baseline_id).await;
         assert_eq!(
             (status, error_code(&response).as_str()),
             (400, "DoesNotExistException"),
-            "case {case}: a {} character id the pattern admits reaches the lookup, got \
+            "case {case}: a {} character id the member admits reaches the lookup, got \
              {status} {response}",
             baseline_id.len()
         );
@@ -2135,21 +2149,41 @@ async fn the_criteria_a_baseline_states_select_the_patches_it_makes_effective() 
 /// A page of an effective-patch read is a prefix of the one result, and the token it hands
 /// out resumes it at the patch the page stopped at — whichever page size the request asks
 /// for.
+///
+/// The baseline is narrowed to ONE product, which is the smallest result that still proves
+/// the rule at every page size below: a product's own catalogue is a vendor's year of
+/// releases, which spans more than one page at the published ceiling
+/// ([`MAX_EFFECTIVE_PAGE`], asserted below), so each row's pages really resume where the one
+/// before them stopped — and the whole catalogue's thousands of patches are not walked one
+/// page of one patch at a time.
 #[tokio::test]
 async fn an_effective_patch_read_pages_the_one_result() {
     let router = router();
+    // A product the patch docs name (`DescribeAvailablePatches$Filters`: `PRODUCT` sample
+    // value `WindowsServer2012`), whose updates the catalogue publishes.
+    const ONE_PRODUCT: &str = "WindowsServer2019";
+
     let baseline = create_ok(
         &router,
-        "a baseline selecting every published patch",
+        "a baseline selecting every published patch of one product",
         REGION,
         &json!({
             "Name": "Effective.Pages",
             "OperatingSystem": "WINDOWS",
+            "GlobalFilters": {
+                "PatchFilters": [{ "Key": "PRODUCT", "Values": [ONE_PRODUCT] }],
+            },
             "ApprovalRules": rules(&[every_patch_rule()]),
         }),
     )
     .await;
     let whole = effective_all(&router, "the unpaged sequence", REGION, &baseline).await;
+    assert!(
+        whole.len() > MAX_EFFECTIVE_PAGE,
+        "case the unpaged sequence: one product's catalogue spans more than one page at the \
+         published ceiling, got {} patches",
+        whole.len()
+    );
 
     // Rows at both published bounds of `MaxResults` and inside it.
     for size in [1_usize, 7, MAX_EFFECTIVE_PAGE] {

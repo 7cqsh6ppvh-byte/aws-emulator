@@ -224,12 +224,12 @@ async fn a_baseline_a_patch_group_holds_is_not_deleted() {
         );
 
         // Once the registration is taken away nothing holds the baseline, and the delete
-        // goes through — reporting the baseline by its own id, whichever spelling named it.
+        // goes through — reporting back the value that named the baseline.
         deregister(&router, case, &baseline_id, row.group).await;
         let (status, deleted) = delete(&router, &named).await;
         assert_eq!(
             (status, deleted["BaselineId"].as_str()),
-            (200, Some(baseline_id.as_str())),
+            (200, Some(named.as_str())),
             "case {case:?}: expected the delete to succeed once the group let go, got {status} \
              with {deleted}"
         );
