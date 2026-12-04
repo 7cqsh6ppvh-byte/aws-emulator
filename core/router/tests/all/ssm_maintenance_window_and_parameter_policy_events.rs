@@ -1069,3 +1069,254 @@ async fn a_parameter_policy_acts_at_its_instant_and_announces_it() {
         }
     }
 }
+
+/// The status a policy the clock has applied is reported in, and the one a policy it has not
+/// reached is — the two `ParameterInlinePolicy$PolicyStatus` names a stored policy is read in
+/// here, spelled out rather than imported from the service crate, so a wrong constant in the
+/// implementation cannot make this suite pass.
+const POLICY_FINISHED: &str = "Finished";
+const POLICY_PENDING: &str = "Pending";
+
+/// The instant `text` states, as the whole seconds since the epoch both an envelope's `time`
+/// and a policy's `Timestamp` attribute are written to ([`stated_instant`]).
+fn instant_of(case: &str, text: &str) -> i64 {
+    ::aws_smithy_types::DateTime::from_str(text, ::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: expected an RFC 3339 instant, got {text:?}: {error}")
+        })
+        .secs()
+}
+
+/// One row of [`a_notification_policy_announces_itself_while_the_parameter_stands`]: the case,
+/// the parameter's name, the notification's policy type, the lead or period its attributes
+/// state as `(count, unit)`, and how far ahead the expiration the document states stands —
+/// `None` for a document that states none, which a no-change notification needs no more than
+/// the parameter does.
+type NotificationRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    (u32, &'static str),
+    Option<Duration>,
+);
+
+/// RULE: a parameter policy whose action is the ANNOUNCEMENT alone — a notification — is
+/// announced on the account's default bus while the parameter still stands and, where it warns
+/// about an expiration, at an instant before that expiration: one envelope of
+/// [`POLICY_ACTION`] from `aws.ssm`, the parameter's own ARN among its `resources`, and a
+/// `detail` naming the parameter, the type the put stored it as, the policy's own text and the
+/// [`SUCCESS`] status of the action carried out. From then on that policy is reported
+/// [`POLICY_FINISHED`], a policy the clock has not applied is reported [`POLICY_PENDING`], and
+/// the parameter still reads its value back.
+///
+/// The rows differ along what the rule generalises over: the policy type that notifies, the
+/// COUNT and the UNIT its span is stated in, and how far out the instant that span names falls
+/// — a lead of days or hours against an expiration further away than the lead is the
+/// configuration a notification exists for ("warn me a day ahead"), and the one the clock has
+/// to carry on its own, since nothing calls again in between.
+#[tokio::test]
+async fn a_notification_policy_announces_itself_while_the_parameter_stands() {
+    let hour = 60 * 60;
+    let rows: [NotificationRow; 4] = [
+        (
+            "a lead of an hour, before an expiration an hour and two minutes away",
+            "/policies/lead-in-hours",
+            "ExpirationNotification",
+            (1, "Hours"),
+            Some(Duration::from_secs(hour + 120)),
+        ),
+        (
+            "the same lead stated in days, before an expiration a day and two minutes away",
+            "/policies/lead-in-days",
+            "ExpirationNotification",
+            (1, "Days"),
+            Some(Duration::from_secs(24 * hour + 120)),
+        ),
+        (
+            "a lead of six hours, before an expiration a week away",
+            "/policies/lead-in-six-hours",
+            "ExpirationNotification",
+            (6, "Hours"),
+            Some(Duration::from_secs(7 * 24 * hour)),
+        ),
+        (
+            "a no-change notification a day after the write, with no expiration at all",
+            "/policies/unchanged-for-a-day",
+            "NoChangeNotification",
+            (1, "Days"),
+            None,
+        ),
+    ];
+
+    for (case, name, policy_type, (count, unit), expires_in) in rows {
+        let (router, _engine) = build_router();
+        let queue = given_rule_queue(
+            &router,
+            case,
+            "parameter-policy-notifications",
+            &json!({
+                "source": [EVENT_SOURCE],
+                "detail-type": [POLICY_ACTION],
+                "detail": { "parameter-name": [name] },
+            }),
+        )
+        .await;
+        // The attribute the span is stated in is the one that policy type measures: a lead
+        // BEFORE the expiration for an expiration notification, a period AFTER the last write
+        // for a no-change notification.
+        let span = if policy_type == "NoChangeNotification" {
+            "After"
+        } else {
+            "Before"
+        };
+        let notification = json!({
+            "Type": policy_type,
+            "Version": "1.0",
+            "Attributes": { span: count.to_string(), "Unit": unit },
+        });
+        let expiration = expires_in.map(|ahead| {
+            json!({
+                "Type": "Expiration",
+                "Version": "1.0",
+                "Attributes": { "Timestamp": stated_instant(ahead) },
+            })
+        });
+        let written: Vec<Value> = expiration
+            .clone()
+            .into_iter()
+            .chain([notification.clone()])
+            .collect();
+        ssm(
+            &router,
+            case,
+            "PutParameter",
+            &json!({
+                "Name": name,
+                "Value": "lead-time",
+                "Type": "String",
+                "Tier": "Advanced",
+                "Policies": Value::Array(written).to_string(),
+            }),
+        )
+        .await;
+
+        let envelopes = delivered_until(
+            &router,
+            case,
+            &queue,
+            "the policy action the stored notification owes",
+            |held| {
+                held.iter()
+                    .any(|envelope| envelope["detail"]["policy-type"] == json!(policy_type))
+            },
+        )
+        .await;
+        let announced = envelopes
+            .iter()
+            .find(|envelope| envelope["detail"]["policy-type"] == json!(policy_type))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the notification's action, got {envelopes:?}")
+            });
+        assert_eq!(
+            announced["source"],
+            json!(EVENT_SOURCE),
+            "case {case:?}: expected the source {EVENT_SOURCE:?}, got {announced}"
+        );
+        assert_eq!(
+            announced["detail-type"],
+            json!(POLICY_ACTION),
+            "case {case:?}: expected the detail-type {POLICY_ACTION:?}, got {announced}"
+        );
+        assert_eq!(
+            announced["detail"]["parameter-name"],
+            json!(name),
+            "case {case:?}: expected the action to name the parameter, got {announced}"
+        );
+        assert_eq!(
+            announced["detail"]["parameter-type"],
+            json!("String"),
+            "case {case:?}: expected the type the put stored the parameter as, got {announced}"
+        );
+        assert_eq!(
+            announced["detail"]["action-status"],
+            json!(SUCCESS),
+            "case {case:?}: expected the status of an action carried out, got {announced}"
+        );
+        // The action names the POLICY that acted by its own text, which is how a client tells
+        // which of the several a parameter may carry came due.
+        let content: Value = announced["detail"]["policy-content"]
+            .as_str()
+            .map(|text| serde_json::from_str(text).unwrap_or(Value::Null))
+            .unwrap_or(Value::Null);
+        assert_eq!(
+            content, notification,
+            "case {case:?}: expected the notification's own text, got {announced}"
+        );
+
+        // The parameter a notification acted on is left exactly as it stands: its value still
+        // reads back, and the ARN that read reports is the resource the action named.
+        let read = ssm(&router, case, "GetParameter", &json!({ "Name": name })).await;
+        assert_eq!(
+            read["Parameter"]["Value"],
+            json!("lead-time"),
+            "case {case:?}: expected the parameter to outlive its notification, got {read}"
+        );
+        assert_eq!(
+            announced["resources"],
+            json!([read["Parameter"]["ARN"]]),
+            "case {case:?}: expected the resources to name the parameter's own ARN, got \
+             {announced} beside {read}"
+        );
+
+        // An announcement about an expiration lands BEFORE it: the warning is of no use at or
+        // after the instant it warns about.
+        if let Some(expiration) = &expiration {
+            let at = instant_of(case, announced["time"].as_str().unwrap_or_default());
+            let expires = instant_of(
+                case,
+                expiration["Attributes"]["Timestamp"]
+                    .as_str()
+                    .unwrap_or_default(),
+            );
+            assert!(
+                at < expires,
+                "case {case:?}: expected the announcement before the expiration at {expires}, \
+                 got {at} in {announced}"
+            );
+        }
+
+        // And from then on each policy is reported in the status the clock brought it to: the
+        // notification was applied, the expiration still ahead of the clock was not.
+        let described = ssm(&router, case, "DescribeParameters", &json!({})).await;
+        let metadata = described["Parameters"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|held| held["Name"] == json!(name))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the parameter's metadata, got {described}")
+            });
+        let reported: Vec<(String, String)> = metadata["Policies"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|held| {
+                (
+                    held["PolicyType"].as_str().unwrap_or_default().to_string(),
+                    held["PolicyStatus"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        let mut wanted = Vec::new();
+        if expiration.is_some() {
+            wanted.push(("Expiration".to_string(), POLICY_PENDING.to_string()));
+        }
+        wanted.push((policy_type.to_string(), POLICY_FINISHED.to_string()));
+        assert_eq!(
+            reported, wanted,
+            "case {case:?}: expected the statuses {wanted:?}, got {metadata}"
+        );
+    }
+}

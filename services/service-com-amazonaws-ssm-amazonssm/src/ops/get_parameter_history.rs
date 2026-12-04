@@ -387,6 +387,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut parameters = Vec::new();
             let mut to_open = Vec::new();
             let mut next_token = None;
+            // The instant this history reports as of, which is what each policy's status is
+            // read against ([`crate::state::inline_policies`]): read once, so every version
+            // of one page reports its policies as of one instant.
+            let now = ::std::time::SystemTime::now();
             // Where this page's own cut falls: the last version it served, which is what
             // its token names.
             let mut cut: Option<i64> = None;
@@ -410,7 +414,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     });
                     break;
                 }
-                parameters.push(version.to_parameter_history(record));
+                parameters.push(version.to_parameter_history(record, now));
                 cut = Some(version.version);
                 to_open.extend(
                     crate::state::secure_string::value_to_open(

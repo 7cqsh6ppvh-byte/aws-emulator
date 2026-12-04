@@ -439,6 +439,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Vec::new()
         };
         let store = state.lock();
+        // The instant this listing reports as of, which is what each policy's status is read
+        // against ([`crate::state::inline_policies`]): read once, so every parameter of one
+        // page reports its policies as of one instant.
+        let now = ::std::time::SystemTime::now();
         let mut parameters = Vec::new();
         let mut next_token = None;
         // `Shared` asks for "parameters that are shared with you", which a parameter
@@ -494,7 +498,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         cut.map(|cut| page_token(&page_key, PagedRead::Metadata, cut));
                     break;
                 }
-                parameters.push(version.to_parameter_metadata(record));
+                parameters.push(version.to_parameter_metadata(record, now));
                 cut = Some(name);
             }
         }

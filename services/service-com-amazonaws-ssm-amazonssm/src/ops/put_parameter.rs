@@ -794,7 +794,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(sent) => (Some(sent), requested_policies),
             None => {
                 let inherited = existing.as_ref().and_then(|held| held.policies.clone());
-                let carried = crate::state::inline_policies(inherited.as_deref()).len();
+                let carried = crate::state::inline_policies(inherited.as_deref(), now, now).len();
                 (inherited, carried)
             }
         };

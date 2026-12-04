@@ -905,18 +905,37 @@ pub fn invalid_unit_message() -> String {
     )
 }
 
-/// The status a stored parameter policy is reported in: "Pending (the policy hasn't
-/// been enforced or applied yet)" (the `ParameterInlinePolicy$PolicyStatus` doc).
+/// The status a stored parameter policy is reported in before the clock has enforced it:
+/// "Pending (the policy hasn't been enforced or applied yet)" (the
+/// `ParameterInlinePolicy$PolicyStatus` doc).
 ///
 /// `PutParameter` validates a policy document and persists it with the version, and the
-/// policy ACTS at the instant its attributes state ([`parameter_policies`]) — so a policy a
-/// read reports is one that has not come due yet, which is what pending states. An expiration
-/// that HAS come due has removed the parameter, so nothing reports its policies at all.
+/// policy ACTS at the instant it comes due ([`parameter_policies`]) — so a policy whose
+/// instant is still ahead is one that has not been enforced, which is what pending states.
 pub const POLICY_STATUS_PENDING: &str = "Pending";
+
+/// The status a stored parameter policy is reported in once the clock has enforced it:
+/// "Finished (the policy was applied)" (the `ParameterInlinePolicy$PolicyStatus` doc).
+///
+/// Only a policy that leaves the parameter standing is ever read in this status: an
+/// expiration that was applied deleted the parameter, so nothing reports its policies at
+/// all, while a notification that was applied announced itself and left every read of the
+/// parameter as it was ([`parameter_policies`]).
+pub const POLICY_STATUS_FINISHED: &str = "Finished";
 
 /// The policies a stored `Policies` document carries, as the modelled
 /// `ParameterPolicyList`: one entry per policy in the document, carrying "the JSON text
-/// of the policy" and the type that text declares.
+/// of the policy", the type that text declares and the status the clock has brought that
+/// policy to by `now`.
+///
+/// `last_modified` is when the version carrying the document was written, which is what the
+/// instant each policy comes due at is read against ([`parameter_policies::due_actions`]): a
+/// policy the clock has reached by `now` was applied, so it reports
+/// [`POLICY_STATUS_FINISHED`], and one still ahead of the clock, or one stating no instant
+/// this reading can place, reports [`POLICY_STATUS_PENDING`]. Every read that reports
+/// policies performs what the clock owes first
+/// ([`parameter_policies::advance_parameter_policies`]), so a policy reported as finished is
+/// one whose action really was performed and announced.
 ///
 /// A version that carries no policy document carries no policies, which is an EMPTY list
 /// rather than a missing member: every parameter has "a list of policies associated with
@@ -925,7 +944,11 @@ pub const POLICY_STATUS_PENDING: &str = "Pending";
 /// having to tell "none attached" from "not reported". `PutParameter` refuses anything
 /// that is not a JSON array of policy objects before it is stored, so the arms that give
 /// up on a document here are backstops.
-pub fn inline_policies(policies: Option<&str>) -> Vec<ParameterInlinePolicy> {
+pub fn inline_policies(
+    policies: Option<&str>,
+    last_modified: SystemTime,
+    now: SystemTime,
+) -> Vec<ParameterInlinePolicy> {
     let Some(document) = policies.filter(|policies| !policies.trim().is_empty()) else {
         return Vec::new();
     };
@@ -935,6 +958,10 @@ pub fn inline_policies(policies: Option<&str>) -> Vec<ParameterInlinePolicy> {
     let Some(entries) = parsed.as_array() else {
         return Vec::new();
     };
+    // What the clock owes this document, read once for the whole of it: a policy is named
+    // among them by its own text, which is what distinguishes the several a parameter may
+    // carry.
+    let due = parameter_policies::due_actions(Some(document), last_modified);
     entries
         .iter()
         // An EMPTY policy object states no policy: it is one of the two ways a `Policies`
@@ -942,13 +969,26 @@ pub fn inline_policies(policies: Option<&str>) -> Vec<ParameterInlinePolicy> {
         // preserved until you send new policies or an empty policy"), so it is not reported
         // as a policy with no type.
         .filter(|entry| entry.as_object().is_none_or(|policy| !policy.is_empty()))
-        .map(|entry| ParameterInlinePolicy {
-            policy_text: Some(entry.to_string()),
-            policy_type: entry
-                .get("Type")
-                .and_then(::serde_json::Value::as_str)
-                .map(str::to_string),
-            policy_status: Some(POLICY_STATUS_PENDING.to_string()),
+        .map(|entry| {
+            let text = entry.to_string();
+            let enforced = due
+                .iter()
+                .any(|held| held.policy_content == text && held.due_at <= now);
+            ParameterInlinePolicy {
+                policy_text: Some(text),
+                policy_type: entry
+                    .get("Type")
+                    .and_then(::serde_json::Value::as_str)
+                    .map(str::to_string),
+                policy_status: Some(
+                    if enforced {
+                        POLICY_STATUS_FINISHED
+                    } else {
+                        POLICY_STATUS_PENDING
+                    }
+                    .to_string(),
+                ),
+            }
         })
         .collect()
 }
@@ -1588,7 +1628,14 @@ impl ParameterVersionRecord {
     /// parameter and the date and time the parameter was last used" — everything a
     /// `ParameterHistory` entry carries except the value, which a metadata listing does
     /// not report.
-    pub fn to_parameter_metadata(&self, record: &ParameterRecord) -> ParameterMetadata {
+    ///
+    /// `now` is the instant the read reports as of, which is what each policy's status is
+    /// read against ([`inline_policies`]).
+    pub fn to_parameter_metadata(
+        &self,
+        record: &ParameterRecord,
+        now: SystemTime,
+    ) -> ParameterMetadata {
         ParameterMetadata {
             name: Some(record.name.clone()),
             arn: Some(record.arn()),
@@ -1609,9 +1656,13 @@ impl ParameterVersionRecord {
             version: self.version,
             tier: Some(self.tier.clone()),
             // "A list of policies associated with a parameter": the list the version
-            // holds, empty when no policy document was stored with it
-            // ([`inline_policies`]).
-            policies: Some(inline_policies(self.policies.as_deref())),
+            // holds, empty when no policy document was stored with it, each in the status
+            // the clock has brought it to ([`inline_policies`]).
+            policies: Some(inline_policies(
+                self.policies.as_deref(),
+                self.last_modified_date,
+                now,
+            )),
             data_type: Some(self.data_type.clone()),
         }
     }
@@ -1622,7 +1673,14 @@ impl ParameterVersionRecord {
     /// the sequence of its retained versions, so an entry carries the value, type, key,
     /// description, pattern, tier, policies and labels THAT version was created with
     /// rather than the newest one's.
-    pub fn to_parameter_history(&self, record: &ParameterRecord) -> ParameterHistory {
+    ///
+    /// `now` is the instant the read reports as of, as in
+    /// [`Self::to_parameter_metadata`].
+    pub fn to_parameter_history(
+        &self,
+        record: &ParameterRecord,
+        now: SystemTime,
+    ) -> ParameterHistory {
         ParameterHistory {
             name: Some(record.name.clone()),
             r#type: Some(self.type_.clone()),
@@ -1649,8 +1707,13 @@ impl ParameterVersionRecord {
             labels: Some(self.labels.iter().cloned().collect::<Vec<String>>()),
             tier: Some(self.tier.clone()),
             // As in [`Self::to_parameter_metadata`]: the policies the version holds,
-            // empty when it was stored with no policy document.
-            policies: Some(inline_policies(self.policies.as_deref())),
+            // empty when it was stored with no policy document, each in the status the
+            // clock has brought it to.
+            policies: Some(inline_policies(
+                self.policies.as_deref(),
+                self.last_modified_date,
+                now,
+            )),
             data_type: Some(self.data_type.clone()),
         }
     }
