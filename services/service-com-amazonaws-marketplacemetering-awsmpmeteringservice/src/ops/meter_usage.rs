@@ -253,7 +253,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // What the REQUEST has to carry to be read at all, before anything is resolved from
+        // it: `ProductCode` is `@required`, and the shape it targets admits the empty string
+        // (`@length` 0..255), so a request that named no product is refused as the constraint
+        // violation it is rather than treated as naming a product nobody published.
+        if let Some(clause) = crate::service::required_members::empty_required_member(
+            crate::service::required_members::PRODUCT_CODE_MEMBER,
+            &input.product_code,
+        ) {
+            return Err(MeterUsageError::validation(clause));
+        }
+
+        // One quantity, in whichever of the two members spelled it. A request that
+        // names both members cannot be read as one quantity at all, and the model
+        // declares no error of this operation for a member combination that cannot
+        // hold together, so it is refused as invalid input — which, like every other
+        // reading of the request, is answered before the caller is judged.
+        let reported = crate::state::reported_quantity_or_zero(
+            input.usage_quantity,
+            input.usage_quantity_as_decimal.as_deref(),
+            crate::state::METER_USAGE_QUANTITY_MEMBERS,
+        )
+        .map_err(MeterUsageError::validation)?;
+
+        // Then WHO may meter at all. This operation is served only to software signing with
+        // the compute platform's own role, so a caller presenting any other credential is
+        // refused before the seller's catalog is consulted: the request is fine, the caller
+        // cannot meter from where it is.
+        if !crate::service::caller_platform::signed_by_a_platform_role(ctx) {
+            return Err(MeterUsageError::access_denied(
+                crate::service::caller_platform::METER_USAGE_UNSUPPORTED_CALLER_MESSAGE,
+            ));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             MeterUsageErrorModeled::InternalServiceErrorException(InternalServiceErrorException {
                 message: Some("the metering store is unavailable".to_string()),
@@ -264,25 +296,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The buyer's credentials sign this call, so the usage is metered against the
         // caller's own account: the one canonical account this emulator vends.
         let customer = ::engine::emulator_account_id().to_string();
-        // One quantity, in whichever of the two members spelled it. A request that
-        // names both members cannot be read as one quantity at all, and the model
-        // declares no error of this operation for a member combination that cannot
-        // hold together, so it is refused as invalid input.
-        let reported = crate::state::reported_quantity_or_zero(
-            input.usage_quantity,
-            input.usage_quantity_as_decimal.as_deref(),
-            crate::state::METER_USAGE_QUANTITY_MEMBERS,
-        )
-        .map_err(MeterUsageError::validation)?;
         let quantity = reported.value;
         let timestamp_secs = input.timestamp.secs();
         let allocations = input.usage_allocations.clone().unwrap_or_default();
 
         let product = state.products.get(&input.product_code).ok_or_else(|| {
             MeterUsageErrorModeled::InvalidProductCodeException(InvalidProductCodeException {
-                message: Some(format!(
-                    "The product code {} does not match the product code used for publishing the product",
-                    input.product_code
+                message: Some(crate::state::invalid_product_code_message(
+                    &input.product_code,
                 )),
             })
         })?;
@@ -325,11 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        if let Some(message) = crate::state::allocations_problem(
-            &allocations,
-            reported,
-            crate::state::METER_USAGE_QUANTITY_MEMBERS,
-        ) {
+        if let Some(message) = crate::state::allocations_problem(&allocations, reported) {
             return Err(MeterUsageErrorModeled::InvalidUsageAllocationsException(
                 InvalidUsageAllocationsException {
                     message: Some(message),

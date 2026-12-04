@@ -98,7 +98,10 @@ use smithy_server_runtime::{
     Service, Violation,
 };
 
-use crate::validation::{quoted_echo, refusing_violations_with_mapped_echoes, rendered_map};
+use crate::validation::{
+    modelled_instant, quoted_echo, refusing_violations_with_mapped_echoes_printing, rendered_map,
+    InstantRendering, PrintedStructures,
+};
 use crate::validation_message::{
     element_constraint_set, envelope_over, map_entry_count, map_value_set_requirement,
     quoting_the_submitted_collection, requirement,
@@ -227,6 +230,12 @@ pub struct StatedClause {
     /// member for a constraint that map's VALUES broke, or `None` where it keeps the
     /// framework's per-entry clause instead ([`StatedClause::grouping_map_values`]).
     pub map_value_patterns: Option<PatternRendering>,
+    /// How this service renders an INSTANT inside the value a clause quotes
+    /// ([`crate::validation::InstantRendering`]).
+    pub instants: InstantRendering,
+    /// How this service prints a STRUCTURE inside the value a clause quotes
+    /// ([`crate::validation::PrintedStructures`]).
+    pub structures: PrintedStructures,
 }
 
 impl StatedClause {
@@ -239,7 +248,27 @@ impl StatedClause {
             entry_order: in_submitted_order,
             answered_as: as_rendered,
             map_value_patterns: None,
+            instants: modelled_instant,
+            structures: PrintedStructures::MembersSubmitted,
         }
+    }
+
+    /// The same clause, with the form this service prints a STRUCTURE inside the value a
+    /// clause quotes in — every member the shape declares, with an unset one as `null`, for a
+    /// service whose recordings show the form the server-side validation layer prints rather
+    /// than the one the client SDKs do.
+    #[must_use]
+    pub fn printing_structures(self, structures: PrintedStructures) -> Self {
+        Self { structures, ..self }
+    }
+
+    /// The same clause, with the rendering this service states for an INSTANT inside the
+    /// value a clause quotes — the printed date a Java-based validation layer states a
+    /// `Date`-valued member with ([`crate::validation::printed_instant`]), for a service
+    /// whose recordings show that form instead of the modelled one.
+    #[must_use]
+    pub fn printing_instants(self, instants: InstantRendering) -> Self {
+        Self { instants, ..self }
     }
 
     /// The same clause, stating a constraint broken by one of a MAP's values at the map
@@ -445,7 +474,13 @@ pub fn quoting_refusal<Op: Operation>(
     let protocol = svc
         .override_protocol()
         .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-    let refusing = refusing_violations_with_mapped_echoes::<Op>(protocol, req).0;
+    let refusing = refusing_violations_with_mapped_echoes_printing::<Op>(
+        protocol,
+        req,
+        stated.structures,
+        stated.instants,
+    )
+    .0;
     let mut restated_a_clause = false;
     // The request's own maps, read at most once per member whatever the clause count.
     let mut submitted = SubmittedMaps::of(req);

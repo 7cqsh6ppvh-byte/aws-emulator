@@ -96,15 +96,13 @@ impl Quantity {
         self.units
     }
 
-    /// A total of several quantities as one quantity, saturating rather than wrapping:
-    /// a sum too large to hold is reported as the largest quantity there is, which is
-    /// unequal to any quantity a single member can carry — exactly what a caller whose
-    /// allocations overflow needs to be told.
+    /// Whether this quantity is the total of `units` of 10^-[`QUANTITY_FRACTION_DIGITS`].
+    ///
+    /// Compared in the wider type the sum is accumulated in, so a total too large for a
+    /// quantity to hold equals no quantity rather than wrapping into one.
     #[must_use]
-    pub fn saturating_from_units(units: i128) -> Self {
-        Self {
-            units: i64::try_from(units).unwrap_or(i64::MAX),
-        }
+    pub fn totals(self, units: i128) -> bool {
+        i128::from(self.units) == units
     }
 }
 
@@ -273,8 +271,22 @@ fn allocation_tag_set(allocation: &UsageAllocation) -> Vec<(String, String)> {
     tags
 }
 
-/// Why a set of usage allocations cannot be accepted for the quantity `members`
-/// reported, or `None` when it can.
+/// What a caller whose allocated shares do not add up to the quantity they split is told.
+///
+/// Entirely fixed text, as recorded: the first clause of the sentence
+/// `InvalidUsageAllocationsException` documents for its class. Neither the sum nor the
+/// quantity is interpolated — the requirement is that the two are equal, and the caller holds
+/// both values already.
+pub const ALLOCATION_SUM_MESSAGE: &str =
+    "Sum of allocated usage quantities is not equal to the usage quantity.";
+
+/// What a caller whose allocations spell their shares in the other member of the quantity
+/// pair is told: the sentence `InvalidUsageAllocationsException` documents for its class,
+/// verbatim and whole, since no recording of this service shows a clause of it on its own.
+pub const MISMATCHED_QUANTITY_TYPE_MESSAGE: &str = "Sum of allocated usage quantities is not equal to the usage quantity, or the allocations don't use the same type of quantity (whole number or decimal) as the usage quantity.";
+
+/// Why a set of usage allocations cannot be accepted for the quantity reported, or
+/// `None` when it can.
 ///
 /// The rules come from `MeterUsageRequest$UsageAllocations` /
 /// `UsageRecord$UsageAllocations`: "The sum of all UsageAllocation quantities must
@@ -288,7 +300,6 @@ fn allocation_tag_set(allocation: &UsageAllocation) -> Vec<(String, String)> {
 pub fn allocations_problem(
     allocations: &[UsageAllocation],
     quantity: ReportedQuantity,
-    members: QuantityMembers,
 ) -> Option<String> {
     if allocations.is_empty() {
         return None;
@@ -300,20 +311,12 @@ pub fn allocations_problem(
             Err(problem) => return Some(problem),
         };
         if reported.form != quantity.form {
-            return Some(format!(
-                "Allocations must use the same type of quantity as the usage quantity: {} with {}",
-                quantity.form.member(ALLOCATED_QUANTITY_MEMBERS),
-                quantity.form.member(members)
-            ));
+            return Some(MISMATCHED_QUANTITY_TYPE_MESSAGE.to_string());
         }
         allocated += i128::from(reported.value.units());
     }
-    if allocated != i128::from(quantity.value.units()) {
-        return Some(format!(
-            "Sum of allocated usage quantities ({}) is not equal to the usage quantity ({})",
-            Quantity::saturating_from_units(allocated),
-            quantity.value
-        ));
+    if !quantity.value.totals(allocated) {
+        return Some(ALLOCATION_SUM_MESSAGE.to_string());
     }
     let mut tag_sets: Vec<Vec<(String, String)>> =
         allocations.iter().map(allocation_tag_set).collect();

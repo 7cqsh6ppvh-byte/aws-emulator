@@ -201,7 +201,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // WHERE the caller is metering from, before anything the request carries is read:
+        // `PlatformNotSupportedException` is this operation's modelled refusal for a platform
+        // the service does not meter from, and the platforms it does meter from sign with
+        // their own role credential, so a caller presenting any other credential is refused
+        // that — the call cannot be served from there whatever it names.
+        if !crate::service::caller_platform::signed_by_a_platform_role(ctx) {
+            return Err(
+                RegisterUsageErrorModeled::PlatformNotSupportedException(
+                    PlatformNotSupportedException {
+                        message: Some(
+                            crate::service::caller_platform::REGISTER_USAGE_UNSUPPORTED_PLATFORM_MESSAGE
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Then what the REQUEST has to carry to be read at all: `ProductCode` is
+        // `@required`, and the shape it targets admits the empty string (`@length` 0..255),
+        // so a request that named no product is refused as the constraint violation it is
+        // rather than treated as naming a product nobody published.
+        if let Some(clause) = crate::service::required_members::empty_required_member(
+            crate::service::required_members::PRODUCT_CODE_MEMBER,
+            &input.product_code,
+        ) {
+            return Err(RegisterUsageError::validation(clause));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RegisterUsageErrorModeled::InternalServiceErrorException(
                 InternalServiceErrorException {
@@ -219,9 +248,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let product = state.products.get(&input.product_code).ok_or_else(|| {
             RegisterUsageErrorModeled::InvalidProductCodeException(InvalidProductCodeException {
-                message: Some(format!(
-                    "The product code {} does not match the product code used for publishing the product",
-                    input.product_code
+                message: Some(crate::state::invalid_product_code_message(
+                    &input.product_code,
                 )),
             })
         })?;

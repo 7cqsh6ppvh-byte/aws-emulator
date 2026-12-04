@@ -105,6 +105,18 @@ pub struct Product {
     pub public_key_versions: BTreeMap<i32, PublicKeyEntry>,
 }
 
+/// What a caller whose request names a product no seller published here is told.
+///
+/// The one wording for the whole service, so the three operations that resolve a product
+/// code cannot word their `InvalidProductCodeException` differently: the member that named
+/// the product, the code it carried, and the verdict. A request that named no code at all is
+/// refused before any lookup, as the request-level refusal it is, so there is no codeless
+/// form of this sentence.
+#[must_use]
+pub fn invalid_product_code_message(product_code: &str) -> String {
+    format!("ProductCode: {product_code} is invalid")
+}
+
 /// The key a `RegisterUsage` registration is stored under: the product, the public
 /// key version it registered with, and the caller's nonce (empty when it sent none).
 pub type RegistrationKey = (String, i32, String);

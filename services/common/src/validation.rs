@@ -431,6 +431,39 @@ pub fn refusing_violations_with_mapped_echoes<O: Operation>(
     )
 }
 
+/// [`refusing_violations_with_mapped_echoes`], with the renderings the service states for a
+/// STRUCTURE ([`PrintedStructures`]) and for an INSTANT ([`InstantRendering`]) inside the value
+/// a clause quotes.
+///
+/// Both are facts about the layer a service reproduces rather than about the model — AWS's own
+/// refusals carry both structure forms and both instant forms — and a clause quoting a
+/// COLLECTION of structures quotes their members, so there is no rendering of such a value
+/// without the two choices. Everything else is
+/// [`refusing_violations_with_mapped_echoes`]'s: the same collecting walk, the same
+/// violations, the same lists and the same per-value and per-message echo bounds.
+#[must_use]
+pub fn refusing_violations_with_mapped_echoes_printing<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    structures: PrintedStructures,
+    instants: InstantRendering,
+) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
+    let refusing = violations_in::<O>(
+        protocol,
+        req,
+        Echoes::MappedRenderingsPrinting(structures, instants),
+    );
+    let lists = refusing.lists;
+    (
+        refusing
+            .violations
+            .into_iter()
+            .zip(refusing.echoes)
+            .collect(),
+        lists,
+    )
+}
+
 /// [`refusing_violations_with_mapped_echoes`], over as many member POSITIONS as the SERVICE
 /// states rather than this module's own [`MAX_RECORDED_LEAVES`].
 ///
@@ -858,6 +891,9 @@ pub(crate) enum Echoes {
     /// As [`Self::MappedRenderings`], over as many member positions as the SERVICE states
     /// ([`refusing_violations_with_mapped_echoes_over`]) instead of [`MAX_RECORDED_LEAVES`].
     MappedRenderingsOver(usize),
+    /// As [`Self::MappedRenderings`], with the renderings the service states for a STRUCTURE
+    /// and for an INSTANT ([`refusing_violations_with_mapped_echoes_printing`]).
+    MappedRenderingsPrinting(PrintedStructures, InstantRendering),
     /// As [`Self::RenderingsOver`], with a structure rendered over every member its shape
     /// declares ([`refusing_violations_with_declared_echoes_over`]).
     DeclaredRenderingsOver(usize),
@@ -929,6 +965,73 @@ pub(crate) enum StructureForm {
 /// and both the member NAMES and their ORDER are then the model's, as they are for a
 /// structure written against its own schema.
 pub type DeclaringShapes = &'static [&'static Schema];
+
+/// How a clause states a STRUCTURE inside the value it quotes.
+///
+/// Both forms are printed by AWS, by different layers: the client SDKs print the members a
+/// request SET, while the server-side validation layer in front of a service prints every
+/// member the shape declares, with one the request left unset as [`UNSET_MEMBER`]. Which one a
+/// service states is a fact about the layer it reproduces, so it is stated beside the other
+/// renderings a service chooses (`crate::submitted_collections::StatedClause`) rather than
+/// picked here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PrintedStructures {
+    /// The members the request SET, in the order the value wrote them.
+    #[default]
+    MembersSubmitted,
+    /// Every member the shape DECLARES, in declaration order, with an unset one printed as
+    /// [`UNSET_MEMBER`].
+    MembersDeclared,
+}
+
+impl PrintedStructures {
+    /// The walk's own form for this choice.
+    fn form(self) -> StructureForm {
+        match self {
+            Self::MembersSubmitted => StructureForm::MembersSet,
+            Self::MembersDeclared => StructureForm::EveryMemberDeclared,
+        }
+    }
+}
+
+/// How a clause renders an INSTANT inside the value it quotes.
+///
+/// A timestamp has two renderings in AWS's own refusals, and which one a clause carries is a
+/// fact about the layer being reproduced rather than about the model: the MODELLED wire form
+/// ([`modelled_instant`]), and the printed DATE a Java-based validation layer states a
+/// `Date`-valued member with ([`printed_instant`]). A clause quoting a STRUCTURE quotes its
+/// instant members too, so there is no rendering of such a value without this choice — hence
+/// the seam, beside the other renderings a service states for itself
+/// (`crate::submitted_collections::PatternRendering`, `crate::submitted_collections::MapEntryOrder`).
+///
+/// The CHECK never reads this: it is the clause's rendering alone.
+pub type InstantRendering = fn(&DateTime) -> String;
+
+/// An instant as the MODEL spells it on the wire — the rendering the framework's own
+/// validating walk states, and the default every mode here keeps.
+#[must_use]
+pub fn modelled_instant(value: &DateTime) -> String {
+    value.to_string()
+}
+
+/// An instant as a printed DATE: the day of the week, the calendar date, the time of day in
+/// UTC and the year (`Wed Jan 01 00:00:00 UTC 2020`), which is how a Java-based validation
+/// layer prints a `Date`-valued member inside the value a clause quotes.
+///
+/// THE HOME for that rendering, so two services cannot print one instant two ways. An instant
+/// no calendar date can hold is stated by its epoch second, which is all there is to say about
+/// it.
+#[must_use]
+pub fn printed_instant(value: &DateTime) -> String {
+    let secs = value.secs();
+    match ::chrono::DateTime::from_timestamp(secs, 0) {
+        Some(at) => at.format(PRINTED_INSTANT_FORMAT).to_string(),
+        None => secs.to_string(),
+    }
+}
+
+/// The format [`printed_instant`] states an instant in.
+const PRINTED_INSTANT_FORMAT: &str = "%a %b %d %H:%M:%S UTC %Y";
 
 /// How the rendering of a value the model marks `@sensitive` reaches a clause.
 ///
@@ -1132,6 +1235,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         StructureForm::MembersSet,
                         MapForm::Entries,
                         MAX_RESTORED_ECHO,
+                        None,
                     )
                     .into_iter()
                     .unzip();
@@ -1161,6 +1265,38 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         StructureForm::MembersSet,
                         MapForm::Entries,
                         MAX_RESTORED_ECHO,
+                        None,
+                    )
+                    .into_iter()
+                    .unzip();
+                    Refusing {
+                        violations,
+                        lists,
+                        echoes,
+                    }
+                }
+                Echoes::MappedRenderingsPrinting(structures, instants) => {
+                    // The same one read as `MappedRenderings`, with the renderings the service
+                    // states for a STRUCTURE and for an INSTANT: the lists are collected on the
+                    // same condition and from the same built input, and every other form is
+                    // that mode's.
+                    let wanted = violations
+                        .iter()
+                        .any(|violation| list_of_element(&violation.path).is_some());
+                    let lists = if wanted {
+                        submitted_lists(&input, schema)
+                    } else {
+                        HashMap::new()
+                    };
+                    let (violations, echoes) = echoed_over(
+                        violations,
+                        &input,
+                        schema,
+                        MAX_RECORDED_LEAVES,
+                        structures.form(),
+                        MapForm::Entries,
+                        MAX_RESTORED_ECHO,
+                        Some(instants),
                     )
                     .into_iter()
                     .unzip();
@@ -1179,6 +1315,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         StructureForm::EveryMemberDeclared,
                         MapForm::Unrendered,
                         MAX_RESTORED_ECHO,
+                        None,
                     )
                     .into_iter()
                     .unzip();
@@ -1197,6 +1334,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         StructureForm::EveryMemberDeclared,
                         MapForm::Unrendered,
                         max_echo,
+                        None,
                     )
                     .into_iter()
                     .unzip();
@@ -1217,6 +1355,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         max_render,
                         max_render,
                         SensitiveValues::Disclosed,
+                        None,
                     )
                     .into_iter()
                     .unzip();
@@ -1237,6 +1376,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         max_render,
                         max_render,
                         SensitiveValues::Disclosed,
+                        None,
                     )
                     .into_iter()
                     .unzip();
@@ -1255,6 +1395,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         StructureForm::MembersPrinted(printed),
                         MapForm::Unrendered,
                         MAX_RESTORED_ECHO,
+                        None,
                     )
                     .into_iter()
                     .unzip();
@@ -1275,6 +1416,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         MAX_RESTORED_ECHO,
                         MAX_RESTORED_ECHO,
                         SensitiveValues::Redacted,
+                        None,
                     );
                     let (violations, echoes) = echoed.into_iter().unzip();
                     Refusing {
@@ -1760,6 +1902,7 @@ pub fn with_submitted_echoes_over(
         StructureForm::MembersSet,
         MapForm::Unrendered,
         MAX_RESTORED_ECHO,
+        None,
     )
 }
 
@@ -1778,6 +1921,7 @@ fn echoed_over(
     structures: StructureForm,
     maps: MapForm,
     max_echo: usize,
+    instants: Option<InstantRendering>,
 ) -> Vec<(Violation, SubmittedEcho)> {
     echoed_over_rendering_up_to(
         violations,
@@ -1789,6 +1933,7 @@ fn echoed_over(
         max_echo,
         MAX_RESTORED_ECHO,
         SensitiveValues::Disclosed,
+        instants,
     )
 }
 
@@ -1819,6 +1964,7 @@ fn echoed_over_withholding_sensitive(
         max_echo,
         MAX_RESTORED_ECHO,
         SensitiveValues::Withheld,
+        None,
     )
 }
 
@@ -1840,6 +1986,7 @@ fn echoed_over_rendering_up_to(
     max_echo: usize,
     max_render: usize,
     sensitive_values: SensitiveValues,
+    instants: Option<InstantRendering>,
 ) -> Vec<(Violation, SubmittedEcho)> {
     echoed_and_rendered_over(
         violations,
@@ -1851,6 +1998,7 @@ fn echoed_over_rendering_up_to(
         max_echo,
         max_render,
         sensitive_values,
+        instants,
     )
     .0
 }
@@ -1883,6 +2031,7 @@ fn echoed_and_rendered_over(
     max_echo: usize,
     max_render: usize,
     sensitive_values: SensitiveValues,
+    instants: Option<InstantRendering>,
 ) -> EchoedAndRendered {
     // A refusal that states no value at all (an absent `@required` member is the common
     // case) is not worth a walk over the whole input. A violation whose value the
@@ -1909,6 +2058,7 @@ fn echoed_and_rendered_over(
         max_echo,
         max_render,
         sensitive_values,
+        instants,
     );
     // ONE pass over the renderings builds the lookup, so the cost is O(positions) rather
     // than O(violations x positions).
@@ -3101,12 +3251,13 @@ pub fn submitted_renderings_over(
         MAX_RESTORED_ECHO,
         MAX_RESTORED_ECHO,
         SensitiveValues::Disclosed,
+        None,
     )
 }
 
 /// [`submitted_renderings_over`], with the STRUCTURE and MAP forms the caller states, the
-/// ceiling one LEAF rendering is kept up to and the ceiling one COMPOSITE rendering is kept
-/// up to: the one walk every form runs.
+/// ceiling one LEAF rendering is kept up to, the ceiling one COMPOSITE rendering is kept
+/// up to and the rendering an INSTANT takes: the one walk every form runs.
 #[allow(clippy::too_many_arguments)]
 fn renderings_in(
     input: &dyn SerializableStruct,
@@ -3117,6 +3268,7 @@ fn renderings_in(
     max_echo: usize,
     max_render: usize,
     sensitive_values: SensitiveValues,
+    instants: Option<InstantRendering>,
 ) -> Vec<(String, Option<String>)> {
     // The ONLY walk that composes renderings: a caller that reads one named leaf
     // ([`submitted_leaves`], [`submitted_lists`]) pays nothing for them.
@@ -3128,6 +3280,7 @@ fn renderings_in(
         structures,
         maps,
         sensitive_values,
+        instants,
         ..SubmittedValues::default()
     };
     let _ = walk.write_struct(schema, input);
@@ -3548,6 +3701,9 @@ struct SubmittedValues {
     /// discloses in its refusals is that service's own fact, and a walk that withheld them
     /// unasked would drop the value half from clauses whose recordings carry it.
     sensitive_values: SensitiveValues,
+    /// How an INSTANT renders inside a value this walk composes ([`InstantRendering`]), or
+    /// `None` for [`modelled_instant`], the form the framework's own walk states.
+    instants: Option<InstantRendering>,
     /// The member positions this walk may visit and record, or `None` for
     /// [`MAX_RECORDED_LEAVES`], the count this module states. A caller whose model
     /// declares a collection larger than that count states its own ceiling
@@ -4150,7 +4306,11 @@ impl ShapeSerializer for SubmittedValues {
     }
 
     fn write_timestamp(&mut self, schema: &Schema, value: &DateTime) -> Result<(), SerdeError> {
-        self.leaf(schema, None, Some(&value.to_string()));
+        let rendered = match self.instants {
+            Some(instants) => instants(value),
+            None => modelled_instant(value),
+        };
+        self.leaf(schema, None, Some(&rendered));
         Ok(())
     }
 

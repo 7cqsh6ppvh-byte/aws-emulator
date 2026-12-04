@@ -42,8 +42,8 @@
 //!   single product those licenses grant — so a set of ARNs that does not resolve to
 //!   one published product, for the customers the records name, inside the licenses'
 //!   activation periods, is `InvalidLicenseException`.
-//! * A request that names neither identifies no product at all, which is the legacy
-//!   style missing the code it requires: `InvalidProductCodeException`.
+//! * A request that names neither identifies no product at all: it supplied nothing for the
+//!   member that names one, and is refused as that absent member.
 //!
 //! A license is the agreement the usage is billed under, so it is part of the ledger's
 //! de-duplication key: one buyer holding two licenses for one product meters under each
@@ -267,18 +267,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whole-batch validation first: a request that is invalid is not partly
         // applied, so nothing is written until every record has been checked.
         //
-        // What each record must carry to be read at all is answered before the product
-        // is identified: its quantity, the instant its usage falls at and the customer
-        // it meters for are the record's own, so they hold whichever identifier names
-        // the product — and a batch carrying an instant outside the window "is not
-        // processed" at all.
+        // Which identifier names the product, and so which refusal an unresolvable one
+        // is: the request's own `ProductCode` when it carries one (the member's `""`
+        // default names no product), otherwise the licenses the records carry.
+        let named_product_code = input.product_code.clone().unwrap_or_default();
+        let licensed = named_product_code.is_empty()
+            && input
+                .usage_records
+                .iter()
+                .any(|record| record_license_arn(record).is_some());
+
+        // A `ProductCode` is the REQUEST's own member, so it is resolved before the
+        // records are read at all: a batch naming a product nobody published is refused
+        // for that, not for what one of its records reports. A request naming NEITHER
+        // identifier supplied nothing for the member that names the product — the
+        // member's `""` default names no product — so it is refused as the absent member
+        // it is rather than as a product code nobody published.
+        let named_product = if licensed {
+            None
+        } else {
+            if named_product_code.is_empty() {
+                return Err(BatchMeterUsageError::validation(
+                    crate::service::required_members::absent_required_member(
+                        crate::service::required_members::PRODUCT_CODE_MEMBER,
+                    ),
+                ));
+            }
+            if !state.products.contains_key(&named_product_code) {
+                return Err(BatchMeterUsageErrorModeled::InvalidProductCodeException(
+                    InvalidProductCodeException {
+                        message: Some(crate::state::invalid_product_code_message(
+                            &named_product_code,
+                        )),
+                    },
+                )
+                .into());
+            }
+            Some(named_product_code)
+        };
+
+        // What each record REPORTS, and what it says about the usage it reports: the
+        // quantity it carries and how that quantity is split are arithmetic among the
+        // record's own members, the instant it falls at is its own too — a batch carrying
+        // one outside the window "is not processed" at all — and so is the customer it
+        // meters for. A license is read out of the same record, so all of them are
+        // answered before the agreement that record names is resolved.
         let now = crate::state::now_epoch_secs();
         for record in &input.usage_records {
             // One quantity per record, in whichever of its two quantity members spelled
             // it. A record that names both reports no single quantity, and the model
             // declares no error of this operation for a member combination that cannot
             // hold together, so the batch is refused as invalid input.
-            record_quantity(record).map_err(BatchMeterUsageError::validation)?;
+            let reported = record_quantity(record).map_err(BatchMeterUsageError::validation)?;
+            // The record's allocations split the record's OWN quantity, so whether they
+            // add up is arithmetic among the members it carries: a record whose allocated
+            // shares do not sum to what it reported is refused as the allocation failure
+            // it is, whichever identifier names the batch's product.
+            if let Some(message) = crate::state::allocations_problem(
+                record.usage_allocations.as_deref().unwrap_or_default(),
+                reported,
+            ) {
+                return Err(
+                    BatchMeterUsageErrorModeled::InvalidUsageAllocationsException(
+                        InvalidUsageAllocationsException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                );
+            }
             if let Some(message) = crate::state::usage_instant_problem(
                 record.timestamp.secs(),
                 now,
@@ -306,35 +363,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // Which identifier names the product, and so which refusal an unresolvable one
-        // is: the request's own `ProductCode` when it carries one (the member's `""`
-        // default names no product), otherwise the licenses the records carry.
-        let named_product_code = input.product_code.clone().unwrap_or_default();
-        let licensed = named_product_code.is_empty()
-            && input
-                .usage_records
-                .iter()
-                .any(|record| record_license_arn(record).is_some());
         // "Each BatchMeterUsage request is for only one product": every record is
-        // metered against this one published product, so an identifier that resolves to
-        // no single published product fails the whole call.
-        let product_code = if licensed {
-            let licensed_usages: Vec<crate::state::LicensedUsage<'_>> = input
-                .usage_records
-                .iter()
-                .map(|record| crate::state::LicensedUsage {
-                    license_arn: record_license_arn(record),
-                    customer: record_customer(record).unwrap_or_default(),
-                    timestamp_secs: record.timestamp.secs(),
-                })
-                .collect();
-            state.licensed_product(&licensed_usages).ok_or_else(|| {
-                BatchMeterUsageErrorModeled::InvalidLicenseException(InvalidLicenseException {
-                    message: Some(crate::state::INVALID_LICENSE_MESSAGE.to_string()),
-                })
-            })?
-        } else {
-            named_product_code
+        // metered against this one published product, so a set of licenses that resolves
+        // to no single published product fails the whole call.
+        let product_code = match named_product {
+            Some(product_code) => product_code,
+            None => {
+                let licensed_usages: Vec<crate::state::LicensedUsage<'_>> = input
+                    .usage_records
+                    .iter()
+                    .map(|record| crate::state::LicensedUsage {
+                        license_arn: record_license_arn(record),
+                        customer: record_customer(record).unwrap_or_default(),
+                        timestamp_secs: record.timestamp.secs(),
+                    })
+                    .collect();
+                state.licensed_product(&licensed_usages).ok_or_else(|| {
+                    BatchMeterUsageErrorModeled::InvalidLicenseException(InvalidLicenseException {
+                        message: Some(crate::state::INVALID_LICENSE_MESSAGE.to_string()),
+                    })
+                })?
+            }
         };
         // Only the two sets the decisions below read are taken out of the store, so the
         // immutable borrow ends before the ledger writes without copying the whole
@@ -343,7 +392,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let product = state.products.get(&product_code).ok_or_else(|| {
                 BatchMeterUsageErrorModeled::InvalidProductCodeException(
                     InvalidProductCodeException {
-                        message: Some(invalid_product_code_message(&product_code)),
+                        message: Some(crate::state::invalid_product_code_message(&product_code)),
                     },
                 )
             })?;
@@ -355,7 +404,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // What the identified product decides, record by record.
         for record in &input.usage_records {
-            let reported = record_quantity(record).map_err(BatchMeterUsageError::validation)?;
             if !dimensions.contains(&record.dimension) {
                 return Err(BatchMeterUsageErrorModeled::InvalidUsageDimensionException(
                     InvalidUsageDimensionException {
@@ -366,20 +414,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
                 .into());
-            }
-            if let Some(message) = crate::state::allocations_problem(
-                record.usage_allocations.as_deref().unwrap_or_default(),
-                reported,
-                crate::state::USAGE_RECORD_QUANTITY_MEMBERS,
-            ) {
-                return Err(
-                    BatchMeterUsageErrorModeled::InvalidUsageAllocationsException(
-                        InvalidUsageAllocationsException {
-                            message: Some(message),
-                        },
-                    )
-                    .into(),
-                );
             }
         }
 
@@ -487,21 +521,6 @@ fn record_license_arn(record: &UsageRecord) -> Option<&str> {
         .license_arn
         .as_deref()
         .filter(|license_arn| !license_arn.is_empty())
-}
-
-/// What a caller whose request names no published product is told.
-///
-/// `InvalidProductCodeException` is documented as "The product code passed does not
-/// match the product code used for publishing the product" — which is the whole of it
-/// for a request that passed no code at all, while one that did passed names it.
-fn invalid_product_code_message(product_code: &str) -> String {
-    if product_code.is_empty() {
-        return "The product code passed does not match the product code used for publishing the product"
-            .to_string();
-    }
-    format!(
-        "The product code {product_code} does not match the product code used for publishing the product"
-    )
 }
 
 /// The quantity one record reports, in whichever of its two quantity members spelled

@@ -40,10 +40,19 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
-};
+use ::service_common::submitted_collections::StatedClauseTable;
+use smithy_server_runtime::{http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service};
 use std::sync::Arc;
+
+/// Whether the caller is metering from a platform this service meters from, and the sentences
+/// the two operations that require one refuse it with.
+pub mod caller_platform;
+
+/// How a `@required` member the request submitted EMPTY is refused.
+pub mod required_members;
+
+/// The facts this service states about its own boundary constraint clauses.
+pub mod submitted_collections;
 
 /// The `com-amazonaws-marketplacemetering-awsmpmeteringservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -52,6 +61,14 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The two operations whose input declares a bounded COLLECTION member, each served
+    /// through the shared pass that lets a clause about such a member quote the collection the
+    /// request carried ([`::service_common::submitted_collections::StatedClauseTable`]). Keyed
+    /// by the routing key the protocol resolves — the key the generated table uses — and built
+    /// from the SAME shared engine, so a wrapped operation reads and writes the one store.
+    /// Held on the service because [`Service::override_operation`] hands back a borrow of
+    /// `self`.
+    stated_clauses: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -59,8 +76,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let mut stated_clauses = StatedClauseTable::new(submitted_collections::stated_clause());
+        stated_clauses
+            .quoting(crate::ops::batch_meter_usage::BatchMeterUsage::new(
+                Arc::clone(&engine),
+            ))
+            .quoting(crate::ops::meter_usage::MeterUsage::new(Arc::clone(&engine)));
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            stated_clauses: stated_clauses.finish(),
         }
     }
 }
@@ -105,26 +129,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Serve the two operations whose input declares a bounded collection member through
+        // the shared pass that lets a clause about such a member state the collection the
+        // request carried. The routing DECISION is not overridden: the key is resolved by the
+        // model's own protocol, and a request this table does not hold — the two operations
+        // that declare no such member, where the pass could never produce a clause — is
+        // declined here so the generated routing table serves it exactly as it did.
+        let operation = self.definition().protocol().routing_key(req).ok()?;
+        self.definition().routing_table().get(operation)?;
+        self.stated_clauses.get(operation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        stated_refusal(refusal)
     }
 
     fn override_routing_error(
@@ -154,4 +174,70 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let _ = error;
         None
     }
+}
+
+/// The expressions this service publishes as the model declares them, anchors included.
+///
+/// A `@pattern` clause quotes the expression the API publishes for the member's SHAPE, and one
+/// API publishes both forms: the expression inside the whole-value pair for one shape, and the
+/// model's own text for another. Which it is cannot be read off the text — both are spelled
+/// `^…$` in the model — so it is reference data about the shape, keyed by the expression and
+/// holding for every member that targets it.
+///
+/// The one row here is the expression a tag's two members share
+/// (`smithy_query(query="shape", shape="Tag")`: `TagKey` and `TagValue` carry the same
+/// `@pattern`); every other expression of this service is quoted with the pair dropped, which
+/// is the shared default.
+const PUBLISHED_AS_DECLARED: &[&str] = &[r"^[a-zA-Z0-9+ -=._:\/@]+$"];
+
+/// How a clause of this service quotes the expression a `@pattern` requirement names.
+fn quoted_expression(expression: &str) -> String {
+    ::service_common::validation::unanchored_unless_published_as_declared(
+        expression,
+        PUBLISHED_AS_DECLARED,
+    )
+}
+
+/// `refusal` stated the way this service states a boundary constraint refusal, or `None` for a
+/// refusal that is not one (an unauthenticated caller keeps the framework's 403 and wording).
+///
+/// The envelope is the framework's and is not restated: same HTTP 400, same
+/// `ValidationException` code, same `N validation error(s) detected: ` prefix, same
+/// `Value '<value>' at '<member path>' failed to satisfy constraint: <requirement>` clause,
+/// same member paths and the same requirement sentences. What this service states is the
+/// RENDERING of two of that clause's interpolated slots, each a value a client matches
+/// verbatim:
+///
+/// * the VALUE slot for a COLLECTION whose `@length` a request broke: a list is quoted as the
+///   wire rendering of what the request carried (`[]` for an empty list, `{}` for an empty
+///   map), never as the walk's own `<n> items` / `<n> entries` summary — text no caller sent.
+///   This seam is handed the violations and not the request they were found in, so the
+///   collections it can state are the ones that summary determines completely; a summary of
+///   any other size needs the request's own elements, which is what the per-operation pass in
+///   `EmulatedService::new` states for the two operations that declare such a member
+///   ([`submitted_collections`]).
+/// * the REQUIREMENT slot for a `@pattern`: the expression is quoted as the API publishes it
+///   ([`quoted_expression`]) — without the `^` / `$` the model wraps it in to turn Smithy's
+///   find into a whole-value match, except for the shapes this service publishes the model's
+///   own text for ([`PUBLISHED_AS_DECLARED`]), so a client that lifts the expression out of
+///   the message and re-validates locally gets the one the API documents. The CHECK is
+///   unchanged: it still runs the model's pattern as written.
+///
+/// Both renderings are shared by every service on a JSON protocol (this one answers
+/// awsJson1_1), so both are reached in `service-common` rather than spelled here, and they
+/// cover every constrained member of every operation this service models — not the members a
+/// recording happened to break.
+fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    let stated = violations
+        .iter()
+        .cloned()
+        .map(::service_common::validation_message::quoting_an_empty_submitted_collection)
+        .collect();
+    ::service_common::validation_message::aws_validation_refusal_with(
+        &Refusal::Invalid(stated),
+        quoted_expression,
+    )
 }

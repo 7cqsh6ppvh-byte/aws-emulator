@@ -215,9 +215,29 @@ fn seeded() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-/// Call one operation and return `(http status, parsed body)`.
+/// The security token a temporary credential is served with — what SigV4 presents beside
+/// the key id when the caller signed with the compute platform's own role (an EC2 instance
+/// role, an ECS task role, an EKS service-account role, an AgentCore execution role).
+///
+/// `MeterUsage` and `RegisterUsage` are served only to such a caller, so every call in this
+/// suite that is not about that gate presents one; the value itself is never read.
+const PLATFORM_SECURITY_TOKEN: &str = "IQoJb3JpZ2luX2VjEXAMPLEPLATFORMROLESESSION";
+
+/// Call one operation and return `(http status, parsed body)`, signed as software running on
+/// a supported compute platform.
 async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = http::Request::builder()
+    call_presenting(router, operation, body, Some(PLATFORM_SECURITY_TOKEN)).await
+}
+
+/// [`call`], presenting `security_token` — `None` for a caller signing with an IAM user's
+/// long-term access key, which is no compute platform's role.
+async fn call_presenting(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+    security_token: Option<&str>,
+) -> (u16, Value) {
+    let mut builder = http::Request::builder()
         .method("POST")
         .uri("/")
         // The routing signal an SDK request carries: the SigV4 credential scope names
@@ -230,7 +250,11 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
         )
         .header("host", "metering.marketplace.us-east-1.amazonaws.com")
         .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("AWSMPMeteringService.{operation}"))
+        .header("x-amz-target", format!("AWSMPMeteringService.{operation}"));
+    if let Some(security_token) = security_token {
+        builder = builder.header("x-amz-security-token", security_token);
+    }
+    let request = builder
         .body(Bytes::from(
             serde_json::to_vec(body).expect("the request body serializes"),
         ))
@@ -1292,7 +1316,7 @@ async fn batch_meter_usage_refuses_an_invalid_request_whole() {
             "no product code at all",
             json!({"UsageRecords": [good(now - 10)]}),
             400,
-            "InvalidProductCodeException",
+            "ValidationException",
         ),
         (
             "one record past the 24-hour window",
@@ -2269,22 +2293,22 @@ async fn batch_meter_usage_refuses_license_arns_that_do_not_resolve() {
 }
 
 /// `InvalidProductCodeException` stays the refusal of a request whose own `ProductCode`
-/// names no published product — including the request that names neither identifier,
-/// whose message names no code because none was passed.
+/// names no published product, while a request that names NEITHER identifier supplied
+/// nothing for that member at all and is refused as the absent member it is.
 #[tokio::test]
 async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
     let (router, _engine) = seeded();
     let now = now_secs();
 
-    let rows: &[(&str, Value, String)] = &[
+    // (case, the request, the error code, the message)
+    let rows: &[(&str, Value, &str, String)] = &[
         (
             "a product code nobody published, even where the records carry licenses",
             json!({"ProductCode": UNKNOWN_PRODUCT, "UsageRecords": [
                 licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
             ]}),
-            format!(
-                "The product code {UNKNOWN_PRODUCT} does not match the product code used for publishing the product"
-            ),
+            "InvalidProductCodeException",
+            format!("ProductCode: {UNKNOWN_PRODUCT} is invalid"),
         ),
         (
             "neither a product code nor a license anywhere in the request",
@@ -2292,20 +2316,31 @@ async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
                 {"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
                  "Dimension": "Users", "Quantity": 1},
             ]}),
-            "The product code passed does not match the product code used for publishing the product"
+            "ValidationException",
+            "Value null at 'productCode' failed to satisfy constraint: Member must not be null"
+                .to_string(),
+        ),
+        (
+            "a product code sent as the empty string, which names no product either",
+            json!({"ProductCode": "", "UsageRecords": [
+                {"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
+                 "Dimension": "Users", "Quantity": 1},
+            ]}),
+            "ValidationException",
+            "Value null at 'productCode' failed to satisfy constraint: Member must not be null"
                 .to_string(),
         ),
     ];
 
-    for (case, body, expected) in rows {
+    for (case, body, code, expected) in rows {
         let (status, answered) = call(&router, "BatchMeterUsage", body).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected HTTP 400, got {status}: {answered}"
         );
         assert!(
-            error_code(&answered).contains("InvalidProductCodeException"),
-            "case {case:?}: expected InvalidProductCodeException, got {}",
+            error_code(&answered).contains(code),
+            "case {case:?}: expected {code}, got {}",
             error_code(&answered)
         );
         assert_eq!(
@@ -2409,4 +2444,583 @@ async fn an_out_of_window_instant_is_refused_naming_that_instant() {
             .is_empty(),
         "a request refused for its instants meters nothing"
     );
+}
+
+/// An `ARN` naming a license nobody granted here, so nothing resolves it.
+const UNGRANTED_LICENSE: &str =
+    "arn:aws:license-manager::315241236658:license:l-ffffffffffffffffffffffffffffffff";
+
+/// The seeded registration token `ResolveCustomer` resolves.
+fn seeded_token() -> &'static str {
+    token_rows()
+        .first()
+        .expect("the token table is seeded")
+        .token
+}
+
+/// One row of the platform-gate table: a call, and what it must be answered with.
+struct PlatformRow {
+    case: &'static str,
+    operation: &'static str,
+    /// Whether the caller presents the platform's own temporary credential.
+    platform: bool,
+    body: Value,
+    status: u16,
+    /// The error code, empty for a call that is served.
+    code: &'static str,
+    /// The member the message travels in, and its text.
+    member: &'static str,
+    message: &'static str,
+}
+
+/// An operation served only to software signing with the compute platform's own role
+/// refuses every other caller, before it reads anything of the request's own that the
+/// boundary did not already read — and an operation with no such requirement serves the
+/// same caller.
+///
+/// The rows differ along the operation, whether the caller presents the platform's
+/// temporary credential, and what the request itself carries.
+#[tokio::test]
+async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
+    let (router, _engine) = seeded();
+    let now = now_secs();
+
+    let metered = json!({"ProductCode": PRODUCT, "UsageDimension": "Users",
+                         "UsageQuantity": 1, "Timestamp": now - 60});
+    let registered = json!({"ProductCode": PRODUCT, "PublicKeyVersion": KEY_VERSION_CURRENT});
+
+    // The message `MeterUsage` and `RegisterUsage` refuse such a caller with.
+    let unauthorized =
+        "User is not authorized to call MeterUsage or calling from an unsupported platform.";
+    let unsupported = "This operation can only be called from within an ECS task or an EKS pod";
+    let refused = |case, operation, platform, body, code, member, message| PlatformRow {
+        case,
+        operation,
+        platform,
+        body,
+        status: 400,
+        code,
+        member,
+        message,
+    };
+    let served = |case, operation, platform, body| PlatformRow {
+        case,
+        operation,
+        platform,
+        body,
+        status: 200,
+        code: "",
+        member: "",
+        message: "",
+    };
+
+    let rows: Vec<PlatformRow> = vec![
+        refused(
+            "MeterUsage from a caller presenting no platform credential",
+            "MeterUsage",
+            false,
+            metered.clone(),
+            "AccessDeniedException",
+            "Message",
+            unauthorized,
+        ),
+        refused(
+            "MeterUsage for a product nobody published, from the same caller",
+            "MeterUsage",
+            false,
+            json!({"ProductCode": UNKNOWN_PRODUCT, "UsageDimension": "Users",
+                   "UsageQuantity": 1, "Timestamp": now - 60}),
+            "AccessDeniedException",
+            "Message",
+            unauthorized,
+        ),
+        refused(
+            "MeterUsage naming no product at all: the request is read first",
+            "MeterUsage",
+            false,
+            json!({"ProductCode": "", "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now - 60}),
+            "ValidationException",
+            "message",
+            "Value '' at 'productCode' failed to satisfy constraint: Member must have length greater than or equal to 1",
+        ),
+        refused(
+            "RegisterUsage from a caller presenting no platform credential",
+            "RegisterUsage",
+            false,
+            registered.clone(),
+            "PlatformNotSupportedException",
+            "message",
+            unsupported,
+        ),
+        refused(
+            "RegisterUsage for a product nobody published, from the same caller",
+            "RegisterUsage",
+            false,
+            json!({"ProductCode": UNKNOWN_PRODUCT, "PublicKeyVersion": KEY_VERSION_CURRENT}),
+            "PlatformNotSupportedException",
+            "message",
+            unsupported,
+        ),
+        refused(
+            "RegisterUsage naming no product at all: the platform decides first",
+            "RegisterUsage",
+            false,
+            json!({"ProductCode": "", "PublicKeyVersion": KEY_VERSION_CURRENT}),
+            "PlatformNotSupportedException",
+            "message",
+            unsupported,
+        ),
+        served(
+            "MeterUsage from the platform's own role",
+            "MeterUsage",
+            true,
+            metered,
+        ),
+        served(
+            "RegisterUsage from the platform's own role",
+            "RegisterUsage",
+            true,
+            registered,
+        ),
+        served(
+            "BatchMeterUsage, which no platform requirement binds",
+            "BatchMeterUsage",
+            false,
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 1},
+            ]}),
+        ),
+        served(
+            "ResolveCustomer, which no platform requirement binds",
+            "ResolveCustomer",
+            false,
+            json!({"RegistrationToken": seeded_token()}),
+        ),
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let token = row.platform.then_some(PLATFORM_SECURITY_TOKEN);
+        let (actual_status, answered) =
+            call_presenting(&router, row.operation, &row.body, token).await;
+        assert_eq!(
+            actual_status, row.status,
+            "case {case:?}: expected HTTP {}, got {actual_status}: {answered}",
+            row.status
+        );
+        if row.code.is_empty() {
+            continue;
+        }
+        assert_eq!(
+            error_code(&answered),
+            row.code,
+            "case {case:?}: expected {}, got {}",
+            row.code,
+            error_code(&answered)
+        );
+        let stated = answered.get(row.member).and_then(Value::as_str);
+        assert_eq!(
+            stated,
+            Some(row.message),
+            "case {case:?}: expected the member {:?} to carry {:?}, got {answered}",
+            row.member,
+            row.message
+        );
+    }
+}
+
+/// A `@required` member whose shape admits the empty string is refused when the request
+/// names nothing in it, before anything resolves what it names.
+///
+/// The rows differ along the operation and along how the request failed to name a
+/// product: the empty string, and the member left out of a request whose records name no
+/// license either.
+#[tokio::test]
+async fn a_required_member_that_names_nothing_is_refused_as_the_constraint_it_breaks() {
+    let (router, _engine) = seeded();
+    let now = now_secs();
+
+    let empty_value =
+        "Value '' at 'productCode' failed to satisfy constraint: Member must have length greater than or equal to 1";
+    let absent = "Value null at 'productCode' failed to satisfy constraint: Member must not be null";
+
+    // (case, the operation, the request, the message)
+    let rows: &[(&str, &str, Value, &str)] = &[
+        (
+            "MeterUsage with an empty product code",
+            "MeterUsage",
+            json!({"ProductCode": "", "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now - 60}),
+            empty_value,
+        ),
+        (
+            "RegisterUsage with an empty product code",
+            "RegisterUsage",
+            json!({"ProductCode": "", "PublicKeyVersion": KEY_VERSION_CURRENT}),
+            empty_value,
+        ),
+        (
+            "BatchMeterUsage with no product code and no license anywhere",
+            "BatchMeterUsage",
+            json!({"UsageRecords": [
+                {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 1},
+            ]}),
+            absent,
+        ),
+    ];
+
+    for (case, operation, body, message) in rows {
+        let (status, answered) = call(&router, operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {}",
+            error_code(&answered)
+        );
+        assert_eq!(
+            error_message(&answered),
+            *message,
+            "case {case:?}: expected {message:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
+}
+
+/// A boundary clause about a COLLECTION member quotes the collection the request carried,
+/// rendered the way a value is printed in such a message — never a count of its elements.
+///
+/// The rows differ along the operation, the collection's nesting depth, which element of
+/// an enclosing collection holds it, and whether the collection is empty or over its cap.
+#[tokio::test]
+async fn a_boundary_clause_quotes_the_collection_the_request_carried() {
+    let (router, _engine) = seeded();
+    let now = now_secs();
+
+    let allocation = |tags: Value| json!({"AllocatedUsageQuantity": 1, "Tags": tags});
+    let six_tags: Vec<Value> = (0..6)
+        .map(|index| json!({"Key": format!("k{index}"), "Value": format!("v{index}")}))
+        .collect();
+    let quoted_six_tags = (0..6)
+        .map(|index| format!("Tag(key=k{index}, value=v{index})"))
+        .collect::<Vec<String>>()
+        .join(", ");
+
+    // (case, the operation, the request, the clause)
+    let rows: &[(&str, &str, Value, String)] = &[
+        (
+            "MeterUsage with no allocation at all in its allocations",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now - 60, "UsageAllocations": []}),
+            "1 validation error detected: Value '[]' at 'usageAllocations' failed to satisfy \
+             constraint: Member must have length greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            "BatchMeterUsage, the FIRST record's allocations empty",
+            "BatchMeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 1, "UsageAllocations": []},
+            ]}),
+            "1 validation error detected: Value '[]' at 'usageRecords.1.member.usageAllocations' \
+             failed to satisfy constraint: Member must have length greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            "BatchMeterUsage, the SECOND record's allocations empty",
+            "BatchMeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 1},
+                {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 1, "UsageAllocations": []},
+            ]}),
+            "1 validation error detected: Value '[]' at 'usageRecords.2.member.usageAllocations' \
+             failed to satisfy constraint: Member must have length greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            "MeterUsage with one tag more than an allocation may carry",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now - 60,
+                   "UsageAllocations": [allocation(json!(six_tags))]}),
+            format!(
+                "1 validation error detected: Value '[{quoted_six_tags}]' at \
+                 'usageAllocations.1.member.tags' failed to satisfy constraint: Member must \
+                 have length less than or equal to 5"
+            ),
+        ),
+    ];
+
+    for (case, operation, body, clause) in rows {
+        let (status, answered) = call(&router, operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {}",
+            error_code(&answered)
+        );
+        assert_eq!(
+            &error_message(&answered),
+            clause,
+            "case {case:?}: expected {clause:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
+}
+
+/// A batch carrying more records than `BatchMeterUsage` accepts is refused with the
+/// records themselves quoted: each over every member its shape declares, in declaration
+/// order, with a member the request left unset printed as `null` and the instant it
+/// reports usage at printed as a date.
+#[tokio::test]
+async fn a_batch_over_the_record_cap_quotes_the_records_it_carried() {
+    let (router, _engine) = seeded();
+
+    // 2026-01-01T00:00:00Z, spelled here as the clause prints it rather than read back
+    // from the service, and fixed so the printed date is the test's own expected text.
+    let instant = 1_767_225_600_i64;
+    let printed_instant = "Thu Jan 01 00:00:00 UTC 2026";
+    // One more record than `UsageRecordList`'s `@length` maximum of 25.
+    let records: Vec<Value> = (0..26)
+        .map(|index| {
+            json!({"Timestamp": instant, "CustomerIdentifier": format!("customer-{index}"),
+                   "Dimension": "Users", "Quantity": 1})
+        })
+        .collect();
+    let quoted = (0..26)
+        .map(|index| {
+            format!(
+                "UsageRecord(timestamp={printed_instant}, customerIdentifier=customer-{index}, \
+                 dimension=Users, quantity=1, quantityAsDecimal=null, usageAllocations=null, \
+                 customerAWSAccountId=null, licenseArn=null)"
+            )
+        })
+        .collect::<Vec<String>>()
+        .join(", ");
+
+    let (status, answered) = call(
+        &router,
+        "BatchMeterUsage",
+        &json!({"ProductCode": PRODUCT, "UsageRecords": records}),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "a batch of 26 records is refused: got {status}: {answered}"
+    );
+    assert_eq!(
+        error_code(&answered),
+        "ValidationException",
+        "a batch over the cap is a boundary refusal, got {}",
+        error_code(&answered)
+    );
+    let expected = format!(
+        "1 validation error detected: Value '[{quoted}]' at 'usageRecords' failed to satisfy \
+         constraint: Member must have length less than or equal to 25"
+    );
+    assert_eq!(
+        error_message(&answered),
+        expected,
+        "case a batch of 26 records: expected {expected:?}, got {:?}",
+        error_message(&answered)
+    );
+}
+
+/// A `@pattern` requirement is quoted as the API publishes the expression for the
+/// member's shape: without the whole-value anchors the model wraps it in, except for the
+/// shape this service publishes the model's own text for.
+///
+/// The rows differ along the operation, the member, the nesting of the member and which
+/// of the two renderings the shape is published with.
+#[tokio::test]
+async fn a_pattern_requirement_is_quoted_as_the_api_publishes_it() {
+    let (router, _engine) = seeded();
+    let now = now_secs();
+
+    // (case, the operation, the request, the clause)
+    let rows: &[(&str, &str, Value, &str)] = &[
+        (
+            "ResolveCustomer with an empty registration token",
+            "ResolveCustomer",
+            json!({"RegistrationToken": ""}),
+            "1 validation error detected: Value '' at 'registrationToken' failed to satisfy \
+             constraint: Member must satisfy regular expression pattern: [\\s\\S]+",
+        ),
+        (
+            "MeterUsage with a product code the shape's characters exclude",
+            "MeterUsage",
+            json!({"ProductCode": "not a product code!", "UsageDimension": "Users",
+                   "UsageQuantity": 1, "Timestamp": now - 60}),
+            "1 validation error detected: Value 'not a product code!' at 'productCode' failed \
+             to satisfy constraint: Member must satisfy regular expression pattern: \
+             [-a-zA-Z0-9/=:_.@]*",
+        ),
+        (
+            "MeterUsage with a tag key the shape's characters exclude",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 1,
+                   "Timestamp": now - 60, "UsageAllocations": [
+                       {"AllocatedUsageQuantity": 1,
+                        "Tags": [{"Key": "team?", "Value": "platform"}]},
+                   ]}),
+            "1 validation error detected: Value 'team?' at 'usageAllocations.1.member.tags.1.member.key' \
+             failed to satisfy constraint: Member must satisfy regular expression pattern: \
+             ^[a-zA-Z0-9+ -=._:\\/@]+$",
+        ),
+    ];
+
+    for (case, operation, body, clause) in rows {
+        let (status, answered) = call(&router, operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert_eq!(
+            error_message(&answered),
+            *clause,
+            "case {case:?}: expected {clause:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
+}
+
+/// Allocations that cannot be accepted for the quantity they split are refused with the
+/// sentence `InvalidUsageAllocationsException` documents for that class, and are judged
+/// from the record's own members — before the agreement a record names is resolved.
+///
+/// The rows differ along the operation, which member spelled the quantity, how the
+/// allocations fail and how the request identifies its product.
+#[tokio::test]
+async fn allocations_that_do_not_split_the_quantity_are_refused_as_the_class_documents() {
+    let (router, _engine) = seeded();
+    let now = now_secs();
+
+    let sum = "Sum of allocated usage quantities is not equal to the usage quantity.";
+    let kind = "Sum of allocated usage quantities is not equal to the usage quantity, or the allocations don't use the same type of quantity (whole number or decimal) as the usage quantity.";
+
+    // (case, the operation, the request, the message)
+    let rows: &[(&str, &str, Value, &str)] = &[
+        (
+            "MeterUsage whose allocated shares fall short of the quantity",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 5,
+                   "Timestamp": now - 60, "UsageAllocations": [
+                       {"AllocatedUsageQuantity": 4},
+                   ]}),
+            sum,
+        ),
+        (
+            "MeterUsage whose allocations spell their share in the other member",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users",
+                   "UsageQuantityAsDecimal": "5", "Timestamp": now - 60,
+                   "UsageAllocations": [{"AllocatedUsageQuantity": 5}]}),
+            kind,
+        ),
+        (
+            "BatchMeterUsage, a license-named record whose shares fall short",
+            "BatchMeterUsage",
+            json!({"UsageRecords": [
+                {"Timestamp": now - 60, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
+                 "Dimension": "Users", "Quantity": 5, "LicenseArn": UNGRANTED_LICENSE,
+                 "UsageAllocations": [{"AllocatedUsageQuantity": 4}]},
+            ]}),
+            sum,
+        ),
+    ];
+
+    for (case, operation, body, message) in rows {
+        let (status, answered) = call(&router, operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "InvalidUsageAllocationsException",
+            "case {case:?}: expected InvalidUsageAllocationsException, got {}",
+            error_code(&answered)
+        );
+        assert_eq!(
+            error_message(&answered),
+            *message,
+            "case {case:?}: expected {message:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
+}
+
+/// `BatchMeterUsage` judges what the REQUEST names before what its records report, and
+/// each record's own members before the agreement that record names: a batch naming an
+/// unpublished product is refused for the product whatever its records carry, while a
+/// license-named batch is refused for a record's own instant before its licenses are
+/// resolved at all.
+#[tokio::test]
+async fn a_batch_is_judged_in_the_order_its_identifiers_are_named() {
+    let (router, _engine) = seeded();
+    let now = now_secs();
+    let stale = now - 25 * 3600;
+
+    // (case, the request, the error code, the message)
+    let rows: &[(&str, Value, &str, String)] = &[
+        (
+            "an unpublished product code, with a record outside the window",
+            json!({"ProductCode": UNKNOWN_PRODUCT, "UsageRecords": [
+                {"Timestamp": stale, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 1},
+            ]}),
+            "InvalidProductCodeException",
+            format!("ProductCode: {UNKNOWN_PRODUCT} is invalid"),
+        ),
+        (
+            "a license nothing granted, with a record outside the window",
+            json!({"UsageRecords": [
+                licensed_record(UNGRANTED_LICENSE, CUSTOMER_BY_ACCOUNT, stale),
+            ]}),
+            "TimestampOutOfBoundsException",
+            format!("Timestamp {} is out of allowed range", utc_instant_text(stale)),
+        ),
+        (
+            "a license nothing granted, every record inside the window",
+            json!({"UsageRecords": [
+                licensed_record(UNGRANTED_LICENSE, CUSTOMER_BY_ACCOUNT, now - 60),
+            ]}),
+            "InvalidLicenseException",
+            "Provide valid, active LicenseArns for a single product and retry.".to_string(),
+        ),
+    ];
+
+    for (case, body, code, message) in rows {
+        let (status, answered) = call(&router, "BatchMeterUsage", body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            *code,
+            "case {case:?}: expected {code}, got {}",
+            error_code(&answered)
+        );
+        assert_eq!(
+            &error_message(&answered),
+            message,
+            "case {case:?}: expected {message:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
 }
