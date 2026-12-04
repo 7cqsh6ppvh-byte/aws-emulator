@@ -217,6 +217,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let part_bytes = input.payload.len();
+        // Worded after the resource class the request failed to resolve, and read off the
+        // registry before the record is borrowed to write the part into. The sentence is a
+        // `&'static str`, so nothing is allocated unless the refusal is the answer.
+        let not_found_message: &'static str =
+            registry.multipart_read_set_upload_not_found_message(&input.upload_id);
         let Some(upload) =
             registry.multipart_read_set_upload_mut(&input.sequence_store_id, &input.upload_id)
         else {
@@ -228,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(UploadReadSetPartErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: crate::state::MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE.to_string(),
+                    message: not_found_message.to_string(),
                 },
             )
             .into());

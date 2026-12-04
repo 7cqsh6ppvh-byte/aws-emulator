@@ -50,7 +50,7 @@ use service_com_amazonaws_omics_omics::state::{
     READ_SET_FILE_INDEX, READ_SET_ID_OFFSET, READ_SET_NOT_FOUND_MESSAGE, READ_SET_PAGE_TOKEN_TAG,
     READ_SET_PART_NOT_FOUND_MESSAGE, READ_SET_STATUS_ACTIVE, READ_SET_STATUS_DELETED,
     READ_SET_STATUS_PROCESSING_UPLOAD, READ_SET_UPLOAD_PART_SIZE, RESOURCE_HAS_DEPENDENTS_MESSAGE,
-    SEQUENCE_STORE_NOT_FOUND_MESSAGE,
+    RESOURCE_NOT_FOUND_MESSAGE, SEQUENCE_STORE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -751,7 +751,9 @@ async fn a_part_this_emulator_cannot_place_is_refused() {
             message: Some(SEQUENCE_STORE_NOT_FOUND_MESSAGE),
         },
         RefusalCase {
-            case: "an upload nothing holds",
+            // An id this service never issued names no upload at all, so the refusal is
+            // the generic resource sentence rather than the upload-specific one.
+            case: "an upload id this service never issued",
             sequence_store_id: store.clone(),
             upload_id: absent.to_string(),
             part_source: "SOURCE1",
@@ -759,7 +761,7 @@ async fn a_part_this_emulator_cannot_place_is_refused() {
             payload: b"orphan".to_vec(),
             status: 404,
             code: "ResourceNotFoundException",
-            message: Some(MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE),
+            message: Some(RESOURCE_NOT_FOUND_MESSAGE),
         },
         RefusalCase {
             case: "an upload presented under another store",
@@ -870,13 +872,13 @@ async fn a_part_this_emulator_cannot_place_is_refused() {
             message: Some(SEQUENCE_STORE_NOT_FOUND_MESSAGE),
         },
         ListingRefusalCase {
-            case: "listing an upload nothing holds",
+            case: "listing an upload id this service never issued",
             sequence_store_id: store.clone(),
             upload_id: absent.to_string(),
             query: "",
             status: 404,
             code: "ResourceNotFoundException",
-            message: Some(MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE),
+            message: Some(RESOURCE_NOT_FOUND_MESSAGE),
         },
         ListingRefusalCase {
             case: "a token from another listing",
@@ -1815,13 +1817,13 @@ async fn a_completion_this_emulator_cannot_place_is_refused() {
             message: None,
         },
         RefusalCase {
-            case: "an upload id this emulator does not hold",
+            case: "an upload id this service never issued",
             sequence_store_id: store.clone(),
             upload_id: "9999999999".to_string(),
             parts: good.clone(),
             expected_status: 404,
             expected_code: "ResourceNotFoundException",
-            message: Some(MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE),
+            message: Some(RESOURCE_NOT_FOUND_MESSAGE),
         },
         RefusalCase {
             case: "a sequence store this emulator does not hold",

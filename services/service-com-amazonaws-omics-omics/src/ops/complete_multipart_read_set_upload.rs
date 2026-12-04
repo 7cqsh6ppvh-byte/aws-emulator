@@ -206,6 +206,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store's own S3 access point, assigned when the store was created.
         let bucket_alias = store.s3_access_point_alias.clone();
 
+        // The refusal is worded after the resource class the request failed to resolve:
+        // an upload id this service issued names an upload that is simply no longer
+        // reachable, while one it never issued names no upload at all.
         let Some(upload) =
             registry.multipart_read_set_upload(&input.sequence_store_id, &input.upload_id)
         else {
@@ -218,7 +221,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CompleteMultipartReadSetUploadErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE
+                        message: registry
+                            .multipart_read_set_upload_not_found_message(&input.upload_id)
                             .to_string(),
                     },
                 )
@@ -440,7 +444,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CompleteMultipartReadSetUploadErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE
+                        message: registry
+                            .multipart_read_set_upload_not_found_message(&input.upload_id)
                             .to_string(),
                     },
                 )

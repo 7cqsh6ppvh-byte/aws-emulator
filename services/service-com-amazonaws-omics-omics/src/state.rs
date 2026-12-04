@@ -385,6 +385,15 @@ pub const MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE: &str =
     "The specified upload does not exist. The upload ID may be invalid, or the upload \
      may have been aborted or completed.";
 
+/// How this service states that the id a request presented names no resource of its
+/// class at all — nothing this service ever minted carries it, so there is no record for
+/// the refusal to say anything else about.
+///
+/// This is the wording for the resource CLASS being unresolvable, one step wider than
+/// the per-resource sentences above: it is fixed text that names no resource kind and
+/// carries nothing of the request.
+pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The specified resource does not exist.";
+
 /// What `CompleteMultipartReadSetUpload` answers when the parts list it was given names a
 /// part the upload does not hold under that `partSource`/`partNumber` pair, or lists a
 /// checksum that is not the one the part the upload holds carries — including a checksum
@@ -1911,6 +1920,39 @@ impl ComAmazonawsOmicsOmicsState {
         self.multipart_read_set_uploads
             .get_mut(&numeric_id(upload_id)?)
             .filter(|upload| upload.sequence_store_id == sequence_store_id)
+    }
+
+    /// Whether `upload_id` is an id this service has ALREADY MINTED for a multipart read
+    /// set upload, whether or not a record for it is still held here.
+    ///
+    /// Every upload id comes from [`Self::next_multipart_read_set_upload_id`], a counter
+    /// that only ever moves forward, so the ids issued so far are exactly the block from
+    /// the first one up to the one that counter will mint next. An id outside that block
+    /// is one no upload of this service has ever carried.
+    pub fn issued_multipart_read_set_upload_id(&self, upload_id: &str) -> bool {
+        let Some(key) = numeric_id(upload_id) else {
+            return false;
+        };
+        let first = FIRST_SEQUENCE_STORE_ID + UPLOAD_ID_OFFSET;
+        (first..first + self.next_multipart_read_set_upload_id).contains(&key)
+    }
+
+    /// How an upload operation words its `ResourceNotFoundException` when the modelled
+    /// `UploadId` it was given reaches no upload it can act on.
+    ///
+    /// The wording follows the resource CLASS the request failed to resolve. An id this
+    /// service issued does name an upload — one another store holds, or one a completion
+    /// or an abort has spent — so that refusal is the upload-specific
+    /// [`MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE`], whose second sentence states the
+    /// ways an upload stops being reachable. An id this service never issued names no
+    /// upload at all, so there is nothing upload-specific to say and the refusal is the
+    /// generic [`RESOURCE_NOT_FOUND_MESSAGE`].
+    pub fn multipart_read_set_upload_not_found_message(&self, upload_id: &str) -> &'static str {
+        if self.issued_multipart_read_set_upload_id(upload_id) {
+            MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE
+        } else {
+            RESOURCE_NOT_FOUND_MESSAGE
+        }
     }
 
     /// Remove the multipart read set upload `upload_id` from the store

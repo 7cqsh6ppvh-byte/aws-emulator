@@ -277,7 +277,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 ListReadSetUploadPartsErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::MULTIPART_READ_SET_UPLOAD_NOT_FOUND_MESSAGE
+                        message: registry
+                            .multipart_read_set_upload_not_found_message(&input.upload_id)
                             .to_string(),
                     },
                 )

@@ -59,13 +59,18 @@ const FIRST_SOURCE_MISSING: &str = "The provided parts list must contains parts 
 const SOURCE2_NEEDS_FASTQ: &str =
     "SOURCE2 part source can only be used for FASTQ multipart read set uploads.";
 
-/// The sentence every upload operation answers when the `uploadId` it was given reaches no
-/// upload — an id nothing ever held, or one whose upload a completion or an abort spent.
+/// The sentence every upload operation answers when the `uploadId` it was given names an
+/// upload this service issued but the request cannot reach — one another store holds, or
+/// one whose upload a completion or an abort spent.
 ///
 /// Both sentences are part of it: the second states every way the id can fail to reach an
 /// upload.
 const UPLOAD_GONE: &str = "The specified upload does not exist. The upload ID may be invalid, or \
                            the upload may have been aborted or completed.";
+
+/// The sentence those same operations answer when the `uploadId` is one this service never
+/// issued: it names no upload at all, so the refusal is the generic resource sentence.
+const RESOURCE_GONE: &str = "The specified resource does not exist.";
 
 /// Both values of the modelled `ReadSetPartSource` enum.
 /// Source: `smithy_query(query="shape",shape="ReadSetPartSource")` -> SOURCE1 | SOURCE2.
@@ -332,43 +337,51 @@ async fn an_upload_id_that_reaches_no_upload_answers_the_whole_fixed_sentence() 
     assert_eq!(status, 200, "the first completion must succeed, got {body:?}");
 
     // Completing the upload spent it, so every operation that resolves that id now
-    // answers the same two-sentence refusal — as does an id nothing ever held, and the
-    // id of an upload presented under another store.
+    // answers the same two-sentence refusal — as does the id of an upload presented under
+    // another store. An id this service never issued names no upload at all, so it is
+    // refused with the generic resource sentence instead.
     let other_store = create_store(&router, "another store of the spent-upload suite").await;
     let absent = "9999999999";
-    let rows: Vec<(&str, (u16, Value))> = vec![
+    let rows: Vec<(&str, &str, (u16, Value))> = vec![
         (
             "a second completion of the same upload",
+            UPLOAD_GONE,
             complete_upload(&router, &store, &upload, &parts).await,
         ),
         (
-            "a completion of an upload id nothing ever held",
+            "a completion of an upload id this service never issued",
+            RESOURCE_GONE,
             complete_upload(&router, &store, absent, &parts).await,
         ),
         (
             "a completion of the upload under another store",
+            UPLOAD_GONE,
             complete_upload(&router, &other_store, &upload, &parts).await,
         ),
         (
             "a part sent to the completed upload",
+            UPLOAD_GONE,
             upload_part(&router, &store, &upload, SOURCE1, 1, FORWARD_READ).await,
         ),
         (
-            "a part sent to an upload id nothing ever held",
+            "a part sent to an upload id this service never issued",
+            RESOURCE_GONE,
             upload_part(&router, &store, absent, SOURCE1, 1, FORWARD_READ).await,
         ),
         (
             "a part of the other source sent to the completed upload",
+            UPLOAD_GONE,
             upload_part(&router, &store, &upload, SOURCE2, 2, REVERSE_READ).await,
         ),
         (
             "a listing of the completed upload's parts",
+            UPLOAD_GONE,
             parts_listed_from(&router, &store, &upload, SOURCE1).await,
         ),
     ];
 
-    for (case, answer) in rows {
-        assert_refusal(case, 404, "ResourceNotFoundException", UPLOAD_GONE, answer);
+    for (case, message, answer) in rows {
+        assert_refusal(case, 404, "ResourceNotFoundException", message, answer);
     }
 }
 
