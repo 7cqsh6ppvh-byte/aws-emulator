@@ -10,6 +10,7 @@
 //! never stored.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::time::{Duration, SystemTime};
 
 /// The `@idempotencyToken`s a stored resource's accepted changes were presented
@@ -245,6 +246,18 @@ pub fn link_status_conflict_message(
     transition: &str,
 ) -> String {
     format!("link {link_id} on gateway {gateway_id} is {status} and cannot be {transition}")
+}
+
+/// Whether two values of a shape this service's model generates are the same
+/// value.
+///
+/// The generated shapes carry no equality of their own, so sameness is read off
+/// their rendering — exactly how the parameters of a call whose repeat has to be
+/// recognised are compared ([`parameter_fingerprint`]). A rendering writes every
+/// member it holds, quoting and escaping each string, so two values that differ
+/// anywhere render differently.
+pub fn renders_alike<T: fmt::Debug>(left: &T, right: &T) -> bool {
+    format!("{left:?}") == format!("{right:?}")
 }
 
 /// `LinkDirection` member: the link was opened by a requester gateway.
@@ -541,9 +554,37 @@ impl Link {
     /// Whether this link's request has already been accepted — the status an
     /// accept leaves, and the one the clock then moves it on to. A repeat of the
     /// accept asks for the state the link is already in, so it is answered with
-    /// this record rather than refused.
+    /// this record rather than refused — while it states the settings this
+    /// record holds ([`Link::holds_settings`]), which is what makes it a repeat.
     pub fn request_accepted(&self) -> bool {
         self.status == LINK_STATUS_ACCEPTED || self.status == LINK_STATUS_ACTIVE
+    }
+
+    /// Whether the settings a call STATES are the ones this record already
+    /// holds: the required `logSettings` as stated, and an optional member only
+    /// where the call states it, because a member left out states no value at
+    /// all and so asks for nothing.
+    ///
+    /// This is what makes a repeat of the answer that recorded a link's settings
+    /// the same call as the one it repeats, so the record it is answered with is
+    /// the record it asked for: a call stating settings the record does not hold
+    /// asks for a change, which only the operations that change a link's
+    /// configuration make. Sameness is read off the renderings
+    /// ([`renders_alike`]), the same reading of "the same parameters" the
+    /// `@idempotencyToken` surfaces of this service take.
+    pub fn holds_settings(
+        &self,
+        log_settings: &LinkLogSettings,
+        attributes: Option<&LinkAttributes>,
+        timeout_in_millis: Option<i64>,
+    ) -> bool {
+        renders_alike(log_settings, &self.log_settings)
+            && attributes.is_none_or(|stated| {
+                self.attributes
+                    .as_ref()
+                    .is_some_and(|held| renders_alike(stated, held))
+            })
+            && timeout_in_millis.is_none_or(|stated| self.timeout_in_millis == Some(stated))
     }
 
     /// Whether this link is up: carrying traffic, or carrying traffic while a

@@ -700,7 +700,11 @@ async fn only_an_outstanding_or_an_already_accepted_request_can_be_accepted() {
             .send_with_code(
                 "POST",
                 &format!("{link}/accept"),
-                Some(accept_body(&ACCEPT_ROWS[0])),
+                // The settings the stored link holds, so an accept addressed to
+                // a link whose request is already answered is the repeat of
+                // that answer. What a call stating OTHER settings is answered
+                // with is `link_accept_settings.rs`'s subject.
+                Some(json!({ "logSettings": log_settings() })),
             )
             .await;
 
