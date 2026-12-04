@@ -18,7 +18,9 @@
 //!
 //! - `can_handle` — which requests this service claims. The default matches the
 //!   request's resolved route key against this service's signing name. EDITED HERE: it
-//!   claims the control plane as the framework's own rule does, and beside it a request
+//!   claims the control plane as the framework's own rule does, beside it the request that
+//!   reaches this control plane's own path space naming NO service at all (see
+//!   [`anonymous_request`]), and beside those a request
 //!   addressed to a DEPLOYED STAGE's invoke URL — the `execute-api` data plane, which no
 //!   route key names (see [`invoke`]).
 //! - `override_operation` — which operation serves a request. EDITED HERE: the key and
@@ -32,7 +34,10 @@
 //!   name.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   wording. See the inline note on that method for how to reword. The one refusal class
+//!   that seam cannot word — the request that presented NO credential, which it cannot see,
+//!   because it is handed the violations alone — is stated by the definition this service
+//!   hands the router ([`anonymous_request::MissingCredentialDefinition`]).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. EDITED HERE: it serves the one invoke
 //!   [`Service::override_operation`] deliberately names no operation for — a request a
@@ -131,6 +136,7 @@
 //! is [`invoke`]'s own documentation; the api's own resource policy, which every invoke is
 //! decided against, is [`resource_policy`]'s.
 
+pub mod anonymous_request;
 pub mod control_plane_authorization;
 pub mod custom_domain_socket;
 pub mod invoke;
@@ -145,8 +151,8 @@ use aws_smithy_schema::serde::SerdeError;
 use aws_smithy_schema_server::constraints::ViolationKind;
 use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
-    OperationRoutingTable, Refusal, Refused, Service, Violation,
+    http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
+    OperationContext, OperationRoutingTable, Refusal, Refused, Service, Violation,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -187,7 +193,11 @@ fn can_handle_parts(parts: &http::request::Parts) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with the refusal of a request that presented NO credential
+    /// stated the way this endpoint states it — the one authentication class the wording
+    /// seam cannot reach, because that seam is handed no request to read a presentation off
+    /// ([`anonymous_request`]). Every other rendering is the generated entry's own.
+    entry: anonymous_request::MissingCredentialDefinition<crate::ServiceDefinition<Eng>>,
     /// The SAME shared engine the generated entry threads into every operation.
     ///
     /// Held here because the `execute-api` data plane ([`invoke`]) is CLAIMED in
@@ -364,7 +374,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             update_vpc_link::UpdateVpcLink,
         );
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: anonymous_request::MissingCredentialDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+            ),
             data_plane: StageDataPlane {
                 engine: Arc::clone(&engine),
             },
@@ -640,6 +652,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if can_handle_parts(parts) {
             return true;
         }
+        // And the request that reaches this control plane's own address naming NO service at
+        // all — an unsigned call on the endpoint this emulator serves itself on, whose
+        // loopback host names no service either, so the front door could pick no service for
+        // it and answered that it knows none, for a URI that names an operation of this
+        // service. It is claimed over this service's OWN model-derived path space and only
+        // where nothing in the request names a service, so one claimant still answers one
+        // request ([`anonymous_request`], which also states what it is then refused with).
+        if anonymous_request::addresses_this_control_plane(parts) {
+            return true;
+        }
         // And the DATA plane: a request addressed to a DEPLOYED STAGE of an api THIS
         // service holds a record for. Such a request names no modelled operation and
         // carries no credential scope naming this service, so the front door could resolve
@@ -691,7 +713,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // serves it from those same records ([`invoke::browser_invoke`], which also decides how
         // far it is served: a declaration naming THAT SITE, or a credential this emulator
         // verifies, performs the method's integration, while a declaration naming every origin
-        // reaches nothing outside this service). Every other
+        // reaches nothing outside this service). What naming no operation does NOT skip is any
+        // decision of the invoke itself: the seam below performs the SAME serving this
+        // operation does, so the method's own `authorizationType` is applied there exactly as
+        // it is here — see that seam's own note. Every other
         // cross-site request keeps being named here and refused there, exactly as before.
         if invoke::claims_a_cross_origin_browser_request(&*self.engine, req) {
             return None;
@@ -709,6 +734,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // is reached. What is left here is a refusal that reached no modelled operation
         // (a request this service could not authenticate, HTTP 403), whose wording this
         // service does not change: returning `None` keeps the framework's.
+        //
+        // With ONE class excepted, which this seam cannot word because it is handed no
+        // request either: a request that presented NO credential at all, which AWS answers
+        // with its own missing-token class rather than with an authorization denial. It is
+        // stated by the definition handed to the router instead, where the request IS
+        // readable ([`anonymous_request::MissingCredentialDefinition`]).
         let _ = refusal;
         None
     }
@@ -732,6 +763,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // front door refuses such a request. A deployed stage answers the cross-origin call a
         // browser makes of such a resource, so it is served from those records here, over the
         // transport that resource's own declaration allows ([`invoke::browser_invoke`]).
+        //
+        // WHAT IS NOT SKIPPED by arriving here: the SERVING is the same `invoke::serve` the
+        // named `StageDataPlane` operation performs, so every decision a named invoke is
+        // subject to is taken for this one too — the method's own `authorizationType` among
+        // them. A method that authenticates its caller (`AWS_IAM`) still requires a SigV4
+        // credential of this request and still AUTHENTICATES it inside the serving
+        // ([`invoke::carries_sigv4_credential`], [`invoke::sigv4_authentication`]) and is
+        // still decided against the caller's own policies and the api's document
+        // ([`invoke::execute_api_authorization`], [`invoke::resource_policy`]); a request
+        // carrying no credential is refused there, with no integration performed. So the
+        // admission above decides only WHETHER a cross-origin request is served at all, never
+        // what its method requires of the caller: the one class it admits with no credential
+        // is a method that authenticates nobody (`authorizationType` `NONE`), which AWS
+        // serves to any caller whatever `Origin` it states — the header being no
+        // authorization input of a method — and a preflight, which performs nothing.
         if invoke::claims_a_cross_origin_browser_request(&*self.engine, req) {
             return Some(invoke::serve_without_transport(
                 &self.engine,

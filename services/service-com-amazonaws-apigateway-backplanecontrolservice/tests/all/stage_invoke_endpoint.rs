@@ -455,6 +455,10 @@ async fn a_request_that_names_no_one_api_is_left_to_the_front_door() {
     // route places it), a stage no api holds, this service's own control-plane path space,
     // and ApiGatewayManagementApi's `@connections` space — plus the two rows that still
     // resolve, so the table is not passing by refusing everything.
+    //
+    // What each row pins is that the DATA plane claims none of them: a row the data plane
+    // leaves unclaimed is answered by whoever else claims it, which for this service's own
+    // control-plane path space is the control plane itself.
     let cases: &[(&str, String, u16)] = &[
         ("a stage name two apis hold", "/prod/pets".to_string(), 404),
         (
@@ -463,9 +467,13 @@ async fn a_request_that_names_no_one_api_is_left_to_the_front_door() {
             404,
         ),
         (
+            // The DATA plane claims none of it. The CONTROL plane does claim it — its own
+            // modelled path space, on an address that names no service — so the answer is
+            // the control-plane listing rather than a stage invoke or the front door's
+            // unknown-service refusal (`src/service/anonymous_request.rs`).
             "this service's own control-plane path space",
             "/restapis".to_string(),
-            404,
+            200,
         ),
         (
             "the @connections path space of the management api",

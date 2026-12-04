@@ -21,6 +21,13 @@
 //! generalises over: each family of its own first segments, collection and instance
 //! paths, a query string, both routing tiers, the peer's `/v2/…` paths, near-miss
 //! spellings, and requests that name another service or none.
+//!
+//! A request that names NO service at all is claimed on that path space ALONE, because the
+//! front door can pick no service for one: it carries no credential scope, no
+//! `X-Amz-Target`, and the loopback host of the address this emulator serves itself on names
+//! no service either. Such a request is this service's to answer — its URI names an
+//! operation of this model — and what it is then refused with is
+//! `src/service/anonymous_request.rs`.
 
 use std::sync::Arc;
 
@@ -282,10 +289,30 @@ const CASES: &[Case] = &[
         claimed: false,
     },
     Case {
-        // No credential scope, no target, and a loopback host names no service.
-        name: "no routing signal at all",
+        // No credential scope, no target, and a loopback host names no service — so no
+        // service is named at all, and this service's own path space claims it (the front
+        // door could otherwise pick no service for a URI this model binds).
+        name: "no routing signal at all, on this service's own path",
         method: "GET",
         path_and_query: "/restapis",
+        signing_name: None,
+        target: None,
+        claimed: true,
+    },
+    Case {
+        // The same request on the peer's path space: named by nothing and bound by this
+        // model nowhere, so this service claims it no more than the route-key rule does.
+        name: "no routing signal at all, on the peer's path",
+        method: "POST",
+        path_and_query: "/v2/apis",
+        signing_name: None,
+        target: None,
+        claimed: false,
+    },
+    Case {
+        name: "no routing signal at all, on a near miss of this model's segment",
+        method: "GET",
+        path_and_query: "/restapisextra",
         signing_name: None,
         target: None,
         claimed: false,
