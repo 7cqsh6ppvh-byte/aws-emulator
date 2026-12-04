@@ -18,8 +18,8 @@
 //! may launch at all is IAM's decision, taken before anything is read or written
 //! (`crate::service::authorization`), and an `OperationsRole` the launch carries has to
 //! name a role this service can act under (`crate::state::operations_role`). The
-//! environment is ASSIGNED the CNAME its launch reserved once that provisioning finishes,
-//! so this response reports no `CNAME` yet. This is the ONLY file
+//! environment takes the CNAME its stated or generated prefix forms at the moment of the
+//! launch, so this response reports that `CNAME`. This is the ONLY file
 //! to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -535,8 +535,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
 
         // The CNAME a prefix forms is a DNS name, so it has to be one a host name
         // can carry within the length a prefix is published in, and the name it
-        // forms can be held by at most ONE live environment — the reservation
-        // half of which is what CheckDNSAvailability reports on. Only a prefix
+        // forms can be held by at most ONE live environment — the same hold
+        // CheckDNSAvailability reports on. Only a prefix
         // the CALLER stated is held to that claim — through the parameter, or
         // through the `CName` its manifest declares, which names this
         // environment's prefix the way the manifest names the environment: the

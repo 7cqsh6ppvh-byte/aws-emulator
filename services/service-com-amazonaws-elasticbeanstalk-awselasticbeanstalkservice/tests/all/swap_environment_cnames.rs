@@ -78,8 +78,7 @@ async fn stored_cname(emulator: &Emulator, environment_id: &str, case: &str) -> 
 }
 
 /// The `CNAME` `DescribeEnvironments` reports for `environment_id`, or `None`
-/// when it publishes none — which an environment whose launch is still
-/// provisioning does.
+/// when the report carries none.
 async fn reported_cname(emulator: &Emulator, environment_id: &str) -> Option<String> {
     let described = emulator
         .call(
@@ -545,12 +544,12 @@ async fn an_environment_that_is_not_ready_cannot_be_swapped() {
     let launching_id = create_environment(&emulator, "launching-env", Some("launching")).await;
 
     let settled_before = stored_cname(&emulator, &settled_id, "launching").await;
-    // The still-launching environment has been assigned no name yet, so it
-    // publishes none: what it RESERVED becomes its CNAME when the launch
-    // finishes, which is read below once it has.
-    assert!(
-        reported_cname(&emulator, &launching_id).await.is_none(),
-        "case \"launching\": an environment still launching publishes no CNAME"
+    // The still-launching environment already publishes the name its launch took
+    // — what it cannot do is hand that name over while it is not Ready.
+    let launching_held = stored_cname(&emulator, &launching_id, "launching").await;
+    assert_ne!(
+        launching_held, settled_before,
+        "case \"launching\": the two environments must hold different CNAMEs"
     );
 
     // Each row names the side the still-launching environment is on, so the
@@ -586,10 +585,14 @@ async fn an_environment_that_is_not_ready_cannot_be_swapped() {
         );
     }
 
-    // Once the clock has made the launch due, the environment is assigned the
-    // name it reserved and the same request succeeds.
+    // Once the clock has made the launch due the environment is Ready, still
+    // holding the name its launch published, and the same request succeeds.
     wait_for_ready();
     let launching_before = stored_cname(&emulator, &launching_id, "ready").await;
+    assert_eq!(
+        launching_before, launching_held,
+        "case \"ready\": the settled environment must keep the CNAME its launch published"
+    );
     let swapped = emulator
         .call(
             "SwapEnvironmentCNAMEs",

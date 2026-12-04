@@ -242,13 +242,9 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
     )
     .await;
     let address = published_address(emulator, prefix);
-    // The launch has not been assigned its address yet, so it reports none; the
-    // name the environment publishes is read once the launch has finished, below.
-    assert!(
-        launched.value("CNAME").is_none(),
-        "case {case:?}: a launch still provisioning reports no CNAME, got {}",
-        launched.body
-    );
+    // The launch resolved the name its prefix forms, so the launching call's own
+    // answer already publishes it — the same value the read below reports.
+    assert_published_cname(case, launched.expect("CNAME", case), TEST_REGION, prefix);
     // The `EndpointURL` beside the name is the address of what answers BEHIND it,
     // which is an address this emulator answers at too — never the name. WHICH
     // address it is is `published_environment_name.rs`'s table.
@@ -262,7 +258,7 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
     );
     // The launch the clock owes is waited for as the CONDITION the environment
     // reaches, never as a fixed time: the application behind the address is
-    // deployed by it, and the name it publishes is assigned when it finishes.
+    // deployed by it.
     wait_for_status(emulator, case, "deployed-env-1", eb::state::STATUS_READY).await;
     // The environment publishes the name its prefix forms, under a sub-domain of
     // its own: the prefix is the first label either way, which is what the address

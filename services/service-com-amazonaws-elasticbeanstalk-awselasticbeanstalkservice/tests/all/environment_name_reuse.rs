@@ -194,11 +194,7 @@ async fn a_name_is_held_until_its_environment_is_terminated_and_can_then_be_take
             second_id, first_id,
             "case {case:?}: the re-created environment must carry a new EnvironmentId"
         );
-        assert!(
-            again.value("CNAME").is_none(),
-            "case {case:?}: a launch still provisioning reports no CNAME, got {}",
-            again.body
-        );
+        assert_published_cname(case, again.expect("CNAME", case), TEST_REGION, prefix);
 
         // And a client polling that NAME reads the record it has just created,
         // not the terminated one it replaced: the newest record is the first.
@@ -213,8 +209,8 @@ async fn a_name_is_held_until_its_environment_is_terminated_and_can_then_be_take
             "Ready",
             "case {case:?}: the new environment's own launch must complete"
         );
-        // Once that launch has finished the environment is assigned the name it
-        // reserved, under whichever prefix the re-create asked for.
+        // The name the re-create took is the one it goes on publishing, under
+        // whichever prefix that create asked for.
         let published = ok(
             &emulator,
             case,

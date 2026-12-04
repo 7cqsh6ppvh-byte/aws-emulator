@@ -17,7 +17,7 @@
 //! be a label a host name can carry ([`is_legal_cname_prefix`]) within the length
 //! a CNAME prefix is published in ([`PUBLISHED_CNAME_PREFIX_LENGTH`]), and the
 //! name it forms can be held by at most ONE live environment
-//! ([`environment_holding_cname_prefix`]) — the reservation half of which is what
+//! ([`environment_holding_cname_prefix`]) — the same hold
 //! `CheckDNSAvailability` reports on. A prefix NOBODY stated is generated from
 //! values this service already holds ([`launch_cname_prefix`]) and is not held to
 //! this claim.
@@ -55,9 +55,9 @@ pub fn stated_cname_prefix_refusal(
     if !PUBLISHED_CNAME_PREFIX_LENGTH.contains(&cname_prefix.chars().count()) {
         return Some(unpublishable_cname_prefix_message(cname_prefix));
     }
-    // Two environments can neither reserve nor answer at one name, so a name any
-    // live environment holds cannot be taken — the one it reserves, and the one
-    // it answers at now, which a swap may have handed it. The refusal names the
+    // Two environments cannot answer at one name, so a name any live
+    // environment holds cannot be taken — the one its own launch took, and the
+    // one a swap may since have handed it. The refusal names the
     // name that environment HOLDS, which is the value a client reads back.
     let (_, held) = environment_holding_cname_prefix(store, region, cname_prefix)?;
     Some(cname_prefix_unavailable_message(held))

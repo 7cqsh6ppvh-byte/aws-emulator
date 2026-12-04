@@ -249,14 +249,9 @@ async fn an_environment_publishes_an_address_this_emulator_answers_at() {
         }
         let launched = ok_in(&emulator, case, row.region, "CreateEnvironment", &params).await;
         let environment_id = launched.expect("EnvironmentId", case).to_string();
-        // The name is published once the provisioning the launch started has
-        // finished, so the launch itself reports none and the CNAME is read off
-        // the environment.
-        assert!(
-            launched.value("CNAME").is_none(),
-            "case {case:?}: a launch still provisioning reports no CNAME, got {}",
-            launched.body
-        );
+        // The name the launch resolved is published by the launching call itself,
+        // and the same value reads back off the environment.
+        let launched_cname = launched.expect("CNAME", case).to_string();
         wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
         let cname = ok_in(
             &emulator,
@@ -268,6 +263,11 @@ async fn an_environment_publishes_an_address_this_emulator_answers_at() {
         .await
         .expect("Environments/member/CNAME", case)
         .to_string();
+        assert_eq!(
+            launched_cname, cname,
+            "case {case:?}: the launch must publish the name the environment reads back as, got \
+             {launched_cname:?}"
+        );
 
         // The prefix the launch holds: the one it supplied, or the environment's
         // own NAME for a launch that supplied none — and the LABEL that prefix

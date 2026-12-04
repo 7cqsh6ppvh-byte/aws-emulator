@@ -4,8 +4,8 @@
 //! this service's awsQuery surface.
 //!
 //! RULE: a CNAME prefix is unavailable exactly while some live environment HOLDS
-//! the name it forms in that Region — the environment that reserved the name, or
-//! the one that currently answers at it — so `CheckDNSAvailability` answers
+//! the name it forms in that Region — the environment answering at it — so
+//! `CheckDNSAvailability` answers
 //! `Available=false` and reports NO `FullyQualifiedCNAME` for it, whether the
 //! environment took that name at its own launch or received it in a swap. A swap
 //! EXCHANGES the two names between two environments and frees neither: after it
@@ -69,8 +69,8 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// Create the environment `name` reserving the CNAME `prefix` forms, wait for the
-/// provisioning that assigns it that name, and answer its `EnvironmentId` and the
+/// Create the environment `name` taking the CNAME `prefix` forms, wait for the
+/// provisioning the launch started, and answer its `EnvironmentId` and the
 /// `CNAME` it publishes — held to its form, since only the service can mint the
 /// sub-domain that name carries.
 async fn create(emulator: &Emulator, case: &str, name: &str, prefix: &str) -> (String, String) {
@@ -91,9 +91,8 @@ async fn create(emulator: &Emulator, case: &str, name: &str, prefix: &str) -> (S
         created.status, created.body
     );
     let environment_id = created.expect("EnvironmentId", case).to_string();
-    // The launch RESERVED the name and is assigned it when the provisioning it
-    // started finishes, so the published CNAME is read once the environment is
-    // available.
+    // The launch published the name it took; the wait is for the environment to
+    // become available, which is the state the rows below act on.
     wait_for_status(emulator, case, name, eb::state::STATUS_READY).await;
     let cname = reported_cname(emulator, case, &environment_id).await;
     assert_published_cname(case, &cname, TEST_REGION, prefix);
@@ -485,7 +484,7 @@ async fn a_swapped_prefix_is_free_again_once_the_environment_holding_it_is_termi
          body {}",
         relaunched.status, relaunched.body
     );
-    // The launch RESERVED it, so the prefix reports unavailable again from this
+    // The launch TOOK it, so the prefix reports unavailable again from this
     // call onwards.
     assert_held(
         &emulator,

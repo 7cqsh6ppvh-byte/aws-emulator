@@ -11,13 +11,12 @@
 //! completion due — the CONDITION a client polls for — the identical call is
 //! served and the environment reports `Terminating`.
 //!
-//! RULE 2 (an address is reported once it exists): the launch RESERVES the CNAME
-//! its prefix forms, and the environment is ASSIGNED that name when the
-//! provisioning the launch started has finished. So the launch's own response and
-//! every read of the environment before that carry NO `CNAME` at all, and the
-//! reads after it carry the name the launch reserved — the same name
-//! `CheckDNSAvailability` reports the prefix as taken for from the moment of the
-//! launch, since a reservation holds a name whether or not it is serving yet.
+//! RULE 2 (the launch publishes the name it took): the launch takes the CNAME its
+//! prefix forms, so the launching call's OWN response carries that `CNAME` and
+//! every read of the environment reports the same value, before and after the
+//! provisioning finishes — the same name `CheckDNSAvailability` reports the prefix
+//! as taken for from the moment of the launch, since one name is held by one
+//! environment.
 //!
 //! The rows span what the rules generalise over: how the request addresses the
 //! environment (by name and by id), whether the launch supplied a CNAME prefix or
@@ -181,7 +180,7 @@ async fn a_launch_that_has_not_got_past_its_first_phase_cannot_be_terminated() {
 
 /// RULE 2, over the ways a launch takes its CNAME prefix.
 #[tokio::test]
-async fn a_launch_publishes_its_cname_once_it_has_been_assigned_one() {
+async fn a_launch_publishes_the_cname_its_prefix_forms() {
     for row in rows() {
         let case = row.case;
         let emulator = Emulator::new();
@@ -201,18 +200,16 @@ async fn a_launch_publishes_its_cname_once_it_has_been_assigned_one() {
             "case {case:?}: expected 200 from CreateEnvironment, got {} and body {}",
             launched.status, launched.body
         );
-        // The launch itself publishes no address...
-        assert!(
-            launched.value("CNAME").is_none(),
-            "case {case:?}: a launch still provisioning reports no CNAME, got {}",
-            launched.body
-        );
+        // The launch's own response publishes the name its prefix formed, and a
+        // read of the still-launching environment reports the same value.
+        let published = launched.expect("CNAME", case).to_string();
         assert_eq!(
-            reported_cname(&emulator, case, row.environment).await,
-            None,
-            "case {case:?}: a read of a launching environment reports no CNAME either"
+            reported_cname(&emulator, case, row.environment).await.as_deref(),
+            Some(published.as_str()),
+            "case {case:?}: a read of a launching environment reports the name the launch \
+             published, got {published:?} from the launch"
         );
-        // ... while the prefix it RESERVED is already taken: a second launch
+        // ... and the prefix it TOOK is taken: a second launch
         // asking for it is refused, and the check reports it unavailable.
         if let Some(prefix) = row.cname_prefix {
             let checked = emulator
@@ -242,12 +239,17 @@ async fn a_launch_publishes_its_cname_once_it_has_been_assigned_one() {
             );
         }
 
-        // Once the provisioning has finished the environment publishes the name it
-        // reserved, whose first label is that prefix.
+        // Once the provisioning has finished the environment still publishes that
+        // same name, whose first label is the prefix the launch took.
         wait_for_status(&emulator, case, row.environment, eb::state::STATUS_READY).await;
         let cname = reported_cname(&emulator, case, row.environment)
             .await
             .unwrap_or_else(|| panic!("case {case:?}: expected a CNAME once the launch is done"));
+        assert_eq!(
+            cname, published,
+            "case {case:?}: the settled environment must keep the name its launch published, got \
+             {cname:?} after {published:?}"
+        );
         let expected_prefix = row.cname_prefix.map(str::to_string).unwrap_or_else(|| {
             // A launch that named no prefix is published under the environment's
             // own name; what makes the name unique is the environment's own
@@ -259,17 +261,17 @@ async fn a_launch_publishes_its_cname_once_it_has_been_assigned_one() {
         });
         assert_eq!(
             carried.1, expected_prefix,
-            "case {case:?}: the assigned CNAME must carry the prefix the launch reserved \
+            "case {case:?}: the published CNAME must carry the prefix the launch took \
              ({expected_prefix:?}), got {cname:?}"
         );
     }
 }
 
-/// RULE 2 through the OTHER launch: a composed environment is assigned its name
-/// the same way, so the record the composition creates carries none while it is
+/// RULE 2 through the OTHER launch: a composed environment takes its name the
+/// same way, so the record the composition creates carries it while it is
 /// still provisioning.
 #[tokio::test]
-async fn a_composed_launch_publishes_its_cname_once_it_has_been_assigned_one() {
+async fn a_composed_launch_publishes_the_cname_its_prefix_forms() {
     let case = "a composed launch";
     let emulator = Emulator::with_object_storage();
     // The composition reads the versions of the application that suite's own
@@ -295,8 +297,8 @@ async fn a_composed_launch_publishes_its_cname_once_it_has_been_assigned_one() {
         composed.status, composed.body
     );
     // The composition creates the manifest's environment, which is described
-    // under its name once the clock has created it — still provisioning, so it
-    // has been assigned no address yet.
+    // under its name once the clock has created it — still provisioning, and
+    // already publishing the name its launch took.
     let created = wait_for_described_environment(&emulator, case, environment).await;
     assert_eq!(
         created.value("EnvironmentName"),
@@ -304,20 +306,29 @@ async fn a_composed_launch_publishes_its_cname_once_it_has_been_assigned_one() {
         "case {case:?}: expected the manifest's environment, got body {}",
         created.body
     );
-    assert!(
-        created.value("CNAME").is_none(),
-        "case {case:?}: a composed launch still provisioning reports no CNAME, got body {}",
-        created.body
-    );
+    let published = created
+        .value("CNAME")
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a composed launch publishes the name it took, got body {}",
+                created.body
+            )
+        })
+        .to_string();
 
     wait_for_status(&emulator, case, environment, eb::state::STATUS_READY).await;
     let cname = reported_cname(&emulator, case, environment)
         .await
         .unwrap_or_else(|| panic!("case {case:?}: expected a CNAME once the launch is done"));
+    assert_eq!(
+        cname, published,
+        "case {case:?}: the composed environment must keep the name its launch published, got \
+         {cname:?} after {published:?}"
+    );
     assert!(
         eb::state::environment_address_parts(&cname)
             .is_some_and(|(_region, prefix)| prefix.starts_with(environment)),
-        "case {case:?}: the assigned CNAME must carry this environment's own prefix, got \
+        "case {case:?}: the published CNAME must carry this environment's own prefix, got \
          {cname:?}"
     );
 }

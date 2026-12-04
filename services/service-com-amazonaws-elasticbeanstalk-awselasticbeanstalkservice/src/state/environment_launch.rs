@@ -100,6 +100,11 @@ impl Environment {
         // on, then the path naming the prefix it carries in its Region — an
         // address this emulator answers at, which is what a client that reads the
         // published `CNAME` dials ([`environment_cname`]).
+        //
+        // RESOLVED BY THE LAUNCH, which is why the launching call itself answers
+        // with it: the name the prefix forms is the environment's from the moment
+        // the launch takes that prefix, and taking it is what makes the name
+        // unavailable to every later launch ([`environment_holding_cname_prefix`]).
         let cname = environment_cname(&addressing.plane_authority, region, &cname_prefix);
         let mut environment = Self {
             arn: environment_arn(region, application_name, &environment_name),
@@ -110,17 +115,11 @@ impl Environment {
             platform_arn,
             template_name,
             description,
-            // The launch RESERVES the name it will publish, which is what
-            // `CheckDNSAvailability` reports the prefix as taken for, and what a
-            // second launch asking for the same prefix is refused for, from this
-            // call onwards. The reservation stands until it is released.
-            reserved_cname: Some(cname),
-            // The environment is ASSIGNED that name when the provisioning this
-            // launch starts has finished — not here: a launch still provisioning
-            // answers at no address, so it publishes none and the reads of it
-            // report no `CNAME` yet ([`Environment::materialize_due`] assigns
-            // it).
-            cname: String::new(),
+            // The name this environment publishes and HOLDS: the launch took the
+            // prefix, so the name it forms is this environment's — reported by
+            // the call that launched it and by every later read, and taken
+            // against every other launch for as long as this environment lives.
+            cname,
             // Where the addresses it publishes are REACHED: the socket this
             // emulator answers an environment's traffic on, which its
             // `EndpointURL` is derived from once the resources below are

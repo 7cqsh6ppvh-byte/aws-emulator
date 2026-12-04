@@ -83,12 +83,13 @@ async fn availability_is_derived_from_the_prefix_and_the_live_environments() {
         "case \"setup\": expected 200 from CreateEnvironment, got {} and body {}",
         held.status, held.body
     );
-    assert!(
-        held.value("CNAME").is_none(),
-        "case \"setup\": a launch still provisioning reports no CNAME, got {}",
-        held.body
+    assert_published_cname(
+        "setup",
+        held.expect("CNAME", "setup"),
+        TEST_REGION,
+        "held-prefix",
     );
-    // The prefix is held from the launch onwards — the launch RESERVED it — so
+    // The prefix is held from the launch onwards — the launch TOOK it — so
     // the rows below do not wait for the provisioning to finish.
 
     // Rows differ along what the rule generalises over: whether the name is
@@ -293,8 +294,8 @@ async fn checking_a_prefix_neither_reserves_nor_releases_it() {
         created.status, created.body
     );
     let environment_id = created.expect("EnvironmentId", case).to_string();
-    // The environment is assigned the name its launch reserved once that launch
-    // has finished, which is where the held CNAME is read.
+    // The launch resolved the name it took, so the held CNAME reads back from the
+    // moment of the create; the wait is only so the record is settled.
     wait_for_status(&emulator, case, "pure-env", "Ready").await;
     let held_cname = emulator
         .call(

@@ -3,8 +3,9 @@
 //! @op CheckDNSAvailability
 //! Implemented: reports whether the CNAME the requested prefix forms in the request's
 //! region is still free to reserve — no live environment in the store HOLDS that
-//! prefix ([`crate::state::environment_holding_cname_prefix`]: the one reserving the
-//! name it forms, or the one answering at it now), and the prefix can form a DNS
+//! prefix ([`crate::state::environment_holding_cname_prefix`]: the environment
+//! answering at the name it forms, whether its own launch took it or a swap handed
+//! it over), and the prefix can form a DNS
 //! label at all — and, for a prefix that is free, the fully qualified CNAME
 //! it would reserve. Reserves nothing: this is a report on the store, not a claim on the
 //! name. This is the ONLY file to touch for this operation.
@@ -149,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::environment_holding_cname_prefix`]) — the same claim
         // `CreateEnvironment` refuses a prefix for, so what this reports as
         // available is exactly what a launch asking for it would be given: a
-        // name an existing environment reserves or currently ANSWERS at is in
+        // name an existing environment ANSWERS at is in
         // use, whether it took that name at its own launch or in a swap.
         // Nothing is written for the answer: checking a prefix neither reserves
         // a free one nor releases a held one, and the report needs no socket of

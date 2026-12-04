@@ -2306,26 +2306,17 @@ pub struct Environment {
     pub template_name: Option<String>,
     pub description: Option<String>,
     /// The ADDRESS this environment ANSWERS at — "the URL to the CNAME for this
-    /// environment" — which it is ASSIGNED when the provisioning its launch
-    /// started has finished, and which a `SwapEnvironmentCNAMEs` then moves
-    /// between two environments ([`published_addresses::environment_cname`]).
+    /// environment" — which its LAUNCH resolved from the CNAME prefix it took,
+    /// and which a `SwapEnvironmentCNAMEs` then moves between two environments
+    /// ([`published_addresses::environment_cname`]).
     ///
-    /// EMPTY while the launch is still provisioning (and for a launch that never
-    /// was): the environment has reserved a name but answers at none, so the
-    /// reads of it report no `CNAME` at all rather than an address that is not
-    /// serving.
+    /// Carried from the launch onwards, so the call that launched the
+    /// environment answers with it and every later read reports the same value:
+    /// taking the prefix and publishing the name it forms are one act, which is
+    /// why that name is unavailable to a second launch from the same moment
+    /// ([`environment_holding_cname_prefix`]). EMPTY only for a record no launch
+    /// resolved a name for.
     pub cname: String,
-    /// The CNAME RESERVATION this environment holds: the address the
-    /// `CNAMEPrefix` it currently carries formed.
-    ///
-    /// A live environment holds that reservation from the moment of the launch,
-    /// whether or not it has been assigned the name yet — so the name stays
-    /// taken for as long as the reservation stands. A `SwapEnvironmentCNAMEs`
-    /// carries it across with the name it moves: the hold belongs to the name,
-    /// so after a swap each side reserves the name it now answers at and neither
-    /// of the two names is free. `None` only where a launch reserved nothing at
-    /// all. See [`environment_holding_cname_prefix`].
-    pub reserved_cname: Option<String>,
     /// The `host:port` the environment plane was served on when this
     /// environment's launch minted its addresses
     /// ([`published_addresses::published_addressing`]) — the address this emulator
@@ -2833,17 +2824,6 @@ impl Environment {
             // its draft `failed` rather than `pending`, so the abort's own
             // return to `Ready` deploys nothing.
             self.deploy_pending_draft();
-            // The provisioning the launch started has finished, so the name the
-            // launch RESERVED is the one this environment now answers at: it is
-            // ASSIGNED here, which is what makes `CNAME` appear on the reads of
-            // it. A later assignment cannot move it, because the environment is
-            // only ever assigned the name once ([`Self::cname`]).
-            if self.cname.is_empty() {
-                // A reservation that has been released leaves nothing to
-                // assign, so the environment goes on answering at no address
-                // rather than at a name it no longer holds.
-                self.cname = self.reserved_cname.clone().unwrap_or_default();
-            }
         }
         if self.status == STATUS_TERMINATED {
             self.date_terminated = Some(pending.due_date);
@@ -3001,11 +2981,10 @@ macro_rules! environment_description {
             description: env.description.clone(),
             endpoint_url: env.endpoint_url(),
             // "The URL to the CNAME for this environment": the address the
-            // environment ANSWERS at, which it is assigned when the provisioning
-            // its launch started has finished ([`$crate::state::Environment::cname`]).
-            // A launch still provisioning has reserved the name and been assigned
-            // none, so the member is absent rather than claiming an address that
-            // is not serving yet.
+            // environment ANSWERS at, resolved by the launch that took its CNAME
+            // prefix ([`$crate::state::Environment::cname`]), so the launching
+            // call's own answer carries it. Absent only for a record that holds
+            // no name at all.
             cname: (!env.cname.is_empty()).then(|| env.cname.clone()),
             date_created: Some(env.date_created),
             date_updated: Some(env.date_updated),
@@ -4745,10 +4724,11 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 // The CNAME reservation rule
 //
 // A CNAME ([`fully_qualified_cname`]) is HELD by at most ONE live environment
-// ([`environment_holding_cname_prefix`]): the one RESERVING it — the environment
-// whose `CNAMEPrefix` took that name and has not been terminated — or the one
-// SERVING it, which is whichever one answers there now
-// ([`environment_serving_cname`]). A `SwapEnvironmentCNAMEs` moves the names
+// ([`environment_holding_cname_prefix`]): the one ANSWERING at it — the
+// environment whose `CNAMEPrefix` formed that name at its launch, or the one a
+// swap moved the name to — and the launch that takes a prefix holds the name it
+// forms from that call onwards, which is why the launching call can answer with
+// it. A `SwapEnvironmentCNAMEs` moves the names
 // between two environments and carries each hold across with the name it moves,
 // so a name in either hand is a name no launch can take and no swap frees one;
 // what the swap does separate is the environment a NAME reaches from the one its
@@ -4830,15 +4810,14 @@ pub fn launch_cname_prefix(
 /// ANSWERING at it now. Either one makes the name in use, which is both what a
 /// launch asking for that prefix is refused for and what `CheckDNSAvailability`
 /// reports the prefix as unavailable for: two environments can neither reserve
-/// nor answer at one host name. A reservation holds a name from the launch that
-/// took it, before the environment answers anywhere, and a
+/// nor answer at one host name. The name is held from the LAUNCH that took the
+/// prefix — the call that accepted it answers with the name it formed — and a
 /// `SwapEnvironmentCNAMEs` carries the hold across with the name it moves, so a
 /// name an environment took in a swap is held exactly as one it took at its own
 /// launch. A terminated environment holds nothing, so a name it held is free
 /// again.
 ///
-/// The name it holds is the one to name in a refusal: the address it answers at
-/// when it has been assigned one, and otherwise the name it reserves.
+/// The name it holds is the one to name in a refusal: the address it answers at.
 pub fn environment_holding_cname_prefix<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     region: &str,
@@ -4848,11 +4827,8 @@ pub fn environment_holding_cname_prefix<'store>(
         if environment.is_terminated() {
             return None;
         }
-        if addresses(&environment.cname, region, cname_prefix) {
-            return Some((environment, environment.cname.as_str()));
-        }
-        let reserved = environment.reserved_cname.as_deref()?;
-        addresses(reserved, region, cname_prefix).then_some((environment, reserved))
+        addresses(&environment.cname, region, cname_prefix)
+            .then_some((environment, environment.cname.as_str()))
     })
 }
 

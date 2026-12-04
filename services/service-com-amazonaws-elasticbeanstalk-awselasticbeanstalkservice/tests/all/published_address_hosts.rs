@@ -233,14 +233,9 @@ async fn no_published_environment_address_is_an_aws_production_name() {
         }
         let launched = ok_in(&emulator, case, row.region, "CreateEnvironment", &params).await;
         let environment_id = launched.expect("EnvironmentId", case).to_string();
-        // The launch reports the address of what answers BEHIND the name from the
-        // start; the NAME itself is published once the provisioning that assigns
-        // it has finished, so it is read off the environment below.
-        assert!(
-            launched.value("CNAME").is_none(),
-            "case {case:?}: a launch still provisioning reports no CNAME, got {}",
-            launched.body
-        );
+        // The launch reports BOTH addresses from the start: the name its prefix
+        // forms, and the address of what answers behind that name.
+        let launched_cname = launched.expect("CNAME", case).to_string();
         let endpoint_url = launched.expect("EndpointURL", case).to_string();
         wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
         let cname = ok_in(
@@ -253,6 +248,11 @@ async fn no_published_environment_address_is_an_aws_production_name() {
         .await
         .expect("Environments/member/CNAME", case)
         .to_string();
+        assert_eq!(
+            launched_cname, cname,
+            "case {case:?}: the launch must publish the name the environment reads back as, got \
+             {launched_cname:?}"
+        );
 
         // Both published addresses obey the rule …
         emulator_address(case, "CNAME", &cname);
