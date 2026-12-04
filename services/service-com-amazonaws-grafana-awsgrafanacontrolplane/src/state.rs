@@ -1224,6 +1224,23 @@ pub fn upgrade_targets(current: &str) -> Vec<String> {
         .collect()
 }
 
+/// The ordering key a `ListVersions` page resumes at, for a `nextToken` that
+/// operation could have issued: `Some` for a version the catalogue holds, `None`
+/// for any other value.
+///
+/// Every set `ListVersions` serves is a subset of [`SUPPORTED_GRAFANA_VERSIONS`]
+/// — the whole catalogue, or one workspace's [`upgrade_targets`] — so the only
+/// tokens it ever issues are catalogue versions, and a value outside the
+/// catalogue is a token it never handed out. Inside the catalogue the key is
+/// [`version_order`]'s, the order the catalogue and its pages are laid out in, so
+/// a page can resume at the first served version AT OR AFTER the token even when
+/// the version the token named is no longer in the set.
+pub fn catalog_version_order(token: &str) -> Option<Vec<u64>> {
+    SUPPORTED_GRAFANA_VERSIONS
+        .contains(&token)
+        .then(|| version_order(token))
+}
+
 /// The digest a bearer token is recognised by: the SHA-256 of the token, in
 /// lowercase hex.
 ///
@@ -1672,11 +1689,13 @@ pub fn not_a_workspace_arn(arn: &str) -> ValidationException {
 /// so a client that branches on `reason` or reads `fieldList` gets the same answer from
 /// each.
 ///
-/// The field entry states the whole condition on the member: a token resumes the ordering
-/// of the set the SAME request parameters select — the workspace a listing is scoped to,
-/// the versions one workspace can upgrade to, the identities a filter admits — so a token
-/// from a call made with other parameters is no more usable than one this service never
-/// issued.
+/// The field entry states the whole condition on the member: a token names the position a
+/// page resumes at in the ordering the read lays its set out in — a workspace id, a
+/// decimal account id, an identity, a catalogue version — so a value of some other form is
+/// one no call of that read could have handed out, and nothing it can resume from. A token
+/// whose own entry has LEFT the set meanwhile is not such a value: every paginated read of
+/// this service resumes at the first entry at or after the token, so a record removed, or a
+/// set narrowed, between two pages does not cut a listing short.
 pub fn not_a_pagination_token(operation: &str, token: &str) -> ValidationException {
     ValidationException {
         message: format!("nextToken {token:?} is not a token returned by {operation}"),

@@ -6,7 +6,9 @@
 //! names a workspace is answered with the versions that workspace can be UPGRADED to —
 //! the catalogue entries strictly newer than the version it persists.
 //! `@paginated(items: grafanaVersions)`, so a page is cut at `maxResults` and `nextToken`
-//! carries the version the next page resumes at.
+//! carries the version the next page resumes at: the first version of the set the call
+//! serves AT OR AFTER the token, so a token stays usable when the version it named has
+//! left that set — the workspace was upgraded to it or past it — between two pages.
 //!
 //! ## Shape of an operation
 //!
@@ -206,22 +208,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size =
             crate::state::page_size(input.max_results, crate::state::VERSION_PAGE_LIMIT);
 
-        // The token is the version the next page starts at, so the only tokens
-        // this operation issues — and accepts — are versions of the set it is
-        // serving. Anything else is a parameter value it cannot honour, which is
+        // The token is the version the next page starts at, and every set this
+        // operation serves is a subset of the catalogue, so the only tokens it
+        // issues — and accepts — are catalogue versions, whichever set a call is
+        // scoped to. Anything else is a parameter value it cannot honour, which is
         // what the modelled `ValidationException` reports.
-        let start = match input.next_token.as_deref() {
-            None => 0,
+        let resume_at = match input.next_token.as_deref() {
+            None => None,
             Some(token) => {
-                let Some(index) = versions.iter().position(|version| version == token) else {
+                let Some(order) = crate::state::catalog_version_order(token) else {
                     return Err(ListVersionsErrorModeled::ValidationException(
                         crate::state::not_a_pagination_token(Self::NAME, token),
                     )
                     .into());
                 };
-                index
+                Some(order)
             }
         };
+
+        // Resume at the first served version at or after the token, so a page is
+        // still served when the version the token named has left the set between two
+        // pages — the workspace was upgraded to it or past it meanwhile — instead of
+        // the listing being cut short. Past the end of the set that is an empty last
+        // page, which is where the walk terminates.
+        let start = resume_at.map_or(0, |resume_at| {
+            versions
+                .iter()
+                .position(|version| crate::state::version_order(version) >= resume_at)
+                .unwrap_or(versions.len())
+        });
 
         let page: Vec<String> = versions[start..].iter().take(page_size).cloned().collect();
         // A token only where a version is left to serve, so a client paginating

@@ -13,9 +13,11 @@
 //! client takes.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_grafana_awsgrafanacontrolplane::state::LIFECYCLE_TRANSITION;
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -449,6 +451,256 @@ async fn list_versions_for_a_workspace_reports_only_newer_versions() {
             "case {case:?}: a page that served the whole set must carry no nextToken, got {:?}",
             answer.body
         );
+    }
+}
+
+/// Values that look like a Grafana version without being a catalogue entry `ListVersions`
+/// could have issued a token for: one between two offered majors, one spelled with a
+/// leading zero, and one with a third component. They stay refusals however the set a call
+/// serves moves.
+const UNISSUABLE_TOKENS: [&str; 3] = ["11.4", "09.4", "9.4.1"];
+
+/// How long a case waits for a state the clock owes a workspace before giving up, and how
+/// often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = LIFECYCLE_TRANSITION.saturating_mul(40);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// The sort key of a Grafana version: its dotted components as NUMBERS, so "10.4" is
+/// newer than "9.4". Spelled out here rather than imported from the implementation, so a
+/// wrong ordering there fails this test instead of agreeing with itself.
+fn order(version: &str) -> Vec<u64> {
+    version
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
+}
+
+/// The versions a page resumed at `resume_at` must serve for a workspace running
+/// `current`: the catalogue entries strictly newer than the version the workspace
+/// persists, from the first one AT OR AFTER the token on — computed from the table above
+/// rather than from the emulator.
+fn resumed_set(current: &str, resume_at: &str) -> Vec<String> {
+    SUPPORTED_VERSIONS
+        .iter()
+        .filter(|candidate| {
+            order(candidate) > order(current) && order(candidate) >= order(resume_at)
+        })
+        .map(|candidate| (*candidate).to_string())
+        .collect()
+}
+
+/// `UpdateWorkspaceConfiguration` over HTTP, moving the workspace to `version` when one is
+/// named.
+async fn update_configuration(
+    router: &MultiServiceRouter,
+    id: &str,
+    version: Option<&str>,
+) -> Answer {
+    let mut request = json!({ "configuration": "{}" });
+    if let Some(version) = version {
+        request["grafanaVersion"] = json!(version);
+    }
+    call(
+        router,
+        "PUT",
+        &format!("/workspaces/{id}/configuration"),
+        Some(request),
+    )
+    .await
+}
+
+/// Look again at the workspace `id` until `DescribeWorkspace` reports it `ACTIVE`, or the
+/// deadline passes: the state the clock owes a workspace its create started, with nothing
+/// asserted about how long it took.
+///
+/// A workspace whose create is still in flight refuses a further change with
+/// `ConflictException`, so a case that goes on to upgrade one waits for the status it rests
+/// in first — exactly as a client driving a change right after a create has to.
+async fn await_active(router: &MultiServiceRouter, id: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = call(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.body["workspace"]["status"].as_str() == Some("ACTIVE") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace {id} never reached ACTIVE, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Follow `nextToken` from `token` to the end of the listing `scope` selects, and answer
+/// every version the walk served.
+async fn walk_from(
+    router: &MultiServiceRouter,
+    scope: &str,
+    token: &str,
+    case: &str,
+) -> Vec<String> {
+    let mut served: Vec<String> = Vec::new();
+    let mut token = Some(token.to_string());
+    let mut pages = 0;
+    while let Some(current) = token {
+        let answer = list_versions(router, &format!("?nextToken={current}{scope}")).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: resuming at the token {current:?} this operation issued must be \
+             served, got {} with {:?}",
+            answer.status, answer.body
+        );
+        served.extend(answer.versions());
+        pages += 1;
+        assert!(
+            pages <= SUPPORTED_VERSIONS.len() + 1,
+            "case {case:?}: pagination did not terminate, served {served:?}"
+        );
+        token = answer.next_token();
+    }
+    served
+}
+
+/// A `nextToken` this operation ISSUED stays usable when the set it is serving moves
+/// under it: the page resumes at the first version at or after the token, rather than
+/// being refused because the version the token named has left the set.
+///
+/// The cases differ along what the rule generalises over: where the workspace's new
+/// version falls relative to the token (at it, past it, before it, past the whole
+/// remainder), and whether the version moved at all.
+#[tokio::test]
+async fn list_versions_resumes_a_token_whose_version_left_the_served_set() {
+    // (case, the version the workspace is created with, the page size that cuts the page
+    //  the token comes from, the version the workspace is moved to before the token is
+    //  sent back — `None` for a configuration change that moves no version)
+    let cases: [(&str, &str, i32, Option<&str>); 5] = [
+        (
+            "moved to exactly the version its own token named",
+            "9.4",
+            MAX_RESULTS_FLOOR,
+            Some("12.4"),
+        ),
+        (
+            "moved past the version its token named, with versions left after it",
+            RETIRED_VERSION,
+            MAX_RESULTS_FLOOR,
+            Some("12.4"),
+        ),
+        (
+            "moved to a version older than the one its token named",
+            RETIRED_VERSION,
+            3,
+            Some("10.4"),
+        ),
+        (
+            "moved past every version left after its token",
+            "9.4",
+            MAX_RESULTS_FLOOR,
+            Some("13.2"),
+        ),
+        (
+            "configuration changed without moving the version",
+            "9.4",
+            MAX_RESULTS_FLOOR,
+            None,
+        ),
+    ];
+
+    let router = emulator();
+    // One workspace per case, all started together so the clock settles them in parallel.
+    let mut ids = Vec::new();
+    for (_, created_with, _, _) in cases {
+        ids.push(workspace_running(&router, Some(created_with)).await);
+    }
+    for id in &ids {
+        await_active(&router, id).await;
+    }
+
+    for ((case, created_with, page_size, moved_to), id) in cases.into_iter().zip(&ids) {
+        let scope = format!("&workspace-id={id}");
+
+        // The token this operation itself hands out, off a page of the pre-move set.
+        let first = list_versions(&router, &format!("?maxResults={page_size}{scope}")).await;
+        assert_eq!(
+            first.status, 200,
+            "case {case:?}: the first page must be served, got {} with {:?}",
+            first.status, first.body
+        );
+        let token = first.next_token().unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the first page must carry a nextToken, got {:?}",
+                first.body
+            )
+        });
+
+        // The move the token has to survive, read back through DescribeWorkspace so the
+        // resumed page is judged against the version actually persisted.
+        let updated = update_configuration(&router, id, moved_to).await;
+        assert_eq!(
+            updated.status, 202,
+            "case {case:?}: the configuration update must be accepted, got {} with {:?}",
+            updated.status, updated.body
+        );
+        let running = stored_version(&router, id).await;
+        assert_eq!(
+            running,
+            moved_to.unwrap_or(created_with),
+            "case {case:?}: the workspace must persist the version the update named"
+        );
+
+        // The same parameters as the call that issued the token: it resumes, it is not
+        // refused.
+        let resumed = list_versions(&router, &format!("?nextToken={token}{scope}")).await;
+        assert_eq!(
+            resumed.status, 200,
+            "case {case:?}: a token this operation issued must still be served after the \
+             workspace moved to {running:?}, got {} with {:?}",
+            resumed.status, resumed.body
+        );
+        let expected = resumed_set(&running, &token);
+        assert_eq!(
+            resumed.versions(),
+            expected,
+            "case {case:?}: resuming at {token:?} on a workspace running {running:?} must \
+             serve {expected:?}, got {:?}",
+            resumed.body
+        );
+        assert_eq!(
+            resumed.next_token(),
+            None,
+            "case {case:?}: a page that served the whole remainder must carry no nextToken, \
+             got {:?}",
+            resumed.body
+        );
+
+        // And the same remainder is what walking from the token one page at a time serves,
+        // exactly once each.
+        let walked = walk_from(&router, &scope, &token, case).await;
+        assert_eq!(
+            walked, expected,
+            "case {case:?}: walking from {token:?} must enumerate {expected:?} once"
+        );
+
+        // The move does not widen what a token may be: a value the catalogue never held is
+        // still one this operation could not have issued.
+        for unissuable in UNISSUABLE_TOKENS {
+            let refused =
+                list_versions(&router, &format!("?nextToken={unissuable}{scope}")).await;
+            assert_eq!(
+                refused.status, 400,
+                "case {case:?} nextToken={unissuable:?}: a token the catalogue never held must \
+                 be refused, got {} with {:?}",
+                refused.status, refused.body
+            );
+            assert_eq!(
+                refused.error_code(),
+                "ValidationException",
+                "case {case:?} nextToken={unissuable:?}: expected ValidationException, got {:?}",
+                refused.body
+            );
+        }
     }
 }
 
