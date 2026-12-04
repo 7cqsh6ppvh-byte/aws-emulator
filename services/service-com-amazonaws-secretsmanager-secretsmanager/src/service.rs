@@ -85,12 +85,22 @@
 //! and [`validation`] turns them into the sentence. `override_refusal` states a refusal that
 //! reaches the centralized walk anyway through the SAME module, so the two paths cannot word
 //! one constraint differently — that one simply has no list to quote.
+//!
+//! ## Every served call is a management event
+//!
+//! Secrets Manager is a CloudTrail-integrated service: every control-plane call of an
+//! account — a read of a secret's value included, served and refused alike — is recorded in
+//! that account's event history, where CloudTrail's `LookupEvents` reports it. That is a
+//! property of SERVING a call rather than of any one operation, so it is not written per
+//! handler: each modelled operation is served behind the shared recorder and this service's
+//! own contribution to a record lives in [`management_events`] — including the one thing its
+//! records never carry, the secret material itself.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
-    OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, Service, Violation,
+    Refusal, Refused, ServerHttpProtocol, Service, Violation,
 };
 use std::sync::Arc;
 
@@ -101,23 +111,10 @@ use ::service_common::authentication_refusal::{
 };
 use ::service_common::unusable_credential::UnusableCredential;
 
+/// This front door's AUDIT leg: every call it serves is a management event of this service,
+/// recorded where CloudTrail's `LookupEvents` reads it.
+pub mod management_events;
 mod validation;
-
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`StatedPerOperation`] and keyed by its operation shape name — the routing key
-/// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                stringify!($operation),
-                ::std::boxed::Box::new(StatedPerOperation::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
-}
 
 /// The error code this service answers a signed request whose credential it will not accept
 /// with: an `awsJson` service's unknown-credential code, the one
@@ -150,9 +147,13 @@ const AUTHENTICATION_REFUSAL: StatedAuthenticationRefusal = StatedAuthentication
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, wrapped in the layer that states an authentication refusal in
-    /// this service's own codes ([`AUTHENTICATION_REFUSAL`]); identity, the protocol and the
-    /// routing table are the generated entry's untouched.
-    entry: AuthenticationRefusalDefinition<crate::ServiceDefinition<Eng>>,
+    /// this service's own codes ([`AUTHENTICATION_REFUSAL`]) and, INSIDE that, routing
+    /// through the AUDITED table every request this service serves is resolved through
+    /// ([`management_events`]); identity, the protocol and every framework-level error
+    /// renderer are the generated entry's untouched.
+    entry: AuthenticationRefusalDefinition<
+        management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+    >,
     /// The SAME shared engine the generated entry threaded into every operation, kept here
     /// too because the pre-dispatch credential check below has to read the access keys the
     /// identity service's own operations wrote. Never a store of its own: it is the `Arc`
@@ -160,12 +161,6 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     engine: Arc<Eng>,
     /// Answers a request presenting a credential this account will not accept.
     unusable_credential: UnusableCredential,
-    /// The same modelled operations the generated table holds, each wrapped in
-    /// [`StatedPerOperation`] so a refused request is worded the way this service words it,
-    /// with the list a clause states read from the request. Keyed by the routing key the
-    /// protocol resolves — the key the generated table uses — and built from the SAME
-    /// shared engine, so a wrapped operation reads and writes the one store.
-    stated: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -173,51 +168,30 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        let mut stated = OperationRoutingTable::new();
-        // EVERY modelled operation, one per file in `src/ops/`, because the rule is the
-        // SERVICE's and not one operation's: an operation whose input declares no list of
+        // EVERY modelled operation, one per file in `src/ops/`, each constructed from this
+        // same shared engine and served behind the management-event recorder inside
+        // [`StatedPerOperation`] (see [`management_events::audited_table`]). Both rules are
+        // the SERVICE's and not one operation's: every control-plane call of an account is
+        // an event of that account, and an operation whose input declares no list of
         // constrained elements simply never has such a violation to state, which the wrapper
-        // reads off that operation's own input schema. An operation added later is added
-        // here as well, or a clause about one of its lists quotes no list; the test below
-        // fails when one is missing.
-        wrap_operations!(
-            stated,
-            engine,
-            associate_cross_account_replica::AssociateCrossAccountReplica,
-            batch_get_secret_value::BatchGetSecretValue,
-            cancel_rotate_secret::CancelRotateSecret,
-            create_secret::CreateSecret,
-            delete_resource_policy::DeleteResourcePolicy,
-            delete_secret::DeleteSecret,
-            describe_secret::DescribeSecret,
-            disassociate_cross_account_replica::DisassociateCrossAccountReplica,
-            get_random_password::GetRandomPassword,
-            get_resource_policy::GetResourcePolicy,
-            get_secret_value::GetSecretValue,
-            list_resource_policies::ListResourcePolicies,
-            list_secret_version_ids::ListSecretVersionIds,
-            list_secrets::ListSecrets,
-            put_resource_policy::PutResourcePolicy,
-            put_secret_value::PutSecretValue,
-            remove_regions_from_replication::RemoveRegionsFromReplication,
-            replicate_secret_to_regions::ReplicateSecretToRegions,
-            restore_secret::RestoreSecret,
-            rotate_secret::RotateSecret,
-            stop_replication_to_replica::StopReplicationToReplica,
-            tag_resource::TagResource,
-            untag_resource::UntagResource,
-            update_secret::UpdateSecret,
-            update_secret_version_stage::UpdateSecretVersionStage,
-            validate_resource_policy::ValidateResourcePolicy,
-        );
+        // reads off that operation's own input schema. An operation added later is added to
+        // that table as well, or it is served by a path that records nothing and a clause
+        // about one of its lists quotes no list; the test below fails when one is missing.
+        let audited = management_events::audited_table(&engine);
         Self {
             entry: AuthenticationRefusalDefinition::new(
-                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                // The audited table is the INNERMOST wrapper, so every layer that resolves
+                // an operation for a request — the router itself, and this service's own
+                // `override_operation` below — reaches the audited operation, and no
+                // request can be served by a path that records nothing.
+                management_events::AuditedDefinition::new(
+                    crate::ServiceDefinition::new(Arc::clone(&engine)),
+                    audited,
+                ),
                 AUTHENTICATION_REFUSAL,
             ),
             engine,
             unusable_credential: UnusableCredential::stated_as(UNUSABLE_CREDENTIAL_CODE),
-            stated,
         }
     }
 }
@@ -233,13 +207,19 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// walk would accept, nor accept one it would refuse. The cost is that a request this
 /// wrapper does not refuse is read twice, once here and once in the operation's own
 /// sequence, because the framework hands no already-built input to an operation.
-struct StatedPerOperation<O> {
+///
+/// What it wraps is the AUDITED operation ([`management_events::audited_table`]), with the
+/// audited call inside: a record reports the operation's own input and outcome, so this
+/// wrapper cannot change the document a lookup reports — and a request it refuses before the
+/// handler ran is answered without the typed call a record is built from ever happening,
+/// which is the one class of answer event history does not hold.
+pub(crate) struct StatedPerOperation<O> {
     operation: O,
 }
 
 impl<O> StatedPerOperation<O> {
     /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
+    pub(crate) fn new(operation: O) -> Self {
         Self { operation }
     }
 }
@@ -380,14 +360,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return Some(refused);
         }
         // Otherwise NOT a re-route: the key is the one the generated table's own protocol
-        // resolves, and the operation it names is the one served — wrapped in
-        // [`StatedPerOperation`] so a refused request is worded the way this service words
+        // resolves, and the operation it names is the one served — the AUDITED operation
+        // wrapped in [`StatedPerOperation`], so a served call is recorded as a management
+        // event of this service and a refused request is worded the way this service words
         // it, with the list a clause states read from the request. A key the model does not
         // name resolves to `None` here exactly as it does in the generated table, so the
         // router's routing-error path is unchanged, and the wrapper declares the wrapped
         // operation's own auth schemes, so nothing about signing changes.
         let key = self.entry.protocol().routing_key(req).ok()?;
-        self.stated.get(key)
+        self.entry.routing_table().get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -447,15 +428,17 @@ mod tests {
     );
 
     /// RULE applied to the whole surface: every operation the generated table serves is
-    /// served behind [`StatedPerOperation`], under the same key that table is keyed by.
+    /// served through the AUDITED table ([`management_events::audited_table`]), under the
+    /// same key that table is keyed by — so every call this service serves is recorded as a
+    /// management event of it and worded by [`StatedPerOperation`].
     ///
     /// The names come from the MODEL rather than from a second hand-written list, so an
-    /// operation added to the model and not to `wrap_operations!` fails here instead of
-    /// silently answering a refusal without the list a clause states — and a key spelled
-    /// differently from the generated table's fails here instead of silently never being
-    /// reached by `override_operation`.
+    /// operation added to the model and not to that table fails here instead of silently
+    /// being served by a path that records nothing and answers a refusal without the list a
+    /// clause states — and a key spelled differently from the generated table's fails here
+    /// instead of silently never being reached by `override_operation`.
     #[test]
-    fn every_served_operation_is_served_with_this_services_refusal_wording() {
+    fn every_served_operation_is_served_audited_with_this_services_refusal_wording() {
         let model = ::std::fs::read_to_string(MODEL_PATH)
             .expect("the model that generated this crate ships beside it");
         let model: ::serde_json::Value =
@@ -473,20 +456,25 @@ mod tests {
             "case \"the model's surface\": a service model declares operations"
         );
 
+        // The GENERATED table, read off a definition of its own: what this service's own
+        // entry answers with is the audited table, so the operations the model generated a
+        // handler for are counted here instead.
+        let generated = crate::ServiceDefinition::new(Arc::new(::engine::InMemoryEngine::new()));
         let service = EmulatedService::new(Arc::new(::engine::InMemoryEngine::new()));
         let mut served = 0_usize;
         for operation in operations {
-            if service.entry.routing_table().get(operation).is_none() {
+            if generated.routing_table().get(operation).is_none() {
                 // An operation the model binds and this crate generated no handler for is
                 // served by nothing, so there is nothing to wrap.
                 continue;
             }
             served += 1;
             assert!(
-                service.stated.get(operation).is_some(),
+                service.entry.routing_table().get(operation).is_some(),
                 "case {operation:?}: every operation the generated table serves is served \
-                 behind StatedPerOperation; this one is missing from wrap_operations!, so a \
-                 clause about one of its lists would quote no list"
+                 audited behind StatedPerOperation; this one is missing from the audited \
+                 table, so its calls would be recorded nowhere and a clause about one of its \
+                 lists would quote no list"
             );
         }
         assert!(
