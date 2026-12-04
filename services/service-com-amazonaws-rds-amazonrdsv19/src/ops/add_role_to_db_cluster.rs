@@ -262,14 +262,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // itself, which no catalogue entry gates.
         //
         // The SENTENCE names the value and the ENGINE it was rejected for
-        // ([`crate::state::unsupported_feature_name_message`], the one wording of this defect
-        // for a DB cluster as for a DB instance): the engine is what decides whether the
-        // feature exists, so a caller is told which value is wrong and whose list to read,
-        // under the description that engine is published with. The check is the one every call
-        // that records an association on a cluster makes
-        // ([`crate::state::check_cluster_role_feature_name`], which the create and restore
-        // paths run over the whole `AssociatedRoles` list they carry), so the feature names a
-        // cluster can act for do not depend on which call recorded the association.
+        // ([`crate::state::unsupported_feature_name_message`], the wording an association
+        // CALL words this defect in, for a DB cluster as for a DB instance): the engine is
+        // what decides whether the feature exists, so a caller is told which value is wrong
+        // and whose list to read, under the description that engine is published with. The
+        // QUESTION is the one every call that records an association on a cluster asks — the
+        // create and restore paths ask it of every entry of the `AssociatedRoles` list they
+        // carry ([`crate::state::check_cluster_role_feature_names`]), and word their own
+        // refusal of it — so the feature names a cluster can act for do not depend on which
+        // call recorded the association.
         crate::state::check_cluster_role_feature_name(
             &engine,
             engine_version.as_deref(),

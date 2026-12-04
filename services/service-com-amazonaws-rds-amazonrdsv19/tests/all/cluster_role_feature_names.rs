@@ -5,8 +5,10 @@
 //! The rule under test: **a role association on a DB cluster may name only a `FeatureName` the
 //! cluster's engine version publishes in `DBEngineVersion$SupportedFeatureNames`, and any other
 //! value is refused with `InvalidParameterValue` and a sentence naming the value and that
-//! engine — whichever call records the association.** `FeatureName` is "the name of the feature
-//! for the DB cluster that the IAM role is to be associated with. For information about
+//! engine — whichever call records the association; the call that carries a whole
+//! `AssociatedRoles` list names the engine straight after "for the", and the call that records
+//! ONE association introduces it with "for the engine".** `FeatureName` is "the name of the
+//! feature for the DB cluster that the IAM role is to be associated with. For information about
 //! supported feature names, see DBEngineVersion"
 //! (`smithy_query(query="operation",operation="AddRoleToDBCluster")`), so the catalogue
 //! `DescribeDBEngineVersions` publishes is the domain of the member — and the `AssociatedRoles`
@@ -132,9 +134,20 @@ fn publishes(row: &Feature, engine: &str) -> bool {
 
 /// The sentence a DB cluster's association naming a feature its engine does not publish is
 /// refused with: the fixed text, the value the request carried and the engine's published
-/// description, which the clause introduced by "for the engine" names LAST.
-fn refusal(description: &str, feature: &str) -> String {
-    format!("The feature name {feature} is not valid for the engine {description}.")
+/// description.
+///
+/// The two variable parts are the same whichever call took the value; the CLAUSE ORDER is the
+/// call's own. A create or restore that carries the whole `AssociatedRoles` list names the
+/// engine immediately after "for the", which is the sentence a client — or a provisioner
+/// copying the refusal into a stack event — reads out of that call; `AddRoleToDBCluster`, which
+/// records one association, introduces the engine with "for the engine".
+fn refusal(entry: Entry, description: &str, feature: &str) -> String {
+    match entry {
+        Entry::AddRole => {
+            format!("The feature name {feature} is not valid for the engine {description}.")
+        }
+        _ => format!("The feature name {feature} is not valid for the {description}."),
+    }
 }
 
 /// Create the source cluster `identifier` of `engine`, answering once it reports `available` —
@@ -374,6 +387,7 @@ async fn every_call_that_records_a_cluster_role_holds_the_feature_name_to_the_en
                     let body = expect_error(&case, answered, 400, "InvalidParameterValue");
                     let message = text(&body, "Message");
                     let expected = refusal(
+                        *entry,
                         engine.description,
                         row.feature.expect("an unpublished row names a feature"),
                     );

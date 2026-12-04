@@ -702,7 +702,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // association it makes: the entry is the same association, so a feature name that
         // engine does not publish is the same `InvalidParameterValue` whichever call records
         // it — and a cluster acting for a feature its engine has none of is a cluster AWS
-        // would never have created.
+        // would never have created. The SENTENCE is this call's own, naming the engine
+        // straight after "for the" ([`crate::state::check_cluster_role_feature_names`]).
         crate::state::check_cluster_role_feature_names(
             &input.engine,
             resolved_version.map(|entry| entry.engine_version),

@@ -20,9 +20,14 @@
 //! What an association already in place is refused for is the one thing that differs by
 //! resource, because Amazon RDS words and codes the two refusals differently: a DB
 //! INSTANCE's engine takes one role ARN per feature name, and a DB CLUSTER takes one
-//! association per role. The unpublished-`FeatureName` refusal is NOT one of those: it is one
-//! sentence for both resources ([`unsupported_feature_name_message`]), because the engine is
-//! what decides whether a feature name exists and the resource does not change that answer.
+//! association per role. The unpublished-`FeatureName` refusal is NOT one of those: the
+//! ASSOCIATION calls word it one way for both resources
+//! ([`unsupported_feature_name_message`]), because the engine is what decides whether a
+//! feature name exists and the resource does not change that answer. What DOES change the
+//! wording is which CALL carried the entry: a create or restore that carries the whole
+//! `AssociatedRoles` list names the engine straight after "for the"
+//! ([`inline_unsupported_feature_name_message`]), where an association call introduces it
+//! with "for the engine" — the same defect, reported in each call's own words.
 //!
 //! The feature names are not a list of this module's own: they are the
 //! `DBEngineVersion$SupportedFeatureNames` this service already publishes for that engine
@@ -83,15 +88,16 @@ pub fn feature_name_is_supported(
     supported_feature_names(engine, engine_version).contains(&feature_name)
 }
 
-/// What a request naming a `FeatureName` the addressed resource's engine version does not
-/// publish is refused with: "The feature name &lt;FeatureName&gt; is not valid for the engine
-/// &lt;engine&gt;."
+/// What an ASSOCIATION CALL naming a `FeatureName` the addressed resource's engine version
+/// does not publish is refused with: "The feature name &lt;FeatureName&gt; is not valid for the
+/// engine &lt;engine&gt;."
 ///
-/// ONE sentence for the whole class, whichever resource the request addressed — a DB instance
+/// ONE sentence for both resources an association call addresses — a DB instance
 /// ([`crate::ops::add_role_to_db_instance`]) or a DB cluster
 /// ([`check_cluster_role_feature_name`]): the defect is the same one, a value outside the
 /// engine version's published `SupportedFeatureNames`, and Amazon RDS words it the same way
-/// for both.
+/// for both. The call that carries a whole `AssociatedRoles` list instead of one association
+/// words the same defect its own way ([`inline_unsupported_feature_name_message`]).
 ///
 /// The FIXED text is, in this order, "The feature name ", " is not valid for the engine " and
 /// "." — the clause naming the engine comes LAST, introduced by "for the engine". The VARIABLE
@@ -116,29 +122,60 @@ pub fn unsupported_feature_name_message(engine: &str, feature_name: &str) -> Str
     )
 }
 
-/// Hold ONE `FeatureName` a DB cluster's role association names to the `SupportedFeatureNames`
-/// of the engine version that cluster runs: `Ok` for a feature the engine publishes and for an
-/// association that names NONE — which associates the role with the cluster itself, the member
-/// being optional and no catalogue entry gating it — and otherwise the sentence the request is
-/// refused with ([`unsupported_feature_name_message`]), which is the Query API's
-/// `InvalidParameterValue`.
+/// What a create or restore whose inline `AssociatedRoles` entry names a `FeatureName` the new
+/// cluster's engine version does not publish is refused with: "The feature name
+/// &lt;FeatureName&gt; is not valid for the &lt;engine&gt;."
 ///
-/// The one reading of that question for every call that records an association on a cluster:
-/// `AddRoleToDBCluster`, which makes one ([`crate::ops::add_role_to_db_cluster`]), and the
-/// `AssociatedRoles` list a create or restore carries, which is a list of them
+/// The SAME defect as the association call's ([`unsupported_feature_name_message`]), under the
+/// same code, and reported with the same two variable parts — the value the entry carried,
+/// copied verbatim, and the engine the new cluster resolves to, under the description it is
+/// published with ([`engine_published_description`]). What differs is the CLAUSE ORDER of the
+/// fixed text: here it is "The feature name ", " is not valid for the " and ".", so the engine
+/// follows "for the" IMMEDIATELY, where the association call introduces it with "for the
+/// engine". The sentence a client reads — out of the call it made, or out of the stack event a
+/// provisioner copied that refusal into — is the one the call that took the value words it in,
+/// so each of the two is reproduced where it belongs rather than one being served for both.
+#[must_use]
+pub fn inline_unsupported_feature_name_message(engine: &str, feature_name: &str) -> String {
+    format!(
+        "The feature name {feature_name} is not valid for the {}.",
+        engine_published_description(engine)
+    )
+}
+
+/// The `FeatureName` an association names that the engine version it would act for does NOT
+/// publish, which is what makes the association refusable — and `None` for a feature the engine
+/// publishes and for an association that names NO feature, which associates the role with the
+/// cluster itself, the member being optional and no catalogue entry gating it.
+///
+/// The one reading of that question for every call that records an association, whichever
+/// sentence that call words the refusal in.
+fn unpublished_feature_name<'a>(
+    engine: &str,
+    engine_version: Option<&str>,
+    feature_name: Option<&'a str>,
+) -> Option<&'a str> {
+    feature_name.filter(|named| !feature_name_is_supported(engine, engine_version, named))
+}
+
+/// Hold ONE `FeatureName` an `AddRoleToDBCluster` names to the `SupportedFeatureNames` of the
+/// engine version the addressed cluster runs: `Ok` for a feature the engine publishes and for
+/// an association that names NONE, and otherwise the sentence that call is refused with
+/// ([`unsupported_feature_name_message`]), which is the Query API's `InvalidParameterValue`.
+///
+/// The QUESTION is the one every call that records an association on a cluster asks
+/// ([`unpublished_feature_name`]); the `AssociatedRoles` list a create or restore carries is
+/// held to it entry by entry and refused in that call's own words
 /// ([`check_cluster_role_feature_names`]).
 pub fn check_cluster_role_feature_name(
     engine: &str,
     engine_version: Option<&str>,
     feature_name: Option<&str>,
 ) -> Result<(), String> {
-    let Some(feature_name) = feature_name else {
-        return Ok(());
-    };
-    if feature_name_is_supported(engine, engine_version, feature_name) {
-        return Ok(());
+    match unpublished_feature_name(engine, engine_version, feature_name) {
+        Some(unpublished) => Err(unsupported_feature_name_message(engine, unpublished)),
+        None => Ok(()),
     }
-    Err(unsupported_feature_name_message(engine, feature_name))
 }
 
 /// Hold every `AssociatedRoles` entry a DB cluster is being created or restored WITH to the
@@ -151,15 +188,21 @@ pub fn check_cluster_role_feature_name(
 /// carrying the `RoleArn` and the optional `FeatureName` that call takes — so the feature name
 /// it names has to be one the engine publishes whichever call records it: a create that took a
 /// value AWS refuses would leave a cluster acting for a feature of an engine that has no such
-/// feature. Each entry is judged by [`check_cluster_role_feature_name`], the one reading of
-/// that question, and `Err` carries the sentence the FIRST entry it refuses is refused with.
+/// feature. Each entry is judged by [`unpublished_feature_name`], the one reading of that
+/// question, and `Err` carries the sentence THIS call words the defect in
+/// ([`inline_unsupported_feature_name_message`], whose engine clause follows "for the"
+/// directly) for the FIRST entry it refuses.
 pub fn check_cluster_role_feature_names(
     engine: &str,
     engine_version: Option<&str>,
     roles: &[DBClusterAssociatedRole],
 ) -> Result<(), String> {
     for role in roles {
-        check_cluster_role_feature_name(engine, engine_version, role.feature_name.as_deref())?;
+        if let Some(unpublished) =
+            unpublished_feature_name(engine, engine_version, role.feature_name.as_deref())
+        {
+            return Err(inline_unsupported_feature_name_message(engine, unpublished));
+        }
     }
     Ok(())
 }
