@@ -164,15 +164,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx)
             .map_err(DescribeValidDBInstanceModificationsError::validation)?;
         // `DBInstanceIdentifier`: "The customer identifier or the ARN of your DB
-        // instance." An ARN names the region it belongs to, and RDS is regional, so an
-        // ARN of another region names nothing addressable here.
+        // instance" — one reference in either of the two forms the member publishes, read
+        // the way every member that names a DB instance reads one
+        // ([`crate::state::resolve_db_instance`]): an ARN of another region, of another
+        // resource type or of another service names nothing addressable here.
         let named = &input.db_instance_identifier;
-        if crate::state::arn_region(named).is_some_and(|arn_region| arn_region != region) {
-            return Err(not_found(named));
-        }
-        // Identifiers are "stored as a lowercase string", so a named one is matched
-        // folded.
-        let identifier = crate::state::db_instance_identifier_of(named).to_ascii_lowercase();
 
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router
@@ -186,8 +182,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at this instant whether or not anybody called.
         store.settle_due_transitions(&region);
 
-        let Some(instance) = store.db_instances.get(&(region.clone(), identifier.clone())) else {
-            // Worded with the value the CALLER named, as the other-region path above is.
+        let Some(instance) = store.resolve_db_instance(&region, named) else {
+            // Worded with the value the CALLER named, whichever form it used.
             return Err(not_found(named));
         };
         // "You can use this information when you call ModifyDBInstance" — and an instance
@@ -196,6 +192,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to settle is real. An instance that is still coming up, or is already
         // `modifying`, DOES have valid modifications: its engine and class fix them.
         if instance.is_deleting() {
+            // The instance's own identifier, which is the handle this service holds it under.
+            let identifier = instance.identifier.clone();
             let status = instance.status.clone();
             return Err(
                 DescribeValidDBInstanceModificationsErrorModeled::InvalidDBInstanceStateFault(

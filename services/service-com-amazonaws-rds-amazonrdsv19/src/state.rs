@@ -481,6 +481,10 @@ pub use instance_log_exports::*;
 // How a member that NAMES an existing DB cluster is read: the identifier the reference
 // carries, and the refusal for a reference no DB cluster identifier could be.
 mod cluster_lookup;
+// The same for a member that NAMES an existing DB INSTANCE, in either of the two forms it
+// publishes: the identifier, or the ARN of the instance.
+mod instance_lookup;
+pub use instance_lookup::*;
 mod pagination;
 pub use pagination::*;
 // The GLOBAL DATABASE a DB cluster joins: its record, what it publishes, and the sentences
@@ -3494,12 +3498,14 @@ pub fn arn_region(value: &str) -> Option<&str> {
     Some(region)
 }
 
-/// What an Amazon RDS resource ARN names: the region it is in, the resource TYPE and the
-/// resource's own identifier.
+/// What an Amazon RDS resource ARN names: the region it is in, the account that owns it, the
+/// resource TYPE and the resource's own identifier.
 #[derive(Debug, Clone, Copy)]
 pub struct RdsResourceArn<'a> {
     /// The ARN's region field.
     pub region: &'a str,
+    /// The ARN's account field, the account the resource belongs to.
+    pub account: &'a str,
     /// The ARN's resource type — `db` for a DB instance, `cluster` for a DB cluster.
     pub resource_type: &'a str,
     /// The resource's identifier.
@@ -3536,6 +3542,7 @@ pub fn parse_rds_resource_arn(value: &str) -> Option<RdsResourceArn<'_>> {
     }
     Some(RdsResourceArn {
         region,
+        account,
         resource_type,
         identifier,
     })

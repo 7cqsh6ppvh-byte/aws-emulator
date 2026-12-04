@@ -371,9 +371,10 @@ async fn an_identifier_scoped_instance_report_refuses_an_instance_nothing_create
             404,
             "DBInstanceNotFound",
         );
-        // "This parameter is stored as a lowercase string", so the sentence names the
-        // identifier in the spelling the store keys on.
-        let expected = format!("DBInstance {} not found.", identifier.to_ascii_lowercase());
+        // The sentence names the value the REQUEST carried, in the spelling the caller wrote
+        // it in: folding the identifier is what the LOOKUP does, and a caller matching the
+        // refusal against what it sent reads its own value back.
+        let expected = format!("DBInstance {identifier} not found.");
         let message = text(&body, "Message");
         assert_eq!(
             message, expected,

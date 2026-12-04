@@ -179,29 +179,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let candidates: Vec<&crate::state::DbInstanceRecord> = match &input.db_instance_identifier {
             Some(requested) => {
                 // "The user-supplied instance identifier or the Amazon Resource Name (ARN) of
-                // the DB instance": both forms address the same instance, so the ARN form is
-                // folded to the identifier the store is keyed by
-                // ([`crate::state::db_instance_identifier_of`]), and identifiers are "stored
-                // as lowercase strings", so a named one is matched folded.
-                let identifier =
-                    crate::state::db_instance_identifier_of(requested).to_ascii_lowercase();
-                // An ARN names the region the instance belongs to, so an ARN of another
-                // region names nothing addressable here.
-                let elsewhere = crate::state::arn_region(requested)
-                    .is_some_and(|arn_region| arn_region != region);
-                let record = store
-                    .db_instances
-                    .get(&(region.clone(), identifier.clone()))
-                    .filter(|_| !elsewhere)
-                    .ok_or_else(|| {
-                        DescribeDBInstancesError::from(
-                            DescribeDBInstancesErrorModeled::DBInstanceNotFoundFault(
-                                DBInstanceNotFoundFault {
-                                    message: Some(format!("DBInstance {identifier} not found.")),
-                                },
-                            ),
-                        )
-                    })?;
+                // the DB instance ... This parameter isn't case-sensitive": both published
+                // forms address the same instance, and which instance an ARN addresses is
+                // read off the ARN itself — its `db` resource name in the Region its own
+                // Region field names ([`crate::state::resolve_db_instance`]).
+                let record = store.resolve_db_instance(&region, requested).ok_or_else(|| {
+                    DescribeDBInstancesError::from(
+                        DescribeDBInstancesErrorModeled::DBInstanceNotFoundFault(
+                            DBInstanceNotFoundFault {
+                                // The value the REQUEST carried, whole: the fold is the
+                                // store's business, and a caller that holds only an ARN has
+                                // nothing but that ARN to correct.
+                                message: Some(crate::state::db_instance_not_found_message(
+                                    requested,
+                                )),
+                            },
+                        ),
+                    )
+                })?;
                 vec![record]
             }
             None => store.instances_in(&region),
