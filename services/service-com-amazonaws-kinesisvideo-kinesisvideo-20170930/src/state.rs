@@ -244,8 +244,10 @@ pub const STREAM_NOT_FOUND_MESSAGE: &str = "The requested stream is not found or
 
 /// How this service words the `ResourceInUseException` of a media-storage UPDATE.
 ///
-/// The failure class `UpdateMediaStorageConfiguration` declares it for — the stream is
-/// already mapped to another channel, or either resource is not `ACTIVE` — carries ONE
+/// The failure class `UpdateMediaStorageConfiguration` declares it for — either input of
+/// the pair is already mapped to a different resource (the stream already holds another
+/// channel's media, or the channel's enabled configuration already points at another
+/// stream), or either resource is not `ACTIVE` — carries ONE
 /// sentence, entirely fixed: the pair it refuses about is named by kind and not by ARN,
 /// so the refusal discloses neither the stream nor the channel holding it. It is that
 /// OPERATION's sentence rather than the failure class's: a channel refused for not being
@@ -645,6 +647,22 @@ impl SignalingChannel {
         }
     }
 
+    /// The stream this channel's media is stored in, which is the mapping that exists
+    /// between the two resources — `Some` only while the configuration is
+    /// [`MEDIA_STORAGE_ENABLED`], since "if `StorageStatus` is disabled, no data will be
+    /// stored, and the `StreamARN` parameter will not be needed".
+    ///
+    /// Stated once here so every reader of the mapping — the listing a stream's side is
+    /// reported from, and the update that refuses to re-point an already-mapped resource
+    /// — reads it the one way.
+    pub fn mapped_stream_arn(&self) -> Option<&str> {
+        if self.media_storage_status == MEDIA_STORAGE_ENABLED {
+            self.media_storage_stream_arn.as_deref()
+        } else {
+            None
+        }
+    }
+
     /// This record's media-storage half, as `DescribeMediaStorageConfiguration`
     /// reports it.
     pub fn to_media_storage_configuration(&self) -> MediaStorageConfiguration {
@@ -766,11 +784,9 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
         let mut items: Vec<MappedResourceConfigurationListItem> = self
             .signaling_channels
             .values()
-            .filter(|channel| channel.media_storage_status == MEDIA_STORAGE_ENABLED)
             .filter(|channel| {
                 channel
-                    .media_storage_stream_arn
-                    .as_deref()
+                    .mapped_stream_arn()
                     .is_some_and(|mapped| mapped == stream_arn)
             })
             .map(|channel| MappedResourceConfigurationListItem {

@@ -188,6 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel_name = channel.channel_name.clone();
         let channel_arn = channel.channel_arn.clone();
         let channel_active = channel.is_active();
+        // The channel's OWN current mapping, which is the other input the refusal below
+        // is modeled for: the stream its media is already stored in, if any.
+        let channel_mapped_stream_arn = channel.mapped_stream_arn().map(str::to_string);
 
         let enabling = input.media_storage_configuration.status
             == crate::state::MEDIA_STORAGE_ENABLED;
@@ -261,12 +264,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
 
-            if store
+            // The mapping is one-to-one in BOTH directions the error names ("when the
+            // input StreamARN or ChannelARN in CLOUD_STORAGE_MODE is already mapped to a
+            // different Kinesis Video Stream resource"): a stream holds at most one
+            // channel's media, and a channel stores its media in at most one stream. So
+            // either input already mapped to a resource OTHER than the one this call pairs
+            // it with is refused, and the caller disables the existing mapping first
+            // rather than having it dropped silently. Re-stating the mapping a channel
+            // already holds names the same pair, so it is not a conflict.
+            let channel_maps_another_stream = channel_mapped_stream_arn
+                .as_deref()
+                .is_some_and(|mapped| mapped != stream_arn);
+            let stream_maps_another_channel = store
                 .mapped_resources(&stream_arn)
                 .into_iter()
                 .filter_map(|item| item.arn)
-                .any(|arn| arn != channel_arn)
-            {
+                .any(|arn| arn != channel_arn);
+            if channel_maps_another_stream || stream_maps_another_channel {
                 return Err(
                     UpdateMediaStorageConfigurationErrorModeled::ResourceInUseException(
                         ResourceInUseException {

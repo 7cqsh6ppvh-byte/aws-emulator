@@ -963,6 +963,242 @@ async fn a_mapped_resource_is_reported_from_the_mapping_that_created_it() {
     );
 }
 
+/// RULE: the media-storage mapping is one-to-one in BOTH directions, so a mapping is
+/// only ever established between two unmapped resources: `UpdateMediaStorageConfiguration`
+/// refuses with HTTP 400 `ResourceInUseException` when either input of the pair it is
+/// asked to map is already mapped to a different resource — the channel's enabled
+/// configuration already stores its media in another stream, or the stream already holds
+/// another channel's media — leaving the existing mapping exactly as it was; re-stating a
+/// channel's own current mapping names the same pair and is served, and disabling the
+/// configuration is what frees both sides for a new mapping.
+///
+/// The rows differ along which input of the pair is already mapped, which resource the
+/// call would re-point it to, how many mappings the store holds at the time, and whether
+/// the pair named is the one already recorded, with the mapping each stream and each
+/// channel reports asserted after EVERY row — a refusal that dropped a mapping would show
+/// there even though the call itself answered 400.
+#[tokio::test]
+async fn re_pointing_an_already_mapped_resource_is_refused_and_keeps_the_mapping() {
+    /// One call on the mapping surface, and the whole mapping state it leaves behind.
+    struct Row {
+        case: &'static str,
+        /// Index into the channels, the `ChannelARN` the call addresses.
+        channel: usize,
+        /// Index into the streams for an ENABLED configuration; `None` sends the
+        /// DISABLED form, which needs no `StreamARN`.
+        stream: Option<usize>,
+        status: u16,
+        /// The wire error code, or `""` when the row is served.
+        code: &'static str,
+        /// Per stream, the channel whose media it holds once this row has been answered.
+        mapped_after: [Option<usize>; 3],
+    }
+
+    let router = harness();
+
+    // Three retaining streams and two channels: every row below maps one of the channels
+    // onto one of the streams, so a refusal has somewhere else it could wrongly have
+    // written to.
+    let stream_names = ["map-stream-a", "map-stream-b", "map-stream-c"];
+    let mut stream_arns = Vec::new();
+    for name in stream_names {
+        stream_arns.push(
+            create_stream(
+                &router,
+                name,
+                serde_json::json!({ "DataRetentionInHours": 24 }),
+            )
+            .await,
+        );
+    }
+    let channel_names = ["map-channel-one", "map-channel-two"];
+    let mut channel_arns = Vec::new();
+    for name in channel_names {
+        channel_arns.push(create_channel(&router, name).await);
+    }
+    for name in stream_names {
+        poll_until_active(&router, name).await;
+    }
+    for name in channel_names {
+        poll_until_channel_active(&router, name).await;
+    }
+
+    let rows = [
+        Row {
+            case: "map an unmapped channel onto an unmapped stream",
+            channel: 0,
+            stream: Some(0),
+            status: 200,
+            code: "",
+            mapped_after: [Some(0), None, None],
+        },
+        Row {
+            case: "re-point a mapped channel onto a second stream",
+            channel: 0,
+            stream: Some(1),
+            status: 400,
+            code: "ResourceInUseException",
+            mapped_after: [Some(0), None, None],
+        },
+        Row {
+            case: "re-point a mapped channel onto a third stream",
+            channel: 0,
+            stream: Some(2),
+            status: 400,
+            code: "ResourceInUseException",
+            mapped_after: [Some(0), None, None],
+        },
+        Row {
+            case: "re-state a mapped channel's own current mapping",
+            channel: 0,
+            stream: Some(0),
+            status: 200,
+            code: "",
+            mapped_after: [Some(0), None, None],
+        },
+        Row {
+            case: "claim a mapped stream for a second channel",
+            channel: 1,
+            stream: Some(0),
+            status: 400,
+            code: "ResourceInUseException",
+            mapped_after: [Some(0), None, None],
+        },
+        Row {
+            case: "map a second unmapped channel onto an unmapped stream",
+            channel: 1,
+            stream: Some(1),
+            status: 200,
+            code: "",
+            mapped_after: [Some(0), Some(1), None],
+        },
+        Row {
+            case: "re-point the second mapped channel while two mappings are held",
+            channel: 1,
+            stream: Some(2),
+            status: 400,
+            code: "ResourceInUseException",
+            mapped_after: [Some(0), Some(1), None],
+        },
+        Row {
+            case: "disable a mapped channel's configuration",
+            channel: 0,
+            stream: None,
+            status: 200,
+            code: "",
+            mapped_after: [None, Some(1), None],
+        },
+        Row {
+            case: "map the freed channel onto a stream nothing holds",
+            channel: 0,
+            stream: Some(2),
+            status: 200,
+            code: "",
+            mapped_after: [None, Some(1), Some(0)],
+        },
+    ];
+
+    for row in &rows {
+        let configuration = match row.stream {
+            Some(index) => serde_json::json!({
+                "Status": "ENABLED",
+                "StreamARN": stream_arns[index]
+            }),
+            None => serde_json::json!({ "Status": "DISABLED" }),
+        };
+        let answer = call(
+            &router,
+            "/updateMediaStorageConfiguration",
+            serde_json::json!({
+                "ChannelARN": channel_arns[row.channel],
+                "MediaStorageConfiguration": configuration
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, row.status,
+            "case {:?}: expected HTTP {}, got {} {:?}",
+            row.case, row.status, answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            row.code,
+            "case {:?}: expected error code {:?}, got {:?}",
+            row.case,
+            row.code,
+            answer.body
+        );
+        if !row.code.is_empty() {
+            assert_eq!(
+                answer.message(),
+                kvs::state::MEDIA_STORAGE_IN_USE_MESSAGE,
+                "case {:?}: expected the media-storage conflict sentence, got {:?}",
+                row.case,
+                answer.body
+            );
+        }
+
+        // The stream side of every mapping, read back through the listing that reports
+        // it: a refusal that had overwritten the channel's record would show up here as a
+        // mapping that moved.
+        for (index, stream_name) in stream_names.iter().enumerate() {
+            let listing = call(
+                &router,
+                "/describeMappedResourceConfiguration",
+                serde_json::json!({ "StreamName": stream_name }),
+            )
+            .await;
+            let expected = match row.mapped_after[index] {
+                Some(channel) => {
+                    serde_json::json!([{ "Type": "CHANNEL", "ARN": channel_arns[channel] }])
+                }
+                None => serde_json::json!([]),
+            };
+            assert_eq!(
+                listing.body.get("MappedResourceConfigurationList"),
+                Some(&expected),
+                "case {:?}: expected stream {stream_name:?} to report {expected:?}, got {:?}",
+                row.case,
+                listing.body
+            );
+        }
+
+        // ... and the channel side of the same mapping, which is the read the error's own
+        // remedy list names first.
+        for (index, channel_name) in channel_names.iter().enumerate() {
+            let expected_stream = row
+                .mapped_after
+                .iter()
+                .position(|holder| *holder == Some(index));
+            let read = call(
+                &router,
+                "/describeMediaStorageConfiguration",
+                serde_json::json!({ "ChannelName": channel_name }),
+            )
+            .await;
+            let configuration = read.body.get("MediaStorageConfiguration");
+            let reported = (
+                configuration
+                    .and_then(|value| value.get("Status"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default(),
+                configuration
+                    .and_then(|value| value.get("StreamARN"))
+                    .and_then(serde_json::Value::as_str),
+            );
+            let expected = match expected_stream {
+                Some(stream) => ("ENABLED", Some(stream_arns[stream].as_str())),
+                None => ("DISABLED", None),
+            };
+            assert_eq!(
+                reported, expected,
+                "case {:?}: expected channel {channel_name:?} to report {expected:?}, got {:?}",
+                row.case, read.body
+            );
+        }
+    }
+}
+
 /// RULE: a stream's edge configuration is the one the latest
 /// `StartEdgeConfigurationUpdate` submitted; it is reported `SYNCING` until the clock
 /// owes it the terminal status, a second update during that window is refused, and
