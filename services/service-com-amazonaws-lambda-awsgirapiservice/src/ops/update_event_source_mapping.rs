@@ -51,8 +51,10 @@
 //!
 //! So are the two settings a request about WHAT the mapping polls states: `FilterCriteria`
 //! carrying text that is not a filter pattern decide nothing, so they are refused with that
-//! same modelled 400 and the criteria the mapping already carries stand (see
-//! [`crate::state::filter_criteria_refusal`]); and `BatchSize`'s own related setting — "When
+//! same modelled 400 and the criteria the mapping already carries stand, as are criteria
+//! carrying more filters than one mapping may hold (see
+//! [`crate::state::filter_criteria_refusal`] and
+//! [`crate::state::excess_filters_refusal`]); and `BatchSize`'s own related setting — "When
 //! you set BatchSize to a value greater than 10, you must set
 //! MaximumBatchingWindowInSeconds to at least 1" — is decided against the values in force
 //! after this update, so a mapping on a queue is never left with a batch it has no window to
@@ -587,6 +589,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::filter_criteria_refusal`]) — which is also what keeps a later,
         // valid update of the same mapping possible.
         if let Some(message) = crate::state::filter_criteria_refusal(input.filter_criteria.as_ref())
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
+        // So is their COUNT: criteria this update states replace the stored criteria whole,
+        // so a set past the ceiling Lambda publishes for the member is refused rather than
+        // stored over criteria that were inside it (see
+        // [`crate::state::excess_filters_refusal`]).
+        if let Some(message) = crate::state::excess_filters_refusal(input.filter_criteria.as_ref())
         {
             return Err(invalid_parameter(message.to_string()));
         }

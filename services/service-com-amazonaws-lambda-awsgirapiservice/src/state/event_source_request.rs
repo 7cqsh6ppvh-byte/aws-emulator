@@ -94,6 +94,43 @@ pub const QUEUE_BATCH_WINDOW_MESSAGE: &str =
 /// states the one thing the value got wrong: the definition is not a pattern.
 pub const INVALID_FILTER_PATTERN_MESSAGE: &str = "Invalid filter pattern definition.";
 
+/// How many filters ONE mapping's `FilterCriteria` may hold.
+///
+/// `FilterCriteria$Filters` carries no modelled length bound
+/// (`smithy_query(query="shape", shape="FilterCriteria,FilterList")` declares a plain list of
+/// `Filter`), so this is Lambda's own published ceiling on the member: a mapping admits
+/// records by up to five different filters, and a set larger than that is not a filter set
+/// Lambda ever evaluates.
+pub const MAX_FILTER_CRITERIA_FILTERS: usize = 5;
+
+/// The sentence a request whose `FilterCriteria` carry more filters than one mapping may hold
+/// is refused with.
+///
+/// Entirely FIXED text: it states the ceiling ([`MAX_FILTER_CRITERIA_FILTERS`]) and the member
+/// it is a ceiling on, in the spelling the model gives that member, rather than the number of
+/// filters the request sent — the way this operation's other refusal of a value past a
+/// related setting's ceiling is worded ([`QUEUE_BATCH_WINDOW_MESSAGE`]) — so a caller compares
+/// it exactly.
+pub const TOO_MANY_FILTERS_MESSAGE: &str = "Maximum number of filters in FilterCriteria is 5";
+
+/// Lambda's refusal of `criteria` carrying more filters than one mapping may hold —
+/// `None` for every set at or under [`MAX_FILTER_CRITERIA_FILTERS`], which includes criteria
+/// carrying no filter at all.
+///
+/// The filters counted are the ones the criteria actually carry a pattern for
+/// ([`super::event_source_filter::patterns_of`]), because those are the filters that decide
+/// anything: a `Filter` carrying no `Pattern` states no filter, which is also why criteria
+/// made only of such entries are read as no criteria at all.
+///
+/// A READ of the request: it decides, and changes nothing. The caller refuses with the
+/// modelled `InvalidParameterValueException` and creates no mapping, which is what makes the
+/// refusal and the stored mapping the only two outcomes of such a request.
+#[must_use]
+pub fn excess_filters_refusal(criteria: Option<&FilterCriteria>) -> Option<&'static str> {
+    (super::event_source_filter::patterns_of(criteria).len() > MAX_FILTER_CRITERIA_FILTERS)
+        .then_some(TOO_MANY_FILTERS_MESSAGE)
+}
+
 /// The Smithy member names of the structure a DocumentDB mapping's own settings arrive in and
 /// of the setting inside it such a mapping requires: naming a member by the model's own name
 /// is what keeps the names a refusal states tied to the model.
@@ -434,9 +471,10 @@ pub fn queue_event_source_read_refusal(arn: &::service_common::arn::Arn<'_>) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        absent_event_source_message, event_source_arn_refusal, filter_criteria_refusal,
-        named_broker, queue_batch_window_refusal, ABSENT_BROKER_MESSAGE,
-        FIFO_BATCHING_WINDOW_MESSAGE, INVALID_FILTER_PATTERN_MESSAGE, QUEUE_BATCH_WINDOW_MESSAGE,
+        absent_event_source_message, event_source_arn_refusal, excess_filters_refusal,
+        filter_criteria_refusal, named_broker, queue_batch_window_refusal, ABSENT_BROKER_MESSAGE,
+        FIFO_BATCHING_WINDOW_MESSAGE, INVALID_FILTER_PATTERN_MESSAGE,
+        MAX_FILTER_CRITERIA_FILTERS, QUEUE_BATCH_WINDOW_MESSAGE, TOO_MANY_FILTERS_MESSAGE,
     };
     use crate::ops::types::{Filter, FilterCriteria};
 
@@ -663,6 +701,77 @@ mod tests {
             assert_eq!(
                 refusal,
                 expected.then_some(INVALID_FILTER_PATTERN_MESSAGE),
+                "case {case:?}: expected a refusal: {expected}, got {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: criteria carrying more filters than one mapping may hold are refused, and a set
+    /// at or under that ceiling is not.
+    ///
+    /// The rows differ along what the rule generalises over: how many filters the criteria
+    /// carry — none, one, each side of the ceiling and far past it — and whether an entry
+    /// carrying no pattern counts as a filter.
+    #[test]
+    fn criteria_carrying_more_filters_than_a_mapping_may_hold_are_refused() {
+        let pattern = |index: usize| Filter {
+            pattern: Some(format!(r#"{{"eventName":["EVENT-{index}"]}}"#)),
+        };
+        let criteria = |count: usize| {
+            Some(FilterCriteria {
+                filters: Some((0..count).map(pattern).collect()),
+            })
+        };
+        let cap = MAX_FILTER_CRITERIA_FILTERS;
+        // (case, the criteria, whether they are refused)
+        let mut rows: Vec<(String, Option<FilterCriteria>, bool)> = vec![
+            ("no criteria at all".to_string(), None, false),
+            (
+                "criteria carrying no filter".to_string(),
+                Some(FilterCriteria { filters: None }),
+                false,
+            ),
+            (
+                "an empty list of filters".to_string(),
+                Some(FilterCriteria {
+                    filters: Some(Vec::new()),
+                }),
+                false,
+            ),
+            (
+                format!("{} entries carrying no pattern, which state no filter", cap + 1),
+                Some(FilterCriteria {
+                    filters: Some((0..=cap).map(|_| Filter { pattern: None }).collect()),
+                }),
+                false,
+            ),
+            (
+                format!("the ceiling of {cap} reached by patterns beside empty entries"),
+                Some(FilterCriteria {
+                    filters: Some(
+                        (0..cap)
+                            .map(pattern)
+                            .chain((0..cap).map(|_| Filter { pattern: None }))
+                            .collect(),
+                    ),
+                }),
+                false,
+            ),
+            (
+                format!("far past the ceiling, at {}", cap * 4),
+                criteria(cap * 4),
+                true,
+            ),
+        ];
+        // Each side of the ceiling, and every count up to it.
+        rows.extend(
+            (1..=cap + 1).map(|count| (format!("{count} filter(s)"), criteria(count), count > cap)),
+        );
+        for (case, criteria, expected) in rows {
+            let refusal = excess_filters_refusal(criteria.as_ref());
+            assert_eq!(
+                refusal,
+                expected.then_some(TOO_MANY_FILTERS_MESSAGE),
                 "case {case:?}: expected a refusal: {expected}, got {refusal:?}"
             );
         }

@@ -62,7 +62,9 @@
 //! [`crate::state::queue_batch_window_refusal`]). And `FilterCriteria` have to be able to
 //! decide something: text that is not a filter pattern is refused with that same modelled
 //! 400 rather than stored as criteria no record could be matched against (see
-//! [`crate::state::filter_criteria_refusal`]).
+//! [`crate::state::filter_criteria_refusal`]), and so is a set carrying more filters than one
+//! mapping may hold, which is a filter set Lambda never evaluates (see
+//! [`crate::state::excess_filters_refusal`]).
 //!
 //! Criteria a request asks to have ENCRYPTED have to be criteria Lambda could read back: the
 //! `KMSKeyArn` such a request names is the customer managed key they are sealed under, and
@@ -680,6 +682,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record could ever be matched against. It is refused here instead (see
         // [`crate::state::filter_criteria_refusal`]).
         if let Some(message) = crate::state::filter_criteria_refusal(input.filter_criteria.as_ref())
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
+        // And a mapping admits its records by at most the ceiling Lambda publishes for the
+        // member, so criteria carrying more filters than that are a filter set no mapping
+        // ever evaluates: they are refused and nothing is created (see
+        // [`crate::state::excess_filters_refusal`]).
+        if let Some(message) = crate::state::excess_filters_refusal(input.filter_criteria.as_ref())
         {
             return Err(invalid_parameter(message.to_string()));
         }
