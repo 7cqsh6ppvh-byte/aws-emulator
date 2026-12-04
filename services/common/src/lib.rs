@@ -505,6 +505,11 @@ pub mod dynamodb_stream_event;
 /// client reading a series sees every reading the clock had already made due whichever service
 /// it last called.
 pub mod due_metric_publishers;
+/// The hand-overs one service owes another service's QUEUE as the clock makes them due —
+/// recorded by the service whose resources move on their own, and asked by the service that
+/// serves a consumer's read of that queue, so a client watching only its queue sees every
+/// delivery the clock had already made due whichever service it last called.
+pub mod due_queue_deliveries;
 /// The ONE reading of how a client ADDRESSES an emulated service's DATA plane — the
 /// reserved path namespace, the first path segment, the host without its port, and whether
 /// a host names a service at all — for every service that serves one, so the planes cannot

@@ -190,7 +190,7 @@ use super::types::*;
 use crate::scaffolded::Scaffolded;
 use crate::state as sqs;
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a long-polling receive waits before looking at the queue AGAIN when nothing has
 /// arrived meanwhile. Short enough that the work the CLOCK owes a queue — a visibility timeout
@@ -203,6 +203,17 @@ use std::time::{Duration, SystemTime};
 /// available, the call returns sooner than `WaitTimeSeconds`" — and this cadence is what bounds
 /// a wait the signal did not reach.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How often one long-polling receive asks the engine's register of owed queue deliveries for
+/// what another service's clock has made due
+/// ([`::service_common::due_queue_deliveries`]).
+///
+/// Coarser than [`POLL_INTERVAL`], because an ask is about ANOTHER service's store: every owner
+/// recorded settles its own and hands over what that produced, so asking on this service's own
+/// look-again cadence would pay for that work twenty times a second for every waiting consumer.
+/// Short enough that a transition falling due inside a long poll is still delivered to the
+/// consumer already waiting for it rather than to its next call.
+const HAND_OVER_CADENCE: Duration = Duration::from_millis(500);
 
 /// The range `MaxNumberOfMessages` publishes: "Valid values: 1 to 10. Default: 1"
 /// (`ReceiveMessageRequest$MaxNumberOfMessages`). The member carries no modelled `@range`,
@@ -427,7 +438,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A queue url resolves in the region the request addressed: this region's queue of
         // that name, and nothing another region holds.
         let region = sqs::request_region(ctx.parts());
+        // What ANOTHER service's clock has already made due for a queue of this store is
+        // handed over before this receive decides what there is to deliver: a client watching
+        // a queue calls Amazon SQS and nothing else, so between its calls to the service whose
+        // transition owes the delivery there is nobody else to materialise it
+        // ([`::service_common::due_queue_deliveries`]). What those hand-overs then send
+        // arrives through this service's own `SendMessage`, so this receive sees it exactly as
+        // it sees any other sender's message — and it is asked with no store of this service
+        // locked, as that register requires.
+        //
+        // Asked before the FIRST look, and then on [`HAND_OVER_CADENCE`] rather than on every
+        // look: a long poll is a wait for something that has not happened yet, so a transition
+        // that falls due while the poll is in flight has to be reached by this call rather than
+        // left for the next one — but an owner is asked about a store of its own, which is work
+        // this service's own look-again cadence has no reason to pay for.
+        let owed = ::service_common::due_queue_deliveries::DueQueueDeliveries::of(&*self.engine);
+        let mut asked_at: Option<Instant> = None;
         loop {
+            if let Some(owed) = owed
+                .as_ref()
+                .filter(|_| asked_at.is_none_or(|at| at.elapsed() >= HAND_OVER_CADENCE))
+            {
+                asked_at = Some(Instant::now());
+                owed.hand_over_due(ctx.callback()).await;
+            }
             let now = SystemTime::now();
             // Amazon SQS asks KMS to decrypt the data key a message was sealed under WHEN
             // it hands that message over, so a receive with nothing to hand over makes no

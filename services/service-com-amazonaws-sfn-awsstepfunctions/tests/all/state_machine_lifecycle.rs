@@ -242,6 +242,16 @@ impl Emulator {
         service_com_amazonaws_sfn_awsstepfunctions::state::service_state(&*self.engine)
             .expect("this engine carries the Step Functions store")
     }
+
+    /// The SHARED engine this emulator's services are mounted on.
+    ///
+    /// For a suite that has to assert what a call left in a store SHARED with another service
+    /// — the register of the deliveries this service owes another service's queue
+    /// (`tests/all/owed_status_change_deliveries.rs`), which is reached through the engine
+    /// rather than through this service's own store.
+    pub(crate) fn engine(&self) -> Arc<engine::InMemoryEngine> {
+        Arc::clone(&self.engine)
+    }
 }
 
 /// The `__type` discriminator of an awsJson error body, without its namespace.

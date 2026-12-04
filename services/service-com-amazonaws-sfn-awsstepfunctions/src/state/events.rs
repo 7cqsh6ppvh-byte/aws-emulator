@@ -60,6 +60,15 @@
 //! transitions nobody asks for are materialised by [`drive`]: one task per store that
 //! waits for the next due instant, settles, and publishes what the settling produced.
 //!
+//! Such a client is served WITHOUT that task as well: this hand-over is recorded in the
+//! engine's register of the deliveries a service owes another service's queue
+//! ([`::service_common::due_queue_deliveries`], [`OwedExecutionEvents`]), so the service that
+//! answers that client's READ of the queue asks for it before it decides what there is to
+//! deliver. A transition's event therefore does not depend on one in-process task of this
+//! service's own: whatever materialises it — a call here, the clock, or the consumer's own read
+//! of the queue a rule targets — hands over the SAME batch, taken out of the one queue in one
+//! critical section, so it is published exactly once.
+//!
 //! "What the settling produced" is EVERYTHING those transitions owe another service, not
 //! the bus alone: the same settle also queues what the execution publishes about itself
 //! ([`super::observability`]) and the trace a tracing state machine's run records at X-Ray
@@ -80,7 +89,9 @@
 //! executions the store still holds, so neither grows with the number of calls served.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
 use ::serde_json::{Map, Value};
@@ -468,6 +479,10 @@ pub async fn publish<Eng: Send + Sync + 'static>(
     let Some(state) = super::service_state(&**engine) else {
         return;
     };
+    // What the transitions of this store owe is also handed over by whoever SERVES the
+    // consumer that waits for it, so this records how ([`OwedExecutionEvents`]) before it
+    // hands anything over itself.
+    record_owed_deliveries(engine);
     // A task whose bound the clock has made due owes its state's own error handling,
     // which is a WALK and so cannot be run inside a settle: it is handed to a task of its
     // own here, because this call has a caller to answer
@@ -475,6 +490,69 @@ pub async fn publish<Eng: Send + Sync + 'static>(
     super::callback_timeout::drive(engine, callback);
     hand_over(engine, &state, callback).await;
     drive(engine, &state, callback);
+}
+
+/// The owner this service's hand-over is recorded under in the shared register: the service
+/// principal this service acts as, which is the one name it is known by across a hand-off.
+const OWED_DELIVERIES_OWNER: &str = super::task_authorization::SERVICE_PRINCIPAL;
+
+/// This store's hand-over, as the register of owed queue deliveries holds it.
+///
+/// A WEAK handle on the shared engine, because the register lives in that same engine: a
+/// strong one would keep the engine alive for as long as the register it is held in, which is
+/// for ever. An engine that is gone owes nothing, so such a record hands nothing over.
+pub struct OwedExecutionEvents<Eng> {
+    engine: Weak<Eng>,
+}
+
+/// Written by hand rather than derived: a derive would demand `Debug` of the engine type, and
+/// what is diagnosable about this record is only whether the engine it is about is still here.
+impl<Eng> ::std::fmt::Debug for OwedExecutionEvents<Eng> {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("OwedExecutionEvents")
+            .field("engine", &self.engine.upgrade().is_some())
+            .finish()
+    }
+}
+
+impl<Eng: Send + Sync + 'static> ::service_common::due_queue_deliveries::OwedDeliveries
+    for OwedExecutionEvents<Eng>
+{
+    /// Materialise what this store's clock has already made due and hand over what those
+    /// transitions owe — the same [`hand_over`] a call to this service makes, without the
+    /// clock a call starts: whoever asked for this is serving a request of its own.
+    fn hand_over<'a>(
+        &'a self,
+        callback: &'a smithy_server_runtime::EmbeddedEmulator,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(engine) = self.engine.upgrade() else {
+                return;
+            };
+            let Some(state) = super::service_state(&*engine) else {
+                return;
+            };
+            let _published = hand_over(&engine, &state, callback).await;
+        })
+    }
+}
+
+/// Record, in the shared register, how this store hands over what its transitions owe.
+///
+/// Recorded by every call that can move an execution, and recorded under the one owner name,
+/// so the register holds one record for this service however many calls are served.
+fn record_owed_deliveries<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) {
+    if let Some(register) =
+        ::service_common::due_queue_deliveries::DueQueueDeliveries::of(&**engine)
+    {
+        register.owing(
+            OWED_DELIVERIES_OWNER,
+            Arc::new(OwedExecutionEvents {
+                engine: Arc::downgrade(engine),
+            }),
+        );
+    }
 }
 
 /// Hand over everything the transitions this store has materialised owe, for a driver

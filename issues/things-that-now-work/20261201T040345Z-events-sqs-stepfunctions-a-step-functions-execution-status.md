@@ -9,6 +9,45 @@ Issue-Commit: 267739cde098f2e32a9884b7830de1850dc87929
 
 > _Note: this issue was identified against the code base at commit `267739cde098f2e32a9884b7830de1850dc87929`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+One real dependency on the publication path this report names is removed; the recorded check's
+TIMEOUT is unchanged and is still not reproducible. Both halves are stated here so the next
+reader is not misled — as they were in
+`issues/things-that-now-work/20261126T124030Z-events-sqs-stepfunctions-a-succeeded-execution-publishes-no.md`,
+whose advice this resolution follows.
+
+What is fixed: the delivery of an execution's terminal status change to the consumer waiting for
+it depended on ONE in-process task of Step Functions' own. The transition falls due after the
+call that started the execution has answered, and the hand-over that publishes it onto the
+default bus was reachable only from this service's own operations and from the background clock
+those operations start — while a client that reacts to a workflow through EventBridge calls
+Amazon SQS and nothing else, by design. Nothing else in the emulator could materialise the
+transition or hand over the queued change, so a clock that does not run leaves the consumer
+waiting for ever with nothing to show for it. The hand-over is now recorded in the engine's
+register of the deliveries one service owes another service's queue
+(`services/common/src/due_queue_deliveries.rs`), and `ReceiveMessage` asks that register before
+it decides what there is to deliver, exactly as a metric read asks
+`services/common/src/due_metric_publishers.rs` for the datapoints a resource's own cadence owes.
+Whatever materialises the transition — a call to Step Functions, its clock, or the consumer's own
+read of the queue a rule targets — now takes the SAME batch out of the one queue in one critical
+section, so the transition still publishes exactly one event.
+
+What is NOT fixed: `events__sqs__stepfunctions.step-functions-execution-status-change-reaches-the-default-bus`
+still ends `Check timed out after 60.0s`, unchanged by this fix as it was by the three before it.
+The report's stronger claim — that an execution reaching a terminal status publishes nothing onto
+the default bus — is contradicted by
+`core/router/tests/all/sfn_status_change_without_a_further_step_functions_call.rs`, which drives
+the recorded steps on the emulator a client STARTS and makes NO Step Functions call after the
+start: the envelope reaches the queue of the rule naming that state machine and that status in
+about half a second, in three Regions, with the default bus named and with both requests left to
+fall back to it, with the queue's grant scoped by the ARN the rule has not been created with
+yet, and with the twin rule on the status the run never entered staying empty. A fixer picking
+the check up again should start from what that suite does NOT cover — the harness's own wire
+(its SDK's protocol choice for Amazon SQS, its long-poll span, the members its `PutTargets` and
+`PutRule` carry) and the possibility that the check needs more wall clock than the 60 s cap
+allows, its own liveness budget being 150 s — and not from "nothing is published".
+
 ## Operation
 StartExecution
 
