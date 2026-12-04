@@ -75,6 +75,34 @@ use ::service_common::validation_message::{
     element_constraint_set, element_set_requirement, hashed_enum_order, requirement,
 };
 
+/// The expression the live service holds the ARN an OpsItem is addressed by to: the whole
+/// ARN of one OpsItem, the twelve digits of an account and the `opsitem/oi-<12 hex>` resource
+/// included.
+///
+/// This checkout's model declares a PREFIX of it and nothing more
+/// (`smithy_query(query="shape",shape="OpsItemArn")`: `length 20..2048`,
+/// `pattern ^arn:(aws[a-zA-Z-]*)?:ssm:[a-z0-9-\.]{0,63}:[0-9]{12}:opsitem`), which admits an
+/// ARN naming no OpsItem at all and an ARN with anything at all after the resource, while the
+/// service holds the value to the whole resource an OpsItem ARN carries. Written in the
+/// whole-value pair every anchored expression of this model is written in, so the CHECK is the
+/// whole-value match the service applies and the clause QUOTES the expression the service
+/// PUBLISHES, which is that text without the pair ([`quoted_pattern`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-ops-item-get-by-arn-account-segment` step `task#2` and `ssm-opsitem-arn-length-bounds`
+/// step `task#3`): a `GetOpsItem` whose `OpsItemArn` carries an account segment that is not
+/// twelve digits, and one carrying more than one OpsItem's ARN can hold, are each refused with
+/// this expression quoted without its pair — so the grammar a caller is told is the one the
+/// service enforces, and an ARN outside it is a shape fault rather than a missing OpsItem.
+const OPS_ITEM_ARN_PATTERN: &str =
+    r"^arn:(aws[a-zA-Z-]*)?:ssm:[a-z0-9-\.]{0,63}:[0-9]{12}:opsitem/(oi)-[0-9a-f]{12}$";
+
+/// `com.amazonaws.ssm#OpsMetadataArn`'s expression as the model declares it
+/// (`smithy_query(query="shape",shape="OpsMetadataArn")`: `length 1..1011` with this pattern),
+/// which this service publishes without the whole-value pair the model wrote around it.
+const OPS_METADATA_ARN_PATTERN: &str =
+    r"^arn:(aws[a-zA-Z-]*)?:ssm:[a-z0-9-\.]{0,63}:[a-z0-9-\.]{0,63}:opsmetadata\/([a-zA-Z0-9-_\.\/]*)$";
+
 /// `com.amazonaws.ssm#OpsItemId`'s expression, which `OpsItemEventFilterValue` carries too
 /// (`smithy_query(query="shape",shape="OpsItemId,OpsItemEventFilterValues")`).
 const OPS_ITEM_ID_PATTERN: &str = "^(oi)-[0-9a-f]{12}$";
@@ -946,8 +974,71 @@ const PARAMETER_KEY_ID: &[Constraint] = &[
     Constraint::MinLength(1),
 ];
 
+/// `com.amazonaws.ssm#OpsItemArn`: the expression the live service holds the ARN an OpsItem
+/// is addressed by to ([`OPS_ITEM_ARN_PATTERN`]), then the band the model declares beside
+/// it — the EXPRESSION FIRST, the ceiling before the floor, which is the order every other
+/// member of this service whose set carries both is stated in ([`EXECUTION_PREVIEW_ID`],
+/// [`PARAMETER_STRING_FILTER_KEY`]).
+///
+/// The expression admits every ARN this emulator mints for an OpsItem
+/// (`crate::state::ops_items::ops_item_arn`), so no ARN it hands a caller is refused by it,
+/// and the band admits every ARN the expression does: the shortest it can spell is 45
+/// characters.
+const OPS_ITEM_ARN: &[Constraint] = &[
+    Constraint::Pattern(OPS_ITEM_ARN_PATTERN),
+    Constraint::MaxLength(2048),
+    Constraint::MinLength(20),
+];
+
+/// `com.amazonaws.ssm#OpsMetadataArn`: the expression the model declares for the ARN an
+/// OpsMetadata object is addressed by ([`OPS_METADATA_ARN_PATTERN`]), then the band it
+/// declares beside it — the EXPRESSION FIRST, the ceiling before the floor, which is the order
+/// every other member of this service whose set carries both is stated in
+/// ([`EXECUTION_PREVIEW_ID`], [`PARAMETER_STRING_FILTER_KEY`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-delete-ops-metadata-arn-length-bound` step `task#3`): a `DeleteOpsMetadata` whose
+/// `OpsMetadataArn` is EMPTY breaks the expression and the floor at once and is refused with
+/// TWO clauses about that one member, the expression first and the floor second. The model
+/// declares both halves, so the row only fixes the order they are stated in.
+const OPS_METADATA_ARN: &[Constraint] = &[
+    Constraint::Pattern(OPS_METADATA_ARN_PATTERN),
+    Constraint::MaxLength(1011),
+    Constraint::MinLength(1),
+];
+
 /// Every SHAPE of this service whose stated constraint set is its own.
 const STATED_SHAPES: &[StatedShape] = &[
+    StatedShape {
+        shapes: &["com.amazonaws.ssm#OpsMetadataArn"],
+        declared: Declared {
+            pattern: Some(OPS_METADATA_ARN_PATTERN),
+            min_length: Some(1),
+            max_length: Some(1011),
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        operations: &[],
+        constraints: OPS_METADATA_ARN,
+    },
+    StatedShape {
+        shapes: &["com.amazonaws.ssm#OpsItemArn"],
+        declared: Declared {
+            pattern: Some(r"^arn:(aws[a-zA-Z-]*)?:ssm:[a-z0-9-\.]{0,63}:[0-9]{12}:opsitem"),
+            min_length: Some(20),
+            max_length: Some(2048),
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        // The two operations whose INPUT carries one
+        // (`smithy_query(query="operation",operation="GetOpsItem,UpdateOpsItem")`); the
+        // create REPORTS an ARN and takes none. Named because the expression is the one the
+        // service publishes rather than the one the model declares.
+        operations: &["GetOpsItem", "UpdateOpsItem"],
+        constraints: OPS_ITEM_ARN,
+    },
     StatedShape {
         shapes: &["com.amazonaws.ssm#CommandId"],
         declared: Declared {
@@ -1394,6 +1485,17 @@ const DOCUMENT_FILTER_VALUE: &[Constraint] =
 /// Every COLLECTION member of this service whose element set a clause states itself.
 const STATED_ELEMENTS: &[StatedElements] = &[
     StatedElements {
+        // `OpsMetadataFilter$Values`, the OpsMetadata listing's own filter values: a list
+        // nested inside a structure element, so the set its elements have to satisfy is
+        // reachable from no schema here. Named for the one read whose `Filters` carry them;
+        // the other reads of this service spell `filters.member.values` over value shapes of
+        // their own.
+        operations: &["ListOpsMetadata"],
+        collection: "filters.member.values",
+        shape: "com.amazonaws.ssm#OpsMetadataFilterValue",
+        constraints: OPS_METADATA_FILTER_VALUE,
+    },
+    StatedElements {
         // `DocumentKeyValuesFilter$Values` on the document listing, whose elements sit inside
         // a structure inside a list, so the set they have to satisfy is reachable from no
         // schema here. Named for the listing whose `Filters` are a
@@ -1624,6 +1726,22 @@ const CLOUD_CONNECTOR_FILTER_VALUE: &[Constraint] =
 /// nested inside it rather than at the offending element with the one bound it broke.
 const AUTOMATION_FILTER_VALUE: &[Constraint] =
     &[Constraint::MaxLength(150), Constraint::MinLength(1)];
+
+/// `com.amazonaws.ssm#OpsMetadataFilterValue`: the band the model declares for the elements
+/// of an OpsMetadata filter's values
+/// (`smithy_query(query="shape",shape="OpsMetadataFilterValueList")`: the member targets
+/// `OpsMetadataFilterValue`, `length 1..1024`), stated at the VALUES member that holds them
+/// rather than at the element that broke the band, the ceiling before the floor — the
+/// grouping every other filter's values of this service is stated with
+/// ([`MAINTENANCE_WINDOW_FILTER_VALUE`], [`AUTOMATION_FILTER_VALUE`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-list-ops-metadata-filter-value-length-limit` step `task#3`): a `ListOpsMetadata`
+/// whose filter carries a value one character past the band is refused with ONE clause,
+/// stated at `filters.1.member.values` with the list quoted and the element shape's whole
+/// band nested inside it.
+const OPS_METADATA_FILTER_VALUE: &[Constraint] =
+    &[Constraint::MaxLength(1024), Constraint::MinLength(1)];
 
 /// `com.amazonaws.ssm#NotificationEvent`: the values the model declares for the events a
 /// notification configuration may ask for

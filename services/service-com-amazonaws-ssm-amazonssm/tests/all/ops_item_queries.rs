@@ -709,6 +709,11 @@ async fn a_summary_agrees_with_the_ops_item_it_summarises() {
         "LastModifiedBy",
         "LastModifiedTime",
         "OperationalData",
+        // The ARN the live wire renders on every summary, which this checkout's model does
+        // not declare on `OpsItemSummary` and which the one seam such a member can be
+        // written at adds to the answer (`src/service/recorded_response_members.rs`): a
+        // summary reports the ARN the OpsItem it summarises is read back by.
+        "OpsItemArn",
     ] {
         assert_eq!(
             summary[member], ops_item[member],
@@ -717,7 +722,7 @@ async fn a_summary_agrees_with_the_ops_item_it_summarises() {
         );
     }
     // `OpsItemSummary` has no place for these, so a summary carries neither.
-    for member in ["Description", "OpsItemArn", "Version"] {
+    for member in ["Description", "Version"] {
         assert!(
             summary.get(member).is_none_or(Value::is_null),
             "member {member}: a summary does not carry it, got {summary}"

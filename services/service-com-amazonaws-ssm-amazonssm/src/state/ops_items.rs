@@ -46,6 +46,22 @@ use crate::ops::types::{
 /// modelled `OpsItemArn` pattern (`…:[0-9]{12}:opsitem`) begins with.
 pub const ARN_OPS_ITEM_RESOURCE_PREFIX: &str = "opsitem/";
 
+/// The ARN the OpsItem `ops_item_id` names in `region` is addressed by:
+/// `arn:aws:ssm:<region>:<account>:opsitem/<id>`.
+///
+/// The one statement of that form for this service, so every answer naming an OpsItem's ARN
+/// — the create that mints one, the single-OpsItem read, each summary of a query — spells it
+/// the same way, and the grammar a refusal publishes for an `OpsItemArn`
+/// (`crate::service::refusal::stated_constraints`) admits every one of them.
+#[must_use]
+pub fn ops_item_arn(region: &str, ops_item_id: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{ARN_OPS_ITEM_RESOURCE_PREFIX}{ops_item_id}"),
+    )
+}
+
 /// What every OpsItem id starts with, from the modelled `OpsItemId` pattern
 /// `^(oi)-[0-9a-f]{12}$`.
 pub const OPS_ITEM_ID_PREFIX: &str = "oi-";
@@ -722,13 +738,9 @@ pub struct OpsItemRecord {
 }
 
 impl OpsItemRecord {
-    /// This OpsItem's ARN: `arn:aws:ssm:<region>:<account>:opsitem/<id>`.
+    /// This OpsItem's ARN, from the one statement of that form ([`ops_item_arn`]).
     pub fn arn(&self) -> String {
-        ::engine::emulator_arn(
-            ARN_SERVICE,
-            &self.region,
-            &format!("{ARN_OPS_ITEM_RESOURCE_PREFIX}{}", self.ops_item_id),
-        )
+        ops_item_arn(&self.region, &self.ops_item_id)
     }
 
     /// Whether this OpsItem is still being worked, and so still deduplicates a create
@@ -783,9 +795,11 @@ impl OpsItemRecord {
     /// from the same persisted record the single-OpsItem read projects
     /// ([`Self::to_ops_item`]), so a listing and a read never disagree about one OpsItem.
     ///
-    /// `OpsItemSummary` carries no `Description`, `Notifications`, `RelatedOpsItems`, `Version`
-    /// or `OpsItemArn`: a summary is what the model says it is, and those are read through
-    /// `GetOpsItem`.
+    /// `OpsItemSummary` carries no `Description`, `Notifications`, `RelatedOpsItems` or
+    /// `Version`: a summary is what the model says it is, and those are read through
+    /// `GetOpsItem`. The ARN each summary the live wire renders carries is written onto the
+    /// answer at the one seam a member this checkout's model does not declare can be written
+    /// at (`crate::service::recorded_response_members`), from the id this projection reports.
     ///
     /// Its `OperationalData` carries the SEARCHABLE entries alone
     /// ([`searchable_operational_data`]): "searchable data means that all users with access to

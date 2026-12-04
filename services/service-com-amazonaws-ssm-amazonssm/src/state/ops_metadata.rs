@@ -18,17 +18,23 @@
 //! than chosen by a caller. An ARN no create minted therefore names no object, which is what
 //! [`OPS_METADATA_NOT_FOUND`] reports.
 //!
-//! The two ways an ARN names nothing are DIFFERENT refusals, and the order between them is
+//! The ways an ARN names nothing are DIFFERENT refusals, and the order between them is
 //! what a caller reads:
 //!
 //! 1. an ARN naming another ACCOUNT is one whose resource is not this requester's to read
 //!    at all, which is answered before the store is looked at
 //!    ([`OPS_METADATA_NOT_THE_OWNER`], the modelled
 //!    `OpsMetadataInvalidArgumentException`);
-//! 2. an ARN of this account that names no object held here is the not-found refusal
+//! 2. an ARN naming NO REGION is one no regional endpoint can resolve, answered before the
+//!    store is looked at as well ([`OPS_METADATA_REGION_UNSPECIFIED`], the same modelled
+//!    error) — the ARN is well formed, and the Region that would decide which objects it
+//!    could name is simply absent from it;
+//! 3. an ARN of this account that names no object held here is the not-found refusal
 //!    (`OpsMetadataNotFoundException`).
 //!
-//! So a caller cannot learn from a not-found whether another account holds the object.
+//! So a caller cannot learn from a not-found whether another account holds the object, and an
+//! ARN that names no Region is told what it is missing rather than that the object is not
+//! there.
 //!
 //! A LISTING takes no ARN at all: it reports the objects the endpoint's Region holds, in
 //! ascending ARN order ([`super::ComAmazonawsSsmAmazonssmState::ops_metadata_in_region`]),
@@ -247,6 +253,22 @@ pub const OPS_METADATA_NOT_THE_OWNER: &str = "Invalid OpsMetadataArn. Requester 
                                               owner of the resource. Verify the Amazon \
                                               Resource Name (ARN) and try again.";
 
+/// How this service reports an `OpsMetadataArn` whose REGION segment is empty, through
+/// `OpsMetadataInvalidArgumentException` ("One of the arguments passed is invalid").
+///
+/// Systems Manager is regional and an OpsMetadata object is held at the Region its ARN
+/// carries, so an ARN that names no Region names no object anywhere: the modelled
+/// `OpsMetadataArn` pattern admits an empty Region segment
+/// (`[a-z0-9-\.]{0,63}`), and the sentence states the member the caller has to fill in rather
+/// than reporting the object as absent.
+///
+/// Fixed text for this error class: it interpolates nothing from the request. Every operation
+/// that takes an `OpsMetadataArn` reports it, so a get, an update and a delete of the same
+/// unaddressable ARN are worded alike.
+pub const OPS_METADATA_REGION_UNSPECIFIED: &str = "Invalid OpsMetadataArn. You must specify \
+                                                  correct Region in the Amazon Resource Name \
+                                                  (ARN).";
+
 /// How this service reports a `ResourceId` that names no application an OpsMetadata object
 /// can be minted for: the id's own last segment is what the ARN carries
 /// ([`application_name`]), and a segment the modelled `OpsMetadataArn` could not hold names
@@ -449,6 +471,21 @@ pub fn names_this_account(arn: &str) -> bool {
     ::service_common::arn::parse(arn).is_none_or(|parsed| {
         parsed.account.is_empty() || parsed.account == ::engine::emulator_account_id()
     })
+}
+
+/// Whether `arn` names a Region at all — the question asked after whose the ARN is and
+/// before the store is looked at, because the Region is what decides WHICH objects an ARN
+/// could name ([`OPS_METADATA_REGION_UNSPECIFIED`]).
+///
+/// The modelled `OpsMetadataArn` pattern admits an empty Region segment, so an ARN carrying
+/// none reaches a handler; a value that is not an ARN at all — one whose PARTITION or
+/// resource is empty too, which that pattern also admits — is left to the store, which holds
+/// no object under it, exactly as [`names_this_account`] leaves it. That is the fail-safe
+/// direction: this question is about the Region segment of an ARN this emulator can read, and
+/// a value it cannot read names no object either way.
+#[must_use]
+pub fn names_a_region(arn: &str) -> bool {
+    ::service_common::arn::parse(arn).is_none_or(|parsed| !parsed.region.is_empty())
 }
 
 /// One OpsMetadata object, as the reads report it.

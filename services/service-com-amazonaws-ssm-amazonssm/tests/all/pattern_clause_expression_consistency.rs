@@ -173,13 +173,16 @@ fn rows() -> Vec<Row> {
             rest: || json!({ "IamRole": "SSMServiceRole" }),
         },
         Row {
+            // The OpsItem read is one of the operations whose refusals state no value
+            // (`src/service/refusal.rs`'s `VALUELESS_OPERATIONS`), so the rule holds over
+            // the member-only clause form for this expression too.
             case: "an OpsItem id whose twelve characters are not hexadecimal",
             operation: "GetOpsItem",
             member: "OpsItemId",
             path: "opsItemId",
             value: "oi-zzzzzzzzzzzz",
             expression: OPS_ITEM_ID_EXPRESSION,
-            quotes_the_value: true,
+            quotes_the_value: false,
             rest: nothing,
         },
         Row {
@@ -189,7 +192,7 @@ fn rows() -> Vec<Row> {
             path: "opsItemId",
             value: "oi-0123456789ab-1",
             expression: OPS_ITEM_ID_EXPRESSION,
-            quotes_the_value: true,
+            quotes_the_value: false,
             rest: nothing,
         },
         Row {

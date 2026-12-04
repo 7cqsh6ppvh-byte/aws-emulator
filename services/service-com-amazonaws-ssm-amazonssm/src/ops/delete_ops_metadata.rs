@@ -8,7 +8,10 @@
 //! [`crate::ops::get_ops_metadata`] does, because the question is the same one: an ARN naming
 //! another ACCOUNT is answered `OpsMetadataInvalidArgumentException`
 //! ([`crate::state::ops_metadata::OPS_METADATA_NOT_THE_OWNER`]) before the store is looked
-//! at, and an ARN of this account that this Region holds no object under is answered
+//! at, an ARN naming NO REGION is answered the same shape with the sentence for an ARN no
+//! regional endpoint can resolve
+//! ([`crate::state::ops_metadata::OPS_METADATA_REGION_UNSPECIFIED`]), and an ARN of this
+//! account that this Region holds no object under is answered
 //! `OpsMetadataNotFoundException`
 //! ([`crate::state::ops_metadata::OPS_METADATA_NOT_FOUND`]).
 //!
@@ -189,6 +192,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DeleteOpsMetadataErrorModeled::OpsMetadataInvalidArgumentException(
                     OpsMetadataInvalidArgumentException {
                         message: Some(metadata::OPS_METADATA_NOT_THE_OWNER.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // And an ARN that names no REGION names no object anywhere: an OpsMetadata object is
+        // held at the Region its ARN carries, so the caller is told which part of the ARN it
+        // has to fill in rather than that the object is absent.
+        if !metadata::names_a_region(&input.ops_metadata_arn) {
+            return Err(
+                DeleteOpsMetadataErrorModeled::OpsMetadataInvalidArgumentException(
+                    OpsMetadataInvalidArgumentException {
+                        message: Some(metadata::OPS_METADATA_REGION_UNSPECIFIED.to_string()),
                     },
                 )
                 .into(),

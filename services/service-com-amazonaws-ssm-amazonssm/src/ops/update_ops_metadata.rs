@@ -8,9 +8,10 @@
 //! An update is addressed by ARN alone, so the object it writes to is the one a create
 //! MINTED that ARN for ([`crate::state::ops_metadata::ops_metadata_arn`]): an update never
 //! registers an object, and an ARN naming none is the `OpsMetadataNotFoundException` rather
-//! than a new object. The two ways an ARN names no object of this requester's are the two the
+//! than a new object. The ways an ARN names no object of this requester's are the ones the
 //! reads classify, in the same order
-//! ([`crate::state::ops_metadata::OPS_METADATA_NOT_THE_OWNER`]).
+//! ([`crate::state::ops_metadata::OPS_METADATA_NOT_THE_OWNER`],
+//! [`crate::state::ops_metadata::OPS_METADATA_REGION_UNSPECIFIED`]).
 //!
 //! What the update carries is what the object holds afterwards: each `MetadataToUpdate` entry
 //! is written over the key it names, each `KeysToDelete` key is dropped, and everything else
@@ -267,6 +268,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !metadata::names_this_account(&input.ops_metadata_arn) {
             return Err(invalid_argument(
                 metadata::OPS_METADATA_NOT_THE_OWNER.to_string(),
+            ));
+        }
+
+        // And an ARN that names no REGION names no object anywhere: an OpsMetadata object is
+        // held at the Region its ARN carries, so the caller is told which part of the ARN it
+        // has to fill in rather than that the object is absent.
+        if !metadata::names_a_region(&input.ops_metadata_arn) {
+            return Err(invalid_argument(
+                metadata::OPS_METADATA_REGION_UNSPECIFIED.to_string(),
             ));
         }
 

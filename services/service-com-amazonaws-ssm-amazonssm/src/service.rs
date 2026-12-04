@@ -77,8 +77,9 @@
 //!
 //! ## What this service adds to an ANSWER
 //!
-//! [`StatedPerOperation`] is also where the member the live wire renders on every step
-//! execution, and this checkout's model declares none of, is written onto a success body
+//! [`StatedPerOperation`] is also where the members the live wire renders on every step
+//! execution and on every OpsItem summary, and this checkout's model declares none of, are
+//! written onto a success body
 //! ([`recorded_response_members`]): a member the model does not declare cannot be a field of
 //! a generated shape, so it cannot be written by the handler or by the shape's own
 //! projection. Nothing else about an answer is touched here.
@@ -375,13 +376,15 @@ where
                 );
                 return reporting_the_request(response);
             }
-            // A read that reports STEP EXECUTIONS also carries the member the live wire
-            // renders on each of them, which the model declares none of (see
-            // [`recorded_response_members`]); every other answer passes through. Whatever
-            // the operation answered, the response names the request it answered
-            // ([`reporting_the_request`]).
+            // A read that reports STEP EXECUTIONS or OPSITEM SUMMARIES also carries the
+            // member the live wire renders on each of them, which the model declares none of
+            // (see [`recorded_response_members`]); every other answer passes through. An
+            // OpsItem's ARN names the Region the call was addressed to, which is why the
+            // Region is read here. Whatever the operation answered, the response names the
+            // request it answered ([`reporting_the_request`]).
             reporting_the_request(recorded_response_members::with_served_success_body(
                 O::NAME,
+                &crate::state::request_region(ctx.parts()),
                 self.operation.run(svc, req, ctx).await,
             ))
         })

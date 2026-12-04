@@ -30,9 +30,9 @@
 //!    rule 2 states a value set as data: the sequence is fixed text of the message, and it
 //!    belongs to the type, so one row covers every member and every operation carrying it.
 //! 2. WHICH VALUES that set holds. The set a refusal lists is the set the live service
-//!    ACCEPTS, which for one of this service's enumerated types — the OpsItem filter key —
-//!    is larger than this checkout's model declares: the model is behind the service, and a
-//!    caller reads that list to pick a legal value. [`ACCEPTED_VALUE_SETS`] is that data,
+//!    ACCEPTS, which for two of this service's enumerated types — the OpsItem filter key and
+//!    the OpsItem status — is larger than this checkout's model declares: the model is behind
+//!    the service, and a caller reads that list to pick a legal value. [`ACCEPTED_VALUE_SETS`] is that data,
 //!    one row per type, recognised by the value set the violation carries so the row is
 //!    found wherever the type appears. Which values a member ADMITS is NOT changed here, and
 //!    cannot be from here: admission is the `@enum` constraint of the generated schema the
@@ -210,6 +210,75 @@ const OPS_ITEM_FILTER_KEY_ACCEPTED: &[&str] = &[
     "AssigneeId",
 ];
 
+/// `com.amazonaws.ssm#OpsItemStatus` as this checkout's model declares it
+/// (`smithy_query(query="shape",shape="OpsItemStatus")`): 20 values.
+const OPS_ITEM_STATUS_DECLARED: &[&str] = &[
+    "Open",
+    "InProgress",
+    "Resolved",
+    "Pending",
+    "TimedOut",
+    "Cancelling",
+    "Cancelled",
+    "Failed",
+    "CompletedWithSuccess",
+    "CompletedWithFailure",
+    "Scheduled",
+    "RunbookInProgress",
+    "PendingChangeCalendarOverride",
+    "ChangeCalendarOverrideApproved",
+    "ChangeCalendarOverrideRejected",
+    "PendingApproval",
+    "Approved",
+    "Revoked",
+    "Rejected",
+    "Closed",
+];
+
+/// The `OpsItemStatus` values the live service accepts: the 20 the model declares, then the
+/// three it does not — the Change Manager review states an approval can still be asked for
+/// (`Unapproved`) and the two a review reaches after the change was already made
+/// (`ApprovedInRetrospect`, `RejectedInRetrospect`) — recorded behaviour, fixture
+/// `ssm-update-opsitem-status-enum-rejected` step `task#2`, where `UpdateOpsItem` with a
+/// `Status` outside the type is refused with a 23-value set.
+///
+/// This row moves the LISTED set alone, and deliberately so: of the two things rule 2
+/// distinguishes, only the listing is recorded here. Every unit that carries one of the three
+/// is itself a REFUSAL, so nothing recorded shows the service SERVING a request that moves an
+/// OpsItem to one of them, and ADMITTING a value is the generated schema's `@enum` rather
+/// than anything this module can reach. Moving admission means declaring the type in the
+/// overlay beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`), which restates the whole
+/// closure of `UpdateOpsItemRequest` and should be done when a recording shows one of the
+/// three being served — the test that pins this row
+/// (`tests/all/opscenter_refusal_wording.rs`) asserts the three stay refused meanwhile, so
+/// the gap between what the sentence lists and what the member admits is visible rather than
+/// implied.
+const OPS_ITEM_STATUS_ACCEPTED: &[&str] = &[
+    "Open",
+    "InProgress",
+    "Resolved",
+    "Pending",
+    "TimedOut",
+    "Cancelling",
+    "Cancelled",
+    "Failed",
+    "CompletedWithSuccess",
+    "CompletedWithFailure",
+    "Scheduled",
+    "RunbookInProgress",
+    "PendingChangeCalendarOverride",
+    "ChangeCalendarOverrideApproved",
+    "ChangeCalendarOverrideRejected",
+    "PendingApproval",
+    "Approved",
+    "Revoked",
+    "Rejected",
+    "Closed",
+    "Unapproved",
+    "ApprovedInRetrospect",
+    "RejectedInRetrospect",
+];
+
 /// Every enumerated type of this service whose ACCEPTED value set is larger than this
 /// checkout's model declares: the values as the model declares them, and the values the
 /// service accepts.
@@ -220,8 +289,10 @@ const OPS_ITEM_FILTER_KEY_ACCEPTED: &[&str] = &[
 /// no row: its refusal lists exactly what the model declares — which includes the comparison
 /// a compliance filter names, whose two spellings the overlay beside the snapshot declares
 /// together and whose refusal therefore lists both.
-const ACCEPTED_VALUE_SETS: &StatedEnumValueSets<'static> =
-    &[(OPS_ITEM_FILTER_KEY_DECLARED, OPS_ITEM_FILTER_KEY_ACCEPTED)];
+const ACCEPTED_VALUE_SETS: &StatedEnumValueSets<'static> = &[
+    (OPS_ITEM_FILTER_KEY_DECLARED, OPS_ITEM_FILTER_KEY_ACCEPTED),
+    (OPS_ITEM_STATUS_DECLARED, OPS_ITEM_STATUS_ACCEPTED),
+];
 
 /// `com.amazonaws.ssm#OperatingSystem` as this checkout's model declares it
 /// (`smithy_query(query="shape",shape="OperatingSystem")`): 15 values.
@@ -387,6 +458,23 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   `Value at 'filters.1.member.key' …`), so the execution report withholds the value the
 ///   sibling step report (`DescribeAutomationStepExecutions`, above) withholds too.
 ///
+/// * The four OPSCENTER operations below, each recorded in corpus `simparity-wire-aws-v1`
+///   and each over a member of its own: the OpsItem an `OpsItemArn` addresses
+///   (`ssm-ops-item-get-by-arn-account-segment` step `task#2` and
+///   `ssm-opsitem-arn-length-bounds` step `task#3`, a `GetOpsItem` whose `OpsItemArn` is
+///   outside the expression the service publishes for it, stated
+///   `Value at 'opsItemArn' …`), the status an `UpdateOpsItem` moves an OpsItem to
+///   (`ssm-update-opsitem-status-enum-rejected` step `task#2`, a value outside
+///   `OpsItemStatus` stated `Value at 'status' …`), the OpsItem an
+///   `AssociateOpsItemRelatedItem` attaches a resource to
+///   (`ssm-ops-item-related-item-ops-item-id-grammar` step `task#3`, an `OpsItemId` outside
+///   its expression stated `Value at 'opsItemId' …`) and the filter a
+///   `ListOpsItemRelatedItems` narrows by
+///   (`ssm-list-ops-item-related-items-filter-key-enum` step `task#6`, a `Key` outside its
+///   enumerated type stated `Value at 'filters.1.member.key' …`) — so the OpsItem READ, the
+///   OpsItem EDIT and the two RELATED-ITEM operations withhold the value the OpsItem OPEN
+///   and the OpsItem EVENT report withhold too, over an expression, an enumerated type and
+///   an ARN alike.
 /// * The five operations below, each recorded in corpus `simparity-wire-aws-v1` and each
 ///   over a member of its own: the `Requires` entry a `CreateDocument` declares
 ///   (`create-document-requires-name-grammar` step `task#3`, a `Name` outside the expression
@@ -437,6 +525,10 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "ResumeSession",
     "UpdateDocumentDefaultVersion",
     "AddTagsToResource",
+    "GetOpsItem",
+    "UpdateOpsItem",
+    "AssociateOpsItemRelatedItem",
+    "ListOpsItemRelatedItems",
     "CreateDocument",
     "GetConnectionStatus",
     "DescribeDocumentPermission",

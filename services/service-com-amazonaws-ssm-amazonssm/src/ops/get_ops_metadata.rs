@@ -5,13 +5,17 @@
 //! signed for: the `ResourceId` the create supplied and the metadata entries it persisted,
 //! read out of [`crate::state::ops_metadata`].
 //!
-//! The two ways an ARN names no object of this requester's are DIFFERENT refusals, and the
+//! The ways an ARN names no object of this requester's are DIFFERENT refusals, and the
 //! order between them is what keeps a caller from learning what another account holds:
 //!
 //! 1. an ARN naming another ACCOUNT is answered `OpsMetadataInvalidArgumentException`
 //!    ([`crate::state::ops_metadata::OPS_METADATA_NOT_THE_OWNER`]), before the store is
 //!    looked at;
-//! 2. an ARN of this account that this Region holds no object under is answered
+//! 2. an ARN naming NO REGION is answered the same shape with the sentence for an ARN no
+//!    regional endpoint can resolve
+//!    ([`crate::state::ops_metadata::OPS_METADATA_REGION_UNSPECIFIED`]), before the store is
+//!    looked at as well;
+//! 3. an ARN of this account that this Region holds no object under is answered
 //!    `OpsMetadataNotFoundException`
 //!    ([`crate::state::ops_metadata::OPS_METADATA_NOT_FOUND`]).
 //!
@@ -219,6 +223,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !metadata::names_this_account(&input.ops_metadata_arn) {
             return Err(invalid_argument(
                 metadata::OPS_METADATA_NOT_THE_OWNER.to_string(),
+            ));
+        }
+
+        // And an ARN that names no REGION names no object anywhere: an OpsMetadata object is
+        // held at the Region its ARN carries, so the caller is told which part of the ARN it
+        // has to fill in rather than that the object is absent.
+        if !metadata::names_a_region(&input.ops_metadata_arn) {
+            return Err(invalid_argument(
+                metadata::OPS_METADATA_REGION_UNSPECIFIED.to_string(),
             ));
         }
 
