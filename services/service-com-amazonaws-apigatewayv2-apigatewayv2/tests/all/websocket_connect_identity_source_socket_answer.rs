@@ -321,10 +321,30 @@ where
 /// refusal as an error and discards both.
 pub(crate) async fn answered_at<S>(
     case: &str,
+    stream: S,
+    authority: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Answered
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    answered_at_with_trailing(case, stream, authority, path, headers, &[]).await
+}
+
+/// [`answered_at`] with `trailing` written on the same connection IMMEDIATELY BEHIND the
+/// handshake, in the same write, before any answer has been read.
+///
+/// For a suite whose rule is about what the endpoint does with bytes it has NOT read when it
+/// decides to end the connection: a host that closes a socket over unread bytes resets it, and
+/// a reset discards the answer already written to the peer.
+pub(crate) async fn answered_at_with_trailing<S>(
+    case: &str,
     mut stream: S,
     authority: &str,
     path: &str,
     headers: &[(&str, &str)],
+    trailing: &[u8],
 ) -> Answered
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -343,8 +363,10 @@ where
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
+    let mut sent = request.into_bytes();
+    sent.extend_from_slice(trailing);
     stream
-        .write_all(request.as_bytes())
+        .write_all(&sent)
         .await
         .unwrap_or_else(|error| panic!("case {case:?}: the handshake must be sent, got {error}"));
     stream

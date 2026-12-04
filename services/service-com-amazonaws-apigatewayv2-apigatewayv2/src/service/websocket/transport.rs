@@ -31,8 +31,13 @@
 //!    implementation's handshake callback is synchronous, so the request head is read and
 //!    parsed first ([`Offer`], by the maintained `httparse`), the decision is made, and
 //!    every byte read is then REPLAYED to the implementation, which derives
-//!    `Sec-WebSocket-Accept` and writes either `101 Switching Protocols` or the refusal that
-//!    decision carries ([`admission`]). Nothing about the protocol is hand-written here.
+//!    `Sec-WebSocket-Accept` and writes `101 Switching Protocols` ([`admission`]). Nothing
+//!    about the protocol is hand-written here. A connection request that was REFUSED switches
+//!    no protocol: it is answered the ordinary HTTP response that refusal is, and the
+//!    connection is then ended ORDERLY — the answer flushed, the close stated, the peer's
+//!    remaining bytes consumed — so the client reads the refusal and then an end of stream
+//!    rather than a reset that discards it ([`super::conclusion`], which every way this plane
+//!    ends a connection goes through).
 //!    A request that is NOT an opening handshake is served as the ordinary HTTP it is
 //!    ([`super::endpoint_http`]): this socket is the api's whole `ApiEndpoint`, and the
 //!    `@connections` management API is published at that same endpoint.
@@ -275,10 +280,26 @@ async fn serve_connection(
     // the decision below is AWAITED; every byte read is replayed to that implementation, so
     // the handshake it completes is the one the client sent. See the module docs.
     let Some(head) = request_head(&mut conn).await else {
+        // Bytes that are no request head at all are still ANSWERED, and the connection is
+        // then ended orderly: a client that reads no status line cannot tell a refusal from
+        // an address that serves nothing ([`super::conclusion`]).
+        super::conclusion::answered_plain(
+            conn,
+            super::endpoint_http::BAD_REQUEST,
+            super::endpoint_http::MALFORMED_REQUEST,
+        )
+        .await;
         return;
     };
     let Some(offer) = Offer::of(&head) else {
         tracing::debug!(%api_id, "a connection opened with no readable HTTP request head");
+        let conn: ListenerConn = Box::new(Prefixed::new(head, conn));
+        super::conclusion::answered_plain(
+            conn,
+            super::endpoint_http::BAD_REQUEST,
+            super::endpoint_http::MALFORMED_REQUEST,
+        )
+        .await;
         return;
     };
     if !offer.is_opening_handshake() {
@@ -318,34 +339,49 @@ async fn serve_connection(
     };
     let logged_refusal = refusal.clone();
     let conn: ListenerConn = Box::new(Prefixed::new(head, conn));
-    let refused_as = (connection_id.clone(), request_id.clone());
     // The subprotocol the api SELECTED for this connection, which the `101` names beside the
     // accept value (RFC 6455 §4.2.2). Taken before the handshake is completed because the
     // callback that writes the answer is synchronous.
     let negotiated = admitted
         .as_ref()
         .and_then(|admitted| admitted.subprotocol.clone());
-    let decide = move |_request: &HandshakeRequest,
-                       response: HandshakeResponse|
-     -> Result<HandshakeResponse, ErrorResponse> {
-        match &refusal {
-            None => Ok(naming_subprotocol(response, negotiated.as_deref())),
-            Some(refusal) => Err(refusal.rendered(&refused_as.0, &refused_as.1)),
-        }
-    };
-    let completed = match ::tokio_tungstenite::accept_hdr_async_with_config(
-        conn,
-        decide,
-        Some(socket_limits()),
-    )
-    .await
-    {
-        Ok(socket) => Some(socket),
-        Err(error) => {
-            // Either the refusal above (already written to the client by the handshake) or a
-            // client that did not complete the handshake at all.
-            tracing::debug!(%api_id, %error, "a WebSocket opening handshake was not completed");
+    let completed = match refusal {
+        // A REFUSED connection request switches no protocol, so what the client is answered
+        // is the ordinary HTTP response that refusal is — written here, on the connection it
+        // arrived on, which is then ENDED ORDERLY rather than dropped
+        // ([`super::conclusion`]): the answer has to still be there to read when the client
+        // reads it.
+        Some(refusal) => {
+            super::conclusion::answered(conn, refusal.rendered(&connection_id, &request_id))
+                .await;
             None
+        }
+        // An ADMITTED one is completed by the WebSocket implementation, which derives
+        // `Sec-WebSocket-Accept` from the key the client offered and writes the `101`.
+        None => {
+            let decide = move |_request: &HandshakeRequest,
+                               response: HandshakeResponse|
+             -> Result<HandshakeResponse, ErrorResponse> {
+                Ok(naming_subprotocol(response, negotiated.as_deref()))
+            };
+            match ::tokio_tungstenite::accept_hdr_async_with_config(
+                conn,
+                decide,
+                Some(socket_limits()),
+            )
+            .await
+            {
+                Ok(socket) => Some(socket),
+                Err(error) => {
+                    // A client that did not complete the handshake at all.
+                    tracing::debug!(
+                        %api_id,
+                        %error,
+                        "a WebSocket opening handshake was not completed"
+                    );
+                    None
+                }
+            }
         }
     };
     // The STAGE's record of the connection request, written once the client has been answered
@@ -1459,6 +1495,18 @@ async fn carry_frames<S>(
                 access_logs::delivered(&state, &callback, &connection, &served.logged).await;
             }
         }
+    }
+    // The SOCKET is ended orderly, with whatever the loop last wrote flushed and the close
+    // stated on the transport ([`super::conclusion`]): a client reading its last answer reads
+    // it, and then the end of stream, rather than a reset that discards it.
+    match incoming.reunite(outgoing) {
+        Ok(mut socket) => super::conclusion::ended(socket.get_mut()).await,
+        Err(error) => tracing::debug!(
+            %api_id,
+            %connection_id,
+            %error,
+            "a WebSocket connection's halves could not be rejoined, so its close was not stated"
+        ),
     }
     // The CLOSE is a call of this connection too: the `$disconnect` route's own integration
     // is invoked with it, before the connection's record goes, so a handler that reads the

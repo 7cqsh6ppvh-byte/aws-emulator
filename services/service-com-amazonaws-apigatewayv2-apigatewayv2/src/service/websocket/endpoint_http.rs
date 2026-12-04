@@ -454,8 +454,9 @@ pub(crate) fn host_allowed(host: &str) -> bool {
 
 /// The statuses this module answers itself, for a request that never reached the router.
 /// [`MISDIRECTED_REQUEST`] is `pub(crate)` for the handshake that owes the same answer; see
-/// [`HOST_NOT_ALLOWED`].
-const BAD_REQUEST: u16 = 400;
+/// [`HOST_NOT_ALLOWED`], and [`BAD_REQUEST`] for the bytes the handshake half of this socket
+/// cannot read a request out of either; see [`MALFORMED_REQUEST`].
+pub(crate) const BAD_REQUEST: u16 = 400;
 const FORBIDDEN: u16 = 403;
 const REQUEST_TIMEOUT: u16 = 408;
 const PAYLOAD_TOO_LARGE: u16 = 413;
@@ -484,7 +485,10 @@ const REQUEST_TIMED_OUT: &str = "This request took longer than this endpoint all
 const SERVER_BUSY: &str = "This endpoint is serving as many requests as it can. Try again.\n";
 
 /// What it answers bytes that are no HTTP request the router can be handed at all.
-const MALFORMED_REQUEST: &str = "This request is not one this endpoint can serve.\n";
+///
+/// `pub(crate)` with [`BAD_REQUEST`]: the opening-handshake half of this same socket answers
+/// the same sentence for the same reason ([`super::transport`]), so it is stated once.
+pub(crate) const MALFORMED_REQUEST: &str = "This request is not one this endpoint can serve.\n";
 
 /// What it answers when the emulator's own front door did not answer the forwarded
 /// request — an in-process fault rather than anything the caller sent.

@@ -113,6 +113,10 @@
 // `AccessLogSettings` ask for, rendered from the `$context` of that call and delivered to the
 // destination the stage names.
 pub mod access_logs;
+// How a connection of the api's own socket ENDS: the answer it is given before it does, and
+// the orderly close that follows — so a client reads the answer and then an end of stream
+// rather than a transport error.
+pub mod conclusion;
 pub mod connect_authorizer;
 pub mod dispatch;
 // What the api's own socket answers a request on it that is NOT an opening handshake: the
