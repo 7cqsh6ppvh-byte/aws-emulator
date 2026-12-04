@@ -169,8 +169,9 @@ async fn arrange(harness: &Harness, label: &str, arrangement: Arrangement) -> Ar
             postpone_approval(harness, &arranged.arn);
             if matches!(arrangement, Arrangement::ApprovedAwaitingActivation) {
                 // The answer comes due, and the next call materialises it; the activation
-                // it owes is measured from that instant, so the row reads the state in
-                // between.
+                // it owes stays scheduled past the end of the row, because
+                // `postpone_approval` moved the whole schedule out, so the row reads the
+                // state in between.
                 with_pending_update(harness, &arranged.arn, |update| {
                     update.approval_due = Some(SystemTime::now());
                 });
@@ -465,11 +466,11 @@ fn remedy_clause(message: &str) -> String {
 fn hold_activation(harness: &Harness, team_arn: &str, label: &str) {
     with_pending_update(harness, team_arn, |update| {
         assert!(
-            update.activation_due.is_some(),
+            update.activation_due().is_some(),
             "case {label:?}: the change carries no activation, so this is not the approved \
              stage"
         );
-        update.activation_due = Some(SystemTime::now() + Duration::from_secs(3600));
+        update.activation_time = SystemTime::now() + Duration::from_secs(3600);
     });
 }
 

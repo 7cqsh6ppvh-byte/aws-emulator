@@ -13,10 +13,10 @@
 //!
 //! The first table spans the class the rule generalises over: every clock-owed instant
 //! this store records (an invited approver's response, an identity source's activation and
-//! its removal, the approval a requested change waits on, the approval a requested
-//! deletion waits on), each against a set of `now` values (the epoch, the real clock, a
-//! century after the epoch, and the last instant this platform's `SystemTime` represents,
-//! which no span at all can be added to).
+//! its removal, the approval a requested change waits on and the activation that approval
+//! starts, the approval a requested deletion waits on), each against a set of `now` values
+//! (the epoch, the real clock, a century after the epoch, and the last instant this
+//! platform's `SystemTime` represents, which no span at all can be added to).
 //!
 //! The second table drives the same rule end to end over the wire, where `now` is the
 //! handler's own clock: every instant a write records sits exactly one span after the
@@ -28,6 +28,14 @@
 //! Every request in the second table goes over the wire through the `MultiServiceRouter`
 //! the harness in `approval_team_lifecycle.rs` mounts, so the routes, the URI labels, the
 //! JSON envelope and the HTTP status are all exercised.
+//!
+//! A handshake records SEVERAL instants, and the rule holds over the whole schedule: the
+//! third table spans the instants a change to a team's configuration could be asked for at
+//! — including the ones where the approvers' answer alone is representable but the
+//! activation that answer starts is not — and the two tests after it put every schedule
+//! this service would record through the approval the clock owes, and then one of them end
+//! to end over the wire, so an approval the clock records always owes an activation at an
+//! instant and the handshake runs to its end.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -39,8 +47,11 @@ use service_com_amazonaws_mpa_awsfluffycoreservice::ops::start_active_approval_t
 use service_com_amazonaws_mpa_awsfluffycoreservice::state;
 use smithy_server_runtime::OperationError;
 
+use crate::approval_sessions::get_session;
 use crate::approval_team_lifecycle::{error_code, text, Harness, REGION};
-use crate::identity_source_in_use_by_pending_update::wait_until_team_is_active;
+use crate::identity_source_in_use_by_pending_update::{
+    wait_until_team_is_active, wait_until_update_is_activated,
+};
 
 /// Slack over a clock-owed span before the transition it owes is expected to have been
 /// materialised.
@@ -119,6 +130,9 @@ enum Owed {
     SourceRemoval,
     /// The approval a requested change to a team waits on.
     UpdateApproval,
+    /// The activation the approval of such a change starts, which is scheduled in the
+    /// same checked pass as that approval.
+    UpdateActivation,
     /// The approval a requested deletion of a team waits on.
     DeletionApproval,
 }
@@ -130,6 +144,7 @@ fn owed_instants() -> Vec<Owed> {
         Owed::SourceActivation,
         Owed::SourceRemoval,
         Owed::UpdateApproval,
+        Owed::UpdateActivation,
         Owed::DeletionApproval,
     ]
 }
@@ -142,6 +157,11 @@ impl Owed {
             Self::SourceActivation => state::IDENTITY_SOURCE_ACTIVATION_DELAY,
             Self::SourceRemoval => state::IDENTITY_SOURCE_DELETION_DELAY,
             Self::UpdateApproval => state::UPDATE_APPROVAL_DELAY,
+            // The activation is owed its own span after the approval, so a change asked
+            // for at `now` owes it both spans later.
+            Self::UpdateActivation => {
+                state::UPDATE_APPROVAL_DELAY + state::UPDATE_ACTIVATION_DELAY
+            }
             Self::DeletionApproval => state::DELETION_APPROVAL_DELAY,
         }
     }
@@ -174,17 +194,12 @@ impl Owed {
                 }
                 source.deletion_due
             }
-            Self::UpdateApproval => state::PendingTeamUpdate::requested(
-                2,
-                "a requested change".to_string(),
-                state::StoredApprovalStrategy::MofN {
-                    min_approvals_required: 1,
-                },
-                Vec::new(),
-                state::session_arn(REGION, "a-team", 1),
-                now,
-            )
-            .approval_due,
+            Self::UpdateApproval => {
+                state::update_schedule(now).map(|schedule| schedule.approval_due)
+            }
+            Self::UpdateActivation => {
+                state::update_schedule(now).map(|schedule| schedule.activation_time)
+            }
             Self::DeletionApproval => {
                 state::deletion_schedule(now, state::DEFAULT_PENDING_WINDOW_DAYS)
                     .ok()
@@ -971,6 +986,355 @@ async fn every_write_records_its_due_instant_one_span_after_its_own_stamp() {
             deletion.approval_due.map(|due| due + window),
             "case {label}: expected the removal one window after the approval, got {:?}",
             deletion.completion_time
+        );
+    }
+}
+
+/// One row of the update-schedule table: an instant a change to a team's configuration
+/// could be asked for at.
+struct ScheduleCase {
+    case: &'static str,
+    now: SystemTime,
+    /// Whether this platform's clock represents EVERY instant a change asked for at `now`
+    /// schedules, and so whether this service can record such a change at all.
+    schedulable: bool,
+    /// Whether the FIRST instant of that schedule — the approvers' answer — is
+    /// representable on its own. A row that carries this and is not `schedulable` is the
+    /// one a handshake guarding only its first instant would record and then never finish.
+    answer_alone: bool,
+}
+
+/// Every row of the update-schedule table: the instants the rule's two halves meet at,
+/// around the two near the ceiling where only part of the schedule fits.
+fn schedule_cases() -> Vec<ScheduleCase> {
+    let ceiling = last_representable_instant();
+    let whole = state::UPDATE_APPROVAL_DELAY + state::UPDATE_ACTIVATION_DELAY;
+    vec![
+        ScheduleCase {
+            case: "the epoch",
+            now: SystemTime::UNIX_EPOCH,
+            schedulable: true,
+            answer_alone: true,
+        },
+        ScheduleCase {
+            case: "the real clock",
+            now: SystemTime::now(),
+            schedulable: true,
+            answer_alone: true,
+        },
+        ScheduleCase {
+            case: "a century after the epoch",
+            now: SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 365 * 24 * 60 * 60),
+            schedulable: true,
+            answer_alone: true,
+        },
+        ScheduleCase {
+            case: "the last instant a whole schedule fits inside",
+            now: ceiling - whole,
+            schedulable: true,
+            answer_alone: true,
+        },
+        ScheduleCase {
+            case: "a nanosecond past the last instant a whole schedule fits inside",
+            now: ceiling - whole + Duration::from_nanos(1),
+            schedulable: false,
+            answer_alone: true,
+        },
+        ScheduleCase {
+            case: "the last instant the approvers' answer alone fits inside",
+            now: ceiling - state::UPDATE_APPROVAL_DELAY,
+            schedulable: false,
+            answer_alone: true,
+        },
+        ScheduleCase {
+            case: "the last instant this clock represents",
+            now: ceiling,
+            schedulable: false,
+            answer_alone: false,
+        },
+    ]
+}
+
+/// The whole schedule a requested change records is computed before anything is written:
+/// each instant is the checked sum of the instant the change was asked for and the spans
+/// that come before it, and an instant this clock cannot represent the whole schedule from
+/// schedules NOTHING — however much of that schedule does fit.
+#[test]
+fn a_requested_change_schedules_every_instant_of_its_handshake_or_none_of_them() {
+    let ceiling = last_representable_instant();
+    let partial = schedule_cases()
+        .iter()
+        .filter(|case| case.answer_alone && !case.schedulable)
+        .count();
+    assert!(
+        partial >= 2,
+        "the table must span the instants where only the FIRST instant of the schedule is \
+         representable, got {partial} such rows against a ceiling of {ceiling:?}"
+    );
+
+    for case in schedule_cases() {
+        let ScheduleCase {
+            case: label,
+            now,
+            schedulable,
+            answer_alone,
+        } = case;
+        let answer = now.checked_add(state::UPDATE_APPROVAL_DELAY);
+        assert_eq!(
+            answer.is_some(),
+            answer_alone,
+            "case {label:?}: the row disagrees with the clock about the approvers' answer \
+             on its own, got {answer:?}"
+        );
+
+        let scheduled = state::update_schedule(now);
+        if !schedulable {
+            assert!(
+                scheduled.is_none(),
+                "case {label:?}: a change this clock cannot represent every instant of \
+                 must schedule none of them, got {scheduled:?}"
+            );
+            continue;
+        }
+        let schedule = scheduled
+            .unwrap_or_else(|| panic!("case {label:?}: expected a schedule, got {scheduled:?}"));
+        let answer = answer.unwrap_or_else(|| panic!("case {label:?}: expected an answer"));
+        assert_eq!(
+            schedule.approval_due, answer,
+            "case {label:?}: the approvers' answer is owed one approval span after the \
+             request, expected {answer:?}, got {:?}",
+            schedule.approval_due
+        );
+        let activation = answer
+            .checked_add(state::UPDATE_ACTIVATION_DELAY)
+            .unwrap_or_else(|| panic!("case {label:?}: expected an activation"));
+        assert_eq!(
+            schedule.activation_time, activation,
+            "case {label:?}: the activation is owed one activation span after the answer, \
+             expected {activation:?}, got {:?}",
+            schedule.activation_time
+        );
+        assert!(
+            schedule.approval_due < schedule.activation_time,
+            "case {label:?}: the activation must fall due after the answer that starts it, \
+             got {schedule:?}"
+        );
+    }
+}
+
+/// The other half of the rule on this handshake: the record a schedulable change is
+/// written as carries both instants from the start — the activation is simply not OWED
+/// until the approval is recorded — so the approval the clock records computes no instant
+/// of its own and every change this service records does reach its activation.
+#[tokio::test]
+async fn the_approval_a_recorded_change_waits_on_always_owes_an_activation() {
+    let harness = Harness::new();
+    let (status, created) = harness
+        .create(&create_team_body("schedule-record-team", 1, 1))
+        .await;
+    assert_eq!(status, 200, "create returned {created:?}");
+    let arn = text(&created, "Arn");
+    wait_until_team_is_active(&harness, &arn).await;
+
+    for case in schedule_cases().into_iter().filter(|case| case.schedulable) {
+        let label = case.case;
+        let schedule = state::update_schedule(case.now)
+            .unwrap_or_else(|| panic!("case {label:?}: expected a schedule"));
+        let recorded = state::PendingTeamUpdate::requested(
+            2,
+            "a requested change".to_string(),
+            state::StoredApprovalStrategy::MofN {
+                min_approvals_required: 1,
+            },
+            Vec::new(),
+            state::session_arn(REGION, "schedule-record-team", 1),
+            case.now,
+            schedule,
+        );
+        assert_eq!(
+            recorded.approval_due,
+            Some(schedule.approval_due),
+            "case {label:?}: a recorded change waits on the answer its schedule named, got \
+             {:?}",
+            recorded.approval_due
+        );
+        assert_eq!(
+            recorded.activation_time, schedule.activation_time,
+            "case {label:?}: a recorded change carries the activation its schedule named, \
+             got {:?}",
+            recorded.activation_time
+        );
+        assert_eq!(
+            recorded.activation_due(),
+            None,
+            "case {label:?}: no activation is OWED before the approvers answer, got {:?}",
+            recorded.activation_due()
+        );
+
+        // The approval the clock owes, recorded through the one store path that records
+        // it, stamped with the instant it was due.
+        let store = state::service_state(&*harness.engine).expect("the service store");
+        let mut guard = store.lock();
+        let team = guard.team_mut(&arn).expect("a stored team to arrange");
+        team.pending_update = Some(recorded);
+        team.record_update_approval(schedule.approval_due, &[]);
+        let approved = team.outstanding_update().unwrap_or_else(|| {
+            panic!("case {label:?}: the approved change must still be outstanding")
+        });
+        assert_eq!(
+            approved.activation_due(),
+            Some(schedule.activation_time),
+            "case {label:?}: an approved change must owe its activation at the instant its \
+             schedule named, got {:?}",
+            approved.activation_due()
+        );
+        assert_eq!(
+            approved.status_code.map(state::TeamStatusCode::as_wire),
+            Some(state::TeamStatusCode::UpdatePendingActivation.as_wire()),
+            "case {label:?}: an approved change waits on its activation, got {:?}",
+            approved.status_code
+        );
+        // Leave the team as this row found it, so the next row arranges its own change.
+        team.pending_update = None;
+        team.status = state::TeamStatus::Active;
+        team.status_code = None;
+    }
+}
+
+/// One row of the end-to-end handshake table: the configuration member the change names.
+struct HandshakeCase {
+    case: &'static str,
+    /// The `UpdateApprovalTeam` body, which the team's approvers have to approve.
+    patch: Value,
+}
+
+/// Rows differ along the configuration member the change asks to change — each of the
+/// three `UpdateApprovalTeam` carries (`Description`, `ApprovalStrategy`, `Approvers`).
+fn handshake_cases() -> Vec<HandshakeCase> {
+    let added = {
+        let (id, source) = approver(MAX_APPROVERS + 1);
+        json!({ "PrimaryIdentityId": id, "PrimaryIdentitySourceArn": source })
+    };
+    let kept: Vec<Value> = (1..=3)
+        .map(approver)
+        .map(|(id, source)| json!({ "PrimaryIdentityId": id, "PrimaryIdentitySourceArn": source }))
+        .collect();
+    vec![
+        HandshakeCase {
+            case: "a description",
+            patch: json!({ "Description": "the scheduled change" }),
+        },
+        HandshakeCase {
+            case: "a strategy",
+            patch: json!({ "ApprovalStrategy": { "MofN": { "MinApprovalsRequired": 2 } } }),
+        },
+        HandshakeCase {
+            case: "an added approver",
+            patch: json!({
+                "Approvers": kept.into_iter().chain(std::iter::once(added)).collect::<Vec<_>>(),
+            }),
+        },
+    ]
+}
+
+/// End to end on the handler's own clock: the change a request records carries both
+/// instants of its schedule, and the handshake runs all the way through — the approval
+/// falls due, the activation it owes falls due after it, the requested version becomes the
+/// live one, the session reports the change as carried out, and the team takes a further
+/// change afterwards instead of staying wedged on the one it was asked to approve.
+#[tokio::test]
+async fn a_requested_change_runs_its_whole_handshake_through_to_its_activation() {
+    for (index, HandshakeCase { case, patch }) in handshake_cases().into_iter().enumerate() {
+        let harness = Harness::new();
+        let (status, created) = harness
+            .create(&create_team_body(&format!("scheduled-handshake-{index}"), 3, 1))
+            .await;
+        assert_eq!(status, 200, "case {case:?}: create returned {created:?}");
+        let arn = text(&created, "Arn");
+        let live = wait_until_team_is_active(&harness, &arn).await;
+        let live_version = text(&live, "VersionId");
+
+        let (status, requested) = harness.update(&arn, &patch).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: update returned {status} with {requested:?}"
+        );
+        let requested_version = text(&requested, "VersionId");
+
+        // The schedule the change was recorded with, read off the store before any further
+        // call: both instants are there, one activation span apart, and the activation is
+        // not owed yet because the approvers have not answered.
+        let team = stored_team(&harness, &arn);
+        let update = team
+            .outstanding_update()
+            .unwrap_or_else(|| panic!("case {case:?}: the change must be recorded"));
+        let answer = update
+            .approval_due
+            .unwrap_or_else(|| panic!("case {case:?}: the change waits on no answer at all"));
+        assert_eq!(
+            answer,
+            update.update_initiation_time + state::UPDATE_APPROVAL_DELAY,
+            "case {case:?}: the answer is owed one approval span after the request, got \
+             {answer:?} against a request at {:?}",
+            update.update_initiation_time
+        );
+        assert_eq!(
+            update.activation_time,
+            answer + state::UPDATE_ACTIVATION_DELAY,
+            "case {case:?}: the activation is scheduled one activation span after the \
+             answer, got {:?} against an answer owed at {answer:?}",
+            update.activation_time
+        );
+        assert_eq!(
+            update.activation_due(),
+            None,
+            "case {case:?}: no activation is owed before the approvers answer, got {:?}",
+            update.activation_due()
+        );
+        let session_arn = update.update_session_arn.clone();
+
+        // The clock owes the approval and then the activation; the CONDITION is what this
+        // waits for, so a slower host only looks more often.
+        let activated = wait_until_update_is_activated(&harness, &arn).await;
+        assert_eq!(
+            text(&activated, "VersionId"),
+            requested_version,
+            "case {case:?}: the approved version must be the live one, got {activated:?}"
+        );
+        assert_ne!(
+            text(&activated, "VersionId"),
+            live_version,
+            "case {case:?}: the live version must have moved off the one the approvers \
+             left, got {activated:?}"
+        );
+        assert_eq!(
+            text(&activated, "Status"),
+            state::TeamStatus::Active.as_wire(),
+            "case {case:?}: the team is active again once the change is live, got \
+             {activated:?}"
+        );
+
+        let (status, session) = get_session(&harness, &session_arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: get session returned {status} with {session:?}"
+        );
+        assert_eq!(
+            text(&session, "ExecutionStatus"),
+            state::SessionExecutionStatus::Executed.as_wire(),
+            "case {case:?}: the activation IS the approved action being carried out, got \
+             {session:?}"
+        );
+
+        // Nothing is outstanding any more, so the team takes a further change rather than
+        // refusing one for the version it was asked to approve.
+        let (status, again) = harness
+            .update(&arn, &json!({ "Description": "a further change" }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a team with nothing pending must take a further change, got \
+             {status} with {again:?}"
         );
     }
 }

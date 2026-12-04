@@ -116,6 +116,7 @@ fn arrange_update_clock(
             .expect("a requested change to arrange");
         update.update_initiation_time = started_at;
         update.approval_due = Some(answer_at);
+        update.activation_time = answer_at + state::UPDATE_ACTIVATION_DELAY;
         update.update_session_arn.clone()
     };
     expire_session(harness, &session_arn, expires_at);

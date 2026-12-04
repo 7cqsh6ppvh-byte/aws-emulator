@@ -65,7 +65,7 @@ impl Stage {
 /// INSTANT is moved, exactly as `pending_team_update.rs` moves the approval's.
 fn postpone_activation(harness: &Harness, team_arn: &str) {
     with_pending_update(harness, team_arn, |update| {
-        update.activation_due = Some(SystemTime::now() + Duration::from_secs(3600));
+        update.activation_time = SystemTime::now() + Duration::from_secs(3600);
     });
 }
 

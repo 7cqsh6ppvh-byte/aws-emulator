@@ -46,6 +46,14 @@
 //!   identity source reference that addresses nothing.
 //! * A request that would take the store past its session ceiling earns the modelled
 //!   `ServiceQuotaExceededException` (402).
+//! * The whole schedule the handshake runs on — when the approvers' answer comes due, and
+//!   when the activation that answer starts comes due — is computed with checked
+//!   arithmetic before anything is mutated ([`crate::state::update_schedule`]), exactly as
+//!   a requested deletion's is, so a recorded change always carries both instants and the
+//!   step that materialises the approval computes none of its own. A schedule whose
+//!   instants this platform's clock cannot represent is that arithmetic failing, not a bad
+//!   request, so it answers the `InternalServerException` (500) this operation declares
+//!   ([`crate::state::UNCOMPUTABLE_UPDATE_SCHEDULE`]).
 //!
 //! An approver the request keeps (same `PrimaryIdentityId` from the same identity source)
 //! keeps its `ApproverId` and its invitation response; one the request adds is newly
@@ -378,20 +386,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // keeps its description, strategy, approvers, version id and last update time, and
         // reports the requested version until the team approves it and it is activated.
         if status == crate::state::TeamStatus::Active && changes_configuration {
-            // Nothing is written until every instant this handshake records can be
-            // computed, so a requested change can never be left waiting on an approval
-            // that is owed at no instant at all.
-            if now
-                .checked_add(crate::state::UPDATE_APPROVAL_DELAY)
-                .is_none()
-            {
+            // The WHOLE schedule this handshake records — when the approvers' answer comes
+            // due, and when the activation that answer starts comes due — is computed
+            // BEFORE anything is written, with checked arithmetic throughout
+            // (`crate::state::update_schedule`), so a requested change can never be left
+            // waiting on an approval, or on an activation, that is owed at no instant at
+            // all; the materialisation step that records the approval therefore computes
+            // nothing, exactly as the requested deletion's does.
+            let Some(schedule) = crate::state::update_schedule(now) else {
                 return Err(UpdateApprovalTeamErrorModeled::InternalServerException(
                     InternalServerException {
-                        message: "the update's approval instant could not be computed".to_string(),
+                        message: crate::state::UNCOMPUTABLE_UPDATE_SCHEDULE.to_string(),
                     },
                 )
                 .into());
-            }
+            };
 
             // The same rule for the invitation an approver this change ADDS is owed: the
             // approver set is built after the update session is recorded, so the instant
@@ -492,6 +501,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 requested_approvers,
                 session_arn,
                 now,
+                schedule,
             ));
             // The version id the caller is answered with is the REQUESTED one: it is the
             // version the team will carry once this change is approved and activated.

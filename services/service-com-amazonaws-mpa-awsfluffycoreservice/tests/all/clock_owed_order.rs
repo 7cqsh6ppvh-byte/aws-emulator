@@ -119,7 +119,8 @@ fn rewind_by(harness: &Harness, team_arn: &str, elapsed: Duration) {
     if let Some(update) = team.pending_update.as_mut() {
         update.update_initiation_time -= elapsed;
         update.approval_due = update.approval_due.map(|due| due - elapsed);
-        update.activation_due = update.activation_due.map(|due| due - elapsed);
+        update.approval_time = update.approval_time.map(|at| at - elapsed);
+        update.activation_time -= elapsed;
     }
 }
 
@@ -145,6 +146,7 @@ fn arrange_due_instants(
     }
     if let Some(update) = team.pending_update.as_mut() {
         update.approval_due = Some(answer_due);
+        update.activation_time = answer_due + state::UPDATE_ACTIVATION_DELAY;
     }
 }
 

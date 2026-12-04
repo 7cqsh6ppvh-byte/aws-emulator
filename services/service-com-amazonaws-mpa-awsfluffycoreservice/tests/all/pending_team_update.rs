@@ -89,16 +89,20 @@ async fn delete_version(harness: &Harness, team_arn: &str, version_id: &str) -> 
 }
 
 /// Pull the instant the team's answer to a requested change comes due into the past, so
-/// the clock-owed approval is due on the next call. Only the DUE INSTANT is moved; the
+/// the clock-owed approval is due on the next call. Only the DUE INSTANTS are moved; the
 /// approval itself is the service's own, exactly as `approval_team_lifecycle.rs` moves a
 /// deletion window's end.
 ///
-/// It is moved to NOW rather than further back, because the activation the approval owes
-/// is measured from the instant the approval was due: a due instant long past would make
-/// the activation due in the same breath, and this table reads the state in between.
+/// It is moved to NOW rather than further back, because the activation the approval owes is
+/// scheduled one activation span after the instant that approval was due: the whole
+/// schedule moves with the answer — as `clock_due_order.rs` moves a deletion's window with
+/// its approval — so a due instant long past would make the activation due in the same
+/// breath, and this table reads the state in between.
 pub(crate) fn make_approval_due(harness: &Harness, team_arn: &str) {
     with_pending_update(harness, team_arn, |update| {
-        update.approval_due = Some(SystemTime::now());
+        let due = SystemTime::now();
+        update.approval_due = Some(due);
+        update.activation_time = due + state::UPDATE_ACTIVATION_DELAY;
     });
 }
 
@@ -106,14 +110,16 @@ pub(crate) fn make_approval_due(harness: &Harness, team_arn: &str) {
 /// waiting on its approvers for as long as the test needs it to.
 pub(crate) fn postpone_approval(harness: &Harness, team_arn: &str) {
     with_pending_update(harness, team_arn, |update| {
-        update.approval_due = Some(SystemTime::now() + Duration::from_secs(3600));
+        let due = SystemTime::now() + Duration::from_secs(3600);
+        update.approval_due = Some(due);
+        update.activation_time = due + state::UPDATE_ACTIVATION_DELAY;
     });
 }
 
 /// Pull the instant an approved change's activation comes due into the past.
 pub(crate) fn make_activation_due(harness: &Harness, team_arn: &str) {
     with_pending_update(harness, team_arn, |update| {
-        update.activation_due = Some(SystemTime::now() - Duration::from_secs(1));
+        update.activation_time = SystemTime::now() - Duration::from_secs(1);
     });
 }
 

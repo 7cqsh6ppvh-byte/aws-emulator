@@ -102,6 +102,12 @@
 //! request that asks for no configuration member to change is served while a version
 //! waits: it asks the team's approvers nothing.
 //!
+//! Both instants that handshake runs on are scheduled when the change is RECORDED
+//! ([`update_schedule`]), as a requested deletion's are ([`deletion_schedule`]): the
+//! approval the clock owes is stamped with the instant it was due and the activation it
+//! starts is already fixed, so the step that materialises either of them computes nothing
+//! and no recorded change can wait on an instant this clock does not represent.
+//!
 //! # A deletion an active team has to approve
 //!
 //! The deletion of an ACTIVE team is the same handshake: `StartActiveApprovalTeamDeletion`
@@ -345,6 +351,12 @@ pub const UPDATE_APPROVAL_DELAY: Duration = Duration::from_millis(500);
 /// transition, so a caller that polls the team straight after the approval still observes
 /// the transient `UPDATE_PENDING_ACTIVATION` state the model declares a token for.
 pub const UPDATE_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+
+/// The sentence a handler answers its modelled server error with when [`update_schedule`]
+/// cannot compute the instants a requested change schedules, worded like every other
+/// uncomputable clock instant this crate reports ([`UNCOMPUTABLE_INVITATION_RESPONSE`],
+/// [`UNCOMPUTABLE_DELETION_SCHEDULE`]).
+pub const UNCOMPUTABLE_UPDATE_SCHEDULE: &str = "the update's schedule could not be computed";
 
 /// How long after the deletion of an ACTIVE team is requested the team reports its
 /// approvers' approval of that deletion (and therefore how long the team waits in
@@ -1404,8 +1416,8 @@ impl Approver {
     /// when `now` names no instant this service could record that response at.
     ///
     /// The instant is computed with CHECKED arithmetic, like every other clock-owed
-    /// instant this module records ([`PendingTeamUpdate::requested`],
-    /// [`Session::for_team`], [`deletion_schedule`]): the calling handler answers the
+    /// instant this module records ([`update_schedule`], [`Session::for_team`],
+    /// [`deletion_schedule`]): the calling handler answers the
     /// clock's own failure (a `None` here, [`DeletionScheduleRefusal::Uncomputable`]
     /// there) with the server error it declares, so no approver is ever stored waiting on
     /// a response owed at no instant at all and no request can panic part-way through an
@@ -1439,6 +1451,37 @@ impl Approver {
     }
 }
 
+/// The two instants a requested change to a team's configuration schedules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateSchedule {
+    /// Instant the team's answer to the update session comes due
+    /// ([`UPDATE_APPROVAL_DELAY`]).
+    pub approval_due: SystemTime,
+    /// Instant the activation the approved change owes falls due: the activation span
+    /// measured from the APPROVAL, which is all the change waits on once its approvers
+    /// have answered.
+    pub activation_time: SystemTime,
+}
+
+/// What a change requested at `start` schedules, or `None` when either instant is not one
+/// this platform's clock represents.
+///
+/// BOTH instants are computed here, before the change is written, exactly as a requested
+/// deletion's are ([`deletion_schedule`]): the approval the clock records later is stamped
+/// with the instant it was DUE and needs no arithmetic of its own, so a recorded change can
+/// never be left waiting on an activation that is owed at no instant at all. A caller that
+/// answers `None` with the modelled server error its operation declares words it with
+/// [`UNCOMPUTABLE_UPDATE_SCHEDULE`].
+#[must_use]
+pub fn update_schedule(start: SystemTime) -> Option<UpdateSchedule> {
+    let approval_due = start.checked_add(UPDATE_APPROVAL_DELAY)?;
+    let activation_time = approval_due.checked_add(UPDATE_ACTIVATION_DELAY)?;
+    Some(UpdateSchedule {
+        approval_due,
+        activation_time,
+    })
+}
+
 /// A change to a team's configuration that its approvers have been asked to approve: the
 /// VERSION the team will carry once the change is approved and activated, which is what
 /// `GetApprovalTeam` reports in `PendingUpdate` beside the live configuration.
@@ -1469,12 +1512,19 @@ pub struct PendingTeamUpdate {
     pub update_session_arn: String,
     /// Instant at which the approvers' answer to that session comes due
     /// ([`UPDATE_APPROVAL_DELAY`]). `None` once it has been materialised — and only
-    /// then: `UpdateApprovalTeam` refuses a request whose approval instant it cannot
-    /// compute before it writes anything, so a recorded change always starts with one.
+    /// then: `UpdateApprovalTeam` refuses a request whose schedule it cannot compute
+    /// before it writes anything, so a recorded change always starts with one.
     pub approval_due: Option<SystemTime>,
-    /// Instant at which the approved change's activation comes due
-    /// ([`UPDATE_ACTIVATION_DELAY`]). `None` until the change is approved.
-    pub activation_due: Option<SystemTime>,
+    /// Instant the team APPROVED the change, and so the instant from which it waits on
+    /// nothing but its activation. `None` until that approval is recorded.
+    pub approval_time: Option<SystemTime>,
+    /// Instant the approved change's activation falls due, one
+    /// [`UPDATE_ACTIVATION_DELAY`] after the approval. It is fixed when the change is
+    /// recorded ([`update_schedule`]) and never moves, because the approval the clock owes
+    /// is stamped with the instant it was DUE — so the activation needs no arithmetic at
+    /// materialisation time, where a failure would have nowhere to go. It is OWED only
+    /// once the approval is recorded ([`PendingTeamUpdate::activation_due`]).
+    pub activation_time: SystemTime,
 }
 
 impl PendingTeamUpdate {
@@ -1488,6 +1538,7 @@ impl PendingTeamUpdate {
         approvers: Vec<Approver>,
         update_session_arn: String,
         now: SystemTime,
+        schedule: UpdateSchedule,
     ) -> Self {
         Self {
             version_id: version.to_string(),
@@ -1500,9 +1551,18 @@ impl PendingTeamUpdate {
             status_message: None,
             update_initiation_time: now,
             update_session_arn,
-            approval_due: now.checked_add(UPDATE_APPROVAL_DELAY),
-            activation_due: None,
+            approval_due: Some(schedule.approval_due),
+            approval_time: None,
+            activation_time: schedule.activation_time,
         }
+    }
+
+    /// Instant this change's activation is due, or `None` while it carries no approval:
+    /// the activation runs from the team's APPROVAL, so a change nobody has approved yet
+    /// owes an activation at no instant.
+    #[must_use]
+    pub fn activation_due(&self) -> Option<SystemTime> {
+        self.approval_time.map(|_| self.activation_time)
     }
 
     /// Whether this change is still on its way to becoming the team's live
@@ -1687,16 +1747,17 @@ impl ApprovalTeam {
     }
 
     /// Record the approvers' approval of the requested change: from here the change waits
-    /// only on its activation ([`UPDATE_ACTIVATION_DELAY`]), and each approver who
-    /// answered has voting as their last activity on every record the team holds
-    /// ([`ApprovalTeam::record_votes`]).
+    /// only on its activation ([`UPDATE_ACTIVATION_DELAY`]), which was scheduled when the
+    /// change was recorded ([`update_schedule`]) and so is computed nowhere here, and each
+    /// approver who answered has voting as their last activity on every record the team
+    /// holds ([`ApprovalTeam::record_votes`]).
     pub fn record_update_approval(&mut self, at: SystemTime, answered: &[String]) {
         let Some(update) = self.pending_update.as_mut() else {
             return;
         };
         update.approval_due = None;
         update.status_code = Some(TeamStatusCode::UpdatePendingActivation);
-        update.activation_due = at.checked_add(UPDATE_ACTIVATION_DELAY);
+        update.approval_time = Some(at);
         self.status_code = Some(TeamStatusCode::UpdatePendingActivation);
         self.record_votes(at, answered);
     }
@@ -1726,7 +1787,7 @@ impl ApprovalTeam {
             return;
         };
         update.approval_due = None;
-        update.activation_due = None;
+        update.approval_time = None;
         update.status = TeamStatus::Inactive;
         update.status_code = Some(TeamStatusCode::UpdateFailedApproval);
         self.status = TeamStatus::Active;
@@ -3404,7 +3465,7 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
                 .approval_teams
                 .get(&team_arn)
                 .and_then(ApprovalTeam::outstanding_update)
-                .and_then(|update| update.activation_due);
+                .and_then(PendingTeamUpdate::activation_due);
             if let Some(due) = activation_due.filter(|due| *due <= now) {
                 if let Some(team) = self.approval_teams.get_mut(&team_arn) {
                     team.activate_pending_update(due);
