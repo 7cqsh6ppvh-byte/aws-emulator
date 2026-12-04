@@ -373,6 +373,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A data source is created by `CreateDataSource`; a freshly created domain
             // holds none.
             data_sources: std::collections::BTreeMap::new(),
+            // A data source run is started by `StartDataSourceRun`; a freshly created
+            // domain holds no data source, so it holds no run of one either.
+            data_source_runs: std::collections::BTreeMap::new(),
             // A notebook is created by `CreateNotebook`; a freshly created domain holds
             // none.
             notebooks: std::collections::BTreeMap::new(),

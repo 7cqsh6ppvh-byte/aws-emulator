@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDataSourceRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDataSourceRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDataSourceRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one data source run of a domain, read off the record `StartDataSourceRun`
+//! persisted and settled to the status the clock already owes it, so a caller that starts
+//! a run reads back the very run it started. A `DataSourceRunId` the domain holds no run
+//! for is a lookup miss, answered with the modelled 404 `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +173,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDataSourceRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDataSourceRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDataSourceRun"))
+        use crate::state::{now_ms, ResourceKind};
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetDataSourceRunErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The run's own statuses are owed to the clock, so this settles the store first:
+        // what is reported is the run as it already stood at this instant, whether or not
+        // anybody had called.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the request is denied
+        // before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(GetDataSourceRunErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            GetDataSourceRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::Domain.not_found_message(),
+            })
+        })?;
+        let run = domain
+            .data_source_runs
+            .get(&input.identifier)
+            .ok_or_else(|| {
+                GetDataSourceRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: ResourceKind::DataSourceRun.not_found_message(),
+                })
+            })?;
+
+        Ok(GetDataSourceRunOutput {
+            domain_id: run.domain_id.clone(),
+            data_source_id: run.data_source_id.clone(),
+            id: run.id.clone(),
+            project_id: run.project_id.clone(),
+            status: run.status.clone(),
+            r#type: run.run_type.clone(),
+            data_source_configuration_snapshot: run.configuration_snapshot.clone(),
+            // What the run IMPORTED, read off the run itself; how its lineage import went,
+            // and how it went wrong: nothing in this emulator imports lineage for a run and
+            // no run of one fails (`crate::state::data_source_runs`), so neither of those
+            // two is reported.
+            run_statistics_for_assets: run.run_statistics_for_assets(),
+            lineage_summary: None,
+            error_message: None,
+            created_at: run.created_at(),
+            updated_at: run.updated_at(),
+            started_at: run.started_at(),
+            stopped_at: run.stopped_at(),
+        })
     }
 }

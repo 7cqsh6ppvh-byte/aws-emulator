@@ -103,6 +103,13 @@ pub use lineage::*;
 mod data_sources;
 pub use data_sources::*;
 
+/// Data source runs: the record one run of a data source keeps, the statuses the clock
+/// owes it and the snapshot it ran with. A concern of its own, so it lives in its own
+/// module beside this one; everything it declares is re-exported here, so a handler
+/// reaches it as `crate::state::…` like the rest of the store.
+mod data_source_runs;
+pub use data_source_runs::*;
+
 /// Notebooks: the record one collaborative document of a project keeps, and the create
 /// request a `clientToken` stands for. A concern of its own, so it lives in its own module
 /// beside this one; everything it declares is re-exported here, so a handler reaches it as
@@ -446,6 +453,13 @@ pub struct Domain {
     /// listing iterates in one stable order and a pagination token can resume from a key.
     /// Bounded by [`MAX_DATA_SOURCES_PER_DOMAIN`].
     pub data_sources: BTreeMap<String, DataSource>,
+    /// The data source runs started in this domain, keyed by their `DataSourceRunId` —
+    /// the identifier `GetDataSourceRun` addresses one by, which names no data source, so
+    /// the runs of every data source in the domain share one namespace and each record
+    /// carries the data source it ran ([`DataSourceRun::data_source_id`]). A `BTreeMap` so
+    /// every listing iterates in one stable order and a pagination token can resume from a
+    /// key. Bounded by [`MAX_DATA_SOURCE_RUNS_PER_DOMAIN`].
+    pub data_source_runs: BTreeMap<String, DataSourceRun>,
     /// The notebooks created in this domain, keyed by their `NotebookId` — the identifier
     /// `GetNotebook` addresses one by, which names no project, so the notebooks of every
     /// project in the domain share one namespace and each record carries the project that
@@ -2706,6 +2720,7 @@ pub enum IdempotentResource {
     MetadataGenerationRun,
     LineageEvent,
     DataSource,
+    DataSourceRun,
     Notebook,
 }
 
@@ -2812,6 +2827,17 @@ impl IdempotencyKey {
     pub fn data_source(domain_id: &str, token: &str) -> Self {
         Self {
             kind: IdempotentResource::DataSource,
+            domain_id: domain_id.to_string(),
+            token: token.to_string(),
+        }
+    }
+
+    /// The key a `StartDataSourceRun` token is filed under, scoped the same way: a run is
+    /// started IN a domain, so the same token against another domain starts that domain's
+    /// own run and leaves this record alone.
+    pub fn data_source_run(domain_id: &str, token: &str) -> Self {
+        Self {
+            kind: IdempotentResource::DataSourceRun,
             domain_id: domain_id.to_string(),
             token: token.to_string(),
         }
@@ -2969,6 +2995,22 @@ impl ComAmazonawsDatazoneDatazoneState {
             .get(&record.resource_id)
     }
 
+    /// The data source run a `clientToken` already started in `domain_id`, if it is still
+    /// stored. Scoped to the domain the same way a glossary token is.
+    pub fn idempotent_data_source_run(
+        &self,
+        domain_id: &str,
+        token: &str,
+    ) -> Option<&DataSourceRun> {
+        let record = self
+            .idempotency
+            .get(&IdempotencyKey::data_source_run(domain_id, token))?;
+        self.domains
+            .get(domain_id)?
+            .data_source_runs
+            .get(&record.resource_id)
+    }
+
     /// The notebook a `clientToken` already created in `domain_id`, if it is still
     /// stored. Scoped to the domain the same way a glossary token is.
     pub fn idempotent_notebook(&self, domain_id: &str, token: &str) -> Option<&Notebook> {
@@ -3024,6 +3066,11 @@ impl ComAmazonawsDatazoneDatazoneState {
                 .domains
                 .get(&key.domain_id)
                 .is_some_and(|domain| domain.data_sources.contains_key(&record.resource_id)),
+            IdempotentResource::DataSourceRun => {
+                self.domains.get(&key.domain_id).is_some_and(|domain| {
+                    domain.data_source_runs.contains_key(&record.resource_id)
+                })
+            }
             IdempotentResource::Notebook => self
                 .domains
                 .get(&key.domain_id)
@@ -3220,6 +3267,9 @@ impl ComAmazonawsDatazoneDatazoneState {
             // And the data source a `CreateDataSource` accepted has finished being
             // created ([`settle_data_sources`]).
             settle_data_sources(domain, now);
+            // And the run a `StartDataSourceRun` accepted has moved on: it is importing,
+            // or it has finished ([`settle_data_source_runs`]).
+            settle_data_source_runs(domain, now);
         }
         // A token naming a domain that has just disappeared can never be replayed
         // into anything, so it is released with the domain.
@@ -3735,6 +3785,7 @@ pub enum ResourceKind {
     Subscription,
     MetadataGenerationRun,
     LineageEvent,
+    DataSourceRun,
     Notebook,
 }
 
@@ -3760,6 +3811,7 @@ impl ResourceKind {
             Self::Subscription => "Subscription",
             Self::MetadataGenerationRun => "Metadata generation run",
             Self::LineageEvent => "Lineage event",
+            Self::DataSourceRun => "Data source run",
             Self::Notebook => "Notebook",
         }
     }

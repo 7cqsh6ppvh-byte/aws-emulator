@@ -314,7 +314,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let items: Vec<DataSourceSummary> = matching
             .iter()
             .take(page_size)
-            .map(|data_source| data_source.summary())
+            // Each row carries the data source's LAST RUN, which is the newest run this
+            // domain holds for it: a listing and a read cannot report one data source's
+            // last run differently.
+            .map(|data_source| {
+                data_source.summary(crate::state::latest_data_source_run(domain, &data_source.id))
+            })
             .collect();
         // A token only when a data source is left over, and it names the one this page
         // ended on, so the next call resumes exactly after it.

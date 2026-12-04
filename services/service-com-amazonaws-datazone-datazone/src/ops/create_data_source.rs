@@ -297,12 +297,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `@idempotencyToken`: a repeat of the SAME request answers with the data
         // source the first one created, so a retry never leaves two behind.
-        if let Some(existing) = input
-            .client_token
-            .as_deref()
-            .and_then(|token| store.idempotent_data_source(&input.domain_identifier, token))
-        {
-            return Ok(data_source_output(existing));
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(existing) = store.idempotent_data_source(&input.domain_identifier, token) {
+                let last_run = store
+                    .domains
+                    .get(&input.domain_identifier)
+                    .and_then(|domain| crate::state::latest_data_source_run(domain, &existing.id));
+                return Ok(data_source_output(existing, last_run));
+            }
         }
 
         // The check above read this same store under this same lock, so the domain is
@@ -405,7 +407,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // built from the record this call actually persisted, so a 201 can never report a
         // data source the store does not hold.
         let output = match domain.data_sources.get(&id) {
-            Some(stored) => data_source_output(stored),
+            Some(stored) => {
+                // A data source this call has just created has had no run of its own, so
+                // the lookup answers `None` here; it is answered rather than assumed so
+                // the last-run members follow one rule on every path through this handler.
+                let last_run = crate::state::latest_data_source_run(domain, &id);
+                data_source_output(stored, last_run)
+            }
             None => {
                 return Err(CreateDataSourceErrorModeled::InternalServerException(
                     InternalServerException {
@@ -434,11 +442,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// idempotency token) is the response the first call got, and it describes the same data
 /// source the listing reports.
 ///
-/// The last-run members name a RUN of the data source, and no run of one is served yet
-/// (`StartDataSourceRun` is still a scaffold with an issue of its own), so a freshly
-/// created data source has no last run to describe and none of them is reported. Nor is
-/// an `errorMessage`: nothing in this emulator makes a creation fail.
-fn data_source_output(data_source: &crate::state::DataSource) -> CreateDataSourceOutput {
+/// The last-run members name a RUN of the data source, so they are read off `last_run` —
+/// the newest run this domain holds for it — and a data source nothing has run has no last
+/// run to describe. Nor is an `errorMessage` reported: nothing in this emulator makes a
+/// creation fail, and no run of one fails either
+/// (`crate::state::data_source_runs`).
+fn data_source_output(
+    data_source: &crate::state::DataSource,
+    last_run: Option<&crate::state::DataSourceRun>,
+) -> CreateDataSourceOutput {
     CreateDataSourceOutput {
         id: data_source.id.clone(),
         status: Some(data_source.status.clone()),
@@ -455,8 +467,8 @@ fn data_source_output(data_source: &crate::state::DataSource) -> CreateDataSourc
         publish_on_import: data_source.publish_on_import,
         asset_forms_output: Some(data_source.asset_forms_output()),
         schedule: data_source.schedule.clone(),
-        last_run_status: None,
-        last_run_at: None,
+        last_run_status: last_run.map(|run| run.status.clone()),
+        last_run_at: last_run.map(crate::state::DataSourceRun::last_run_at),
         last_run_error_message: None,
         error_message: None,
         created_at: Some(data_source.created_at()),

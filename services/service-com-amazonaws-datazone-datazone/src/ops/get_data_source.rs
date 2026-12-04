@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDataSource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDataSource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDataSource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one data source of a domain, read off the record `CreateDataSource` persisted
+//! and settled to the status the clock already owes it, so a caller that creates a data
+//! source reads back the very data source it created. An `identifier` the domain holds no
+//! data source for is a lookup miss, answered with the modelled 404
+//! `ResourceNotFoundException` — the same refusal, worded the same way, that every
+//! operation addressing a data source by its identifier answers.
 //!
 //! ## Shape of an operation
 //!
@@ -190,18 +188,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDataSource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDataSourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDataSource"))
+        use crate::state::{data_source_not_found_message, now_ms, ResourceKind};
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetDataSourceErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // A data source's creation status, and the statuses of its runs, are owed to the
+        // clock, so this settles the store first: what is reported is the data source as it
+        // already stood at this instant, whether or not anybody had called.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the request is denied
+        // before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(GetDataSourceErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            GetDataSourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::Domain.not_found_message(),
+            })
+        })?;
+        let data_source = domain.data_sources.get(&input.identifier).ok_or_else(|| {
+            GetDataSourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: data_source_not_found_message(&input.identifier),
+            })
+        })?;
+        // The data source's LAST RUN is the newest run this domain holds for it, so a read
+        // and a listing cannot report one data source's last run differently.
+        let last_run = crate::state::latest_data_source_run(domain, &data_source.id);
+
+        Ok(GetDataSourceOutput {
+            id: data_source.id.clone(),
+            status: Some(data_source.status.clone()),
+            r#type: Some(data_source.type_name.clone()),
+            name: data_source.name.clone(),
+            description: data_source.description.clone(),
+            domain_id: data_source.domain_id.clone(),
+            project_id: data_source.project_id.clone(),
+            environment_id: data_source.environment_id.clone(),
+            connection_id: data_source.connection_id.clone(),
+            configuration: data_source.configuration.clone(),
+            recommendation: data_source.recommendation.clone(),
+            enable_setting: data_source.enable_setting.clone(),
+            publish_on_import: data_source.publish_on_import,
+            asset_forms_output: Some(data_source.asset_forms_output()),
+            schedule: data_source.schedule.clone(),
+            last_run_status: last_run.map(|run| run.status.clone()),
+            last_run_at: last_run.map(crate::state::DataSourceRun::last_run_at),
+            // How the last run went wrong, and whether a self-grant was needed: a run of
+            // this emulator never fails (`crate::state::data_source_runs`), nothing here
+            // makes a creation fail, and nothing grants a data source permissions on the
+            // source it reads, so none of the three is reported.
+            last_run_error_message: None,
+            last_run_asset_count: last_run.and_then(crate::state::DataSourceRun::asset_count),
+            error_message: None,
+            created_at: Some(data_source.created_at()),
+            updated_at: Some(data_source.updated_at()),
+            self_grant_status: None,
+        })
     }
 }

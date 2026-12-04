@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartDataSourceRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartDataSourceRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartDataSourceRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts one run of a data source of a domain: records the run the request asks for, in
+//! the `REQUESTED` status the real service accepts one in, with its later statuses owed to
+//! the clock. The run is resolved against the STORE — a `dataSourceIdentifier` the domain
+//! holds no data source for is a lookup miss, answered with the modelled 404
+//! `ResourceNotFoundException` — and what is reported is read off the record this call
+//! persisted, so `GetDataSourceRun` reports back exactly the run this operation started.
 //!
 //! ## Shape of an operation
 //!
@@ -176,18 +174,170 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartDataSourceRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartDataSourceRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartDataSourceRun"))
+        use crate::state::{
+            accepted_data_source_run, data_source_not_found_message, now_ms, IdempotencyKey,
+            ResourceKind, DATA_SOURCE_RUN_SETTLE_MS, MAX_DATA_SOURCE_RUNS_PER_DOMAIN,
+        };
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartDataSourceRunErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup — the idempotency replay below
+        // included — rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(StartDataSourceRunErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The `@idempotencyToken`: a repeat of the SAME request answers with the run the
+        // first one started, so a retry never leaves two behind.
+        if let Some(existing) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.idempotent_data_source_run(&input.domain_identifier, token))
+        {
+            return Ok(data_source_run_output(existing));
+        }
+
+        // A run is started against a data source OF a domain: a domain on its way out no
+        // longer holds its contents, and a data source the domain has no record of has no
+        // run to start, so each miss is reported as the not-found the resource addressed
+        // is worded with. Everything the run records about the data source is read off the
+        // stored data source HERE, under this same lock, so the run describes the data
+        // source as it stood when the run started.
+        let (data_source, stored_runs) = {
+            let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+                StartDataSourceRunErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+            let data_source = domain
+                .data_sources
+                .get(&input.data_source_identifier)
+                .ok_or_else(|| {
+                    StartDataSourceRunErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: data_source_not_found_message(&input.data_source_identifier),
+                        },
+                    )
+                })?
+                .clone();
+            (data_source, domain.data_source_runs.len())
+        };
+        // The store is bounded, so a start loop cannot grow the emulator's heap without
+        // limit; the refusal is an error the operation already models.
+        if stored_runs >= MAX_DATA_SOURCE_RUNS_PER_DOMAIN {
+            return Err(
+                StartDataSourceRunErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "this emulator stores at most {MAX_DATA_SOURCE_RUNS_PER_DOMAIN} data source runs in one domain"
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let id = store.mint_id(now);
+        let run = accepted_data_source_run(
+            id.clone(),
+            &data_source,
+            input.client_token.clone(),
+            now,
+            now + DATA_SOURCE_RUN_SETTLE_MS,
+        );
+
+        // The domain was proved present above, but the lookup is answered rather than
+        // assumed: the response is built from the record that was actually inserted, so a
+        // 200 can never report a run this call did not persist.
+        let Some(domain) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(StartDataSourceRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!(
+                        "Domain {} is no longer in the DataZone store",
+                        input.domain_identifier
+                    ),
+                },
+            )
+            .into());
+        };
+        // `mint_id` never repeats within one process, so this slot is vacant; were it ever
+        // not, inserting would silently replace a stored run, so that is refused loudly
+        // instead.
+        if domain.data_source_runs.contains_key(&id) {
+            return Err(StartDataSourceRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!("the minted data source run id {id} is already in use"),
+                },
+            )
+            .into());
+        }
+        domain.data_source_runs.insert(id.clone(), run);
+        // Read back what was stored rather than reporting the value that was inserted: the
+        // response is built from the record this call actually persisted.
+        let output = match domain.data_source_runs.get(&id) {
+            Some(stored) => data_source_run_output(stored),
+            None => {
+                return Err(StartDataSourceRunErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: format!("the data source run {id} was not stored"),
+                    },
+                )
+                .into())
+            }
+        };
+        // Recorded AFTER the run is stored: the bound this applies releases a token whose
+        // resource is not in the store.
+        if let Some(token) = input.client_token {
+            store.record_idempotency(
+                IdempotencyKey::data_source_run(&input.domain_identifier, &token),
+                id,
+                now,
+            );
+        }
+        Ok(output)
+    }
+}
+
+/// The stored data source run, as this operation reports it.
+///
+/// Every member is read off the stored record, so the response a retry gets (through the
+/// idempotency token) is the response the first call got, and it describes the same run
+/// `GetDataSourceRun` reports.
+///
+/// `runStatisticsForAssets` is what the run IMPORTED, read off the run itself, and
+/// `errorMessage` how it went wrong; nothing in this emulator makes a run fail
+/// (`crate::state::data_source_runs`), so no error message is reported.
+fn data_source_run_output(run: &crate::state::DataSourceRun) -> StartDataSourceRunOutput {
+    StartDataSourceRunOutput {
+        domain_id: run.domain_id.clone(),
+        data_source_id: run.data_source_id.clone(),
+        id: run.id.clone(),
+        project_id: run.project_id.clone(),
+        status: run.status.clone(),
+        r#type: run.run_type.clone(),
+        data_source_configuration_snapshot: run.configuration_snapshot.clone(),
+        run_statistics_for_assets: run.run_statistics_for_assets(),
+        error_message: None,
+        created_at: run.created_at(),
+        updated_at: run.updated_at(),
+        started_at: run.started_at(),
+        stopped_at: run.stopped_at(),
     }
 }

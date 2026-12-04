@@ -26,7 +26,9 @@ use super::{date_time, form_output, Domain, StoredForm};
 /// `CREATING` is the status a data source is accepted in and `READY` the one it settles
 /// in. The other members report an update, a run or a deletion of a data source, or one
 /// of those going wrong; nothing in this emulator puts a stored data source in any of
-/// them, so none is named here.
+/// them, so none is named here — a RUN of a data source is reported on the run itself
+/// (`crate::state::DataSourceRun`) and in the last-run members of the data source's own
+/// views, not by moving the data source's status.
 pub const DATA_SOURCE_STATUS_CREATING: &str = "CREATING";
 pub const DATA_SOURCE_STATUS_READY: &str = "READY";
 
@@ -127,12 +129,16 @@ impl DataSource {
     /// source differently from the call that created it.
     ///
     /// The last-run members (`lastRunStatus`, `lastRunAt`, `lastRunErrorMessage`,
-    /// `lastRunAssetCount`) report a RUN of the data source. No run of one is served yet
-    /// (`StartDataSourceRun` is still a scaffold with an issue of its own), so no stored
-    /// data source has ever run and none of them is reported: a data source that has not
-    /// run has no last run to describe.
+    /// `lastRunAssetCount`) report a RUN of the data source, so they are read off
+    /// `last_run` — the newest run this domain holds for this data source
+    /// ([`super::latest_data_source_run`]) — and a data source nothing has run has no last
+    /// run to describe. A run of this emulator never fails
+    /// (`crate::state::data_source_runs`), so no error message is reported for one.
     #[must_use]
-    pub fn summary(&self) -> crate::ops::types::DataSourceSummary {
+    pub fn summary(
+        &self,
+        last_run: Option<&super::DataSourceRun>,
+    ) -> crate::ops::types::DataSourceSummary {
         crate::ops::types::DataSourceSummary {
             domain_id: self.domain_id.clone(),
             environment_id: self.environment_id.clone(),
@@ -143,10 +149,10 @@ impl DataSource {
             status: self.status.clone(),
             enable_setting: self.enable_setting.clone(),
             schedule: self.schedule.clone(),
-            last_run_status: None,
-            last_run_at: None,
+            last_run_status: last_run.map(|run| run.status.clone()),
+            last_run_at: last_run.map(super::DataSourceRun::last_run_at),
             last_run_error_message: None,
-            last_run_asset_count: None,
+            last_run_asset_count: last_run.and_then(super::DataSourceRun::asset_count),
             created_at: Some(self.created_at()),
             updated_at: Some(self.updated_at()),
             description: self.description.clone(),
@@ -234,3 +240,17 @@ pub fn data_source_configuration_output(
 /// else the request carried.
 pub const REDSHIFT_STORAGE_REQUIRED_MESSAGE: &str =
     "configuration.redshiftRunConfiguration.redshiftStorage must name the Redshift cluster or workgroup the data source reads";
+
+/// The `ResourceNotFoundException` message answered for a DATA SOURCE the request
+/// addresses that the domain holds no record of.
+///
+/// RECORDED behaviour, and fixed text apart from that ONE substitution: the identifier is
+/// taken verbatim from the request's path, and nothing else about the request, the caller
+/// or the store appears in it. Distinct from [`super::ResourceKind::not_found_message`],
+/// which names the kind alone: this is the sentence the service words a missing data
+/// source with, so every handler that addresses one answers this text and they cannot
+/// drift.
+#[must_use]
+pub fn data_source_not_found_message(data_source_id: &str) -> String {
+    format!("The DataSource doesn't exist with dataSourceId={data_source_id}.")
+}
