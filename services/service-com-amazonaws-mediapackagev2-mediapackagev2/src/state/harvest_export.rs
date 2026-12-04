@@ -241,7 +241,9 @@ impl ComAmazonawsMediapackagev2Mediapackagev2State {
     }
 
     /// Record what a harvest this service carried out did: the modelled terminal status the
-    /// outcome of its export decides, committed with the instant that export fell due.
+    /// outcome of its export decides, committed with the instant that export fell due — or
+    /// with the stamp the job already carries, when a caller's own write stamped it later
+    /// (see [`committed_modification_instant`]).
     ///
     /// `exported` is whether the object store took every object the job owed, which is the
     /// one thing the status reports (see the module docs). A job that completed reports no

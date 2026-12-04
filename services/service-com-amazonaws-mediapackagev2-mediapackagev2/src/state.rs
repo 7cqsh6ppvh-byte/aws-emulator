@@ -1003,7 +1003,8 @@ pub trait VersionedRecord {
     /// contract, so the value is never stored or returned.
     fn configuration_fingerprint(&self) -> String;
 
-    /// Commit a change: bump the version, stamp `at` on `ModifiedAt`, re-derive the tag.
+    /// Commit a change: bump the version, stamp `ModifiedAt` with the later of `at` and the
+    /// stamp already stored ([`committed_modification_instant`]), re-derive the tag.
     fn commit_version(&mut self, at: ::aws_smithy_types::DateTime);
 
     /// Commit the write that has just run, but only if it CHANGED the record.
@@ -1034,6 +1035,26 @@ fn scrubbed_fingerprint(
     tags: &HashMap<String, String>,
 ) -> String {
     format!("{}\u{1f}{scrubbed:?}", tag_fingerprint(tags))
+}
+
+/// The instant a commit stamps on a record's `ModifiedAt`: the LATER of the stamp the
+/// record already carries and the instant this commit is for.
+///
+/// `ModifiedAt` is when the record was last modified, so it only ever moves forward. The
+/// writers of one record do not commit in instant order: a caller's own write carries the
+/// instant its request arrived, while a change the CLOCK owed carries the instant it fell
+/// DUE — already in the past by the time any call materialises it (see
+/// [`HarvestJobRecord::materialise_due_transitions`] and
+/// [`ComAmazonawsMediapackagev2Mediapackagev2State::record_harvest_outcome`]). So a due
+/// change materialised after a later write must not rewind the record to the instant it
+/// fell due: the latest modification the record has had is still the write that already
+/// stamped it. The commit itself is unconditional either way — it bumps the version and
+/// rotates the entity tag, because the record really did change.
+fn committed_modification_instant(
+    stored: ::aws_smithy_types::DateTime,
+    at: ::aws_smithy_types::DateTime,
+) -> ::aws_smithy_types::DateTime {
+    later_instant(stored, at)
 }
 
 impl VersionedRecord for ChannelGroup {
@@ -1128,10 +1149,11 @@ impl ChannelGroup {
         ]);
     }
 
-    /// Commit a change: bump the version, stamp `modified_at`, and derive the new ETag.
+    /// Commit a change: bump the version, stamp `modified_at` (never backwards — see
+    /// [`committed_modification_instant`]), and derive the new ETag.
     pub fn commit(&mut self, at: ::aws_smithy_types::DateTime) {
         self.version = self.version.saturating_add(1);
-        self.modified_at = at;
+        self.modified_at = committed_modification_instant(self.modified_at, at);
         self.recompute_etag();
     }
 }
@@ -1229,7 +1251,7 @@ impl Channel {
     /// Commit a change. See [`ChannelGroup::commit`].
     pub fn commit(&mut self, at: ::aws_smithy_types::DateTime) {
         self.version = self.version.saturating_add(1);
-        self.modified_at = at;
+        self.modified_at = committed_modification_instant(self.modified_at, at);
         self.recompute_etag();
     }
 
@@ -1438,7 +1460,7 @@ impl OriginEndpoint {
     /// tag change rotates are the same function of the same resource.
     pub fn commit(&mut self, at: ::aws_smithy_types::DateTime) {
         self.version = self.version.saturating_add(1);
-        self.modified_at = at;
+        self.modified_at = committed_modification_instant(self.modified_at, at);
         self.etag = origin_endpoint_etag(self);
     }
 
@@ -1705,7 +1727,7 @@ impl HarvestJobRecord {
     /// Commit a change. See [`ChannelGroup::commit`].
     pub fn commit(&mut self, at: ::aws_smithy_types::DateTime) {
         self.version = self.version.saturating_add(1);
-        self.modified_at = at;
+        self.modified_at = committed_modification_instant(self.modified_at, at);
         self.recompute_etag();
     }
 
@@ -1769,7 +1791,11 @@ impl HarvestJobRecord {
     ///
     /// `at` decides only WHETHER the transition has fallen due; the change is committed
     /// with the instant it fell DUE, so `ModifiedAt` and the version the job reports are a
-    /// function of its own schedule rather than of when a client happened to look.
+    /// function of its own schedule rather than of when a client happened to look. A job a
+    /// caller's own write has already stamped LATER than that instant keeps the later stamp
+    /// ([`committed_modification_instant`]): the transition is still committed, so the
+    /// version and the entity tag rotate, but the job's modification instant never travels
+    /// backwards.
     pub fn materialise_due_transitions(&mut self, at: ::aws_smithy_types::DateTime) {
         let in_progress_at = self.in_progress_at;
         if self.status == HARVEST_JOB_QUEUED && at.as_secs_f64() >= in_progress_at.as_secs_f64() {
