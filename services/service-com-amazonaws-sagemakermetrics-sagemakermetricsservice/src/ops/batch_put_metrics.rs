@@ -22,6 +22,11 @@
 //! before this handler runs is the envelope alone — a batch that names no trial component
 //! or carries no data at all ([`crate::service::envelope`]).
 //!
+//! A name stored outside that pattern is still ADDRESSABLE: a `BatchGetMetrics` reference
+//! resolves to the whole resource identifier of its ARN, so the trial-component ARN of the
+//! name as sent reads the series back whatever the name carries
+//! ([`super::batch_get_metrics`]).
+//!
 //! The per-index codes this handler reports:
 //!
 //! * `INTERNAL_ERROR` — the point never became a measurement: a `Value` that is NOT A

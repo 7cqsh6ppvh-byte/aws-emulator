@@ -8,9 +8,9 @@
 //!
 //! One query is evaluated in four steps:
 //!
-//! 1. `ResourceArn` resolves to a trial component: the name is the ARN's final
-//!    `/`-separated segment, matched against the `TrialComponentName` the points were
-//!    written under.
+//! 1. `ResourceArn` resolves to a trial component: the name is the ARN's resource
+//!    IDENTIFIER — the whole resource field past the type it names, every separator inside
+//!    it included — matched against the `TrialComponentName` the points were written under.
 //! 2. The `MetricName` series is filtered by `Start`/`End` (inclusive) on the axis
 //!    `XAxisType` names — the point's epoch second for `Timestamp`, its `Step` for
 //!    `IterationNumber`.
@@ -462,16 +462,27 @@ fn names_a_sagemaker_resource(resource_arn: &str) -> bool {
         || SAGEMAKER_RESOURCE_ARN.is_match(resource_arn)
 }
 
-/// The trial component a `ResourceArn` names: the final `/`-separated segment of the
-/// ARN. `None` when there is no such segment, or when that segment states no name
+/// The trial component a `ResourceArn` names: the ARN's resource IDENTIFIER — the whole
+/// resource field past the type it names, read through the one ARN parse this project
+/// shares (`service_common::arn`), so the identifier of `experiment-trial-component/a/b`
+/// is `a/b` rather than its last segment.
+///
+/// A name is an opaque key: whatever `BatchPutMetrics` stored a series under is what
+/// addresses it, so every stored name — one carrying a separator included — is reachable
+/// by the ARN of that name, and no accepted point can be written where no reference
+/// resolves.
+///
+/// `None` when the value is not a resource ARN at all, when its resource field names no
+/// type, or when the identifier states no name
 /// ([`crate::service::member_text::states_no_value`]), so the ARN names no resource — which
 /// the modelled `@pattern` allows, since it only requires the resource part to CONTAIN a
 /// `/`.
-///
-/// The segment is otherwise taken as written: a name is an opaque key, matched against the
-/// name the points were stored under.
 fn trial_component_of(resource_arn: &str) -> Option<&str> {
-    let (_, name) = resource_arn.rsplit_once('/')?;
+    // The type is read off the ARN itself rather than fixed here: this member is modelled
+    // as any SageMaker resource reference, and the identifier of whichever type it names is
+    // what the series is keyed by.
+    let resource_type = ::service_common::arn::resource_type(resource_arn)?;
+    let name = ::service_common::arn::resource_id_of_type(resource_arn, resource_type)?;
     (!crate::service::member_text::states_no_value(name)).then_some(name)
 }
 

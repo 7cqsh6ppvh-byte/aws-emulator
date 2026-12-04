@@ -122,7 +122,8 @@ pub struct TrialComponentMetrics {
 #[derive(Debug, Default)]
 pub struct ComAmazonawsSagemakermetricsSagemakermetricsserviceState {
     /// Trial component name (the `BatchPutMetrics.TrialComponentName`, which is also the
-    /// final path segment of a `MetricQuery.ResourceArn`) -> that component's metrics.
+    /// resource identifier of a `MetricQuery.ResourceArn` — the ARN's resource field past
+    /// the type it names) -> that component's metrics.
     pub components: HashMap<String, TrialComponentMetrics>,
 }
 
