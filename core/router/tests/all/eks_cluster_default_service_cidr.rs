@@ -22,6 +22,12 @@
 //! SECOND associated range is what excludes a block, one that excludes both, and a cluster
 //! that named a block of its own — so no row is about one recorded VPC.
 //!
+//! Every row is driven through all FOUR calls that report the cluster's network over that
+//! VPC: the create that settles the block, the describe that reads the record back, a LATER
+//! describe of the same cluster, and the delete whose own projection of the record is the
+//! terminal read of it. The block is stored on the cluster rather than recomputed per
+//! response, so each of them reports the one block the create assigned.
+//!
 //! Assembling the whole router costs stack (see `boot_serve.rs`), so it is built —
 //! and the requests driven — on a sized thread.
 //!
@@ -268,6 +274,53 @@ fn eks_assigns_the_documented_service_cidr_the_vpc_leaves_free() {
                     "case {:?}: the cluster must sit in the VPC its subnets named, got {}",
                     row.case,
                     read.text
+                );
+
+                // A LATER read of the same cluster answers with the same block: it is a
+                // property of the stored cluster, so no read of it recomputes the choice.
+                let read_again = eks(
+                    &router,
+                    &runtime,
+                    "GET",
+                    &format!("/clusters/{}", row.cluster),
+                    None,
+                );
+                assert_eq!(
+                    read_again.status, 200,
+                    "case {:?}: the cluster must read back a second time, got {read_again:?}",
+                    row.case
+                );
+                assert_eq!(
+                    read_again.body["cluster"]["kubernetesNetworkConfig"]["serviceIpv4Cidr"],
+                    serde_json::json!(row.assigned),
+                    "case {:?}: a later DescribeCluster must report {}, got {}",
+                    row.case,
+                    row.assigned,
+                    read_again.text
+                );
+
+                // And the deletion projects the record one last time, so the terminal
+                // read of the cluster reports the block it was created with.
+                let deleted = eks(
+                    &router,
+                    &runtime,
+                    "DELETE",
+                    &format!("/clusters/{}", row.cluster),
+                    None,
+                );
+                assert_eq!(
+                    deleted.status, 200,
+                    "case {:?}: the delete must be served, got {deleted:?} ({})",
+                    row.case,
+                    deleted.message()
+                );
+                assert_eq!(
+                    deleted.body["cluster"]["kubernetesNetworkConfig"]["serviceIpv4Cidr"],
+                    serde_json::json!(row.assigned),
+                    "case {:?}: DeleteCluster must report {}, got {}",
+                    row.case,
+                    row.assigned,
+                    deleted.text
                 );
             }
         })
