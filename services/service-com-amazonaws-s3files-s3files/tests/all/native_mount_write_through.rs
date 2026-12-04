@@ -43,7 +43,7 @@ use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 use crate::file_system_lifecycle::{call, Answer, REGION, ROLE_ARN};
 
 /// The status a program exits with when it did what it was asked.
-const SUCCESS: i32 = 0;
+pub(crate) const SUCCESS: i32 = 0;
 
 /// The status `mount` and `umount` exit with when the mount itself failed: "32 mount failure"
 /// (`mount(8)`, EXIT STATUS).
@@ -54,11 +54,11 @@ const MOUNT_FAILURE: i32 = 32;
 const COULD_NOT_RUN: i32 = 127;
 
 /// The directory a machine of this suite mounts a file system at.
-const MOUNT_POINT: &str = "/mnt/s3files";
+pub(crate) const MOUNT_POINT: &str = "/mnt/s3files";
 
 /// The options the documented mount of an S3 File System carries, as the mount helper takes
 /// them.
-const MOUNT_OPTIONS: &str = "tls,iam";
+pub(crate) const MOUNT_OPTIONS: &str = "tls,iam";
 
 /// A generous deadline for a transition the clock owes to have come due. Nothing waits for it:
 /// [`Aws::settled`] looks again until the condition holds or this passes.
@@ -173,13 +173,13 @@ const FILE_ROWS: &[FileRow] = &[
 
 /// S3 Files, the object store it is a view of, and Amazon EC2 — the owner of the subnets a
 /// mount target is placed in — on ONE shared engine, the way the router mounts them.
-struct Aws {
+pub(crate) struct Aws {
     router: MultiServiceRouter,
     engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Aws {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signature verification is the emulator's own concern and is exercised elsewhere.
@@ -203,7 +203,7 @@ impl Aws {
     }
 
     /// An Amazon S3 client over that seam, built the one way this tree builds it.
-    fn s3(&self) -> ::aws_sdk_s3::Client {
+    pub(crate) fn s3(&self) -> ::aws_sdk_s3::Client {
         ::service_common::s3_client::s3_client(&self.callback(), REGION)
     }
 
@@ -227,7 +227,7 @@ impl Aws {
 
     /// One subnet of the account in [`REGION`], as EC2 reports it: its id and the VPC it
     /// belongs to. Nothing here derives an identifier of its own.
-    async fn account_subnet(&self) -> (String, String) {
+    pub(crate) async fn account_subnet(&self) -> (String, String) {
         let described = self
             .ec2()
             .describe_subnets()
@@ -253,7 +253,7 @@ impl Aws {
 
     /// A VERSIONED bucket of the object store, created through its own API, and the ARN that
     /// names it to a file system.
-    async fn bucket(&self, name: &str) -> String {
+    pub(crate) async fn bucket(&self, name: &str) -> String {
         self.s3()
             .create_bucket()
             .bucket(name)
@@ -284,7 +284,7 @@ impl Aws {
     }
 
     /// A file system over `bucket_arn` scoped to `prefix`, polled to `available`.
-    async fn file_system(&self, bucket_arn: &str, prefix: &str) -> String {
+    pub(crate) async fn file_system(&self, bucket_arn: &str, prefix: &str) -> String {
         let mut request = json!({ "bucket": bucket_arn, "roleArn": ROLE_ARN });
         if !prefix.is_empty() {
             request["prefix"] = json!(prefix);
@@ -306,7 +306,11 @@ impl Aws {
 
     /// A mount target of `file_system_id` in `subnet_id`, polled to `available`: its id and the
     /// IPv4 address the control plane reports for it.
-    async fn mount_target(&self, file_system_id: &str, subnet_id: &str) -> (String, String) {
+    pub(crate) async fn mount_target(
+        &self,
+        file_system_id: &str,
+        subnet_id: &str,
+    ) -> (String, String) {
         let created = call(
             &self.router,
             "PUT",
@@ -354,7 +358,11 @@ impl Aws {
 
     /// The file-system client programs for a machine standing in `vpc_id`, as the exports stand
     /// at `at`.
-    fn client(&self, at: SystemTime, vpc_id: Option<&str>) -> Box<dyn EnvironmentPrograms> {
+    pub(crate) fn client(
+        &self,
+        at: SystemTime,
+        vpc_id: Option<&str>,
+    ) -> Box<dyn EnvironmentPrograms> {
         state::mount_client_programs(&*self.engine, at, vpc_id)
             .expect("this engine holds the store of this service")
     }
@@ -364,7 +372,7 @@ impl Aws {
     ///
     /// A refusal is handed back as the text the store answered with, so a case that expects one
     /// names it without carrying the SDK's own error type around.
-    async fn object(
+    pub(crate) async fn object(
         &self,
         bucket: &str,
         key: &str,
@@ -381,7 +389,11 @@ impl Aws {
 
     /// The user metadata the object at `key` carries, read through that same `GetObject`: a
     /// key the store does not serve is a failed case rather than an empty map.
-    async fn object_metadata(&self, bucket: &str, key: &str) -> BTreeMap<String, String> {
+    pub(crate) async fn object_metadata(
+        &self,
+        bucket: &str,
+        key: &str,
+    ) -> BTreeMap<String, String> {
         let read = self
             .object(bucket, key)
             .await
@@ -393,14 +405,14 @@ impl Aws {
 /// The tree of ONE machine, as the client programs of a data plane reach it: the same seam the
 /// shell session of a guest hands them, over a tree of this machine's own.
 #[derive(Debug)]
-struct Machine {
+pub(crate) struct Machine {
     tree: ShellVolume,
 }
 
 impl Machine {
     /// A machine holding the directory [`MOUNT_POINT`], which is what a script makes with
     /// `mkdir -p` before it mounts anything there.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut tree = ShellVolume::new(MACHINE_LIMITS);
         assert!(
             tree.make_directories(MOUNT_POINT),
@@ -451,7 +463,7 @@ impl ProgramFiles for Machine {
 /// Run one command line — the words as a shell would hand them over — through `client`, and
 /// answer the status it exited with, or [`COULD_NOT_RUN`] for an invocation that client
 /// performs nothing of.
-fn run(client: &dyn EnvironmentPrograms, machine: &mut Machine, line: &str) -> i32 {
+pub(crate) fn run(client: &dyn EnvironmentPrograms, machine: &mut Machine, line: &str) -> i32 {
     let mut words = line.split_whitespace().map(str::to_string);
     let name = words.next().expect("a command line names a program");
     let arguments: Vec<String> = words.collect();
@@ -472,8 +484,24 @@ fn metadata_of(read: &::aws_sdk_s3::operation::get_object::GetObjectOutput) -> B
         .unwrap_or_default()
 }
 
+/// Write `payload` at `path` under the mount point of `machine`, making the directories above it
+/// first, the way a script writing into a mount does.
+pub(crate) fn write_through(machine: &mut Machine, case: &str, path: &str, payload: &str) {
+    let written = format!("{MOUNT_POINT}/{path}");
+    if let Some(directory) = ::service_common::posix_shell_volume::parent_path(&written) {
+        assert!(
+            machine.make_directories(&directory),
+            "case {case:?}: the directories above {written:?} must be creatable through the mount"
+        );
+    }
+    assert!(
+        machine.write(&written, payload),
+        "case {case:?}: the write of {written:?} through the mount must happen"
+    );
+}
+
 /// What `metadata` holds under `name`, or the empty text when it holds nothing there.
-fn entry(metadata: &BTreeMap<String, String>, name: &str) -> String {
+pub(crate) fn entry(metadata: &BTreeMap<String, String>, name: &str) -> String {
     metadata.get(name).cloned().unwrap_or_default()
 }
 
