@@ -84,6 +84,26 @@
 //! the one place in this tree where the facts about a session live for every service that
 //! serves a call made with it, which is exactly the position this gate is in.
 //!
+//! ## The condition context the decision is taken in
+//!
+//! A statement of an identity-based document applies to the request only where its
+//! `Condition` holds, and a clause over a key the request publishes no value for is left
+//! undecided — which grants nothing. So the decision carries what this gate knows about the
+//! caller: the session TAGS the credential's own session was minted with, which is what
+//! `aws:PrincipalTag/<key>` answers for every request that credential signs
+//! ("`aws:PrincipalTag/tag-key` — the tag attached to the principal making the request", AWS
+//! General Reference, *Global condition context keys*). They are read from the record the
+//! minting operation left in the IAM store beside the session's role
+//! ([`::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::RoleSessionRecord::tags`]),
+//! the same record this gate reads the role's documents through, so a tag the mint attached
+//! and a document the account holds are read from one store.
+//!
+//! The FAMILY is declared ([`iam::Request::with_published_keys`]) only for a credential
+//! whose session that store holds, where the tags are known in full: a clause over a tag key
+//! such a session does NOT carry is then decided as absent, while for a credential whose
+//! tags this gate cannot read the clause stays undecided — the fail-closed reading every key
+//! it cannot answer for gets.
+//!
 //! ## The refused call is still a call
 //!
 //! A call this gate refuses is an API call this account answered, so it is recorded in the
@@ -121,6 +141,11 @@ const USER_POOL_ID_MEMBER: &str = "UserPoolId";
 
 /// The member a tagging call addresses its resource by.
 const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
+
+/// The condition-key FAMILY the tags of the calling principal are named in, each member
+/// after the tag key it carries: `aws:PrincipalTag/tenant` holds the value of the session tag
+/// `tenant`. It is what an attribute-based grant over the caller's own tags is written with.
+const PRINCIPAL_TAG_CONDITION_KEY_FAMILY: &str = "aws:PrincipalTag/";
 
 /// The `message` member of the synthetic `AccessDeniedException` error shape.
 static ACCESS_DENIED_MESSAGE: Schema = Schema::new_member(
@@ -301,8 +326,13 @@ pub fn refusal_message<Eng: Send + Sync + 'static>(
     let resource = request_resource(ctx, req);
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
-    // such element, so the decision below rests on the action and the resource.
-    let request = iam::Request::new(&action, &resource, &caller.principals);
+    // such element, so the decision below rests on the action, the resource and the
+    // condition context the caller carries.
+    let context = caller.condition_context();
+    let published = caller.published_condition_keys();
+    let request = iam::Request::new(&action, &resource, &caller.principals)
+        .with_context(&context)
+        .with_published_keys(&published);
     let identity_said = iam::identity_decision(&caller.documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
@@ -427,6 +457,14 @@ struct Caller {
     /// Set when the principal has a policy attached whose document the IAM store does not
     /// hold — an AWS-managed policy (see the module docs).
     unreadable_attachment: bool,
+    /// The session tags the credential's own session was minted carrying, as the minting
+    /// operation recorded them: the values `aws:PrincipalTag/<key>` answers for a request
+    /// this credential signs (see the module docs).
+    tags: Vec<(String, String)>,
+    /// Set when those tags are KNOWN IN FULL — a credential the IAM store holds a live role
+    /// session for — which is what lets a clause over a tag key the principal does NOT carry
+    /// be decided rather than left undecided (see the module docs).
+    tags_known: bool,
 }
 
 impl Caller {
@@ -435,6 +473,34 @@ impl Caller {
     /// policies, or a principal carrying a grant this emulator cannot read.
     fn unbounded(&self) -> bool {
         self.account_credential || self.unreadable_attachment
+    }
+
+    /// The condition context a decision about this caller is taken in: one
+    /// `aws:PrincipalTag/<key>` per tag the principal carries (see the module docs).
+    ///
+    /// Empty for a caller whose tags this gate cannot read, which is what leaves a clause
+    /// over one of those keys undecided.
+    fn condition_context(&self) -> Vec<(String, String)> {
+        self.tags
+            .iter()
+            .map(|(key, value)| {
+                (
+                    format!("{PRINCIPAL_TAG_CONDITION_KEY_FAMILY}{key}"),
+                    value.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// The condition keys a decision about this caller DECLARES it answers: the session-tag
+    /// family for a caller whose tags are known in full, and nothing otherwise (see the
+    /// module docs).
+    fn published_condition_keys(&self) -> Vec<&'static str> {
+        if self.tags_known {
+            vec![PRINCIPAL_TAG_CONDITION_KEY_FAMILY]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Read what the IAM identity `identity_arn` names may do, through the IAM service's own
@@ -453,6 +519,26 @@ impl Caller {
         }
         self.boundary = store.permissions_boundary_document(identity_arn);
     }
+
+    /// Read the session tags the credential `access_key_id` was minted carrying, from the
+    /// record the minting operation left in the IAM store beside the session's role
+    /// ([`iam_store::RoleSessionRecord`]).
+    ///
+    /// A credential that store holds no live session for leaves them UNKNOWN: this gate then
+    /// declares the family for nothing, and a clause over one of its members stays undecided.
+    /// A session the mint attached no tag to is a session whose tags are known to be EMPTY,
+    /// which is a different answer — a clause asking for a tag it does not carry is decided
+    /// there.
+    fn read_session_tags(
+        &mut self,
+        store: &::service_com_amazonaws_iam_awsidentitymanagementv20100508::ComAmazonawsIamAwsidentitymanagementv20100508State,
+        access_key_id: &str,
+    ) {
+        if let Some(session) = store.role_session(access_key_id, iam_store::now()) {
+            self.tags = session.tags.clone();
+            self.tags_known = true;
+        }
+    }
 }
 
 /// The principal this request speaks for, with the identity-based policies in force on it.
@@ -465,6 +551,8 @@ fn caller<Eng: Send + Sync + 'static>(engine: &Eng, ctx: &OperationContext<'_>) 
         documents: Vec::new(),
         boundary: None,
         unreadable_attachment: false,
+        tags: Vec::new(),
+        tags_known: false,
     };
     // A SESSION credential: the account's shared session directory holds the session every
     // temporary credential this emulator minted belongs to, so a request signed with one
@@ -483,6 +571,11 @@ fn caller<Eng: Send + Sync + 'static>(engine: &Eng, ctx: &OperationContext<'_>) 
         caller.account_credential = false;
         caller.arn = session.arn.clone();
         caller.principals = vec![session.arn];
+        // The tags the mint attached to THIS credential's session, which is what a statement
+        // conditioned on one of them is decided against (see the module docs). Read for the
+        // credential presented, not for the identity whose documents are in force: the tags
+        // are the session's own.
+        caller.read_session_tags(&store, &access_key_id);
         // "The permissions of the temporary security credentials are determined by the role
         // that was assumed": the documents are the ISSUER's, under the ARN the account holds
         // the role by — which carries its PATH, where the session ARN does not.

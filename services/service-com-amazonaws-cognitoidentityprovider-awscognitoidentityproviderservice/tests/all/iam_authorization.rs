@@ -298,6 +298,46 @@ impl Emulator {
         self.session(role_name, session_name, Some(role_arn))
     }
 
+    /// Create an IAM role under `path` carrying `policies`, open a SESSION of it whose mint
+    /// attached `tags`, and answer the credential that session is presented by.
+    ///
+    /// The session TAGS live where the operation that MINTS a temporary credential records
+    /// them: the role-session record in the IAM store of this same engine, keyed by the access
+    /// key id the credential is presented under, which is the one place a serving service can
+    /// read the tags a session was minted with
+    /// (`service_com_amazonaws_iam_awsidentitymanagementv20100508::state::RoleSessionRecord`).
+    /// Written here rather than minted through the token service, because that service depends
+    /// on THIS one.
+    pub(crate) async fn tagged_role_session(
+        &self,
+        role_name: &str,
+        path: &str,
+        session_name: &str,
+        policies: &[String],
+        tags: &[(String, String)],
+    ) -> Principal {
+        use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_state;
+
+        let principal = self
+            .role_session(role_name, path, session_name, policies)
+            .await;
+        let minted = iam_state::now();
+        let store = iam_state::service_state(&*self.engine)
+            .expect("the IAM service is mounted on this engine");
+        store.lock().record_role_session(
+            &principal.access_key_id,
+            iam_state::RoleSessionRecord {
+                session_arn: principal.arn.clone(),
+                role_arn: iam_state::role_arn(path, role_name),
+                expires: ::aws_smithy_types::DateTime::from_secs(minted.secs() + 3_600),
+                scope: Default::default(),
+                tags: tags.to_vec(),
+            },
+            minted,
+        );
+        principal
+    }
+
     /// Record a session of `role_arn` (or of nothing at all, for a credential the directory
     /// holds no issuer for) under a fresh access key id, and answer that key id with the
     /// session's ARN.
