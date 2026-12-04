@@ -85,7 +85,10 @@ fn paginated_reads() -> Vec<(&'static str, Value)> {
 /// The records are written through the shared harness because this emulator has
 /// no Organizations control plane, so no operation creates another account's
 /// enrollment.
-fn paged_router() -> MultiServiceRouter {
+///
+/// `pub(crate)` so the suite driving the SPELLING half of the same rule
+/// (`page_token_spelling`) establishes the paging state the one way.
+pub(crate) fn paged_router() -> MultiServiceRouter {
     let (router, store) = management_account_router_with_store();
     record_enrollment(&store, engine::emulator_account_id(), "Active", true);
     record_enrollment(&store, MEMBER_ACTIVE, "Active", true);
@@ -95,7 +98,7 @@ fn paged_router() -> MultiServiceRouter {
 
 /// The request one case sends: the operation's base request with the page size
 /// and the token, if any, the case is about.
-fn request(base: &Value, max_results: Option<u32>, token: Option<&str>) -> Value {
+pub(crate) fn request(base: &Value, max_results: Option<u32>, token: Option<&str>) -> Value {
     let mut request = base.clone();
     if let Some(max_results) = max_results {
         request["maxResults"] = json!(max_results);
@@ -155,7 +158,9 @@ fn foreign_tokens(own: &str) -> Vec<(String, String)> {
 /// states the rejected member and which list would have issued an acceptable
 /// token, `reason` = `FieldValidationFailed`, and one `fields` entry attributing
 /// the same diagnosis to `nextToken`.
-fn assert_refused(case: &str, operation: &str, status: u16, payload: &Value) {
+///
+/// `pub(crate)` so every suite driving this rule asserts the one refusal body.
+pub(crate) fn assert_refused(case: &str, operation: &str, status: u16, payload: &Value) {
     assert_eq!(
         status, 400,
         "case {case:?}: expected HTTP 400, got {status} with {payload}"
@@ -283,18 +288,26 @@ async fn an_absent_token_starts_at_the_first_row_and_an_issued_one_resumes() {
 }
 
 /// A `nextToken` in the encoding `issued` is carried in — the one the list that
-/// issued `issued` writes its tokens in — naming `row` instead.
+/// issued `issued` writes its tokens in — with the row it names written by
+/// `spell` instead, and nothing else about it changed.
 ///
 /// Built from a token the list really handed out, so a case states only the row
-/// it is about and nothing about how this service encodes a token or which list
-/// it belongs to.
-fn token_at_row(issued: &str, row: usize) -> String {
+/// (or the spelling of it) it is about and nothing about how this service
+/// encodes a token or which list it belongs to. The one implementation of
+/// rewriting a token's row, which the suite pinning the SPELLING half of the
+/// same rule (`page_token_spelling`) reaches through as well.
+pub(crate) fn respelled_row(issued: &str, spell: impl Fn(&str) -> String) -> String {
     let decoded = hex::decode(issued).expect("an issued token is hex");
     let text = String::from_utf8(decoded).expect("an issued token decodes to text");
-    let (head, _) = text
+    let (head, row) = text
         .rsplit_once(':')
         .expect("an issued token carries the row it resumes at last");
-    hex::encode(format!("{head}:{row}"))
+    hex::encode(format!("{head}:{}", spell(row)))
+}
+
+/// A `nextToken` in the encoding `issued` is carried in, naming `row` instead.
+fn token_at_row(issued: &str, row: usize) -> String {
+    respelled_row(issued, |_| row.to_string())
 }
 
 /// A row of a paginated read is a row a token can name only when the list could
@@ -417,8 +430,8 @@ async fn an_issued_token_naming_a_row_outside_the_read_it_is_given_to_is_refused
 /// paginates it (`smithy_query(query="operation", operation="…")`:
 /// `paginated.items`): `items` for the reads of records and groups of records,
 /// and `efficiencyMetricsByGroup` for the metrics read.
-const ITEMS: &str = "items";
-const EFFICIENCY_ITEMS: &str = "efficiencyMetricsByGroup";
+pub(crate) const ITEMS: &str = "items";
+pub(crate) const EFFICIENCY_ITEMS: &str = "efficiencyMetricsByGroup";
 
 /// One case of WHICH list a token belongs to: the request that mints the token,
 /// and the request of the SAME operation it is then presented to, differing from
@@ -432,7 +445,7 @@ struct OtherList {
 }
 
 /// The rows one answer carries, out of the member its operation paginates.
-fn rows(payload: &Value, items: &str) -> Vec<Value> {
+pub(crate) fn rows(payload: &Value, items: &str) -> Vec<Value> {
     payload[items]
         .as_array()
         .unwrap_or_else(|| panic!("case {items}: expected a list of rows in {payload}"))

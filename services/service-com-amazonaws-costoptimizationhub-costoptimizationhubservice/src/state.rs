@@ -1011,14 +1011,29 @@ fn list_kind(kind: &str, scope: &ListScope) -> String {
 /// The offset a `nextToken` carries, or `None` when the token is not in the
 /// encoding [`encode_page_token`] writes for this `kind`.
 ///
+/// An opaque cursor is only ever the exact string the mint wrote, so the token
+/// is accepted only when it is that string character for character: the offset
+/// it carries is read out of it and the mint is then run again on that offset,
+/// and a token that differs from the result — a spelling that carries the same
+/// bytes without being the one handed out, such as hex digits in another case or
+/// an offset written with a sign or leading zeros — names no row to resume at,
+/// because this service never issued it.
+///
 /// Whether the offset is one this service ever handed out for a list is decided
 /// against that list, by [`paginate`], which is the whole rule and the only
 /// caller a handler reaches this through.
 fn decode_page_token(kind: &str, token: &str) -> Option<usize> {
+    // Extraction: read the offset the value would carry if the mint had written
+    // it. Nothing here decides the token — the decoding is wider than the
+    // encoding (another case of hex digit, a signed or zero-padded offset) and
+    // these steps only reach the offset to mint from.
     let decoded = ::hex::decode(token).ok()?;
     let text = String::from_utf8(decoded).ok()?;
     let offset = text.strip_prefix(&format!("{PAGE_TOKEN_VERSION}:{kind}:"))?;
-    offset.parse::<usize>().ok()
+    let offset = offset.parse::<usize>().ok()?;
+    // The decision: the token is one this service could have handed out only
+    // when it is what the mint writes for that offset, character for character.
+    (encode_page_token(kind, offset) == token).then_some(offset)
 }
 
 /// One page of a list: the rows to return and the token that resumes after them.
