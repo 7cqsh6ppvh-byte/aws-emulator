@@ -29,6 +29,13 @@
 //! the write is refused) or wholly after it (and takes the pairs with it) — pinned by
 //! `a_tagging_write_racing_a_delete_leaves_no_tags_behind`.
 //!
+//! The same holds for the CREATE side of that pair: an operation that publishes a meeting and
+//! the tags it was created with takes both stores together and holds the meeting store across
+//! the directory write, so a delete cannot land between a meeting that is already readable and
+//! the tags it was created with — pinned by
+//! `a_create_holds_the_meeting_store_across_its_tag_write` and, at the outcome, by
+//! `a_delete_racing_the_create_that_published_the_meeting_leaves_no_tags_behind`.
+//!
 //! The tables span what the rule generalises over: how many pairs one call carries (one,
 //! several, the modelled maximum, one past it), the form of a key and a value (short, an
 //! EMPTY value, at the modelled length bounds), which create minted the resource
@@ -1372,6 +1379,24 @@ fn the_store_is_held(engine: &Arc<engine::InMemoryEngine>) -> bool {
     reports.recv_timeout(STORE_PROBE_WINDOW).is_err()
 }
 
+/// Look for this service's meeting store being HELD until it is seen or
+/// [`STORE_HELD_DEADLINE`] passes, and answer whether it was.
+///
+/// Looking again rather than once: the call under test may not have reached either lock yet,
+/// so a store that is free right now is a reason to look again instead of a verdict. The
+/// deadline and the pause between attempts are stated HERE once, for every suite that parks a
+/// call on the shared directory and then asks whether the store travelled with it.
+fn wait_until_the_store_is_held(engine: &Arc<engine::InMemoryEngine>) -> bool {
+    let until = Instant::now() + STORE_HELD_DEADLINE;
+    while Instant::now() < until {
+        if the_store_is_held(engine) {
+            return true;
+        }
+        thread::sleep(STORE_PROBE_PAUSE);
+    }
+    false
+}
+
 /// One row of the critical-section table: which of the three generic tagging routes is
 /// parked mid-call, and the status its model declares for a served call.
 struct ParkedRouteCase {
@@ -1453,15 +1478,7 @@ async fn a_tagging_call_holds_the_meeting_store_across_its_directory_access() {
             // Look for the held store until it is seen or the deadline passes: the call under
             // test may not have reached either lock yet, so a store that is free right now is
             // a reason to look again rather than a verdict.
-            let mut held = false;
-            let until = Instant::now() + STORE_HELD_DEADLINE;
-            while Instant::now() < until {
-                if the_store_is_held(&emulator.engine) {
-                    held = true;
-                    break;
-                }
-                thread::sleep(STORE_PROBE_PAUSE);
-            }
+            let held = wait_until_the_store_is_held(&emulator.engine);
             drop(shared);
             (parked, held)
         };
@@ -1493,6 +1510,319 @@ async fn a_tagging_call_holds_the_meeting_store_across_its_directory_access() {
             (status, &tags),
             (200, &expected),
             "case {case:?}: expected {route} to leave exactly the tags its own contract states"
+        );
+    }
+}
+
+/// One row of the two create tables below: which create publishes the meeting, and the tags
+/// it was asked to create it with. Shared by both, because the rule they pin from the lock and
+/// from the outcome generalises over the same two things.
+struct CreateCase {
+    case: &'static str,
+    with_attendees: bool,
+    created_with: Vec<(String, String)>,
+}
+
+/// RULE: an operation that publishes to BOTH this service's meeting store and the family's
+/// shared ARN-keyed tag directory takes the two together and holds the store across its
+/// directory access, so what it publishes to the two is ONE critical section. For a create
+/// that is the stored meeting and the tags it was created with: while the create is waiting on
+/// the directory it still holds the meeting store, so no `DeleteMeeting` can run between the
+/// meeting becoming readable and its create-time tags being written, and no interleaving
+/// leaves pairs under the ARN of a meeting that no longer exists — pairs every tagging route
+/// refuses to read or remove and no later delete withdraws.
+///
+/// Parking the create is what makes the window observable: while the suite holds the shared
+/// directory, a create that has reached it still holds the meeting store, so an attempt to
+/// take that store cannot succeed. A create that had released it would hand the store over on
+/// the spot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_create_holds_the_meeting_store_across_its_tag_write() {
+    // `TagList` is len 0..50 over `Tag`, whose `TagKey` is len 1..128 and `TagValue` len
+    // 0..256 (`smithy_query(query="shape",shape="TagList,Tag")`), so a row may carry as many
+    // pairs as the resource maximum this service states and keys and values at those bounds.
+    let at_the_maximum: Vec<(String, String)> = (0..MAX_TAGS_PER_RESOURCE)
+        .map(|index| (format!("key-{index}"), format!("value-{index}")))
+        .collect();
+    let long_key = "k".repeat(128);
+    let long_value = "v".repeat(256);
+
+    let rows = vec![
+        CreateCase {
+            case: "CreateMeeting with one pair",
+            with_attendees: false,
+            created_with: owned(&[("env", "dev")]),
+        },
+        CreateCase {
+            case: "CreateMeeting with several pairs, one of them an EMPTY value",
+            with_attendees: false,
+            created_with: owned(&[("team", "collab"), ("owner", "")]),
+        },
+        CreateCase {
+            case: "CreateMeeting with no tags at all, whose publication is one section too",
+            with_attendees: false,
+            created_with: Vec::new(),
+        },
+        CreateCase {
+            case: "CreateMeeting with the modelled maximum number of pairs",
+            with_attendees: false,
+            created_with: at_the_maximum,
+        },
+        CreateCase {
+            case: "CreateMeetingWithAttendees with a pair at the modelled length bounds",
+            with_attendees: true,
+            created_with: owned(&[(long_key.as_str(), long_value.as_str())]),
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let CreateCase {
+            case,
+            with_attendees,
+            created_with,
+        } = row;
+        let emulator = Emulator::new();
+        let token = format!("tok-parked-create-{index}");
+        let external_id = format!("ext-parked-create-{index}");
+
+        // The guard lives in a block of its own, which holds no `await`: the create runs on a
+        // task and every observation is a blocking receive, so nothing here needs the runtime
+        // while a lock of the emulator's state is held.
+        let directory = emulator.engine.state::<ChimeTagDirectory>();
+        let (parked, held) = {
+            let shared = directory.lock();
+
+            let worker = Emulator {
+                router: emulator.router.clone(),
+                engine: Arc::clone(&emulator.engine),
+            };
+            let parked = {
+                let token = token.clone();
+                let external_id = external_id.clone();
+                let pairs = created_with.clone();
+                if with_attendees {
+                    tokio::spawn(async move {
+                        worker
+                            .meeting_with_attendees(&token, &external_id, &pairs)
+                            .await
+                    })
+                } else {
+                    tokio::spawn(async move { worker.meeting(&token, &external_id, &pairs).await })
+                }
+            };
+
+            // Look for the held store until it is seen or the deadline passes: the create may
+            // not have reached either lock yet, so a store that is free right now is a reason
+            // to look again rather than a verdict.
+            let held = wait_until_the_store_is_held(&emulator.engine);
+            drop(shared);
+            (parked, held)
+        };
+
+        assert!(
+            held,
+            "case {case:?}: the meeting store was free while the create was waiting on the \
+             family's shared tag directory, so a DeleteMeeting could remove the meeting the \
+             create had already published between that insert and the create-time tag write, \
+             leaving tags under the ARN of a meeting that no longer exists"
+        );
+
+        // Released, the parked create completes as its model declares, and both halves of what
+        // it published stand: the meeting reads back, and the directory reports exactly the
+        // tags it was created with.
+        let (meeting_id, arn) = parked.await.expect("the parked create answered");
+        let (status, body) = emulator
+            .call("GET", &format!("/meetings/{meeting_id}"), None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the meeting the released create published to read back \
+             with 200, got {status} {body:?}"
+        );
+        let (status, tags) = emulator.list(&arn).await;
+        assert_eq!(
+            (status, &tags),
+            (200, &as_map(&created_with)),
+            "case {case:?}: expected the released create to leave exactly the tags it was \
+             asked for under {arn}"
+        );
+    }
+}
+
+/// How long the deleter below keeps looking for the meeting the parked create publishes, once
+/// it can read this service's store at all.
+///
+/// A bound on LOOKING, not a measurement: nothing here asserts on elapsed time, and it is
+/// generously longer than a create takes to publish once the directory it waits on is free.
+const PUBLISHED_MEETING_DEADLINE: Duration = Duration::from_secs(15);
+
+/// Report the `MeetingId` of the first meeting this service's store comes to hold, from a
+/// thread of its own — the EARLIEST moment any client could name that meeting in a call of its
+/// own, which is where the delete racing the create below is issued from. Reports nothing, and
+/// ends, once [`PUBLISHED_MEETING_DEADLINE`] has passed without a meeting.
+///
+/// A thread and a channel rather than a plain call, because the create under test may be
+/// holding that store for as long as this suite holds the shared tag directory: a look that
+/// cannot even start must leave the suite free to carry on instead of blocking behind the
+/// writer it is watching.
+fn watch_for_the_published_meeting(
+    engine: &Arc<engine::InMemoryEngine>,
+) -> mpsc::Receiver<String> {
+    let store = service_state(&**engine).expect("this service's store resolves on this engine");
+    let (report, reports) = mpsc::channel();
+    thread::spawn(move || {
+        let until = Instant::now() + PUBLISHED_MEETING_DEADLINE;
+        loop {
+            if let Some(meeting_id) = store.lock().meetings.keys().next().cloned() {
+                let _ = report.send(meeting_id);
+                return;
+            }
+            if Instant::now() >= until {
+                return;
+            }
+            thread::sleep(OBSERVER_POLL);
+        }
+    });
+    reports
+}
+
+/// RULE, the same one pinned at the outcome rather than at the lock: because a create
+/// publishes the meeting and the tags it was created with under one critical section over the
+/// two stores, a delete issued the instant the meeting becomes nameable lands wholly AFTER
+/// that publication and takes those tags with it. There is no interleaving that leaves tags
+/// under the ARN of a meeting that no longer exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_delete_racing_the_create_that_published_the_meeting_leaves_no_tags_behind() {
+    let rows = vec![
+        CreateCase {
+            case: "CreateMeeting with one pair",
+            with_attendees: false,
+            created_with: owned(&[("env", "dev")]),
+        },
+        CreateCase {
+            case: "CreateMeetingWithAttendees with several pairs, one an EMPTY value",
+            with_attendees: true,
+            created_with: owned(&[("team", "collab"), ("owner", "")]),
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let CreateCase {
+            case,
+            with_attendees,
+            created_with,
+        } = row;
+        let emulator = Emulator::new();
+        let token = format!("tok-create-race-{index}");
+        let external_id = format!("ext-create-race-{index}");
+
+        // The guard lives in a block of its own, which holds no `await`: both requests run on
+        // tasks and every observation is a blocking receive, so nothing here needs the runtime
+        // while a lock of the emulator's state is held.
+        let directory = emulator.engine.state::<ChimeTagDirectory>();
+        let (creating, deleting, held) = {
+            let shared = directory.lock();
+
+            let creating = {
+                let worker = Emulator {
+                    router: emulator.router.clone(),
+                    engine: Arc::clone(&emulator.engine),
+                };
+                let token = token.clone();
+                let external_id = external_id.clone();
+                let pairs = created_with.clone();
+                if with_attendees {
+                    tokio::spawn(async move {
+                        worker
+                            .meeting_with_attendees(&token, &external_id, &pairs)
+                            .await
+                    })
+                } else {
+                    tokio::spawn(async move { worker.meeting(&token, &external_id, &pairs).await })
+                }
+            };
+
+            // The delete is issued the moment the meeting is nameable at all, which is the
+            // tightest interleaving a client can drive: a create that published the meeting
+            // before its tags would be caught here, between the two.
+            let discovered = watch_for_the_published_meeting(&emulator.engine);
+            let deleting = tokio::spawn({
+                let worker = Emulator {
+                    router: emulator.router.clone(),
+                    engine: Arc::clone(&emulator.engine),
+                };
+                async move {
+                    let found = tokio::task::spawn_blocking(move || {
+                        discovered.recv_timeout(PUBLISHED_MEETING_DEADLINE).ok()
+                    })
+                    .await
+                    .expect("the look for the published meeting completed");
+                    match found {
+                        Some(meeting_id) => {
+                            let answer = worker
+                                .call("DELETE", &format!("/meetings/{meeting_id}"), None)
+                                .await;
+                            Some((meeting_id, answer))
+                        }
+                        None => None,
+                    }
+                }
+            });
+
+            // Hold the directory until the create is demonstrably mid-call, so the delete
+            // really is racing it rather than following a create that already returned.
+            let held = wait_until_the_store_is_held(&emulator.engine);
+            drop(shared);
+            (creating, deleting, held)
+        };
+
+        assert!(
+            held,
+            "case {case:?}: the meeting store was free while the create was waiting on the \
+             family's shared tag directory, so the delete racing it could remove the meeting \
+             between the insert and the create-time tag write"
+        );
+
+        let (meeting_id, arn) = creating.await.expect("the create answered");
+        let Some((deleted_id, (delete_status, delete_body))) =
+            deleting.await.expect("the delete answered")
+        else {
+            panic!(
+                "case {case:?}: the meeting never became readable in this service's store, so \
+                 no delete was issued and nothing raced the create"
+            )
+        };
+        assert_eq!(
+            deleted_id, meeting_id,
+            "case {case:?}: expected the delete to name the meeting the create published, got \
+             {deleted_id}"
+        );
+        assert_eq!(
+            delete_status, 204,
+            "case {case:?}: expected DeleteMeeting to answer 204, got {delete_status} \
+             {delete_body:?}"
+        );
+
+        let stored = emulator.stored_tags(&arn);
+        assert!(
+            stored.is_empty(),
+            "case {case:?}: expected the deleted meeting to leave no tags under {arn}, got \
+             {stored:?} — pairs under the ARN of a meeting that no longer exists, which no \
+             tagging route can read or remove and no later delete withdraws"
+        );
+        for (route, _served_status, status, body) in emulator.tagging_routes(&arn).await {
+            assert_eq!(
+                (status, body["Code"].as_str(), body["Message"].as_str()),
+                (400, Some("BadRequest"), Some(INVALID_MEETING_ID)),
+                "case {case:?} ({route} on the deleted meeting's ARN): expected the modelled \
+                 400 reporting the meeting id as invalid, got {status} {body:?}"
+            );
+        }
+        let residue = emulator.stored_tags(&arn);
+        assert!(
+            residue.is_empty(),
+            "case {case:?}: expected the refused tagging routes to write nothing under {arn}, \
+             got {residue:?}"
         );
     }
 }
