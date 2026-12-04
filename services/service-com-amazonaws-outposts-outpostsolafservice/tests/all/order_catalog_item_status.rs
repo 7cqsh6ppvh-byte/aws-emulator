@@ -113,14 +113,20 @@ async fn listed_orders(outposts: &Outposts) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How many line items one order can carry at most, from the modelled
+/// `LineItemRequestListDefinition` (`length` 1..20), as
+/// `smithy_query(query="shape", shape="LineItemRequestListDefinition")` reports it.
+const MAX_LINE_ITEMS: usize = 20;
+
 /// Rule 1: every configuration the catalog still offers can be ordered, and the order
 /// reads back carrying the SKUs it was placed for.
 ///
 /// The rows differ along everything the rule generalises over: which published
 /// configuration is ordered (every one the catalog still offers), the quantity bought
 /// (the modelled minimum of one and larger counts), how many line items the order
-/// carries (one, and one per offered configuration at once), and a SKU the catalog
-/// publishes nothing under, which resolves to no published configuration at all.
+/// carries (one, and as many offered configurations at once as the modelled list
+/// admits), and a SKU the catalog publishes nothing under, which resolves to no
+/// published configuration at all.
 #[tokio::test]
 async fn an_order_is_taken_for_every_configuration_the_catalog_still_offers() {
     let outposts = Outposts::new();
@@ -142,8 +148,12 @@ async fn an_order_is_taken_for_every_configuration_the_catalog_still_offers() {
         ));
     }
     rows.push((
-        "every offered configuration in one order".to_string(),
-        offered.iter().map(|sku| line_item(sku, 3)).collect(),
+        "as many offered configurations as one order can carry".to_string(),
+        offered
+            .iter()
+            .take(MAX_LINE_ITEMS)
+            .map(|sku| line_item(sku, 3))
+            .collect(),
     ));
     rows.push((
         "an offered configuration beside a SKU nothing is published under".to_string(),

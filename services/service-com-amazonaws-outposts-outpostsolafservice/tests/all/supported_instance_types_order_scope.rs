@@ -30,6 +30,8 @@
 //! [`crate::supported_instance_types`]; the narrower CONFIGURED report derived from the
 //! same catalog records is [`crate::configured_instance_types`].
 
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 
 use crate::outpost_assets::{asset, compute, record};
@@ -426,18 +428,34 @@ async fn what_an_order_is_for_is_its_published_line_items_and_nothing_else() {
     let outposts = Outposts::new();
     let catalog = catalog();
     let configurations = orderable_configurations(&outposts).await;
-    // Two configurations whose EC2 capacity names DIFFERENT families, so an order of
-    // both is a wider scope than an order of either: which two is read off the
-    // published catalog rather than spelled out.
+    // Two configurations whose capacity this Outpost's form factor offers and whose
+    // families differ, so an order of both is a wider scope than an order of either:
+    // which two is read off the published catalog rather than spelled out. A published
+    // configuration carries the capacity of ONE piece of hardware — whole hosts of one
+    // or two families — so the pair is chosen by what ordering both widens, not by
+    // position in the catalog.
     let chosen: Vec<&Value> = {
-        let first = configurations.first().expect("a published configuration");
-        let other = configurations
-            .iter()
-            .find(|item| {
-                ordered_capacity(&catalog, &[item]) != ordered_capacity(&catalog, &[first])
-            })
-            .expect("two published configurations that carry capacity of different families");
-        vec![first, other]
+        let report_of = |items: &[&Value]| {
+            expected(
+                &catalog,
+                &Scope::ordered(Some("RACK"), ordered_capacity(&catalog, items)),
+            )
+        };
+        let mut pair: Option<Vec<&Value>> = None;
+        for first in &configurations {
+            let alone = report_of(&[first]);
+            if alone.is_empty() {
+                continue;
+            }
+            if let Some(other) = configurations
+                .iter()
+                .find(|item| report_of(&[first, item]).len() > alone.len())
+            {
+                pair = Some(vec![first, other]);
+                break;
+            }
+        }
+        pair.expect("two published configurations that carry capacity of different families")
     };
 
     let rows: &[Row] = &[
@@ -623,19 +641,31 @@ async fn an_order_and_an_asset_scope_narrow_together() {
     let configurations = orderable_configurations(&outposts).await;
     let outpost_id = an_outpost(&outposts, "order-and-asset", Some("RACK")).await;
 
-    // The configuration whose capacity this Outpost's form factor really offers: a
-    // report scoped to anything else has nothing to narrow, so the row would prove
-    // nothing. Read off the published catalog rather than spelled out.
+    // The configuration whose capacity this Outpost's form factor offers in MORE than
+    // one family: the rows below narrow by one family and by a vCPU ceiling, so a
+    // report carrying a single family would make those two scopes the same scope and
+    // the row would prove nothing. Read off the published catalog rather than spelled
+    // out.
     let configuration = configurations
         .iter()
         .find(|item| {
-            !expected(
+            let scoped = expected(
                 &catalog,
                 &Scope::ordered(Some("RACK"), ordered_capacity(&catalog, &[item])),
-            )
-            .is_empty()
+            );
+            let families: BTreeSet<String> = scoped
+                .iter()
+                .map(|(instance_type, _)| {
+                    instance_type
+                        .split('.')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
+            families.len() > 1
         })
-        .expect("a published configuration this Outpost's form factor offers capacity of");
+        .expect("a published configuration this Outpost's form factor offers several families of");
     let ordered = ordered_capacity(&catalog, &[configuration]);
     let order_id = an_order(
         &outposts,

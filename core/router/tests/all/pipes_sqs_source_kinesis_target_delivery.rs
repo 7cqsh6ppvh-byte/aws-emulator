@@ -129,19 +129,41 @@ async fn rpc(
     (status, parsed)
 }
 
+/// The error class a Kinesis data-plane call answers when the shard it addressed is past a
+/// rate it is metered at — `GetShardIterator` "has a limit of five transactions per second
+/// per account per open shard" — and the identical request is served again once that rate
+/// has refilled.
+const RATE_EXCEEDED: &str = "ProvisionedThroughputExceededException";
+
 /// One Kinesis Data Streams call that must answer 200.
+///
+/// A shard meters how often it hands out an iterator, so a read that looks at a stream again
+/// and again can pass that rate; the refusal says only "look again", exactly as it does for
+/// an AWS client with retries, so this LOOKS AGAIN until the shard admits the call or the
+/// budget lapses rather than taking a metered refusal for a failed delivery.
 async fn kinesis(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
     body: &Value,
 ) -> Value {
-    let (status, answered) = rpc(router, "kinesis", "Kinesis_20131202", operation, body).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: Kinesis {operation} answered {status} {answered}"
-    );
-    answered
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let (status, answered) = rpc(router, "kinesis", "Kinesis_20131202", operation, body).await;
+        let metered = status == 400
+            && answered
+                .get("__type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.contains(RATE_EXCEEDED));
+        if !metered || Instant::now() >= deadline {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: Kinesis {operation} answered {status} {answered}"
+            );
+            return answered;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
 }
 
 /// One Amazon SQS call that must answer 200.

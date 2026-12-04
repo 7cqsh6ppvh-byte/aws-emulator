@@ -12,8 +12,6 @@
 //! what can be ORDERED is one entry per rack family of the same specifications, so a
 //! single file is what keeps the three from drifting apart.
 
-use std::collections::BTreeMap;
-
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::{CatalogItem, DetailedInstanceTypeItem, EC2Capacity, FormFactorConfig};
@@ -648,6 +646,16 @@ fn sku_code(seed: &str) -> String {
     format!("{SKU_PREFIX}{body}")
 }
 
+/// How many instance families one published hardware configuration carries capacity
+/// of at most.
+///
+/// A configuration is ONE piece of hardware built out of whole hosts, so it carries a
+/// specific, small number of hosts of one family or of two — not one host of every
+/// family its generation runs. The ceiling is stated once so a row cannot quietly
+/// grow into a projection of the instance-type catalog again (see
+/// [`CatalogConfiguration::capacities`]).
+const MAX_PUBLISHED_FAMILIES: usize = 2;
+
 /// One hardware configuration in the catalog this service publishes: what it is,
 /// what it draws and weighs, how it attaches to the Region, which storage it
 /// supports and how much EC2 capacity it carries.
@@ -686,20 +694,31 @@ struct CatalogConfiguration {
     /// options the hardware supports and never how much of each: the figure is the
     /// one an S3 on Outposts bucket's capacity is drawn from, which no member of this
     /// API reports. The values are AWS's published S3 on Outposts capacity options
-    /// (26, 48, 96, 240 and 380 TB), one per S3-capable configuration in order of the
-    /// EC2 capacity it carries — this emulator's own catalog assignment, exactly as
-    /// which configurations are offered at all is.
+    /// (26, 48, 96, 240 and 380 TB), the one an S3-capable configuration is offered
+    /// with growing with the EC2 capacity it carries — this emulator's own catalog
+    /// assignment, exactly as which configurations are offered at all is.
     s3_capacity_bytes: i64,
     /// `RackScalingType`, or `None` for a configuration rack scaling does not apply
     /// to — a single server is not a rack, so it scales as neither one rack nor
     /// several, and the member is omitted rather than given a value the hardware has
     /// no answer for.
     rack_scaling_type: Option<&'static str>,
-    /// How many vCPUs of EC2 capacity the configuration carries, which is what the
-    /// `Quantity` of each of its EC2 capacities is computed from (see
-    /// [`ec2_capacities`]). Not reported: the modelled `CatalogItem` reports the
-    /// capacity per family rather than one total.
-    capacity_vcpus: i32,
+    /// The EC2 capacity this configuration is built out of, as `(family, whole
+    /// hosts)` pairs.
+    ///
+    /// This is the capacity OF one piece of hardware, which is what `EC2Capacities`
+    /// reports ("Information about the EC2 capacity of an item", counted in
+    /// `Quantity`): a configuration carries a specific, small number of whole hosts
+    /// ([`whole_host`]) of one or two instance families — never one of every family
+    /// the generation runs — so the quantity of each is published HERE, per
+    /// configuration, rather than computed from a total.
+    ///
+    /// Only the family is written out: the size each published capacity names is that
+    /// family's whole host on this configuration's own hardware ([`published_host`]),
+    /// so a row can never name a size the service does not offer that family in, and
+    /// how much compute the configuration carries altogether is the sum of those
+    /// hosts ([`configuration_capacity_vcpus`]).
+    capacities: &'static [(&'static str, i32)],
 }
 
 impl CatalogConfiguration {
@@ -708,13 +727,13 @@ impl CatalogConfiguration {
     /// configurations are never published under one SKU.
     fn sku_seed(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}",
+            "{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
             self.item_class,
             self.generation,
             self.item_status,
             self.power_kva,
             self.weight_lbs,
-            self.capacity_vcpus,
+            self.capacities,
             self.supported_uplink_gbps,
             self.supported_storage,
             self.rack_scaling_type.unwrap_or_default(),
@@ -722,23 +741,36 @@ impl CatalogConfiguration {
     }
 }
 
-/// The catalog of orderable hardware configurations this service publishes.
+/// The catalog of orderable hardware configurations this service publishes: one row
+/// per configuration AWS offers, each a single piece of hardware carrying its own
+/// published facts.
 ///
-/// Three sources meet in these rows. The uplink speeds are the modelled `UplinkGbps`
-/// set (`UPLINK_1G` | `UPLINK_10G` | `UPLINK_40G` | `UPLINK_100G`), read as the
-/// Gbps figures the member's own `SupportedUplinkGbps` integers report. A rack's
-/// power draws are the modelled `PowerDrawKva` set (`POWER_5_KVA` …
-/// `POWER_30_KVA`), which is what a site declares it can provide at a rack position,
-/// and a rack's weight stays inside the modelled `MaximumSupportedWeightLbs` set
-/// (`MAX_1400_LBS` … `MAX_2000_LBS`, above which the model's own `NO_LIMIT` begins)
-/// so a published rack is one a site can declare support for. WHICH configurations
-/// are offered — their storage options, how much EC2 capacity each carries and which
-/// are still available — is this emulator's own catalog assignment, exactly as
-/// [`ORDERABLE_FAMILIES`]'s generation assignment is: AWS prices a configuration per
-/// quote rather than publishing a machine-readable catalog. A server is not a rack,
-/// so its power and weight are the hardware's own rather than a rack position's, and
-/// so are its form factor and height ([`DIMENSIONS_OUTPOST_SERVER_1U`]).
+/// Every figure on a row is a fact OF that one configuration: the power it draws,
+/// what it weighs, the uplink speeds it supports, its storage options, the status it
+/// is offered in and the EC2 capacity it is built out of — a specific, small number
+/// of whole hosts of one or two instance families
+/// ([`CatalogConfiguration::capacities`]). None of them is a projection of another
+/// table: a configuration is not built with one host of every family its generation
+/// runs, and its power and weight are its hardware's own figures rather than values
+/// taken from the modelled `PowerDrawKva` / `MaximumSupportedWeightLbs` sets, which
+/// are what a SITE declares it can provide and support at a rack position rather
+/// than what a piece of hardware draws and weighs.
+///
+/// WHICH configurations are offered, and each one's published figures, are
+/// service-owned reference data: the model declares the catalog's contents nowhere
+/// and AWS prices a configuration per quote rather than publishing a
+/// machine-readable catalog, so these rows are this service's own published catalog,
+/// exactly as [`ORDERABLE_FAMILIES`]'s generation assignment is. The uplink speeds
+/// stay inside the modelled `UplinkGbps` set (`UPLINK_1G` | `UPLINK_10G` |
+/// `UPLINK_40G` | `UPLINK_100G`), read as the Gbps figures `SupportedUplinkGbps`
+/// reports, because that member's own value set IS modelled. A server is not a rack,
+/// so its power and weight are the hardware's own rather than a rack position's, so
+/// are its form factor and height ([`DIMENSIONS_OUTPOST_SERVER_1U`]), and rack
+/// scaling does not apply to it.
 const CATALOG_ITEMS: &[CatalogConfiguration] = &[
+    // Rack configurations built on first-generation hardware: the compute-,
+    // general-purpose-, memory- and storage-optimized families those racks are
+    // offered with, each configuration carrying its own number of whole hosts.
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_1,
@@ -746,13 +778,13 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         current_type: CURRENT_TYPE_AC,
         dimensions: DIMENSIONS_OUTPOST_RACK,
         rack_units: RACK_UNITS_RACK,
-        power_kva: 5.0,
-        weight_lbs: 1400,
-        supported_uplink_gbps: &[1, 10, 40, 100],
+        power_kva: 6.39,
+        weight_lbs: 1328,
+        supported_uplink_gbps: &[10, 40, 100],
         supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
         s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
-        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
-        capacity_vcpus: 480,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("c5", 1)],
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -761,13 +793,28 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         current_type: CURRENT_TYPE_AC,
         dimensions: DIMENSIONS_OUTPOST_RACK,
         rack_units: RACK_UNITS_RACK,
-        power_kva: 10.0,
-        weight_lbs: 1600,
-        supported_uplink_gbps: &[10, 40, 100],
+        power_kva: 10.1,
+        weight_lbs: 1392,
+        supported_uplink_gbps: &[1, 10, 40],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("c5", 4)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 7.6,
+        weight_lbs: 1346,
+        supported_uplink_gbps: &[10, 40],
         supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
         s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
-        capacity_vcpus: 960,
+        capacities: &[("c5d", 2)],
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -776,13 +823,118 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         current_type: CURRENT_TYPE_AC,
         dimensions: DIMENSIONS_OUTPOST_RACK,
         rack_units: RACK_UNITS_RACK,
-        power_kva: 15.0,
-        weight_lbs: 1800,
+        power_kva: 12.5,
+        weight_lbs: 1424,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("c5d", 6)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 7.72,
+        weight_lbs: 1352,
+        supported_uplink_gbps: &[1, 10],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("m5", 2)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 11.2,
+        weight_lbs: 1408,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 96 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("m5", 5)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 6.45,
+        weight_lbs: 1330,
+        supported_uplink_gbps: &[10, 40],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("m5d", 1)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 10.4,
+        weight_lbs: 1396,
+        supported_uplink_gbps: &[10, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("m5d", 4)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 7.84,
+        weight_lbs: 1354,
+        supported_uplink_gbps: &[1, 10, 40],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("r5", 2)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 12.9,
+        weight_lbs: 1430,
         supported_uplink_gbps: &[10, 40, 100],
         supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
         s3_capacity_bytes: 240 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
-        capacity_vcpus: 1440,
+        capacities: &[("r5", 6)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 9.1,
+        weight_lbs: 1372,
+        supported_uplink_gbps: &[10, 40],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("r5d", 3)],
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -791,44 +943,365 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         current_type: CURRENT_TYPE_AC,
         dimensions: DIMENSIONS_OUTPOST_RACK,
         rack_units: RACK_UNITS_RACK,
-        power_kva: 5.0,
-        weight_lbs: 1400,
-        supported_uplink_gbps: &[1, 10],
-        supported_storage: &[SUPPORTED_STORAGE_EBS],
-        s3_capacity_bytes: 0,
-        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
-        capacity_vcpus: 240,
-    },
-    CatalogConfiguration {
-        item_class: CATALOG_ITEM_CLASS_RACK,
-        generation: OUTPOST_GENERATION_2,
-        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
-        current_type: CURRENT_TYPE_AC,
-        dimensions: DIMENSIONS_OUTPOST_RACK,
-        rack_units: RACK_UNITS_RACK,
-        power_kva: 10.0,
-        weight_lbs: 1800,
+        power_kva: 15.6,
+        weight_lbs: 1468,
         supported_uplink_gbps: &[10, 40, 100],
-        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
-        s3_capacity_bytes: 96 * PUBLISHED_TERABYTE,
-        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
-        capacity_vcpus: 1280,
-    },
-    CatalogConfiguration {
-        item_class: CATALOG_ITEM_CLASS_RACK,
-        generation: OUTPOST_GENERATION_2,
-        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
-        current_type: CURRENT_TYPE_AC,
-        dimensions: DIMENSIONS_OUTPOST_RACK,
-        rack_units: RACK_UNITS_RACK,
-        power_kva: 30.0,
-        weight_lbs: 2000,
-        supported_uplink_gbps: &[40, 100],
         supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
         s3_capacity_bytes: 380 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
-        capacity_vcpus: 2560,
+        capacities: &[("r5d", 8)],
     },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 8.1,
+        weight_lbs: 1360,
+        supported_uplink_gbps: &[10, 40],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("i3en", 2)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 11.5,
+        weight_lbs: 1412,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 96 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("i3en", 4)],
+    },
+    // Rack configurations whose hardware mixes two families: one piece of hardware
+    // carrying its own quantity of each.
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 10.8,
+        weight_lbs: 1400,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("c5", 2), ("m5", 3)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 9.6,
+        weight_lbs: 1380,
+        supported_uplink_gbps: &[10, 40],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("m5", 2), ("r5", 2)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_DISCONTINUED,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 8.6,
+        weight_lbs: 1364,
+        supported_uplink_gbps: &[1, 10, 40],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("c5d", 1), ("i3en", 2)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_1,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 9.9,
+        weight_lbs: 1386,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("m5d", 3), ("r5d", 1)],
+    },
+    // Rack configurations built on second-generation hardware: the later Intel
+    // generations those racks are offered with.
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 6.75,
+        weight_lbs: 1336,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("c7i", 1)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 10.2,
+        weight_lbs: 1390,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("c7i", 3)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 8.4,
+        weight_lbs: 1358,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("m7i", 2)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 11.9,
+        weight_lbs: 1418,
+        supported_uplink_gbps: &[10, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("m7i", 4)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 6.9,
+        weight_lbs: 1340,
+        supported_uplink_gbps: &[10, 40],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("r7i", 1)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 13.1,
+        weight_lbs: 1428,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 240 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("r7i", 5)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 7.2,
+        weight_lbs: 1344,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("c8i", 1)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 9.4,
+        weight_lbs: 1376,
+        supported_uplink_gbps: &[40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("c8i", 2)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 7.35,
+        weight_lbs: 1348,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("m8i", 1)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 11.1,
+        weight_lbs: 1404,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 96 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("m8i", 3)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 7.5,
+        weight_lbs: 1350,
+        supported_uplink_gbps: &[10, 40],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("r8i", 1)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 9.8,
+        weight_lbs: 1384,
+        supported_uplink_gbps: &[40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("r8i", 2)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 13.3,
+        weight_lbs: 1432,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 380 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("m7i", 2), ("r7i", 5)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 10.6,
+        weight_lbs: 1398,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
+        capacities: &[("c7i", 2), ("m7i", 2)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 10.9,
+        weight_lbs: 1402,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("c7i", 1), ("r7i", 3)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 11.4,
+        weight_lbs: 1410,
+        supported_uplink_gbps: &[40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
+        s3_capacity_bytes: 96 * PUBLISHED_TERABYTE,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("c8i", 2), ("m8i", 1)],
+    },
+    CatalogConfiguration {
+        item_class: CATALOG_ITEM_CLASS_RACK,
+        generation: OUTPOST_GENERATION_2,
+        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
+        power_kva: 12.2,
+        weight_lbs: 1420,
+        supported_uplink_gbps: &[10, 40, 100],
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
+        rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
+        capacities: &[("m8i", 1), ("r8i", 2)],
+    },
+    // Server configurations: one host of the hardware the server itself is built on,
+    // in the form factor that hardware is built in.
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_SERVER,
         generation: OUTPOST_GENERATION_1,
@@ -842,7 +1315,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         supported_storage: &[SUPPORTED_STORAGE_EBS],
         s3_capacity_bytes: 0,
         rack_scaling_type: None,
-        capacity_vcpus: 64,
+        capacities: &[("c6gd", 1)],
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_SERVER,
@@ -857,7 +1330,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         supported_storage: &[SUPPORTED_STORAGE_EBS],
         s3_capacity_bytes: 0,
         rack_scaling_type: None,
-        capacity_vcpus: 128,
+        capacities: &[("c6id", 1)],
     },
 ];
 
@@ -875,9 +1348,10 @@ pub struct CatalogItemRecord {
     /// How many vCPUs of EC2 capacity this item's hardware carries.
     ///
     /// Held BESIDE the projection because the modelled `CatalogItem` reports the
-    /// capacity per instance family rather than one total ([`ec2_capacities`]). It is
-    /// the published size of the hardware, which is what a subscription on it is
-    /// priced by (see
+    /// capacity per instance family rather than one total ([`ec2_capacities`]): it is
+    /// the sum of the whole hosts the item publishes
+    /// ([`configuration_capacity_vcpus`]), which is the published size of the
+    /// hardware and what a subscription on it is priced by (see
     /// [`super::ComAmazonawsOutpostsOutpostsolafserviceState::renewal_pricing`]).
     pub capacity_vcpus: i32,
     /// How much Amazon S3 storage capacity, in bytes, this item's hardware carries.
@@ -969,9 +1443,9 @@ impl CatalogItemRecord {
     }
 }
 
-/// The EC2 capacity one configuration carries: one entry per instance FAMILY the
-/// hardware runs, naming the largest size of that family and how many of that size
-/// the configuration's compute capacity provides.
+/// The EC2 capacity one configuration publishes: one entry per instance FAMILY its
+/// hardware is built out of, naming that family's whole host and how many of them
+/// the configuration carries.
 ///
 /// `Family` is "the family of the EC2 capacity" and `MaxSize` "the maximum size of
 /// the EC2 capacity", so the two members split an instance type between them: the
@@ -980,47 +1454,80 @@ impl CatalogItemRecord {
 /// join of the two ([`capacity_instance_type`]) rather than one member repeating the
 /// other.
 ///
-/// Which families a configuration runs is not a second catalog: it is the instance
-/// types this service holds specifications for ([`instance_type_specifications`])
-/// narrowed to the configuration's own form factor and generation, so an item can
-/// never offer capacity of a family this service does not offer on that hardware —
-/// and the size each entry names is that family's whole host ([`whole_host`]), which
-/// is the figure `Quantity` counts.
+/// Which families and how many hosts of each is the configuration's OWN published
+/// capacity ([`CatalogConfiguration::capacities`]) — the hardware is built out of a
+/// specific, small number of whole hosts of one or two families, so neither the
+/// family set nor a quantity is projected from the instance types a generation runs.
+/// The size each entry names is that family's whole host on this configuration's
+/// hardware ([`published_host`]), which is the figure `Quantity` counts.
 fn ec2_capacities(
     instance_types: &[OrderableInstanceTypeRecord],
     config: &CatalogConfiguration,
 ) -> Vec<EC2Capacity> {
-    let mut largest: BTreeMap<String, (i32, String)> = BTreeMap::new();
-    for record in instance_types
+    config
+        .capacities
         .iter()
-        .filter(|record| record.is_offered_as(config.item_class, config.generation))
-    {
-        let Some(instance_type) = record.instance_type.instance_type.as_deref() else {
-            continue;
-        };
-        let Some((family, size)) = instance_type.split_once('.') else {
-            continue;
-        };
-        let vcpus = record.instance_type.vcp_us.unwrap_or_default();
-        let entry = largest
-            .entry(family.to_string())
-            .or_insert_with(|| (vcpus, size.to_string()));
-        if vcpus > entry.0 {
-            *entry = (vcpus, size.to_string());
-        }
-    }
-    largest
-        .into_iter()
-        .map(|(family, (vcpus, max_size))| EC2Capacity {
-            family: Some(family),
-            max_size: Some(max_size),
-            // How many instances of that largest size the configuration's compute
-            // capacity runs, which is the figure `Quantity` reports: a whole number
-            // of hosts, and at least one, because a family the hardware runs at all
-            // runs one of them.
-            quantity: Some((config.capacity_vcpus / vcpus.max(1)).max(1).to_string()),
+        .filter_map(|(family, quantity)| {
+            let (max_size, _) = published_host(instance_types, config, family)?;
+            Some(EC2Capacity {
+                family: Some((*family).to_string()),
+                max_size: Some(max_size),
+                quantity: Some(quantity.to_string()),
+            })
         })
         .collect()
+}
+
+/// The whole host of `family` on `config`'s hardware, as `(size suffix, vCPUs)`, or
+/// `None` for a family that hardware runs no size of.
+///
+/// A published capacity names a family's largest size ([`whole_host`]) because one
+/// instance of it IS one physical host, and the sizes a configuration runs are the
+/// ones this service offers on its form factor and generation
+/// ([`OrderableInstanceTypeRecord::is_offered_as`]) — so the size is read off that
+/// table rather than written out per row, and a configuration can never publish
+/// capacity of a family its own hardware does not run.
+fn published_host(
+    instance_types: &[OrderableInstanceTypeRecord],
+    config: &CatalogConfiguration,
+    family: &str,
+) -> Option<(String, i32)> {
+    instance_types
+        .iter()
+        .filter(|record| record.is_offered_as(config.item_class, config.generation))
+        .filter_map(|record| {
+            let instance_type = record.instance_type.instance_type.as_deref()?;
+            let (prefix, size) = instance_type.split_once('.')?;
+            match prefix == family {
+                true => Some((
+                    size.to_string(),
+                    record.instance_type.vcp_us.unwrap_or_default(),
+                )),
+                false => None,
+            }
+        })
+        .max_by_key(|(_, vcpus)| *vcpus)
+}
+
+/// How many vCPUs of EC2 capacity one configuration carries altogether: the vCPUs of
+/// every whole host its published capacity names.
+///
+/// The total is the SUM of what the configuration publishes rather than a figure of
+/// its own, so what this service charges a subscription on and reports as an
+/// Outpost's subscribed capacity is the capacity the catalog publishes for the same
+/// hardware (see [`CatalogItemRecord::capacity_vcpus`]).
+fn configuration_capacity_vcpus(
+    instance_types: &[OrderableInstanceTypeRecord],
+    config: &CatalogConfiguration,
+) -> i32 {
+    config
+        .capacities
+        .iter()
+        .filter_map(|(family, quantity)| {
+            let (_, vcpus) = published_host(instance_types, config, family)?;
+            Some(vcpus * quantity)
+        })
+        .sum()
 }
 
 /// The instance type one published EC2 capacity names, or `None` for a capacity
@@ -1091,12 +1598,35 @@ pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
          form factor, and every one of them is at least one rack unit high"
     );
     let instance_types = instance_type_specifications();
+    // Every configuration publishes the capacity OF one piece of hardware: whole
+    // hosts of one or two instance families its own hardware runs, each family named
+    // once and at least one host of each. A row naming a family that hardware runs no
+    // size of, or naming more families than one configuration is built out of, would
+    // publish capacity no single piece of hardware carries.
+    debug_assert!(
+        CATALOG_ITEMS.iter().all(|config| {
+            let families = config.capacities.len();
+            (1..=MAX_PUBLISHED_FAMILIES).contains(&families)
+                && config.capacities.iter().all(|(family, quantity)| {
+                    *quantity >= 1
+                        && published_host(&instance_types, config, family).is_some()
+                        && config
+                            .capacities
+                            .iter()
+                            .filter(|(other, _)| other == family)
+                            .count()
+                            == 1
+                })
+        }),
+        "every configuration publishes whole hosts of one or two families its own \
+         hardware runs, each family once"
+    );
     let mut records: Vec<CatalogItemRecord> = CATALOG_ITEMS
         .iter()
         .map(|config| CatalogItemRecord {
             // Filled in once the catalog is in its published order, below.
             sequence: 0,
-            capacity_vcpus: config.capacity_vcpus,
+            capacity_vcpus: configuration_capacity_vcpus(&instance_types, config),
             s3_capacity_bytes: config.s3_capacity_bytes,
             generation: config.generation,
             // The class the configuration is published as, which is what
