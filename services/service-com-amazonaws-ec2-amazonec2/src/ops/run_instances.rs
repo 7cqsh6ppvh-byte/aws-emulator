@@ -388,10 +388,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             architecture_for, availability_zones_in_region,
             iam_instance_profile_association_payload_bytes, invalid_ami_id_malformed_expecting_ami,
-            invalid_ssm_image_aliases, issued_image_id_is_well_formed,
+            issued_image_id_is_well_formed,
             maximum_instance_count_below_minimum, private_dns_name,
             request_region, require_service_state, resolve_iam_instance_profile,
-            resolved_image_alias, AliasResolution,
+            resolved_image_alias,
             ssm_image_alias_parameter, validate_kernel_or_ramdisk_id,
             validate_tag_size,
             IamInstanceProfileAssociationSpec, InstanceDetail, InstanceDetailSpec, InstanceRecord,
@@ -898,16 +898,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.materialize_due_transitions();
             let image_id = match (image_alias.as_deref(), resolved_alias) {
                 (Some(reference), Some(resolution)) => {
-                    let resolved = match resolution {
-                        AliasResolution::Value(value) => value,
-                        AliasResolution::Unresolved => {
-                            return Err(invalid_ssm_image_aliases([reference]));
-                        }
-                        AliasResolution::Unknown => store
-                            .public_ssm_parameter_image_ids(::engine::emulator_account_id())
-                            .remove(reference)
-                            .ok_or_else(|| invalid_ssm_image_aliases([reference]))?,
-                    };
+                    let resolved = crate::state::resolved_image_alias_id(
+                        &store, reference, resolution,
+                    )?;
                     if !issued_image_id_is_well_formed(&resolved) {
                         return Err(invalid_ami_id_malformed_expecting_ami(&resolved));
                     }
@@ -1290,6 +1283,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => None,
         };
+        // "A spread placement group can have a maximum of seven running instances per
+        // Availability Zone" (Amazon EC2 User Guide, "Placement groups"): the ceiling is the
+        // GROUP's, counted in the zone this launch is placed in, so what a launch into one may
+        // mint is the room the zone has left — read through the ONE reading of that room
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::spread_placement_group_room_in_zone`]),
+        // which answers nothing for a group the ceiling does not apply to.
+        //
+        // "If Amazon EC2 cannot launch the minimum number of instances you requested, no
+        // instances are launched" (`RunInstancesRequest$MinCount`), so a launch asking for more
+        // than the zone can place is refused ENTIRELY — before the first write, so the group
+        // holds no new member afterwards — and one whose minimum fits mints as many as the zone
+        // has room for, which is what the count below is held to.
+        if let Some(group_name) = placement_group_name.as_deref() {
+            if let Some(room) =
+                store.spread_placement_group_room_in_zone(group_name, &availability_zone)
+            {
+                if usize::try_from(input.min_count).unwrap_or(usize::MAX) > room {
+                    return Err(crate::state::spread_placement_group_zone_capacity_exceeded());
+                }
+                if usize::try_from(input.max_count).unwrap_or(usize::MAX) > room {
+                    input.max_count = i32::try_from(room).unwrap_or(input.max_count);
+                }
+            }
+        }
         // "The number of the partition that the instance is in. Valid only if the placement
         // group strategy is set to `partition`" (`Placement$PartitionNumber`): a launch that
         // names one places every instance it mints in THAT partition, so the number is read

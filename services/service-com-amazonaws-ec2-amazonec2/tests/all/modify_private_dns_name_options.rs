@@ -9,7 +9,9 @@
 //! NAMES onto the one instance it names, answers `true`, and leaves every option it does
 //! not name as it stands — an option no call has ever set still following the on-launch
 //! option of the subnet the instance runs in — read back through `DescribeInstances`, which
-//! reports the same stored record as `Instance$PrivateDnsNameOptions`.
+//! reports the same stored record as `Instance$PrivateDnsNameOptions`. The hostname TYPE is
+//! the one option an instance has to be STOPPED to change: a request that would change it
+//! under an instance in any other state is refused instead, with nothing written.
 //!
 //! So the tables below span the CLASS rather than one member: each of the three options of
 //! the `PrivateDnsNameOptionsResponse` set is modified on an instance whose launch set all
@@ -17,25 +19,33 @@
 //! both truth values of each boolean are asked for, all three are asked for at once, and a
 //! request that names none is asked too.
 //!
-//! Five suites:
+//! Six suites:
 //!
 //! 1. the option table — one modify per row, the `true` it answers, and the record
-//!    `DescribeInstances` reports afterwards;
+//!    `DescribeInstances` reports afterwards (each instance STOPPED first, since the hostname
+//!    type is only modifiable there);
 //! 2. the catalog — the words the rows ask for are members of the modelled `HostnameType`
 //!    enum, so no row can pin a value the model does not publish;
 //! 3. the subnet — an option the instance has never been given follows the subnet's own
 //!    on-launch option, before and after a modify of a DIFFERENT option;
-//! 4. the lifecycle table — which instance states admit a modify and which answer
-//!    `IncorrectInstanceState`;
-//! 5. the refusal table — the instance ids, the hostname types outside the catalog and the
+//! 4. the lifecycle table — which instance states admit a modify of the two RECORD options and
+//!    which answer `IncorrectInstanceState`;
+//! 5. the hostname-type guard — the type is settled while the instance is not running, so
+//!    every state but `stopped` refuses a request that would change it, and the same request
+//!    is served once the instance has been stopped;
+//! 6. the refusal table — the instance ids, the hostname types outside the catalog and the
 //!    `DryRun` probe it refuses, each asserted to leave the instance's options exactly where
 //!    they were. Every id this account holds no instance for is the ONE generic
 //!    `UnknownResource`, whatever form it is in — a value outside the id form EC2 issues, a
 //!    well-formed id of nothing, a long-form id of the shape EC2's examples carry, and the
-//!    all-zero placeholder.
+//!    all-zero placeholder;
+//! 7. the scope — nothing but the one instance the request names is touched.
 
 use ec2::ops::types::HOSTNAME_TYPE_VALUES;
-use ec2::state::{ComAmazonawsEc2Amazonec2State as Ec2State, HOSTNAME_TYPE_IP_NAME, InstanceStateName};
+use ec2::state::{
+    ComAmazonawsEc2Amazonec2State as Ec2State, HOSTNAME_TYPE_IP_NAME, InstanceStateName,
+    TRANSITION_DELAY,
+};
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -133,6 +143,39 @@ async fn launch_with(router: &MultiServiceRouter, case: &str, params: &[(String,
 /// Launch one instance whose hostname options are [`Options::launched`].
 async fn launch(router: &MultiServiceRouter, case: &str) -> String {
     launch_with(router, case, &Options::launched().launch_params()).await
+}
+
+/// Stop `instance_id`, looking again until it reports `stopped` — the state the hostname type
+/// is modifiable in.
+///
+/// The CONDITION is looked at again in a loop rather than waited out, so nothing here depends
+/// on how fast the host runs; the deadline is a large multiple of the service's own transition
+/// span, far enough out that a loaded host is never the reason it fails.
+async fn stop(router: &MultiServiceRouter, case: &str, instance_id: &str) {
+    let (status, body) = ec2_query::call(
+        router,
+        REGION,
+        "StopInstances",
+        &[p("InstanceId.1", instance_id)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from StopInstances, got {status} with body {body}"
+    );
+    let deadline = std::time::Instant::now() + TRANSITION_DELAY * 40;
+    loop {
+        let state = ec2_query::described_instance_state(router, REGION, instance_id).await;
+        if state == "stopped" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the instance {instance_id} must reach \"stopped\", last read \
+             {state:?}"
+        );
+        tokio::time::sleep(TRANSITION_DELAY / 10).await;
+    }
 }
 
 /// One `ModifyPrivateDnsNameOptions` call for `instance_id` with `params` beside it.
@@ -263,14 +306,20 @@ fn returned(case: &str, body: &str) -> String {
 
 /// Rule 1: the call writes exactly the options the request names, leaves every other one as
 /// it stands, answers `true`, and `DescribeInstances` reports the same record.
+///
+/// Every instance is STOPPED first, because the hostname type half of the table is only
+/// modifiable there (rule 5), and the two record options are modifiable in that state as much
+/// as in any other.
 #[tokio::test]
 async fn writes_the_options_the_request_names_and_maintains_the_rest() {
     let (router, _engine) = ec2_query::emulator();
 
-    // One instance per row, all launched with the same non-default options.
+    // One instance per row, all launched with the same non-default options and all stopped.
     let mut instances = Vec::new();
     for row in ROWS {
-        instances.push(launch(&router, row.case).await);
+        let instance_id = launch(&router, row.case).await;
+        stop(&router, row.case, &instance_id).await;
+        instances.push(instance_id);
     }
 
     for (row, instance_id) in ROWS.iter().zip(&instances) {
@@ -388,7 +437,7 @@ async fn an_option_no_call_has_set_follows_the_subnet() {
 
 /// Rule 4: an instance on its way to `terminated`, or already there, has no hostname left to
 /// answer DNS queries for, so it answers `IncorrectInstanceState` and keeps its options;
-/// every other state admits the modify.
+/// every other state admits a modify of the two RECORD options.
 #[tokio::test]
 async fn only_an_instance_that_is_not_terminating_admits_a_modify() {
     let states = [
@@ -416,7 +465,7 @@ async fn only_an_instance_that_is_not_terminating_admits_a_modify() {
         let (status, body) = modify(
             &router,
             &instance_id,
-            &[p("PrivateDnsHostnameType", HOSTNAME_TYPE_IP_NAME)],
+            &[p("EnableResourceNameDnsARecord", "false")],
         )
         .await;
         if admitted {
@@ -426,9 +475,8 @@ async fn only_an_instance_that_is_not_terminating_admits_a_modify() {
             );
             let reported = described(&router, &case, &instance_id).await;
             assert_eq!(
-                reported.hostname_type, HOSTNAME_TYPE_IP_NAME,
-                "case {case:?}: expected the hostname type {HOSTNAME_TYPE_IP_NAME:?}, got \
-                 {reported:?}"
+                reported.a_record, "false",
+                "case {case:?}: expected the A record turned off, got {reported:?}"
             );
             continue;
         }
@@ -456,6 +504,131 @@ async fn only_an_instance_that_is_not_terminating_admits_a_modify() {
              {reported:?}"
         );
     }
+}
+
+/// The sentence EC2 refuses a hostname-type change under an instance that is not stopped with:
+/// entirely fixed text, quoting no value the request carried — written out here as AWS words
+/// it, so a drift away from it must fail.
+const RUNNING_HOSTNAME_TYPE_REFUSAL: &str = "Cannot modify hostname-type for running instances";
+
+/// Rule 5: the hostname TYPE is settled while the instance is not running — so a request that
+/// would change it is refused `InvalidParameterValue` in every state but `stopped`, with the
+/// type left where it was, and the SAME request is served once the instance has been stopped.
+///
+/// The states span what the rule generalises over: the three states an instance that has not
+/// been stopped can be in, and `stopped` itself. A request that merely RE-ASSERTS the type the
+/// instance already carries is a request to change it as much as any other, so it is refused
+/// too — the guard is about the member the request names, not about whether the value differs.
+#[tokio::test]
+async fn only_a_stopped_instance_admits_a_hostname_type_change() {
+    let states = [
+        (InstanceStateName::Pending, false),
+        (InstanceStateName::Running, false),
+        (InstanceStateName::Stopping, false),
+        (InstanceStateName::Stopped, true),
+    ];
+    for (state, admitted) in states {
+        for (named, asked) in [
+            ("the other member of the catalog", HOSTNAME_TYPE_IP_NAME),
+            ("the type the instance already carries", RESOURCE_NAME),
+        ] {
+            let case = format!(
+                "a hostname type modify naming {named} on an instance in {}",
+                state.as_str()
+            );
+            let (router, engine) = ec2_query::emulator();
+            let instance_id = launch(&router, &case).await;
+            {
+                let store = engine.state::<Ec2State>();
+                let mut guard = store.lock();
+                let instance = guard.instances.get_mut(&instance_id).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: the store must hold the launched instance {instance_id}"
+                    )
+                });
+                instance.state = state;
+                instance.pending_transition = None;
+            }
+
+            let (status, body) =
+                modify(&router, &instance_id, &[p("PrivateDnsHostnameType", asked)]).await;
+            let reported = described(&router, &case, &instance_id).await;
+            if admitted {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected HTTP 200, got {status} with body {body}"
+                );
+                assert_eq!(
+                    reported.hostname_type, asked,
+                    "case {case:?}: expected the hostname type {asked:?}, got {reported:?}"
+                );
+                continue;
+            }
+            assert_eq!(
+                (status, ec2_query::error_code(&body)),
+                (400, "InvalidParameterValue".to_string()),
+                "case {case:?}: expected the hostname-type guard, got {status} with body {body}"
+            );
+            assert_eq!(
+                ec2_query::error_message(&body),
+                RUNNING_HOSTNAME_TYPE_REFUSAL,
+                "case {case:?}: expected the sentence {RUNNING_HOSTNAME_TYPE_REFUSAL:?}, got \
+                 {body}"
+            );
+            assert_eq!(
+                reported,
+                Options::launched(),
+                "case {case:?}: a refused modify must leave the options as they were, got \
+                 {reported:?}"
+            );
+        }
+    }
+}
+
+/// Rule 5, the other half, driven through the service's own lifecycle rather than through a
+/// seeded state: the call a RUNNING instance refuses is served once that same instance has
+/// been stopped, and the type it then carries is what `DescribeInstances` reports.
+#[tokio::test]
+async fn the_refused_hostname_type_change_is_served_once_the_instance_is_stopped() {
+    let case = "the same call before and after the stop";
+    let (router, _engine) = ec2_query::emulator();
+    let instance_id = launch(&router, case).await;
+    let asked = vec![p("PrivateDnsHostnameType", HOSTNAME_TYPE_IP_NAME)];
+
+    let (status, body) = modify(&router, &instance_id, &asked).await;
+    assert_eq!(
+        (status, ec2_query::error_code(&body)),
+        (400, "InvalidParameterValue".to_string()),
+        "case {case:?}: expected the running instance refused, got {status} with body {body}"
+    );
+    assert_eq!(
+        ec2_query::error_message(&body),
+        RUNNING_HOSTNAME_TYPE_REFUSAL,
+        "case {case:?}: expected the sentence {RUNNING_HOSTNAME_TYPE_REFUSAL:?}, got {body}"
+    );
+    let kept = described(&router, case, &instance_id).await;
+    assert_eq!(
+        kept,
+        Options::launched(),
+        "case {case:?}: the refused call must leave the options as they were, got {kept:?}"
+    );
+
+    stop(&router, case, &instance_id).await;
+    let (status, body) = modify(&router, &instance_id, &asked).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the stopped instance to take the change, got {status} with \
+         body {body}"
+    );
+    let moved = described(&router, case, &instance_id).await;
+    assert_eq!(
+        moved,
+        Options {
+            hostname_type: HOSTNAME_TYPE_IP_NAME.to_string(),
+            ..Options::launched()
+        },
+        "case {case:?}: expected the stopped instance to report the new type, got {moved:?}"
+    );
 }
 
 /// One row of the refusal table.
@@ -541,11 +714,15 @@ const REFUSALS: &[Refused] = &[
         message: None,
     },
     Refused {
+        // The probe asks about a request that would have SUCCEEDED, so it names the two
+        // record options alone: a hostname type would be refused by the guard of rule 5
+        // first, this instance not being stopped, and `DryRun` reports the verdict a request
+        // that would have been refused earns.
         case: "a dry run of a request that would have succeeded",
         instance_id: None,
         names: &[
-            ("PrivateDnsHostnameType", HOSTNAME_TYPE_IP_NAME),
             ("EnableResourceNameDnsARecord", "false"),
+            ("EnableResourceNameDnsAAAARecord", "false"),
             ("DryRun", "true"),
         ],
         status: 412,
@@ -554,7 +731,7 @@ const REFUSALS: &[Refused] = &[
     },
 ];
 
-/// Rule 5: every refusal answers its own status and code — and, where the sentence is this
+/// Rule 6: every refusal answers its own status and code — and, where the sentence is this
 /// operation's own, that sentence — and leaves the instance's options exactly where they
 /// were.
 #[tokio::test]
@@ -596,7 +773,7 @@ async fn a_refused_modify_writes_nothing() {
     }
 }
 
-/// Rule 6: nothing but the one instance the request names is touched — a second instance of
+/// Rule 7: nothing but the one instance the request names is touched — a second instance of
 /// the same account keeps the options its own launch chose.
 #[tokio::test]
 async fn a_modify_touches_only_the_instance_it_names() {
@@ -604,6 +781,9 @@ async fn a_modify_touches_only_the_instance_it_names() {
     let (router, _engine) = ec2_query::emulator();
     let modified = launch(&router, case).await;
     let untouched = launch(&router, case).await;
+    // The modify below names the hostname type, which is modifiable while the instance is
+    // stopped (rule 5); the instance it does not name is left running, as its launch left it.
+    stop(&router, case, &modified).await;
 
     let (status, body) = modify(
         &router,

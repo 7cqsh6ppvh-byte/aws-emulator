@@ -2098,6 +2098,39 @@ pub fn require_known_instance_connect_endpoint<E>(
     Ok(())
 }
 
+/// Refuse an EC2 Instance Connect Endpoint id the request named that this service cannot
+/// resolve, in the wording the MODIFY was recorded answering: the malformed half exactly as
+/// the delete and the describe word it, and the unknown half as the generic
+/// `The <kind> '<id>' does not exist` sentence ([`id_not_found`]) over the modelled
+/// `instance-connect-endpoint` resource label.
+///
+/// A second reader beside [`require_known_instance_connect_endpoint`] rather than a different
+/// message at the call site: EC2's per-operation validators do not agree about this id class —
+/// the delete and the describe were recorded answering the resource's display-name sentence
+/// with its remedy ([`instance_connect_endpoint_not_found_message`]), and
+/// `ModifyInstanceConnectEndpoint` the generic one — so which of the two an operation answers
+/// is a fact of that operation, stated here rather than spelled out in a handler.
+pub fn require_resolved_instance_connect_endpoint<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    endpoint_id: &str,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    if !instance_connect_endpoint_id_is_well_formed(endpoint_id) {
+        return Err(crate::scaffolded::Scaffolded::service_error(
+            INVALID_INSTANCE_CONNECT_ENDPOINT_ID_MALFORMED,
+            400,
+            invalid_id_message(endpoint_id),
+        ));
+    }
+    if !store.instance_connect_endpoints.contains_key(endpoint_id) {
+        return Err(id_not_found(
+            INVALID_INSTANCE_CONNECT_ENDPOINT_ID_NOT_FOUND,
+            &format!("{RESOURCE_TYPE_INSTANCE_CONNECT_ENDPOINT} ID"),
+            endpoint_id,
+        ));
+    }
+    Ok(())
+}
+
 /// Refuse a request that named an EC2 Instance Connect Endpoint id no endpoint of the
 /// account has: HTTP 400 `InvalidInstanceConnectEndpointId.NotFound`, worded as EC2 words
 /// this resource's absence — the resource's own display name and the id the REQUEST named,

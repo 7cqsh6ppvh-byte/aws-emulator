@@ -5,15 +5,16 @@
 //! an `application/x-www-form-urlencoded` POST answered with XML — README.md / OPERATIONS.md
 //! "Wire protocol") through the crate's shared [`super::ec2_query`] harness.
 //!
-//! The rule under test: "the Systems Manager parameter will resolve to an AMI ID ON LAUNCH"
-//! (`RequestLaunchTemplateData$ImageId`) — so a WRITE of a launch template version RESOLVES
-//! NOTHING: it stores the value exactly as submitted, whichever documented form it takes, and
-//! every reader of the version still reports the parameter. The resolution belongs to the
-//! LAUNCH, which turns the reference into the AMI the parameter it names holds and refuses a
-//! reference nothing resolves as the invalid ALIAS it is — `SsmInvalidParameter`, whose fixed
-//! sentence names the reference the request wrote. Both writers —
-//! `CreateLaunchTemplate` and `CreateLaunchTemplateVersion` — apply it, so the two cannot
-//! disagree about which values a stored version may carry.
+//! The rule under test: a launch template writer RESOLVES the reference as it stores it. A
+//! reference this account resolves an AMI for is taken, and what is STORED is the reference
+//! itself — "the Systems Manager parameter will resolve to an AMI ID ON LAUNCH"
+//! (`RequestLaunchTemplateData$ImageId`), so every reader of the version still reports the
+//! parameter and every launch resolves it again. A reference nothing resolves names no image a
+//! launch from that template could ever run, so the WRITE is refused as the invalid ALIAS it
+//! is — `SsmInvalidParameter`, whose fixed sentence names the reference the request wrote —
+//! and nothing is created. Both writers — `CreateLaunchTemplate` and
+//! `CreateLaunchTemplateVersion` — apply it, so the two cannot disagree about which values a
+//! stored version may carry.
 //!
 //! The rows are the alias forms that member documents — a public parameter, a parameter name
 //! of the account's own, that name with a version number or with a label, and the parameter
@@ -29,7 +30,7 @@
 //! the ones this service itself publishes into Parameter Store — the published image catalog.
 //! `core/router/tests/all/launch_template_ssm_parameter_image.rs` is where a parameter of the
 //! account's OWN, in each of these forms, is created through the service that owns parameters
-//! and resolved by the launch.
+//! and resolved by the writer and the launch.
 //!
 //! `launch_template_published_ssm_alias` owns the whole published catalog as rows of the
 //! create's acceptance, and `launch_from_ssm_image_alias` owns what a LAUNCH does with each
@@ -118,15 +119,15 @@ fn published_parameter(engine: &engine::InMemoryEngine) -> (String, String) {
 }
 
 /// One row: what it names, the `ImageId` the request carries, and whether the parameters this
-/// emulator resolves carry the one it names — which is what decides the LAUNCH's outcome, the
-/// write taking every row alike.
+/// emulator resolves carry the one it names — which is what decides the WRITE's outcome, and
+/// the LAUNCH's after it.
 struct Form {
     case: String,
     submitted: String,
     resolved: bool,
 }
 
-/// Every alias form a launch template writer takes, with the outcome the rule gives it.
+/// Every alias form a launch template writer is asked for, with the outcome the rule gives it.
 ///
 /// `published` is the one name read out of the store, so the published-parameter row cannot
 /// drift from the catalog.
@@ -219,9 +220,9 @@ async fn described_image_ids(
     elements(&body, "imageId")
 }
 
-/// Assert a refused LAUNCH: the class EC2 answers for a reference it can resolve no AMI for,
-/// and the sentence naming the REFERENCE the value carried.
-fn assert_launch_refused(case: &str, submitted: &str, status: u16, body: &str) {
+/// Assert a refused reference: the class EC2 answers for one it can resolve no AMI for, and the
+/// sentence naming the REFERENCE the value carried.
+fn assert_refused(case: &str, submitted: &str, status: u16, body: &str) {
     assert_eq!(
         (status, error_code(body)),
         (400, INVALID_ALIAS_CODE.to_string()),
@@ -240,20 +241,29 @@ fn assert_launch_refused(case: &str, submitted: &str, status: u16, body: &str) {
     );
 }
 
-/// RULE: `CreateLaunchTemplate` takes an `ImageId` in EVERY documented `resolve:ssm:` form —
-/// 200 with the launch template it stored, whose only version is both its default and its
-/// latest, keeping the value exactly as submitted — whether or not anything resolves the
-/// reference it names, because nothing is resolved by the write.
+/// The number of launch templates the account holds, read out of the store the handlers write.
+fn templates_held(engine: &engine::InMemoryEngine) -> usize {
+    engine.state::<Ec2State>().lock().launch_templates.len()
+}
+
+/// RULE: `CreateLaunchTemplate` resolves the reference as it stores it — a form this account
+/// resolves is taken, 200 with the launch template it stored, whose only version is both its
+/// default and its latest and keeps the value exactly as submitted; a form nothing resolves is
+/// refused `SsmInvalidParameter` naming the reference, and no template is created.
 #[tokio::test]
-async fn a_create_takes_every_documented_form_and_stores_it_unresolved() {
+async fn a_create_takes_a_reference_that_resolves_and_refuses_one_that_does_not() {
     let (router, engine) = super::ec2_query::emulator();
     let (published, _) = published_parameter(&engine);
     let first_version = FIRST_LAUNCH_TEMPLATE_VERSION.to_string();
 
     for (index, form) in alias_forms(&published).iter().enumerate() {
-        let Form { case, submitted, .. } = form;
+        let Form {
+            case,
+            submitted,
+            resolved,
+        } = form;
         let name = format!("alias.form.{index}");
-        let held_before = engine.state::<Ec2State>().lock().launch_templates.len();
+        let held_before = templates_held(&engine);
         let (status, body) = api(
             &router,
             "CreateLaunchTemplate",
@@ -264,13 +274,38 @@ async fn a_create_takes_every_documented_form_and_stores_it_unresolved() {
             ],
         )
         .await;
+
+        if !*resolved {
+            assert_refused(case, submitted, status, &body);
+            assert_eq!(
+                templates_held(&engine),
+                held_before,
+                "case {case:?}: a refused create must store no template at all"
+            );
+            // And the name it asked for resolves nothing, so a reader of that name answers
+            // the launch template's own not-found refusal.
+            let (status, body) = api(
+                &router,
+                "DescribeLaunchTemplates",
+                &[p("LaunchTemplateName.1", name.clone())],
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&body)),
+                (400, "InvalidLaunchTemplateName.NotFoundException".to_string()),
+                "case {case:?}: expected the name to resolve no template, got {status} with \
+                 body {body}"
+            );
+            continue;
+        }
+
         assert_eq!(
             status, 200,
             "case {case:?} ({submitted}): expected HTTP 200 from CreateLaunchTemplate, got \
              {status} with body {body}"
         );
         assert_eq!(
-            engine.state::<Ec2State>().lock().launch_templates.len(),
+            templates_held(&engine),
             held_before + 1,
             "case {case:?}: the create must store exactly one more template"
         );
@@ -307,9 +342,10 @@ async fn a_create_takes_every_documented_form_and_stores_it_unresolved() {
     }
 }
 
-/// The same rule for the OTHER writer: `CreateLaunchTemplateVersion` stores every documented
-/// form exactly as submitted, numbering one version per row — so the two writers cannot
-/// disagree about which value a stored version may carry.
+/// The same rule for the OTHER writer: `CreateLaunchTemplateVersion` takes the forms the
+/// account resolves, storing each exactly as submitted, and refuses the rest — leaving the
+/// template with the versions it already had, so the two writers cannot disagree about which
+/// value a stored version may carry.
 #[tokio::test]
 async fn a_version_create_takes_the_same_forms_the_create_takes() {
     let (router, engine) = super::ec2_query::emulator();
@@ -334,12 +370,17 @@ async fn a_version_create_takes_the_same_forms_the_create_takes() {
     let launch_template_id = element(&body, "launchTemplateId")
         .unwrap_or_else(|| panic!("no <launchTemplateId> in {body}"));
 
-    let forms = alias_forms(&published);
     // The versions are "numbered in the order in which they are created"
-    // (`CreateLaunchTemplateVersion`), so each row takes the next number.
+    // (`CreateLaunchTemplateVersion`), so each row the writer TAKES takes the next number and
+    // a row it refuses takes none.
+    let mut next_number = FIRST_LAUNCH_TEMPLATE_VERSION;
     let mut stored_values: Vec<String> = Vec::new();
-    for (next_number, form) in (FIRST_LAUNCH_TEMPLATE_VERSION + 1..).zip(forms.iter()) {
-        let Form { case, submitted, .. } = form;
+    for form in alias_forms(&published).iter() {
+        let Form {
+            case,
+            submitted,
+            resolved,
+        } = form;
         let (status, body) = api(
             &router,
             "CreateLaunchTemplateVersion",
@@ -350,6 +391,19 @@ async fn a_version_create_takes_the_same_forms_the_create_takes() {
             ],
         )
         .await;
+
+        if !*resolved {
+            assert_refused(case, submitted, status, &body);
+            let reported = described_image_ids(case, &router, &launch_template_id).await;
+            assert_eq!(
+                reported.len(),
+                usize::try_from(next_number).unwrap_or_default(),
+                "case {case:?}: a refused version create must store nothing, got {reported:?}"
+            );
+            continue;
+        }
+
+        next_number += 1;
         assert_eq!(
             status, 200,
             "case {case:?} ({submitted}): expected HTTP 200 from \
@@ -385,12 +439,11 @@ async fn a_version_create_takes_the_same_forms_the_create_takes() {
     }
 }
 
-/// RULE, second half: the reference a STORED version carries is read by the LAUNCH — a launch
-/// from a template whose reference this emulator resolves runs from that AMI, one whose
-/// reference nothing resolves is refused as the invalid alias it is, and the template itself
-/// stays exactly as it was stored either way.
+/// RULE, second half: the reference a STORED version carries is read by the LAUNCH as well —
+/// the template the writer took launches from the AMI its reference resolves, and the template
+/// itself stays exactly as it was stored.
 #[tokio::test]
-async fn the_launch_resolves_what_it_can_and_refuses_the_rest() {
+async fn the_launch_resolves_the_reference_the_template_stored() {
     let (router, engine) = super::ec2_query::emulator();
     let (published, published_image) = published_parameter(&engine);
     // An instance runs the machine code its AMI holds, so a version that will really launch
@@ -406,12 +459,12 @@ async fn the_launch_resolves_what_it_can_and_refuses_the_rest() {
     .map(|(_, instance_type)| instance_type.clone())
     .unwrap_or_else(|| INSTANCE_TYPE.to_string());
 
-    for (index, form) in alias_forms(&published).iter().enumerate() {
-        let Form {
-            case,
-            submitted,
-            resolved,
-        } = form;
+    for (index, form) in alias_forms(&published)
+        .iter()
+        .filter(|form| form.resolved)
+        .enumerate()
+    {
+        let Form { case, submitted, .. } = form;
         let (status, body) = api(
             &router,
             "CreateLaunchTemplate",
@@ -439,23 +492,19 @@ async fn the_launch_resolves_what_it_can_and_refuses_the_rest() {
             ],
         )
         .await;
-        if *resolved {
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected HTTP 200 from RunInstances, got {status} with body \
-                 {launched}"
-            );
-            assert_eq!(
-                element(&launched, "imageId").as_deref(),
-                Some(published_image.as_str()),
-                "case {case:?}: expected the launch to run from {published_image}, got {launched}"
-            );
-        } else {
-            assert_launch_refused(case, submitted, status, &launched);
-        }
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from RunInstances, got {status} with body \
+             {launched}"
+        );
+        assert_eq!(
+            element(&launched, "imageId").as_deref(),
+            Some(published_image.as_str()),
+            "case {case:?}: expected the launch to run from {published_image}, got {launched}"
+        );
 
-        // The template is untouched by the launch, served or refused: the value it stored is
-        // still the one submitted, read back through the describe.
+        // The template is untouched by the launch: the value it stored is still the one
+        // submitted, read back through the describe.
         let reported = described_image_ids(case, &router, &launch_template_id).await;
         assert_eq!(
             reported,

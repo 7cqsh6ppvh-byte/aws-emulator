@@ -1814,6 +1814,22 @@ pub const PLACEMENT_STRATEGY_SPREAD: &str = "spread";
 /// strategy `CreatePlacementGroupRequest$ParentGroupId` is "valid only when" set to.
 pub const PLACEMENT_STRATEGY_CLUSTER: &str = "cluster";
 
+/// Refuse a launch that would take a spread placement group past the instances one
+/// Availability Zone of it can place: HTTP 400 [`INSUFFICIENT_INSTANCE_CAPACITY`] — the class
+/// EC2 answers for capacity it will not provide rather than a bad parameter, since the request
+/// itself is well formed.
+///
+/// The sentence is ENTIRELY fixed: it states the ceiling that was reached and the rule behind
+/// it, and quotes nothing of the request.
+pub fn spread_placement_group_zone_capacity_exceeded<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INSUFFICIENT_INSTANCE_CAPACITY,
+        400,
+        "You've reached the limit of instances in this spread placement group. A spread \
+         placement group can have up to seven instances per Availability Zone.",
+    )
+}
+
 /// The `SpreadLevel` member a spread placement group gets when the request names none:
 /// `rack`, the level with "no usage restrictions", as opposed to `host`, which "you can use
 /// only with Outpost placement groups" (`CreatePlacementGroupRequest$SpreadLevel`).
@@ -1831,6 +1847,17 @@ pub const MAX_PLACEMENT_GROUP_PARTITION_COUNT: i32 = 7;
 /// The fewest partitions a partition placement group may be created with: a count of
 /// partitions is a count, so it is at least one.
 pub const MIN_PLACEMENT_GROUP_PARTITION_COUNT: i32 = 1;
+
+/// The most instances a spread placement group holds IN ONE AVAILABILITY ZONE.
+///
+/// "A spread placement group can have a maximum of seven running instances per Availability
+/// Zone" (Amazon EC2 User Guide, "Placement groups" /
+/// <https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/placement-strategies.html>) — the
+/// ceiling of the `rack` spread level, which is the level a group gets when the create names
+/// none ([`SPREAD_LEVEL_RACK`]); the `host` level is an Outpost's own and AWS publishes no
+/// per-zone number for it, so only a rack-level group is held to this one
+/// ([`ComAmazonawsEc2Amazonec2State::spread_placement_group_room_in_zone`]).
+pub const MAX_SPREAD_PLACEMENT_GROUP_INSTANCES_PER_ZONE: usize = 7;
 
 /// The partition count a partition placement group gets when the request names none.
 ///
@@ -2061,9 +2088,12 @@ pub fn require_partition_of_group<E>(
     // admitted range can never be wider than any partition group could have.
     let partitions = partitions.min(MAX_PLACEMENT_GROUP_PARTITION_COUNT);
     if !(MIN_PLACEMENT_GROUP_PARTITION_COUNT..=partitions).contains(&partition_number) {
+        // The sentence EC2 words this refusal in: fixed text around the number the REQUEST
+        // asked for and the count of partitions the GROUP has, named by the modelled member
+        // (`Placement$PartitionNumber`) rather than by a wire spelling of it.
         return Err(invalid_parameter_value(format!(
-            "Value ({partition_number}) for parameter partitionNumber is invalid. \
-             Expecting {MIN_PLACEMENT_GROUP_PARTITION_COUNT}-{partitions}."
+            "Value '{partition_number}' is not a valid value for PartitionNumber. \
+             Use a value between {MIN_PLACEMENT_GROUP_PARTITION_COUNT} and {partitions}."
         )));
     }
     Ok(())
@@ -2118,6 +2148,46 @@ impl ComAmazonawsEc2Amazonec2State {
             .get(&group_id)
             .filter(|group| group.strategy.as_deref() == Some(PLACEMENT_STRATEGY_PARTITION))
             .and_then(|group| group.partition_count)
+    }
+
+    /// How many more instances the spread placement group named `group_name` can hold in the
+    /// Availability Zone `zone`, or `None` when the account holds no such group or that group
+    /// is not one this ceiling applies to.
+    ///
+    /// "A spread placement group can have a maximum of seven running instances per
+    /// Availability Zone" ([`MAX_SPREAD_PLACEMENT_GROUP_INSTANCES_PER_ZONE`]), so the room
+    /// left is that ceiling less the instances the group already holds in the zone — counted
+    /// out of the instance store itself, through the one place an instance records which group
+    /// placed it and which zone it is in, so the count cannot disagree with what
+    /// `DescribeInstances` reports. An instance that has reached `terminated` holds no place:
+    /// the group it was in has released it, which is why terminating one makes room for
+    /// another.
+    ///
+    /// Only a `rack`-level spread group has a published per-zone number, so a group of the
+    /// `host` level answers `None` and is held to no ceiling here rather than to a guessed one.
+    pub fn spread_placement_group_room_in_zone(&self, group_name: &str, zone: &str) -> Option<usize> {
+        let group_id = self.placement_group_id_for_name(group_name)?;
+        let group = self.placement_groups.get(&group_id)?;
+        if group.strategy.as_deref() != Some(PLACEMENT_STRATEGY_SPREAD) {
+            return None;
+        }
+        if group
+            .spread_level
+            .as_deref()
+            .is_some_and(|level| level != SPREAD_LEVEL_RACK)
+        {
+            return None;
+        }
+        let held = self
+            .instances
+            .values()
+            .filter(|instance| instance.state != InstanceStateName::Terminated)
+            .filter(|instance| instance.placement_az == zone)
+            .filter(|instance| {
+                instance.detail.placement_group_name.as_deref() == Some(group_name)
+            })
+            .count();
+        Some(MAX_SPREAD_PLACEMENT_GROUP_INSTANCES_PER_ZONE.saturating_sub(held))
     }
 
     /// Store a placement group and answer it as it was stored — or `None` when the store is

@@ -9,7 +9,11 @@
 //! template's DEFAULT version is left where it is — a new version is not the default one
 //! until something makes it so. The version keeps the launch parameters as given, an
 //! `ImageId` naming a Systems Manager parameter included: that "will resolve to an AMI ID on
-//! launch", so it is stored unresolved and read by the launch alone. An `InstanceType` the
+//! launch", so it is stored unresolved and resolved again by every launch — while the
+//! reference the REQUEST carries is resolved HERE to decide whether the version may exist at
+//! all, exactly as `CreateLaunchTemplate` resolves the one its first version carries, so a
+//! path this account resolves no AMI under is refused `SsmInvalidParameter` and nothing is
+//! stored. An `InstanceType` the
 //! published catalog does not hold is kept too, and reported as one of the findings the
 //! response's `Warning` carries ([`crate::state::launch_template_warning`]): a version is a
 //! set of launch parameters rather than a launch, so the launch that tries to use such a type
@@ -185,9 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_STORED_BYTES, MAX_USER_DATA_BYTES,
         };
 
-        // Nothing here depends on the Region: a launch template carries no Region member,
-        // and the principal `CreatedBy` reports is an IAM ARN, which is global.
-        let _ = ctx;
+        // Nothing about the launch parameters depends on the Region: a launch template carries
+        // no Region member, and the principal `CreatedBy` reports is an IAM ARN, which is
+        // global. The Region the request was signed for is the endpoint a Systems Manager
+        // parameter this version's `ImageId` names is resolved at, below.
+        let region = crate::state::request_region(ctx.parts());
 
         // Documented on `ClientToken`: "Constraint: Maximum 128 ASCII characters." The model
         // declares no `@length`, and the token is retained as a key of the idempotency map,
@@ -222,8 +228,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // data the request carried, as sent.
         let specified = specified_launch_template_data(&input.launch_template_data);
 
+        // WHAT AN `ImageId` OF THE `resolve:ssm:` FORM NAMES, asked of the service that OWNS
+        // Systems Manager parameters and asked HERE, outside this service's lock, because the
+        // ask is a call into another service ([`crate::state::resolved_image_alias`]). The
+        // reference THIS REQUEST carries is resolved by the create, as
+        // `CreateLaunchTemplate` resolves the one its first version carries: a path the account
+        // resolves no AMI under names no image a launch from this version could run, so the
+        // version is refused rather than stored. A reference the version INHERITS from its
+        // source was resolved when that version was created, and what is stored here is the
+        // reference itself either way — each launch resolves it again and follows the
+        // parameter.
+        let image_alias = specified
+            .image_id
+            .as_deref()
+            .and_then(crate::state::ssm_image_alias_parameter)
+            .map(str::to_string);
+        let resolved_alias = match image_alias.as_deref() {
+            Some(reference) => {
+                Some(crate::state::resolved_image_alias(ctx, &region, reference).await)
+            }
+            None => None,
+        };
+
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
+
+        // The reference resolved above, read through the ONE reading of an answered resolution
+        // this crate has ([`crate::state::resolved_image_alias_id`]) — the same reading the
+        // launch and the other writer take. The AMI id it answers is not stored: the version
+        // keeps the reference.
+        if let (Some(reference), Some(resolution)) = (image_alias.as_deref(), resolved_alias) {
+            crate::state::resolved_image_alias_id(&store, reference, resolution)?;
+        }
 
         // "You must specify an existing launch template, either by name or ID"
         // (`CreateLaunchTemplateVersion`), resolved by the one reader every operation that

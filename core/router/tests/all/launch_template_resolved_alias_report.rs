@@ -14,8 +14,9 @@
 //! displayed in the response for `imageId`"). The two paths read one Parameter Store, so they
 //! can never report different AMIs for one stored reference; a parameter the account's own
 //! client created resolves, one it deleted stops resolving, and a reference that store
-//! produces no value for leaves the stored reference in place for the describe to report and
-//! refuses the launch.**
+//! produces no value for is refused by the WRITER — while a template whose parameter is
+//! deleted AFTERWARDS keeps its stored reference, which is what the describe then reports and
+//! what refuses the launch.**
 //!
 //! Two crates have to agree for the rule to hold — Amazon EC2 stores the reference and
 //! resolves it, Systems Manager owns the parameter it names and the version its selector
@@ -425,13 +426,12 @@ async fn a_resolved_describe_and_a_launch_report_one_ami_for_one_reference() {
     }
 }
 
-/// RULE, second half: a reference Parameter Store produces no value for resolves to nothing,
-/// so the resolved describe reports the stored reference and the launch is refused; and the
-/// resolution is made at the instant of the READ, so the describe follows the parameter's
-/// current value — a new value, a deletion and a restore included — with the template never
-/// changing.
+/// RULE, second half: a reference Parameter Store produces no value for resolves to nothing, so
+/// the WRITER refuses it and nothing is stored; and the resolution is made at the instant of
+/// the READ, so the describe of a template that WAS taken follows the parameter's current value
+/// — a new value, a deletion and a restore included — with the template never changing.
 #[tokio::test]
-async fn an_unresolved_reference_is_reported_as_stored_and_follows_the_parameter() {
+async fn an_unresolved_reference_is_refused_and_a_stored_one_follows_the_parameter() {
     let router = build_router();
     let (first_image, second_image, instance_type) = two_images_of_one_architecture(&router).await;
     let version = put_image_parameter(&router, "the parameter under test", &first_image).await;
@@ -467,35 +467,20 @@ async fn an_unresolved_reference_is_reported_as_stored_and_follows_the_parameter
     for (index, (case, reference)) in rows.iter().enumerate() {
         let submitted = format!("{ALIAS_PREFIX}{reference}");
         let name = format!("alias.unresolved.{index}");
-        let launch_template_id =
-            create_template(&router, case, &name, &submitted, instance_type).await;
-
-        // Nothing resolves it, so there is no AMI id for the describe to display: the stored
-        // reference stands, whatever `ResolveAlias` asks.
-        for asked in [None, Some("false"), Some("true")] {
-            let reported = described_image_id(&router, case, &launch_template_id, asked).await;
-            assert_eq!(
-                reported, submitted,
-                "case {case:?} with ResolveAlias={asked:?}: expected the stored reference \
-                 {submitted:?}, got {reported:?}"
-            );
-        }
-
-        // And the launch from that same version is refused, naming the reference.
         let (status, body) = ec2_answered(
             &router,
-            "RunInstances",
+            "CreateLaunchTemplate",
             &[
-                ("LaunchTemplate.LaunchTemplateId", launch_template_id.as_str()),
-                ("MinCount", "1"),
-                ("MaxCount", "1"),
+                ("LaunchTemplateName", name.as_str()),
+                ("LaunchTemplateData.ImageId", submitted.as_str()),
+                ("LaunchTemplateData.InstanceType", instance_type),
             ],
         )
         .await;
         assert_eq!(
             (status, opt_element(&body, "Code")),
             (400, Some(INVALID_ALIAS_CODE.to_string())),
-            "case {case:?}: expected HTTP 400 {INVALID_ALIAS_CODE} from the launch, got \
+            "case {case:?}: expected HTTP 400 {INVALID_ALIAS_CODE} from the create, got \
              {status} with body {body}"
         );
         let expected = format!("{INVALID_ALIASES_PREFIX}{reference}");

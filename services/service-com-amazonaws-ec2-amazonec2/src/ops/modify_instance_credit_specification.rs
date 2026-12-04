@@ -23,10 +23,11 @@
 //! A fault of the REQUEST refuses the whole call instead, and writes nothing: an instance id
 //! this service cannot read is `InvalidInstanceID.Malformed`, and one that names no instance
 //! this call can act on — nothing stored under it, an instance of another Region, or one that
-//! has reached `terminated` — is `InvalidInstanceID.NotFound` naming every such id in one
-//! sentence ("the instance IDs … do not exist or have been terminated"), rather than reported
-//! against one entry: the recorded contract of this operation refuses a batch that names such
-//! an id, so the whole list is resolved before any entry of it is served.
+//! has reached `terminated` — is `InvalidInstanceID.NotFound` naming every instance id the
+//! REQUEST carried in one sentence ("the instance IDs … do not exist or have been
+//! terminated"), rather than reported against one entry: the recorded contract of this
+//! operation refuses a batch that names such an id, so the whole list is resolved before any
+//! entry of it is served.
 //!
 //! ## Shape of an operation
 //!
@@ -229,9 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // EVERY id the batch names is resolved BEFORE any entry of it is served, and an id
         // that names no instance this call can act on refuses the WHOLE call rather than one
         // entry of it: such an id is a fault of the request, so a batch naming one of them
-        // moves none of the instances beside it. The refusal names every id at fault in ONE
-        // sentence ([`unresolvable_instance_ids_message`]), which is why they are collected
-        // here instead of refused one at a time.
+        // moves none of the instances beside it. The refusal names every id the REQUEST
+        // carried in ONE sentence ([`unresolvable_instance_ids_message`]), so the ids at fault
+        // are collected here to decide whether the call is refused at all rather than to word
+        // it.
         //
         // An id is resolved through the WEAKER of the two readings of an instance id
         // ([`crate::state::instance_id_reads_as_one`]): a value outside both published forms
@@ -266,10 +268,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if !absent.is_empty() {
+            // The sentence names EVERY instance id the request CARRIED, not only the ones at
+            // fault: the whole batch is refused, so what the caller is told about is the whole
+            // batch — which is the only place the per-id information appears, this operation
+            // raising instead of reporting the cause per entry.
+            let named_by_the_request: Vec<&str> = requested
+                .iter()
+                .map(|(instance_id, _)| instance_id.as_str())
+                .collect();
             return Err(Scaffolded::service_error(
                 INVALID_INSTANCE_ID_NOT_FOUND,
                 400,
-                unresolvable_instance_ids_message(&absent),
+                unresolvable_instance_ids_message(&named_by_the_request),
             ));
         }
 
@@ -394,14 +404,15 @@ const TENANCY_HOST: &str = "host";
 /// code this service answers one with everywhere else.
 const INVALID_INSTANCE_ID_NOT_FOUND: &str = "InvalidInstanceID.NotFound";
 
-/// How EC2 states the instance ids one call named that it could not act on: every id at
-/// fault in one sentence, then that they are gone and what to do about it.
+/// How EC2 states that a batch named an instance it could not act on: every instance id the
+/// request CARRIED in one sentence, then that they are gone and what to do about it.
 ///
 /// A BATCH wording, unlike the per-resource sentences the operations that resolve ONE named
 /// instance answer: this operation resolves the whole list before it serves any entry of it,
-/// and its recorded contract words that refusal naming every id at fault, in the order the
-/// request named them. The fixed text is AWS's; the only variable part is the ids, taken from
-/// the request.
+/// so one id it cannot resolve refuses the whole request — and its recorded contract words
+/// that refusal over the ids the REQUEST named, the ones it did resolve included, in the order
+/// they arrived. The fixed text is AWS's; the only variable part is that list of ids, taken
+/// from the request.
 fn unresolvable_instance_ids_message(instance_ids: &[&str]) -> String {
     format!(
         "The instance IDs {} do not exist or have been terminated. Change the IDs and try \

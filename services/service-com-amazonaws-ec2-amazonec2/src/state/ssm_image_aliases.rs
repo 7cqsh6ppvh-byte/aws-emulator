@@ -35,6 +35,10 @@
 
 use ::aws_sdk_ssm::error::ProvideErrorMetadata;
 
+use crate::scaffolded::Scaffolded;
+
+use super::{ComAmazonawsEc2Amazonec2State, invalid_ssm_image_aliases};
+
 /// The error codes the in-process TRANSPORT answers when this emulator holds no Systems
 /// Manager at the endpoint that was called, or when more than one of its services claims that
 /// request. Either way the call reached no Parameter Store, so it says nothing about the
@@ -96,5 +100,38 @@ pub async fn resolved_image_alias(
             }
             AliasResolution::Unresolved
         }
+    }
+}
+
+/// The AMI id the `resolve:ssm:` reference `reference` names, or the refusal a reference this
+/// account resolves no AMI for earns.
+///
+/// The ONE reading of an answered resolution in this crate: the LAUNCH that runs from the AMI
+/// the parameter names and the launch template WRITERS that resolve the reference as they store
+/// it cannot disagree about which references resolve, nor about how one that resolves to
+/// nothing is refused — HTTP 400 `SsmInvalidParameter` naming the reference the request wrote
+/// ([`invalid_ssm_image_aliases`]).
+///
+/// `resolution` is what the service that OWNS parameters answered
+/// ([`resolved_image_alias`], called with no lock of this store held).
+/// [`AliasResolution::Unknown`] is "no Systems Manager answered", so the reference is resolved
+/// against the published image catalog this service itself projects into that store
+/// ([`ComAmazonawsEc2Amazonec2State::public_ssm_parameter_image_ids`]) — a published name
+/// resolves either way, and nothing is refused on evidence this emulator does not have beyond
+/// its own catalog.
+///
+/// A READ of this store: resolving a reference writes nothing.
+pub fn resolved_image_alias_id<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    reference: &str,
+    resolution: AliasResolution,
+) -> Result<String, Scaffolded<E>> {
+    match resolution {
+        AliasResolution::Value(value) => Ok(value),
+        AliasResolution::Unresolved => Err(invalid_ssm_image_aliases([reference])),
+        AliasResolution::Unknown => store
+            .public_ssm_parameter_image_ids(::engine::emulator_account_id())
+            .remove(reference)
+            .ok_or_else(|| invalid_ssm_image_aliases([reference])),
     }
 }

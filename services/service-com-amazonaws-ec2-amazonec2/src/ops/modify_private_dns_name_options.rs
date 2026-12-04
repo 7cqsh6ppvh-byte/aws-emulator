@@ -18,6 +18,12 @@
 //! an operation answers is a fact of that operation, and this one's is what its recorded
 //! contract call carries.
 //!
+//! The HOSTNAME TYPE is settled while the instance is not running: a call that would change it
+//! under an instance that has not been stopped is refused `InvalidParameterValue`, so a client
+//! learns it has to stop the instance rather than reading an accept as proof the private DNS
+//! name changed. The two record options beside it are modifiable in any state the instance
+//! still has hostname options in.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -210,6 +216,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::incorrect_instance_state(
                 &input.instance_id,
                 "modified",
+            ));
+        }
+        // "Cannot modify hostname-type for running instances": the private DNS name an
+        // instance answers to is derived from its hostname TYPE and handed out when the
+        // instance comes up, so the type is settled while the instance is not running and a
+        // call that would change it under a running one is refused instead — the instance has
+        // to be stopped first, and the same call is served once it is. The states this
+        // service's own lifecycle spans on the way to `running` and `stopped` (`pending`,
+        // `stopping`) are not `stopped` either, so they are refused with it; the two RECORD
+        // options beside the type are not what the sentence is about and are modifiable
+        // whatever state the instance is in.
+        if hostname_type.is_some() && instance.state != state::InstanceStateName::Stopped {
+            return Err(Scaffolded::invalid_parameter_value(
+                "Cannot modify hostname-type for running instances",
             ));
         }
 

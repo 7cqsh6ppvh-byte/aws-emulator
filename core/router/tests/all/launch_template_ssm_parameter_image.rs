@@ -8,12 +8,13 @@
 //! LAUNCH" (`RequestLaunchTemplateData$ImageId`) — so a launch-template writer stores such a
 //! value exactly as submitted, whichever documented form it takes (a parameter name, that name
 //! with a `:<version>` or a `:<label>` selector, and the parameter ARN in each of those three
-//! shapes) and resolves nothing, while the LAUNCH turns the reference into the AMI id the
-//! parameter's selected version holds — reading the store the service that OWNS parameters
-//! writes, so a parameter a client created resolves and one it deleted stops resolving. A
-//! reference that store produces no value for is still STORED, and it is the launch that
-//! refuses it: HTTP 400 `SsmInvalidParameter`, "The following aliases are invalid: " followed
-//! by the reference the request wrote.**
+//! shapes) and the LAUNCH turns the reference into the AMI id the parameter's selected version
+//! holds — reading the store the service that OWNS parameters writes, so a parameter a client
+//! created resolves and one it deleted stops resolving. A reference that store produces no
+//! value for names no AMI at all: the WRITE of such a reference is refused HTTP 400
+//! `SsmInvalidParameter`, "The following aliases are invalid: " followed by the reference the
+//! request wrote, and the LAUNCH from a template whose parameter has since gone is refused the
+//! same way.**
 //!
 //! Two crates have to agree for the rule to hold — Amazon EC2 stores the reference and
 //! resolves it when it launches, and Systems Manager owns the parameter it names and the
@@ -384,11 +385,12 @@ async fn every_documented_reference_form_is_stored_verbatim_and_resolved_on_laun
     }
 }
 
-/// RULE, second half: a reference Parameter Store produces no value for is STORED by the
-/// writer all the same, and the LAUNCH is what refuses it — `SsmInvalidParameter` whose fixed
-/// sentence names the reference the request wrote.
+/// RULE, second half: a reference Parameter Store produces no value for is refused BY THE
+/// WRITER — `SsmInvalidParameter` whose fixed sentence names the reference the request wrote,
+/// with no template created — and the resolution is made again at every LAUNCH, so a template
+/// the writer took stops launching once the parameter behind it is deleted.
 #[tokio::test]
-async fn a_reference_nothing_resolves_is_stored_and_refuses_the_launch() {
+async fn a_reference_nothing_resolves_is_refused_by_the_writer() {
     let router = build_router();
     let (image, _, instance_type) = two_images_of_one_architecture(&router).await;
     let version = put_image_parameter(&router, "the parameter under test", &image).await;
@@ -422,33 +424,23 @@ async fn a_reference_nothing_resolves_is_stored_and_refuses_the_launch() {
 
     for (index, (case, reference)) in rows.iter().enumerate() {
         let submitted = format!("{ALIAS_PREFIX}{reference}");
-        // The WRITER takes it: the reference "will resolve to an AMI ID on launch", so the
-        // template is created and holds it exactly as submitted.
+        // The WRITER resolves it as it stores it, so a reference nothing resolves refuses the
+        // create and no template is created under the name it asked for.
         let name = format!("ssm.unresolved.{index}");
-        let launch_template_id =
-            create_template(&router, case, &name, &submitted, instance_type).await;
-        let stored = stored_image_id(&router, case, &launch_template_id).await;
-        assert_eq!(
-            stored, submitted,
-            "case {case:?}: expected the writer to store {submitted:?} unresolved, got \
-             {stored:?}"
-        );
-
-        // And the LAUNCH refuses it, naming the reference.
         let (status, body) = ec2_answered(
             &router,
-            "RunInstances",
+            "CreateLaunchTemplate",
             &[
-                ("LaunchTemplate.LaunchTemplateId", &launch_template_id),
-                ("MinCount", "1"),
-                ("MaxCount", "1"),
+                ("LaunchTemplateName", name.as_str()),
+                ("LaunchTemplateData.ImageId", submitted.as_str()),
+                ("LaunchTemplateData.InstanceType", instance_type),
             ],
         )
         .await;
         assert_eq!(
             (status, element(&body, "Code")),
             (400, INVALID_ALIAS_CODE.to_string()),
-            "case {case:?}: expected HTTP 400 {INVALID_ALIAS_CODE} from the launch, got \
+            "case {case:?}: expected HTTP 400 {INVALID_ALIAS_CODE} from the create, got \
              {status} with body {body}"
         );
         let expected = format!("{INVALID_ALIASES_PREFIX}{reference}");
@@ -456,6 +448,20 @@ async fn a_reference_nothing_resolves_is_stored_and_refuses_the_launch() {
             element(&body, "Message"),
             expected,
             "case {case:?}: expected the refusal to read {expected:?}, got body {body}"
+        );
+
+        // And nothing was created: the name resolves no launch template.
+        let (status, body) = ec2_answered(
+            &router,
+            "DescribeLaunchTemplates",
+            &[("LaunchTemplateName.1", name.as_str())],
+        )
+        .await;
+        assert_eq!(
+            (status, element(&body, "Code")),
+            (400, "InvalidLaunchTemplateName.NotFoundException".to_string()),
+            "case {case:?}: expected the name to resolve no template, got {status} with body \
+             {body}"
         );
     }
 

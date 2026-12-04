@@ -10,12 +10,14 @@
 //! numbers are derived by the store, never taken from the request; the first version keeps
 //! the launch parameters the request CARRIED, each as sent — a field carrying no text
 //! included, since a launch template is the set of parameters a client gave it. An
-//! `ImageId` naming a Systems Manager parameter is kept included, stored UNRESOLVED and
-//! resolved by each launch: "the Systems Manager parameter will resolve to an AMI ID ON
-//! LAUNCH" (`RequestLaunchTemplateData$ImageId`), so nothing is resolved here and every
-//! documented form of such a value is stored exactly as submitted. A parameter that resolves
-//! to nothing is the LAUNCH's refusal, where the parameter is read
-//! ([`crate::state::resolved_image_alias`]).
+//! `ImageId` naming a Systems Manager parameter is kept included and stored UNRESOLVED, so
+//! that "the Systems Manager parameter will resolve to an AMI ID ON LAUNCH"
+//! (`RequestLaunchTemplateData$ImageId`) and every launch follows the parameter — but the
+//! reference is RESOLVED HERE to decide whether the template may exist at all: a path this
+//! account resolves no AMI under names an image no launch from this template could ever run,
+//! so the create is refused `SsmInvalidParameter` naming that reference
+//! ([`crate::state::resolved_image_alias`] asks the service that owns parameters,
+//! [`crate::state::resolved_image_alias_id`] reads its answer) and nothing is stored.
 //!
 //! An `InstanceType` the published catalog does not hold is kept as given as well, and
 //! REPORTED: a template is a set of launch parameters rather than a launch, so such a type is
@@ -183,9 +185,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             carries_a_launch_parameter, require_service_state, validate_tag_size,
         };
 
-        // Nothing here depends on the Region: a launch template carries no Region member,
-        // and the principal `CreatedBy` reports is an IAM ARN, which is global.
-        let _ = ctx;
+        // Nothing about the launch parameters depends on the Region: a launch template carries
+        // no Region member, and the principal `CreatedBy` reports is an IAM ARN, which is
+        // global. The Region the request was signed for is the endpoint a Systems Manager
+        // parameter this template's `ImageId` names is resolved at, below.
+        let region = crate::state::request_region(ctx.parts());
 
         // `CreateLaunchTemplate$LaunchTemplateName` targets a plain `String`, so the
         // boundary validator enforces nothing on it, while every member that REPORTS or
@@ -305,6 +309,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same reference.
         let warning = crate::state::launch_template_warning(&*self.engine, &specified);
 
+        // WHAT AN `ImageId` OF THE `resolve:ssm:` FORM NAMES, asked of the service that OWNS
+        // Systems Manager parameters and asked HERE, outside this service's lock, because the
+        // ask is a call into another service ([`crate::state::resolved_image_alias`]). The
+        // reference is RESOLVED BY THE CREATE: a path the account resolves no AMI under names
+        // no image this template could ever launch, and the create is refused
+        // `SsmInvalidParameter` naming that reference rather than storing a template that only
+        // fails later, at the launch that reads it. What is STORED is still the reference
+        // itself, unresolved — "the Systems Manager parameter will resolve to an AMI ID on
+        // launch" (`RequestLaunchTemplateData$ImageId`), so each launch resolves it again and
+        // follows the parameter.
+        let image_alias = specified
+            .image_id
+            .as_deref()
+            .and_then(crate::state::ssm_image_alias_parameter)
+            .map(str::to_string);
+        let resolved_alias = match image_alias.as_deref() {
+            Some(reference) => {
+                Some(crate::state::resolved_image_alias(ctx, &region, reference).await)
+            }
+            None => None,
+        };
+
         let spec = LaunchTemplateSpec {
             name: input.launch_template_name.clone(),
             // "The principal that created the launch template" (`LaunchTemplate$CreatedBy`):
@@ -323,6 +349,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
+
+        // The reference resolved above, read through the ONE reading of an answered resolution
+        // this crate has ([`crate::state::resolved_image_alias_id`]) — the same reading the
+        // launch takes, so a reference this create admits is one a launch can resolve, and one
+        // it refuses is refused in the same words wherever it is read. The AMI id it answers is
+        // not stored: the template keeps the reference.
+        if let (Some(reference), Some(resolution)) = (image_alias.as_deref(), resolved_alias) {
+            crate::state::resolved_image_alias_id(&store, reference, resolution)?;
+        }
 
         // Idempotency: one ClientToken names the one template it created, so a repeat of
         // the same request answers with that template instead of creating a second one.

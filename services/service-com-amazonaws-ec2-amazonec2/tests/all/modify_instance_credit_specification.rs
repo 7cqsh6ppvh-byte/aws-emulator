@@ -18,7 +18,9 @@
 //!    option of the documented pair (`InvalidCpuCredits.Malformed`);
 //! 3. a fault of the REQUEST — an instance id the service cannot resolve in the Region the
 //!    request was signed for, a call naming no instance at all, and a `DryRun` that would have
-//!    succeeded — refuses the whole call and writes nothing.
+//!    succeeded — refuses the whole call and writes nothing. The refusal of an id that resolves
+//!    to nothing names every instance id the request CARRIED, the ones that did resolve
+//!    included, since what was refused is the whole batch.
 //!
 //! The tables span those classes rather than one request: every burstable family the model's
 //! own `UnlimitedSupportedInstanceFamily` catalog holds, crossed with both documented options
@@ -62,9 +64,10 @@ fn p(key: &str, value: impl Into<String>) -> (String, String) {
     (key.to_string(), value.into())
 }
 
-/// The sentence EC2 refuses a call whose ids name no instance it can act on with: every id at
-/// fault, in the order the request named them, then that they are gone and what to do about
-/// it.
+/// The sentence EC2 refuses a call whose ids name no instance it can act on with: every id the
+/// REQUEST carried — the ones that did resolve included — in the order the request named them,
+/// then that they are gone and what to do about it. The whole batch is refused, so the whole
+/// batch is what the sentence names.
 fn absent_ids_message(instance_ids: &[&str]) -> String {
     format!(
         "The instance IDs {} do not exist or have been terminated. Change the IDs and try \
@@ -490,8 +493,9 @@ async fn an_id_that_names_no_instance_refuses_the_whole_call() {
         if expected == "InvalidInstanceID.NotFound" {
             assert_eq!(
                 error_message(&body),
-                absent_ids_message(&[named]),
-                "case {case:?}: expected the sentence naming the id at fault, got {body}"
+                absent_ids_message(&[named, instance_id.as_str()]),
+                "case {case:?}: expected the sentence naming every id the request carried, got \
+                 {body}"
             );
         }
         let reported = described_option(&router, REGION, case, &instance_id).await;
@@ -503,14 +507,15 @@ async fn an_id_that_names_no_instance_refuses_the_whole_call() {
 }
 
 #[tokio::test]
-async fn every_unresolvable_id_of_one_batch_is_named_in_the_refusal() {
+async fn every_id_of_one_refused_batch_is_named_in_the_refusal() {
     let case = "a batch naming two ids that resolve to nothing";
     let (router, image_id) = emulator();
     let instance_type = instance_type_of("t3");
     let instance_id =
         launch(&router, REGION, case, &image_id, &instance_type, Some("standard")).await;
-    // The refusal states EVERY id at fault, in the order the request named them, so a caller
-    // that sent a batch is told about all of them rather than about the first.
+    // The refusal states every id the REQUEST carried, in the order it named them — the live
+    // instance between the two absent ones included — so a caller that sent a batch is told
+    // which batch was refused rather than only which entry was at fault.
     let absent = ["i-0abc1234", "i-00000000"];
     let (status, body) = api(
         &router,
@@ -534,8 +539,9 @@ async fn every_unresolvable_id_of_one_batch_is_named_in_the_refusal() {
     );
     assert_eq!(
         error_message(&body),
-        absent_ids_message(&absent),
-        "case {case:?}: expected both ids named in one sentence, got {body}"
+        absent_ids_message(&[absent[0], instance_id.as_str(), absent[1]]),
+        "case {case:?}: expected all three ids named in one sentence, in the order the request \
+         carried them, got {body}"
     );
     let reported = described_option(&router, REGION, case, &instance_id).await;
     assert_eq!(

@@ -163,10 +163,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the EC2 Instance Connect Endpoint to modify"
         // (`ModifyInstanceConnectEndpointRequest$InstanceConnectEndpointId`): the id is read
-        // for its SYNTAX first and only then looked up, through the crate's ONE reader of
-        // that pair, so this operation refuses an id exactly as the delete and the describe
-        // do — malformed before unknown, and never as a silent no-op.
-        state::require_known_instance_connect_endpoint(&store, endpoint_id)?;
+        // for its SYNTAX first and only then looked up, through this operation's own reader of
+        // that pair — malformed before unknown, and never as a silent no-op. The malformed
+        // half is worded exactly as the delete and the describe word it; the unknown half is
+        // the sentence THIS operation was recorded answering, which names the id class and the
+        // id the request carried ([`crate::state::require_resolved_instance_connect_endpoint`]).
+        state::require_resolved_instance_connect_endpoint(&store, endpoint_id)?;
         let Some(record) = store.instance_connect_endpoints.get(endpoint_id).cloned() else {
             return Err(Scaffolded::internal_error(format!(
                 "the EC2 Instance Connect Endpoint '{endpoint_id}' checked a moment ago \
