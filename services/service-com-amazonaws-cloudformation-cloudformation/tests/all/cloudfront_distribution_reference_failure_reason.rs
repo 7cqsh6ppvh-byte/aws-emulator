@@ -115,6 +115,19 @@ fn distribution_config(member: &str, value: &str, placement: Placement) -> Value
         .as_object_mut()
         .expect("the behaviour is an object")
         .insert(member.to_string(), Value::String(value.to_string()));
+    // "A `DefaultCacheBehavior` must include either a `CachePolicyId` or `ForwardedValues`", so
+    // a behaviour here that attaches no cache policy states the deprecated group and the
+    // `MinTTL` it travels with — the reference under test is the only thing the rows vary.
+    for behavior in [&mut default, &mut ordered] {
+        let members = behavior.as_object_mut().expect("the behaviour is an object");
+        if !members.contains_key("CachePolicyId") {
+            members.insert(
+                "ForwardedValues".to_string(),
+                json!({"QueryString": false, "Cookies": {"Forward": "none"}}),
+            );
+            members.insert("MinTTL".to_string(), json!(0));
+        }
+    }
     json!({
         "Enabled": true,
         "Comment": "a distribution attaching a resource by identifier",

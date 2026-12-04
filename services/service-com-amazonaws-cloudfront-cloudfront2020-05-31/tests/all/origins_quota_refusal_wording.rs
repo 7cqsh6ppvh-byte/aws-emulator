@@ -98,7 +98,10 @@ fn config_xml(reference: &str, count: usize, form: Form) -> String {
     out.push_str("</Items></Origins>");
     out.push_str(&format!(
         "<DefaultCacheBehavior><TargetOriginId>{}</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>for {reference}</Comment>\
          <PriceClass>PriceClass_All</PriceClass><Enabled>true</Enabled>\
          </DistributionConfig>",

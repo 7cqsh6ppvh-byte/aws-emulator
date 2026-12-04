@@ -198,6 +198,9 @@ fn config_xml(caller_reference: &str, web_acl_id: &str) -> String {
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
          <SmoothStreaming>false</SmoothStreaming><Compress>false</Compress>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL>\
          </DefaultCacheBehavior>\
          <Comment>{caller_reference}</Comment><Enabled>false</Enabled>\
          <PriceClass>PriceClass_All</PriceClass>\

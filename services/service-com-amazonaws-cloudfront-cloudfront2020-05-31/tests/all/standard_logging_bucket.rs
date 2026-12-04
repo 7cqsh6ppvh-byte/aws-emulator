@@ -299,7 +299,10 @@ fn distribution_config(reference: &str, logging: Option<(bool, &str, &Row)>) -> 
          <OriginProtocolPolicy>https-only</OriginProtocolPolicy></CustomOriginConfig>\
          </Origin></Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>standard logging</Comment>{logging}\
          <PriceClass>PriceClass_All</PriceClass><Enabled>true</Enabled></DistributionConfig>"
     )

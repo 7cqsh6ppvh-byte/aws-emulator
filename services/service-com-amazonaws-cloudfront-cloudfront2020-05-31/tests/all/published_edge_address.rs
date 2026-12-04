@@ -75,7 +75,7 @@ fn config_xml(
                 "<CacheBehaviors><Quantity>1</Quantity><Items><CacheBehavior>\
                  <PathPattern>/assets/*</PathPattern><TargetOriginId>primary</TargetOriginId>\
                  <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{extra}\
-                 </CacheBehavior></Items></CacheBehaviors>"
+                 {MANAGED_CACHE_KEY}</CacheBehavior></Items></CacheBehaviors>"
             )
         })
         .unwrap_or_default();
@@ -87,12 +87,21 @@ fn config_xml(
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{behavior_extra}\
-         </DefaultCacheBehavior>{ordered}\
+         {MANAGED_CACHE_KEY}</DefaultCacheBehavior>{ordered}\
          <Comment>{reference}</Comment>\
          <Enabled>true</Enabled>{config_extra}\
          </DistributionConfig>"
     )
 }
+
+/// The cache key every behaviour above states: the AWS-managed cache policy
+/// `Managed-CachingOptimized`, named by the id CloudFront publishes for it.
+///
+/// "A `DefaultCacheBehavior` must include either a `CachePolicyId` or `ForwardedValues`"
+/// (`smithy_query(query="shape",shape="DefaultCacheBehavior")`), and a cache policy is the
+/// way to state one on EITHER kind of distribution: the legacy group is among the members a
+/// multi-tenant configuration may not state, which is what the rows below are about.
+const MANAGED_CACHE_KEY: &str = "<CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>";
 
 /// Where a row states the member under test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

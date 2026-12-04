@@ -320,6 +320,9 @@ fn config_xml(reference: &str, aliases: &[String], certificate: &str) -> String 
          </CustomOriginConfig></Origin></Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>redirect-to-https</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL>\
          </DefaultCacheBehavior>\
          <Comment>for {reference}</Comment>\
          <PriceClass>PriceClass_All</PriceClass>\

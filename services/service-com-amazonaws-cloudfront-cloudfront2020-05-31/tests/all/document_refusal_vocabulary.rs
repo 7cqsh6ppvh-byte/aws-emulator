@@ -84,6 +84,9 @@ fn config_with_associations(reference: &str, associations: &str) -> String {
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{associations}\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL>\
          </DefaultCacheBehavior>\
          <Comment>{reference}</Comment><PriceClass>PriceClass_All</PriceClass>\
          <Enabled>true</Enabled></DistributionConfig>"
@@ -100,10 +103,16 @@ fn config_with_ordered_associations(reference: &str, associations: &str) -> Stri
          <Origin><Id>primary</Id><DomainName>origin.example.com</DomainName></Origin>\
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <CacheBehaviors><Quantity>1</Quantity><Items><CacheBehavior>\
          <PathPattern>/images/*</PathPattern><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{associations}\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL>\
          </CacheBehavior></Items></CacheBehaviors>\
          <Comment>{reference}</Comment><PriceClass>PriceClass_All</PriceClass>\
          <Enabled>true</Enabled></DistributionConfig>"

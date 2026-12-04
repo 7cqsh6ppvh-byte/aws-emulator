@@ -37,7 +37,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, get_distribution, is_distribution_id, is_version_token,
-    update_distribution, Answer, API_VERSION,
+    update_distribution, Answer, API_VERSION, LEGACY_CACHE_KEY,
 };
 use crate::field_level_encryption_config_lifecycle::{
     create_config, get_config, get_config_document, is_config_id, simple, table, Config,
@@ -153,7 +153,7 @@ fn distribution_config_xml(
                 "<CacheBehavior><PathPattern>/path-{position}/*</PathPattern>\
                  <TargetOriginId>primary</TargetOriginId>\
                  <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}\
-                 </CacheBehavior>",
+                 {LEGACY_CACHE_KEY}</CacheBehavior>",
                 attachment(*uses)
             ));
         }
@@ -167,6 +167,7 @@ fn distribution_config_xml(
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}\
+         {LEGACY_CACHE_KEY}\
          </DefaultCacheBehavior>\
          <CacheBehaviors>{behaviors}</CacheBehaviors>\
          <Comment>{caller_reference}</Comment>\

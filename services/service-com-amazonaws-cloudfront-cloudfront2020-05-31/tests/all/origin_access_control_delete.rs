@@ -569,7 +569,10 @@ fn distribution_xml(reference: &str, origins: &[(&str, Option<&str>)]) -> String
     out.push_str(&format!(
         "</Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>{}</TargetOriginId>\
-         <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>a distribution naming an origin access control</Comment>\
          <PriceClass>PriceClass_All</PriceClass>\
          <Enabled>true</Enabled></DistributionConfig>",

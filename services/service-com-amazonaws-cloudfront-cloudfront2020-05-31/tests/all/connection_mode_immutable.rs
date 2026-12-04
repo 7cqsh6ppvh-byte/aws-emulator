@@ -29,7 +29,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, get_distribution, update_distribution, Answer,
-    API_VERSION,
+    API_VERSION, LEGACY_CACHE_KEY,
 };
 
 /// `ConnectionMode`'s values, from the model's enum
@@ -107,9 +107,15 @@ impl TenancyConfig {
         out.push_str(&format!(
             "</Origin></Items></Origins>\
              <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}\
+             </DefaultCacheBehavior>\
              <Comment>{}</Comment>{}\
              <Enabled>true</Enabled>",
+            // The legacy cache key a STANDARD behaviour states — "a `DefaultCacheBehavior`
+            // must include either a `CachePolicyId` or `ForwardedValues`" — whose members are
+            // the ones that "only support standard distributions", so a multi-tenant
+            // behaviour states none of them.
+            if multi_tenant { "" } else { LEGACY_CACHE_KEY },
             self.comment,
             if multi_tenant {
                 ""

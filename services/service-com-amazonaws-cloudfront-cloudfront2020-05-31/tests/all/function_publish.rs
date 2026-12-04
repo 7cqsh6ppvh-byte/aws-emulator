@@ -41,7 +41,7 @@ use std::collections::BTreeSet;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    call, create_distribution, emulator, is_version_token, Answer, API_VERSION,
+    call, create_distribution, emulator, is_version_token, Answer, API_VERSION, LEGACY_CACHE_KEY,
 };
 // The function surface's request builder, callers, create table and member reader: one
 // `pub(crate)` copy, in the suite that first needed them, rather than a copy per suite.
@@ -646,10 +646,12 @@ fn distribution_xml(reference: &str, arn: &str, attachment: Attachment) -> Strin
                 "<Quantity>2</Quantity><Items>\
                  <CacheBehavior><PathPattern>/static/*</PathPattern>\
                  <TargetOriginId>primary</TargetOriginId>\
-                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></CacheBehavior>\
+                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+                 {LEGACY_CACHE_KEY}</CacheBehavior>\
                  <CacheBehavior><PathPattern>/api/*</PathPattern>\
                  <TargetOriginId>primary</TargetOriginId>\
-                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}</CacheBehavior>\
+                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}\
+                 {LEGACY_CACHE_KEY}</CacheBehavior>\
                  </Items>",
                 associations_xml(arn)
             ),
@@ -663,6 +665,7 @@ fn distribution_xml(reference: &str, arn: &str, attachment: Attachment) -> Strin
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{default_attachment}\
+         {LEGACY_CACHE_KEY}\
          </DefaultCacheBehavior>\
          <CacheBehaviors>{behaviors}</CacheBehaviors>\
          <Comment>{reference}</Comment>\

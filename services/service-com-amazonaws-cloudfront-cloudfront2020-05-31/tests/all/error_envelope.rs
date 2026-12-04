@@ -114,7 +114,10 @@ fn config_xml(
     out.push_str("</Items></Origins>");
     out.push_str(&format!(
         "<DefaultCacheBehavior><TargetOriginId>{}</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>a distribution for {caller_reference}</Comment><Enabled>{enabled}</Enabled>\
          </DistributionConfig>",
         origins.first().map(|(id, _)| *id).unwrap_or_default(),

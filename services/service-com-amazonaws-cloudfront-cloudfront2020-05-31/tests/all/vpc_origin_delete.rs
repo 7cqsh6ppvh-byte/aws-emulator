@@ -564,7 +564,10 @@ async fn a_vpc_origin_a_distribution_fronts_cannot_be_deleted() {
          <VpcOriginConfig><VpcOriginId>{fronted_id}</VpcOriginId></VpcOriginConfig>\
          </Origin></Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>vpc-origin-in-use</Comment><Enabled>true</Enabled></DistributionConfig>"
     );
     let distribution = create_distribution(&router, &config).await;

@@ -92,7 +92,10 @@ fn config_xml(reference: &str, web_acl_id: Option<&str>) -> String {
          <Origin><Id>primary</Id><DomainName>{HOST}</DomainName></Origin>\
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>{reference}</Comment>\
          <PriceClass>PriceClass_All</PriceClass>\
          <Enabled>true</Enabled>{member}\

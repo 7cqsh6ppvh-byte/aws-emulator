@@ -752,7 +752,10 @@ fn distribution_trusting(reference: &str, groups: &[String]) -> String {
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <TrustedKeyGroups><Enabled>true</Enabled><Quantity>{}</Quantity>\
          <Items>{items}</Items></TrustedKeyGroups>\
-         <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>signed urls</Comment><Enabled>true</Enabled></DistributionConfig>",
         groups.len()
     )

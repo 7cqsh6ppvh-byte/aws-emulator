@@ -244,6 +244,9 @@ fn config_xml(caller_reference: &str, row: &Row, shared: &[Shared]) -> String {
          <Origins><Quantity>{}</Quantity><Items>{origins}</Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>origin-0</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL>\
          </DefaultCacheBehavior>\
          <Comment>{caller_reference}</Comment>\
          <PriceClass>PriceClass_All</PriceClass>\

@@ -199,7 +199,10 @@ fn config_xml(caller_reference: &str, trust_store_id: Option<&str>) -> String {
          <Origin><Id>primary</Id><DomainName>a.example.com</DomainName></Origin>\
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>{caller_reference}</Comment>\
          <PriceClass>PriceClass_All</PriceClass>\
          <Enabled>true</Enabled>{viewer_mtls}\

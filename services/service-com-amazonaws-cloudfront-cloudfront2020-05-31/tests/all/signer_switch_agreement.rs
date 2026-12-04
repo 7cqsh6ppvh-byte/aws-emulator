@@ -27,7 +27,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, get_distribution, update_distribution, Answer,
-    ACCOUNT_ID, API_VERSION,
+    ACCOUNT_ID, API_VERSION, LEGACY_CACHE_KEY,
 };
 use crate::key_group_lifecycle::{create_group, mint_public_keys, Group};
 
@@ -130,7 +130,7 @@ fn config_xml(reference: &str, position: Position, wrapper: &str) -> String {
                  <CacheBehavior><PathPattern>/signed/*</PathPattern>\
                  <TargetOriginId>primary</TargetOriginId>\
                  <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{wrapper}\
-                 </CacheBehavior></Items></CacheBehaviors>"
+                 {LEGACY_CACHE_KEY}</CacheBehavior></Items></CacheBehaviors>"
             ),
         ),
     };
@@ -142,6 +142,7 @@ fn config_xml(reference: &str, position: Position, wrapper: &str) -> String {
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{default_extra}\
+         {LEGACY_CACHE_KEY}\
          </DefaultCacheBehavior>{behaviors}\
          <Comment>for {reference}</Comment>\
          <PriceClass>PriceClass_All</PriceClass>\

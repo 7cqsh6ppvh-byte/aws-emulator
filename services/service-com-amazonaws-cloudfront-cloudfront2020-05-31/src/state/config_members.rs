@@ -39,6 +39,11 @@
 //!   doesn't forward any query string parameters to the origin, and doesn't cache based on
 //!   query string parameters" — so query string cache keys stated beside it key the cache on
 //!   parameters that never reach the cache key at all;
+//! * a cache behaviour caches under ONE of two cache keys, and the configuration has to state
+//!   one of them: "a `DefaultCacheBehavior` must include either a `CachePolicyId` or
+//!   `ForwardedValues`", so a behaviour that attaches no cache policy caches under the
+//!   deprecated group and states the two members of it the service supplies nothing for
+//!   ([`missing_legacy_cache_key_member`]);
 //! * a cache behaviour's three TTLs are ordered, pair by pair ([`ttl_order_message`]) — the
 //!   same rule [`super::TTL_ORDER_MESSAGE`] states for a cache policy's three;
 //! * `CacheBehavior$TargetOriginId` is "the value of the `ID` field of the origin that you
@@ -154,6 +159,19 @@ pub fn parameter_out_of_range(parameter: &str) -> ConfigMemberRefusal {
     })
 }
 
+/// The refusal a member the submitted document had to state and did not carries: the modelled
+/// `InvalidArgument`, naming the PARAMETER that is absent
+/// ([`super::parameter_required_message`]).
+///
+/// The companion of [`invalid_parameter`] for a member that is MISSING rather than one whose
+/// value CloudFront will not take, so the two sentences cannot drift apart between the members
+/// they refuse.
+pub fn parameter_required(parameter: &str) -> ConfigMemberRefusal {
+    ConfigMemberRefusal::InvalidArgument(crate::ops::types::InvalidArgument {
+        message: Some(parameter_required_message(parameter)),
+    })
+}
+
 /// The most origins ONE distribution's configuration may state.
 ///
 /// RECORDED behaviour, which is where this number comes from: the service creates a
@@ -242,6 +260,9 @@ pub fn config_member_refusal(config: &DistributionConfig) -> Option<ConfigMember
     }
     if let Some(refusal) = behavior_member_refusal(config) {
         return Some(refusal);
+    }
+    if let Some(member) = missing_legacy_cache_key_member(config) {
+        return Some(parameter_required(member));
     }
     if let Some(refusal) = comment_refusal(config) {
         return Some(refusal);
@@ -547,6 +568,69 @@ fn behavior_member_refusal(config: &DistributionConfig) -> Option<ConfigMemberRe
         }
     }
     None
+}
+
+/// The member the first cache behaviour of `config` that states no usable cache key had to
+/// state and did not, or `None` when every behaviour of it states one.
+///
+/// A cache behaviour caches under ONE of two cache keys, and `CachePolicyId` is which:
+/// "a `DefaultCacheBehavior` must include either a `CachePolicyId` or `ForwardedValues`" —
+/// the sentence the model carries on both of those members, on both behaviour shapes. A
+/// behaviour that attaches NO cache policy therefore caches under the deprecated group, and
+/// states both members of it the service supplies nothing for: `MinTTL`, "the minimum amount of
+/// time that you want objects to stay in CloudFront caches", and the `ForwardedValues` cache
+/// key itself ([`super::resolve_distribution_config`] resolves the group's own list wrappers
+/// and the two remaining TTLs, and only for a behaviour that states it). A behaviour stating
+/// neither a cache policy nor those members describes no cache key the service could run it
+/// under: CloudFront refuses the whole configuration, naming the member that is absent
+/// ([`parameter_required`]), and nothing is stored.
+///
+/// The two are read in the order the service demands them of a behaviour that takes the
+/// deprecated path — the minimum first, as the recorded refusal of a behaviour stating neither
+/// names `MinTTL` — so a behaviour that states neither is refused for that one.
+///
+/// Which KIND of distribution the configuration describes decides whether the rule applies at
+/// all, for the reason [`super::resolve_distribution_config`] reads the same question: the
+/// deprecated members are documented as supported only on a standard distribution, so they
+/// are no members of a multi-tenant one's behaviours — a member the service refuses on the
+/// way in ([`super::multi_tenant_direct_only_member`]) is not one it can demand.
+pub fn missing_legacy_cache_key_member(config: &DistributionConfig) -> Option<&'static str> {
+    if is_multi_tenant(config) {
+        return None;
+    }
+    behavior_members(config)
+        .into_iter()
+        .find_map(|behavior| behavior.missing_legacy_cache_key_member())
+}
+
+/// The cache key one cache behaviour of a submitted configuration states.
+impl BehaviorMembers<'_> {
+    /// The cache policy THIS behaviour attaches, or `None` when it attaches none.
+    ///
+    /// The attached references are destructured the way
+    /// [`BehaviorMembers::unresolved_reference`] destructures the same array, so the two
+    /// readings of that list cannot drift apart; an absent member and an EMPTY one both
+    /// attach nothing ([`attached_identifier`]).
+    fn cache_policy_id(&self) -> Option<&str> {
+        let [_, _, cache_policy, _, _] = self.attached;
+        attached_identifier(cache_policy)
+    }
+
+    /// The deprecated cache-key member THIS behaviour had to state and did not
+    /// ([`missing_legacy_cache_key_member`] states the rule), or `None` when it attaches a
+    /// cache policy or states both of them.
+    fn missing_legacy_cache_key_member(&self) -> Option<&'static str> {
+        if self.cache_policy_id().is_some() {
+            return None;
+        }
+        if self.ttls[0].is_none() {
+            return Some("MinTTL");
+        }
+        if self.forwarded_values.is_none() {
+            return Some("ForwardedValues");
+        }
+        None
+    }
 }
 
 /// The refusal `config`'s `Comment` carries, or `None` when it is inside the length the member

@@ -76,7 +76,10 @@ fn config_xml(reference: &str, extra: &str) -> String {
          <OriginProtocolPolicy>https-only</OriginProtocolPolicy></CustomOriginConfig>\
          </Origin></Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>{reference}</Comment><Enabled>true</Enabled>{extra}\
          </DistributionConfig>"
     )

@@ -30,7 +30,7 @@ use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::MAX_ITEMS;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, get_distribution, list_distributions,
-    update_distribution, Answer, API_VERSION,
+    update_distribution, Answer, API_VERSION, LEGACY_CACHE_KEY,
 };
 
 /// The fixed part of this refusal's message, spelled out here rather than imported from
@@ -139,6 +139,7 @@ pub(crate) fn config_xml_per_behavior(
     if let Some(associations) = default {
         out.push_str(&associations_xml(associations));
     }
+    out.push_str(LEGACY_CACHE_KEY);
     out.push_str("</DefaultCacheBehavior>");
     if let Some(associations) = ordered {
         out.push_str(
@@ -148,6 +149,7 @@ pub(crate) fn config_xml_per_behavior(
              <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>",
         );
         out.push_str(&associations_xml(associations));
+        out.push_str(LEGACY_CACHE_KEY);
         out.push_str("</CacheBehavior></Items></CacheBehaviors>");
     }
     out.push_str(&format!("<Comment>for {reference}</Comment>"));

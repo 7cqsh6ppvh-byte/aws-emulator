@@ -58,6 +58,7 @@ fn config_xml(caller_reference: &str, behavior_extra: &str, config_extra: &str) 
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{behavior_extra}\
+         <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
          </DefaultCacheBehavior>\
          <Comment>{caller_reference}</Comment>\
          {price_class}\
@@ -298,10 +299,14 @@ async fn every_cache_behavior_is_emitted_in_that_order() {
         "<CacheBehaviors><Quantity>2</Quantity><Items>\
          <CacheBehavior><PathPattern>/images/*</PathPattern>\
          <TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>{}</CacheBehavior>\
+         <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>{}\
+         <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
+         </CacheBehavior>\
          <CacheBehavior><PathPattern>/api/*</PathPattern>\
          <TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>redirect-to-https</ViewerProtocolPolicy>{}</CacheBehavior>\
+         <ViewerProtocolPolicy>redirect-to-https</ViewerProtocolPolicy>{}\
+         <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
+         </CacheBehavior>\
          </Items></CacheBehaviors>",
         allowed_methods_xml(Some(&["GET", "HEAD"]), Some(&["GET", "HEAD"])),
         allowed_methods_xml(

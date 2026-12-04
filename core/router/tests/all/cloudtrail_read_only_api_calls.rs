@@ -342,6 +342,9 @@ fn distribution_config(reference: &str) -> String {
          <DefaultCacheBehavior>\
          <TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL>\
          </DefaultCacheBehavior>\
          </DistributionConfig>"
     )

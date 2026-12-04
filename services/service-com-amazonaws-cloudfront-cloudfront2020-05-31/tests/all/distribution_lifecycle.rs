@@ -644,6 +644,17 @@ pub(crate) async fn get_invalidation(
 // The configurations under test
 // ---------------------------------------------------------------------------
 
+/// The cache key a cache behaviour that attaches no cache policy states: the deprecated
+/// `ForwardedValues` group and the minimum the cache holds an object for.
+///
+/// "A `DefaultCacheBehavior` must include either a `CachePolicyId` or `ForwardedValues`"
+/// (`smithy_query(query="shape",shape="DefaultCacheBehavior")`), and a behaviour taking the
+/// deprecated path states the deprecated `MinTTL` that group travels with — so a
+/// configuration naming neither is one CloudFront refuses. Every row below attaches no cache
+/// policy, so each one states this.
+pub(crate) const LEGACY_CACHE_KEY: &str = "<ForwardedValues><QueryString>false</QueryString>\
+     <Cookies><Forward>none</Forward></Cookies></ForwardedValues><MinTTL>0</MinTTL>";
+
 /// One distribution configuration a client submits.
 ///
 /// The rows built from this differ along everything the rules generalise over: how many
@@ -709,7 +720,8 @@ impl Config {
         out.push_str("</Items></Origins>");
         out.push_str(&format!(
             "<DefaultCacheBehavior><TargetOriginId>{}</TargetOriginId>\
-             <ViewerProtocolPolicy>{}</ViewerProtocolPolicy></DefaultCacheBehavior>",
+             <ViewerProtocolPolicy>{}</ViewerProtocolPolicy>{LEGACY_CACHE_KEY}\
+             </DefaultCacheBehavior>",
             self.origins
                 .first()
                 .map(|(id, _)| id.as_str())
@@ -2149,6 +2161,7 @@ async fn a_wrapper_whose_quantity_disagrees_with_its_items_is_refused() {
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
          <AllowedMethods><Quantity>2</Quantity><Items>\
          <Method>GET</Method><Method>HEAD</Method></Items></AllowedMethods>\
+         {LEGACY_CACHE_KEY}\
          </DefaultCacheBehavior>\
          <Comment>consistent</Comment>\
          {CUSTOM_VIEWER_CERTIFICATE}\

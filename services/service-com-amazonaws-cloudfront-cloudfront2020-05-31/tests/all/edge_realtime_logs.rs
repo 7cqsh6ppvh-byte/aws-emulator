@@ -58,7 +58,7 @@ use service_com_amazonaws_cloudfront_cloudfront2020_05_31::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    awaited_deployment, call, API_VERSION, HOST, POLL_INTERVAL, READY_DEADLINE,
+    awaited_deployment, call, API_VERSION, HOST, LEGACY_CACHE_KEY, POLL_INTERVAL, READY_DEADLINE,
 };
 
 /// The Region every call below is signed for, and so the Region the streams' ARNs carry.
@@ -405,6 +405,7 @@ fn distribution_config_xml(
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{default_members}\
+         {LEGACY_CACHE_KEY}\
          </DefaultCacheBehavior>{ordered_behaviors}\
          <Comment>{reference}</Comment>\
          <PriceClass>PriceClass_All</PriceClass>\
@@ -1138,7 +1139,7 @@ fn config_xml_two_behaviors(
              <TargetOriginId>primary</TargetOriginId>\
              <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
              <RealtimeLogConfigArn>{ordered_config_arn}</RealtimeLogConfigArn>\
-             </CacheBehavior></Items></CacheBehaviors>"
+             {LEGACY_CACHE_KEY}</CacheBehavior></Items></CacheBehaviors>"
         ),
     )
 }

@@ -23,7 +23,7 @@
 //! runs at the edge is code a client really stored; the origin, the bucket and the viewer
 //! client are [`crate::edge_origin_response_headers`]'s, reused rather than copied.
 
-use crate::distribution_lifecycle::{awaited_deployment, ACCOUNT_ID};
+use crate::distribution_lifecycle::{awaited_deployment, ACCOUNT_ID, LEGACY_CACHE_KEY};
 use crate::edge_origin_response_headers::{
     create_distribution_over_bucket, create_origin_access_control, view, Emulator, Staged, Viewed,
     MISS,
@@ -380,7 +380,9 @@ async fn an_associated_function_decides_what_the_edge_serves() {
             row.slug,
             bucket,
             &control,
-            &behavior,
+            // Beside the row's association, the cache key the behaviour caches under: a
+            // behaviour that attaches no cache policy states the deprecated group.
+            &format!("{behavior}{LEGACY_CACHE_KEY}"),
         )
         .await;
         emulator

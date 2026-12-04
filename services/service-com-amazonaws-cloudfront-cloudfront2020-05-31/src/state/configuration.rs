@@ -4439,6 +4439,20 @@ pub fn parameter_out_of_range_message(parameter: &str) -> String {
     format!("The parameter {parameter} is not within allowed range.")
 }
 
+/// The sentence CloudFront refuses a PARAMETER a request has to state and did not with:
+/// fixed text around the name of the member, and nothing else of the request.
+///
+/// The companion of [`invalid_parameter_message`] for a member that is ABSENT rather than
+/// carrying a value the service will not take — one the model leaves optional and the service
+/// demands of the document it is weighing ([`super::missing_legacy_cache_key_member`]) —
+/// stated once for every member refused that way.
+///
+/// Recorded behaviour: the whole sentence is fixed text around the name of the member the
+/// request left out.
+pub fn parameter_required_message(parameter: &str) -> String {
+    format!("The parameter {parameter} is required.")
+}
+
 /// The sentence CloudFront refuses a PARAMETER whose value is longer than it admits with:
 /// fixed text around the name of the member, and nothing of the value or of the bound.
 ///
@@ -4666,7 +4680,8 @@ pub(super) fn render_token(value: u64, len: usize) -> String {
 ///   `OriginAccessControlId`, `WebACLId`, `FieldLevelEncryptionId` and
 ///   `ContinuousDeploymentPolicyId` name nothing — the empty string; `OriginShield`,
 ///   `GrpcConfig`, `SmoothStreaming`, `Compress` and `Staging` are off; `ViewerCertificate`
-///   is CloudFront's own certificate).
+///   is CloudFront's own certificate; an origin group's `SelectionCriteria` is plain
+///   failover selection — [`resolve_origin_groups`]).
 ///
 /// A member that is a CHOICE the configuration has not made (a cache policy id, a
 /// real-time log configuration, an anycast ip list, a tenant or connection-mode setting)
@@ -4701,7 +4716,9 @@ pub fn resolve_distribution_config(mut config: DistributionConfig) -> Distributi
 
     let origins = std::mem::take(&mut config.origins.items);
     config.origins.items = origins.into_iter().map(resolve_origin).collect();
-    config.origin_groups = Some(config.origin_groups.unwrap_or_default());
+    config.origin_groups = Some(resolve_origin_groups(
+        config.origin_groups.unwrap_or_default(),
+    ));
 
     config.default_cache_behavior = resolve_default_cache_behavior(
         std::mem::take(&mut config.default_cache_behavior),

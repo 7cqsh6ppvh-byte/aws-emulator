@@ -33,7 +33,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, get_distribution, update_distribution, Answer,
-    API_VERSION,
+    API_VERSION, LEGACY_CACHE_KEY,
 };
 use crate::function_lifecycle::{
     create_function, describe_function, member, Create, VIEWER_REQUEST_CODE,
@@ -108,14 +108,17 @@ fn distribution_config(reference: &str, attachment: Option<Attachment>, arn: &st
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{default_attachment}\
+         {LEGACY_CACHE_KEY}\
          </DefaultCacheBehavior>\
          <CacheBehaviors><Quantity>2</Quantity><Items>\
          <CacheBehavior><PathPattern>/static/*</PathPattern>\
          <TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></CacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         {LEGACY_CACHE_KEY}</CacheBehavior>\
          <CacheBehavior><PathPattern>/api/*</PathPattern>\
          <TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{ordered_attachment}\
+         {LEGACY_CACHE_KEY}\
          </CacheBehavior>\
          </Items></CacheBehaviors>\
          <PriceClass>{PRICE_CLASS}</PriceClass>\

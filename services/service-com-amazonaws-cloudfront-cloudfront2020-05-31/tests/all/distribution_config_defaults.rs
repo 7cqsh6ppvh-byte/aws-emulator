@@ -83,9 +83,30 @@ const MINIMAL_CUSTOM_ORIGIN: &str = "<Origins><Quantity>1</Quantity><Items><Orig
      <OriginProtocolPolicy>https-only</OriginProtocolPolicy></CustomOriginConfig>\
      </Origin></Items></Origins>";
 
+/// The AWS-managed cache policy `Managed-CachingOptimized`, which every behaviour below
+/// attaches unless it states a cache key of its own.
+///
+/// "A `DefaultCacheBehavior` must include either a `CachePolicyId` or `ForwardedValues`"
+/// (`smithy_query(query="shape",shape="DefaultCacheBehavior")`), so a behaviour that states
+/// neither is one CloudFront refuses rather than one it supplies a cache key for.
+const MANAGED_CACHE_POLICY_ID: &str = "658327ea-f89d-4fab-a63d-7e88639e58f6";
+
+/// The `MinTTL` the legacy-cache-key row below STATES: a span inside the member's domain that
+/// is not the one the service supplies for a behaviour leaving it out ([`DEFAULT_MIN_TTL`]), so
+/// the value read back tells a stated member from a supplied one.
+const STATED_MIN_TTL: i64 = DEFAULT_MIN_TTL + 60;
+
 /// A default cache behaviour naming only the members `DefaultCacheBehavior` requires,
-/// plus `extra`.
+/// plus `extra`, with the managed cache policy as its cache key.
 fn minimal_behavior(extra: &str) -> String {
+    behavior_stating_its_cache_key(&format!(
+        "{extra}<CachePolicyId>{MANAGED_CACHE_POLICY_ID}</CachePolicyId>"
+    ))
+}
+
+/// A default cache behaviour naming only the members `DefaultCacheBehavior` requires,
+/// plus `extra` — which is where this behaviour states its own cache key.
+fn behavior_stating_its_cache_key(extra: &str) -> String {
     format!(
         "<DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{extra}</DefaultCacheBehavior>"
@@ -232,6 +253,7 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
         at("DefaultCacheBehavior/TrustedKeyGroups/Enabled", "false"),
         at("DefaultCacheBehavior/TrustedKeyGroups/Quantity", "0"),
         at("DefaultCacheBehavior/Compress", "false"),
+        at("DefaultCacheBehavior/CachePolicyId", MANAGED_CACHE_POLICY_ID),
     ]);
     rows.push(Row {
         case: "minimal-custom-origin",
@@ -267,7 +289,6 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
             "DefaultCacheBehavior/MinTTL",
             "DefaultCacheBehavior/DefaultTTL",
             "DefaultCacheBehavior/MaxTTL",
-            "DefaultCacheBehavior/CachePolicyId",
             "DefaultCacheBehavior/RealtimeLogConfigArn",
             "ConnectionMode",
             "AnycastIpListId",
@@ -301,7 +322,9 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
              <S3OriginConfig><OriginAccessIdentity></OriginAccessIdentity></S3OriginConfig>\
              </Origin></Items></Origins>\
              <DefaultCacheBehavior><TargetOriginId>bucket</TargetOriginId>\
-             <ViewerProtocolPolicy>redirect-to-https</ViewerProtocolPolicy></DefaultCacheBehavior>\
+             <ViewerProtocolPolicy>redirect-to-https</ViewerProtocolPolicy>\
+             <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
+             </DefaultCacheBehavior>\
              <Comment>s3</Comment><Enabled>false</Enabled>",
         ),
         expected,
@@ -345,7 +368,9 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
              <OriginReadTimeout>120</OriginReadTimeout></S3OriginConfig>\
              </Origin></Items></Origins>\
              <DefaultCacheBehavior><TargetOriginId>bucket</TargetOriginId>\
-             <ViewerProtocolPolicy>redirect-to-https</ViewerProtocolPolicy></DefaultCacheBehavior>\
+             <ViewerProtocolPolicy>redirect-to-https</ViewerProtocolPolicy>\
+             <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
+             </DefaultCacheBehavior>\
              <Comment>s3 read timeout</Comment><Enabled>false</Enabled>",
         ),
         expected,
@@ -364,7 +389,10 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
     });
 
     // The legacy cache key: a behaviour that states it with `ForwardedValues` also gets
-    // the forwarded-header and query-string wrappers and the three TTLs resolved.
+    // the forwarded-header and query-string wrappers resolved, and the two TTLs it leaves
+    // out beside the `MinTTL` the group requires. The minimum it states is NOT the value the
+    // service would have supplied for one, so the row tells a stated member from a supplied
+    // one.
     let mut expected = distribution_level_defaults();
     expected.extend(origin_defaults());
     expected.extend(custom_origin_defaults(
@@ -380,7 +408,7 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
             "DefaultCacheBehavior/ForwardedValues/QueryStringCacheKeys/Quantity",
             "0",
         ),
-        at_num("DefaultCacheBehavior/MinTTL", DEFAULT_MIN_TTL),
+        at_num("DefaultCacheBehavior/MinTTL", STATED_MIN_TTL),
         at_num("DefaultCacheBehavior/DefaultTTL", DEFAULT_DEFAULT_TTL),
         at_num("DefaultCacheBehavior/MaxTTL", DEFAULT_MAX_TTL),
     ]);
@@ -390,9 +418,10 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
             "defaults-forwarded",
             &format!(
                 "{MINIMAL_CUSTOM_ORIGIN}{}<Comment>forwarded</Comment><Enabled>true</Enabled>",
-                minimal_behavior(
+                behavior_stating_its_cache_key(
                     "<ForwardedValues><QueryString>false</QueryString>\
-                     <Cookies><Forward>none</Forward></Cookies></ForwardedValues>"
+                     <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+                     <MinTTL>60</MinTTL>"
                 )
             ),
         ),
@@ -417,7 +446,7 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
             "defaults-cache-policy",
             &format!(
                 "{MINIMAL_CUSTOM_ORIGIN}{}<Comment>policy</Comment><Enabled>true</Enabled>",
-                minimal_behavior(
+                behavior_stating_its_cache_key(
                     "<CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>"
                 )
             ),
@@ -470,14 +499,19 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
                  <TrustedKeyGroups><Enabled>true</Enabled><Quantity>1</Quantity>\
                  <Items><KeyGroup>{key_group_id}</KeyGroup></Items>\
                  </TrustedKeyGroups>\
-                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+                 <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
+                 </DefaultCacheBehavior>\
                  <CacheBehaviors><Quantity>2</Quantity><Items>\
                  <CacheBehavior><PathPattern>/images/*</PathPattern>\
                  <TargetOriginId>primary</TargetOriginId>\
-                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></CacheBehavior>\
+                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+                 <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
+                 </CacheBehavior>\
                  <CacheBehavior><PathPattern>/api/*</PathPattern>\
                  <TargetOriginId>primary</TargetOriginId>\
                  <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>\
+                 <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
                  <Compress>true</Compress></CacheBehavior>\
                  </Items></CacheBehaviors>\
                  <CustomErrorResponses><Quantity>2</Quantity><Items>\
@@ -588,6 +622,7 @@ fn rows(key_group_id: &'static str) -> Vec<Row> {
              <AllowedMethods><Quantity>3</Quantity><Items><Method>HEAD</Method>\
              <Method>GET</Method><Method>OPTIONS</Method></Items></AllowedMethods>\
              <SmoothStreaming>true</SmoothStreaming><Compress>true</Compress>\
+             <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
              </DefaultCacheBehavior>\
              <Comment>explicit</Comment>\
              <Logging><Enabled>true</Enabled><IncludeCookies>true</IncludeCookies>\
@@ -1181,7 +1216,8 @@ fn cache_behaviors_xml(count: usize) -> String {
         items.push_str(&format!(
             "<CacheBehavior><PathPattern>/path-{index}/*</PathPattern>\
              <TargetOriginId>primary</TargetOriginId>\
-             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></CacheBehavior>"
+             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+             <CachePolicyId>{MANAGED_CACHE_POLICY_ID}</CachePolicyId></CacheBehavior>"
         ));
     }
     format!(

@@ -34,6 +34,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, get_distribution, Answer, Node, API_VERSION,
+    LEGACY_CACHE_KEY,
 };
 use crate::key_group_lifecycle::{create_group, mint_public_keys};
 
@@ -154,7 +155,8 @@ fn config_xml(
             behaviors.push_str(&format!(
                 "<CacheBehavior><PathPattern>/path-{position}/*</PathPattern>\
                  <TargetOriginId>primary</TargetOriginId>\
-                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}</CacheBehavior>",
+                 <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}\
+                 {LEGACY_CACHE_KEY}</CacheBehavior>",
                 behavior.trust_xml(group_ids)
             ));
         }
@@ -169,7 +171,8 @@ fn config_xml(
          <OriginProtocolPolicy>https-only</OriginProtocolPolicy></CustomOriginConfig>\
          </Origin></Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}</DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}\
+         {LEGACY_CACHE_KEY}</DefaultCacheBehavior>\
          <CacheBehaviors>{behaviors}</CacheBehaviors>\
          <Comment>{reference}</Comment>\
          <Enabled>true</Enabled>\

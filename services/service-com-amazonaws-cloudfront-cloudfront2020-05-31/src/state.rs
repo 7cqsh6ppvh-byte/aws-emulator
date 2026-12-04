@@ -101,7 +101,8 @@ use crate::ops::types::{
     NoSuchMonitoringSubscription, NoSuchOriginAccessControl, NoSuchOriginRequestPolicy,
     NoSuchResource,
     NoSuchResponseHeadersPolicy, Origin, OriginAccessControl, OriginAccessControlConfig,
-    OriginAccessControlSummary, OriginRequestPolicy, OriginRequestPolicyAlreadyExists,
+    OriginAccessControlSummary, OriginGroup, OriginGroups, OriginRequestPolicy,
+    OriginRequestPolicyAlreadyExists,
     OriginRequestPolicyConfig, OriginSslProtocols, Parameter, ParameterDefinition, Paths,
     PublicKey, PublicKeyConfig, PublicKeySummary, QueryArgProfile, QueryArgProfileConfig,
     QueryArgProfiles, ResponseHeadersPolicy,
@@ -4594,6 +4595,13 @@ pub use pricing_plan_subscription::*;
 /// `crate::state::<name>`.
 mod response_headers_policy_quota;
 pub use response_headers_policy_quota::*;
+
+/// The ORIGIN GROUPS a distribution's configuration states: the members the service supplies
+/// on one, so a create's echo and every later read report the group the distribution runs
+/// under. A SUBMODULE for the same reason [`functions`] is one; `pub use` keeps every name
+/// reachable as `crate::state::<name>`.
+mod origin_groups;
+pub use origin_groups::*;
 
 /// The response HEADER LIST a response headers policy takes OFF a response: the headers
 /// CloudFront keeps whatever a policy says, judged once for every payload that states such a

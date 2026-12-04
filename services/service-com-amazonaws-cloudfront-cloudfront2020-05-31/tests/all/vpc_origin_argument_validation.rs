@@ -103,7 +103,10 @@ fn distribution_config_with_ports(reference: &str, http_port: i32, https_port: i
          <OriginProtocolPolicy>http-only</OriginProtocolPolicy></CustomOriginConfig>\
          </Origin></Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>{reference}</Comment><Enabled>true</Enabled></DistributionConfig>"
     )
 }

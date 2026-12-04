@@ -227,7 +227,10 @@ fn config_xml(caller_reference: &str, row: &Row, identifiers: &[(&'static str, S
          <Origin><Id>primary</Id><DomainName>a.example.com</DomainName></Origin>\
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
          <Comment>{caller_reference}</Comment>\
          <Enabled>true</Enabled>{web_acl}\
          </DistributionConfig>"

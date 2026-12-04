@@ -53,6 +53,11 @@ const BUCKET_LOGICAL_ID: &str = "OriginBucket";
 const OAC_LOGICAL_ID: &str = "TenantOAC";
 const DISTRIBUTION_LOGICAL_ID: &str = "CdnDistribution";
 
+/// The AWS-managed cache policy `Managed-CachingOptimized`, named by the id CloudFront
+/// publishes for it: the cache key every behaviour these templates declare attaches, since "a
+/// `DefaultCacheBehavior` must include either a `CachePolicyId` or `ForwardedValues`".
+const MANAGED_CACHE_POLICY_ID: &str = "658327ea-f89d-4fab-a63d-7e88639e58f6";
+
 /// The one value the UPDATE of each row changes: the distribution's `Comment` and the
 /// control's `Description`, so a changed declaration of both reaches CloudFront through that
 /// service's own update rather than replacing either resource.
@@ -262,7 +267,8 @@ fn multi_tenant_template(bucket: &str, comment: &str) -> String {
                     }],
                     "DefaultCacheBehavior": {
                         "TargetOriginId": "the-bucket",
-                        "ViewerProtocolPolicy": "redirect-to-https"
+                        "ViewerProtocolPolicy": "redirect-to-https",
+                        "CachePolicyId": MANAGED_CACHE_POLICY_ID
                     },
                     "TenantConfig": {"ParameterDefinitions": [{
                         "Name": "tenantName",
@@ -334,6 +340,7 @@ fn standard_template(bucket: &str, comment: &str) -> String {
         "        DefaultCacheBehavior:",
         "          TargetOriginId: the-bucket",
         "          ViewerProtocolPolicy: allow-all",
+        &format!("          CachePolicyId: {MANAGED_CACHE_POLICY_ID}"),
         "          AllowedMethods:",
         "            - GET",
         "            - HEAD",
@@ -345,9 +352,11 @@ fn standard_template(bucket: &str, comment: &str) -> String {
         "          - PathPattern: /images/*",
         "            TargetOriginId: the-bucket",
         "            ViewerProtocolPolicy: https-only",
+        &format!("            CachePolicyId: {MANAGED_CACHE_POLICY_ID}"),
         "          - PathPattern: /api/*",
         "            TargetOriginId: the-bucket",
         "            ViewerProtocolPolicy: redirect-to-https",
+        &format!("            CachePolicyId: {MANAGED_CACHE_POLICY_ID}"),
         "        CustomErrorResponses:",
         "          - ErrorCode: 404",
         "            ResponseCode: '200'",
@@ -719,7 +728,8 @@ async fn a_declaration_this_emulator_cannot_apply_fails_the_stack() {
                     }],
                     "DefaultCacheBehavior": {
                         "TargetOriginId": "the-origin",
-                        "ViewerProtocolPolicy": "allow-all"
+                        "ViewerProtocolPolicy": "allow-all",
+                        "CachePolicyId": MANAGED_CACHE_POLICY_ID
                     }
                 }}
             }

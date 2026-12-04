@@ -62,6 +62,15 @@ const REGION: &str = "us-east-1";
 /// The logical id the rows declare their distribution under.
 pub(crate) const DISTRIBUTION_LOGICAL_ID: &str = "Cdn";
 
+/// The AWS-managed cache policy `Managed-CachingOptimized`, named by the id CloudFront
+/// publishes for it: the cache key every behaviour below attaches.
+///
+/// "A `DefaultCacheBehavior` must include either a `CachePolicyId` or `ForwardedValues`", and a
+/// cache policy is the way to state one on either kind of distribution — the deprecated group
+/// is among the members only a standard distribution has, and these rows declare multi-tenant
+/// distributions too.
+pub(crate) const MANAGED_CACHE_POLICY_ID: &str = "658327ea-f89d-4fab-a63d-7e88639e58f6";
+
 /// The stack parameter each row's update changes, and the two values it takes: the comment
 /// the distribution carries, so every row's update really changes the configuration CloudFront
 /// is sent.
@@ -274,7 +283,8 @@ pub(crate) fn repointed_origin_template(bucket_a: &str, bucket_b: &str) -> Strin
                     }],
                     "DefaultCacheBehavior": {
                         "TargetOriginId": "active",
-                        "ViewerProtocolPolicy": "allow-all"
+                        "ViewerProtocolPolicy": "allow-all",
+                        "CachePolicyId": MANAGED_CACHE_POLICY_ID
                     }
                 }}
             }
@@ -354,7 +364,8 @@ fn custom_origin_template(
         }],
         "DefaultCacheBehavior": {
             "TargetOriginId": "the-site",
-            "ViewerProtocolPolicy": "allow-all"
+            "ViewerProtocolPolicy": "allow-all",
+            "CachePolicyId": MANAGED_CACHE_POLICY_ID
         }
     });
     let members = config.as_object_mut().expect("a JSON object");

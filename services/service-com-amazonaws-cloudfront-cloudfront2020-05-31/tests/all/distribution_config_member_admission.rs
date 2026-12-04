@@ -122,7 +122,7 @@ impl Default for Document {
             origin_groups: Vec::new(),
             default_target: "primary".to_string(),
             trusted_key_groups: Vec::new(),
-            behavior_tail: String::new(),
+            behavior_tail: legacy_cache_key(),
             ordered: Vec::new(),
             custom_errors: Vec::new(),
             geo: None,
@@ -232,7 +232,9 @@ impl Document {
                 out.push_str(&format!(
                     "<CacheBehavior><PathPattern>{pattern}</PathPattern>\
                      <TargetOriginId>{target}</TargetOriginId>\
-                     <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></CacheBehavior>"
+                     <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}\
+                     </CacheBehavior>",
+                    legacy_cache_key()
                 ));
             }
             out.push_str("</Items></CacheBehaviors>");
@@ -304,9 +306,31 @@ fn origins(count: usize) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// The cache key a behaviour that attaches no cache policy states: the deprecated
+/// `ForwardedValues` group and the `MinTTL` it travels with. "A `DefaultCacheBehavior` must
+/// include either a `CachePolicyId` or `ForwardedValues`", so a behaviour naming neither is
+/// one CloudFront refuses.
+fn legacy_cache_key() -> String {
+    forwarded_values(false, 0, 0, 0)
+}
+
 /// The `ForwardedValues` of a legacy cache key: `query_string` as stated, `count` whitelisted
-/// cookie names, `headers` forwarded headers and `keys` query string cache keys.
+/// cookie names, `headers` forwarded headers and `keys` query string cache keys — followed by
+/// the `MinTTL` the group requires beside it.
 fn forwarded_values(query_string: bool, cookies: usize, headers: usize, keys: usize) -> String {
+    format!(
+        "{}<MinTTL>0</MinTTL>",
+        forwarded_values_only(query_string, cookies, headers, keys)
+    )
+}
+
+/// The `ForwardedValues` element alone, for a row that states the TTLs itself.
+fn forwarded_values_only(
+    query_string: bool,
+    cookies: usize,
+    headers: usize,
+    keys: usize,
+) -> String {
     let mut out = format!("<ForwardedValues><QueryString>{query_string}</QueryString>");
     if cookies == 0 {
         out.push_str("<Cookies><Forward>none</Forward></Cookies>");
@@ -338,6 +362,12 @@ fn forwarded_values(query_string: bool, cookies: usize, headers: usize, keys: us
     }
     out.push_str("</ForwardedValues>");
     out
+}
+
+/// The cache key a behaviour that states the TTLs itself carries: the `ForwardedValues` group
+/// the deprecated path requires beside them, with the row's own `ttls` after it.
+fn legacy_cache_key_with(ttls: String) -> String {
+    format!("{}{ttls}", forwarded_values_only(false, 0, 0, 0))
 }
 
 /// The three TTL members a behaviour states, each where it is `Some`.
@@ -758,7 +788,7 @@ fn cases() -> Vec<Case> {
         Case {
             case: "ttls-in-order",
             document: Document {
-                behavior_tail: ttls(Some(0), Some(60), Some(120)),
+                behavior_tail: legacy_cache_key_with(ttls(Some(0), Some(60), Some(120))),
                 ..Document::default()
             },
             expect: Expect::Accepted,
@@ -766,7 +796,7 @@ fn cases() -> Vec<Case> {
         Case {
             case: "ttls-all-equal",
             document: Document {
-                behavior_tail: ttls(Some(60), Some(60), Some(60)),
+                behavior_tail: legacy_cache_key_with(ttls(Some(60), Some(60), Some(60))),
                 ..Document::default()
             },
             expect: Expect::Accepted,
@@ -774,7 +804,7 @@ fn cases() -> Vec<Case> {
         Case {
             case: "min-ttl-above-max-ttl",
             document: Document {
-                behavior_tail: ttls(Some(120), None, Some(60)),
+                behavior_tail: legacy_cache_key_with(ttls(Some(120), None, Some(60))),
                 ..Document::default()
             },
             expect: refused(
@@ -786,7 +816,7 @@ fn cases() -> Vec<Case> {
         Case {
             case: "min-ttl-above-default-ttl",
             document: Document {
-                behavior_tail: ttls(Some(120), Some(60), None),
+                behavior_tail: legacy_cache_key_with(ttls(Some(120), Some(60), None)),
                 ..Document::default()
             },
             expect: refused(
@@ -798,7 +828,7 @@ fn cases() -> Vec<Case> {
         Case {
             case: "default-ttl-above-max-ttl",
             document: Document {
-                behavior_tail: ttls(None, Some(120), Some(60)),
+                behavior_tail: legacy_cache_key_with(ttls(None, Some(120), Some(60))),
                 ..Document::default()
             },
             expect: refused(

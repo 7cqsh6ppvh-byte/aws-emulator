@@ -41,6 +41,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, update_distribution, Answer, Node, API_VERSION,
+    LEGACY_CACHE_KEY,
 };
 use crate::function_lifecycle::{
     create_function, create_key_value_store, create_table, describe_function, get_function, member,
@@ -564,10 +565,12 @@ fn distribution_xml(reference: &str, arn: &str, attachment: Attachment) -> Strin
             "<Quantity>2</Quantity><Items>\
              <CacheBehavior><PathPattern>/static/*</PathPattern>\
              <TargetOriginId>primary</TargetOriginId>\
-             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></CacheBehavior>\
+             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+             {LEGACY_CACHE_KEY}</CacheBehavior>\
              <CacheBehavior><PathPattern>/api/*</PathPattern>\
              <TargetOriginId>primary</TargetOriginId>\
-             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{associations}</CacheBehavior>\
+             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{associations}\
+             {LEGACY_CACHE_KEY}</CacheBehavior>\
              </Items>"
         )
     };
@@ -586,6 +589,7 @@ fn distribution_xml(reference: &str, arn: &str, attachment: Attachment) -> Strin
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{default_attachment}\
+         {LEGACY_CACHE_KEY}\
          </DefaultCacheBehavior>\
          <CacheBehaviors>{behaviors}</CacheBehaviors>\
          <Comment>{reference}</Comment>\

@@ -33,7 +33,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::connection_mode_immutable::get_distribution_config;
 use crate::distribution_lifecycle::{
     create_distribution, emulator, list_distributions, update_distribution, Answer, ACCOUNT_ID,
-    API_VERSION,
+    API_VERSION, LEGACY_CACHE_KEY,
 };
 use crate::edge_realtime_logs::{realtime_log_config, EndPoint};
 use crate::edge_request_shaping::cache_policy;
@@ -221,6 +221,16 @@ fn config_xml(
     placement: Placement,
 ) -> String {
     let attachment = format!("<{0}>{value}</{0}>", reference.member());
+    // A behaviour that attaches no cache policy states the legacy cache key instead, so each
+    // behaviour below carries exactly one of the two: the cache key this row attaches, or the
+    // legacy group.
+    let cache_key = |wanted: Placement| {
+        if placement == wanted && reference == Reference::CachePolicy && !value.is_empty() {
+            ""
+        } else {
+            LEGACY_CACHE_KEY
+        }
+    };
     let on = |wanted: Placement| {
         if placement == wanted {
             attachment.as_str()
@@ -237,15 +247,17 @@ fn config_xml(
          <OriginProtocolPolicy>https-only</OriginProtocolPolicy></CustomOriginConfig>\
          </Origin></Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{}{}\
          </DefaultCacheBehavior>\
          <CacheBehaviors><Quantity>1</Quantity><Items><CacheBehavior>\
          <PathPattern>/images/*</PathPattern><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>{}\
+         <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>{}{}\
          </CacheBehavior></Items></CacheBehaviors>\
          <Comment>attaches {}</Comment><Enabled>true</Enabled></DistributionConfig>",
         on(Placement::Default),
+        cache_key(Placement::Default),
         on(Placement::Ordered),
+        cache_key(Placement::Ordered),
         reference.member(),
     )
 }

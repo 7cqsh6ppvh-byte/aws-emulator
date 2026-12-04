@@ -177,7 +177,9 @@ impl Document {
         out.push_str(
             "</Origin></Items></Origins>\
              <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+             <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
+             </DefaultCacheBehavior>\
              <Comment>tenant config admission</Comment>",
         );
         if self.connection_mode != Some(TENANT_ONLY) {

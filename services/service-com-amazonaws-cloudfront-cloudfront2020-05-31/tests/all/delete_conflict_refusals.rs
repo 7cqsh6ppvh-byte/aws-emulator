@@ -36,7 +36,7 @@ use crate::connection_group_update::update_connection_group;
 use crate::connection_groups::{create_connection_group, get_connection_group};
 use crate::distribution_lifecycle::{
     call, create_distribution, delete_distribution, emulator, get_distribution, past_propagation,
-    update_distribution, Answer, API_VERSION,
+    update_distribution, Answer, API_VERSION, LEGACY_CACHE_KEY,
 };
 use crate::distribution_tenant_delete::{delete_tenant, get_tenant, set_enabled};
 use crate::distribution_tenant_lifecycle::{
@@ -199,6 +199,7 @@ impl Holder {
                 escape(arn)
             ));
         }
+        out.push_str(LEGACY_CACHE_KEY);
         out.push_str("</DefaultCacheBehavior>");
         let ordered_log = match &self.realtime_log {
             Some((true, arn)) => Some(arn.clone()),
@@ -219,6 +220,7 @@ impl Holder {
                     escape(arn)
                 ));
             }
+            out.push_str(LEGACY_CACHE_KEY);
             out.push_str("</CacheBehavior></Items></CacheBehaviors>");
         }
         out.push_str(&format!(

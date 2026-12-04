@@ -189,7 +189,13 @@ async fn create_policies(router: &MultiServiceRouter) -> Vec<String> {
 pub(crate) fn config_xml(caller_reference: &str, row: &Row, policies: &[String]) -> String {
     let attachment = |index: Option<usize>| match index {
         Some(index) => format!("<CachePolicyId>{}</CachePolicyId>", policies[index]),
-        None => String::new(),
+        // A behaviour that attaches no cache policy caches under the deprecated group and
+        // states the minimum it requires: "a `DefaultCacheBehavior` must include either a
+        // `CachePolicyId` or `ForwardedValues`".
+        None => "<ForwardedValues><QueryString>false</QueryString>\
+                 <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+                 <MinTTL>0</MinTTL>"
+            .to_string(),
     };
     let mut behaviors = format!("<Quantity>{}</Quantity>", row.ordered.len());
     if !row.ordered.is_empty() {

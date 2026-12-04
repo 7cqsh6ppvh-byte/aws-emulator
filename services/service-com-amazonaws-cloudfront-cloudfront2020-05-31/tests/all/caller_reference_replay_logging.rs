@@ -79,6 +79,9 @@ impl Config {
              </Items></Origins>\
              <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
              <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+             <ForwardedValues><QueryString>false</QueryString>\
+             <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+             <MinTTL>0</MinTTL>\
              </DefaultCacheBehavior>\
              <Comment>{comment}</Comment>\
              <Enabled>{enabled}</Enabled>{logging}\

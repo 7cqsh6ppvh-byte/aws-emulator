@@ -69,10 +69,11 @@ async fn put_distribution_config(
 const MANAGED_CACHE_KEY: &str =
     "<CachePolicyId>4135ea2d-6df8-44a3-9df3-4b5a84be39ad</CachePolicyId>";
 
-/// The legacy cache key a STANDARD behaviour may state, with no TTL of its own, so the three
+/// The legacy cache key a STANDARD behaviour may state: the deprecated `ForwardedValues`
+/// group with the `MinTTL` it requires, and no other TTL of its own — so the two remaining
 /// deprecated TTLs that travel with it are the service's to supply.
 const LEGACY_CACHE_KEY: &str = "<ForwardedValues><QueryString>false</QueryString>\
-     <Cookies><Forward>none</Forward></Cookies></ForwardedValues>";
+     <Cookies><Forward>none</Forward></Cookies></ForwardedValues><MinTTL>0</MinTTL>";
 
 /// A `TenantConfig` with one optional parameter: the member that "only supports
 /// multi-tenant distributions".

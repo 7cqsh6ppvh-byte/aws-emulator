@@ -494,7 +494,9 @@ fn update_config_xml(reference: &str, price_class: Option<&str>, extra: &str) ->
          <Origin><Id>primary</Id><DomainName>origin.example.com</DomainName></Origin>\
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
+         </DefaultCacheBehavior>\
          <Comment>{reference}</Comment>{stated}<Enabled>true</Enabled>{extra}\
          </DistributionConfig>"
     )
@@ -663,6 +665,9 @@ fn config_with_associations(reference: &str, associations: &str) -> String {
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{associations}\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL>\
          </DefaultCacheBehavior>\
          <Comment>{reference}</Comment>\
          <PriceClass>{DEFAULT_PRICE_CLASS}</PriceClass><Enabled>true</Enabled>\

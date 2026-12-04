@@ -333,7 +333,11 @@ fn monitoring_subscription_template(name: &str) -> String {
                     }],
                     "DefaultCacheBehavior": {
                         "TargetOriginId": "the-origin",
-                        "ViewerProtocolPolicy": "allow-all"
+                        "ViewerProtocolPolicy": "allow-all",
+                        // "A `DefaultCacheBehavior` must include either a `CachePolicyId` or
+                        // `ForwardedValues`": the AWS-managed `Managed-CachingOptimized`
+                        // policy, named by the id CloudFront publishes for it.
+                        "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6"
                     }
                 }}
             },

@@ -102,7 +102,10 @@ impl Document {
              <OriginProtocolPolicy>https-only</OriginProtocolPolicy>\
              </CustomOriginConfig></Origin></Items></Origins>\
              <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>",
+             <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+             <ForwardedValues><QueryString>false</QueryString>\
+             <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+             <MinTTL>0</MinTTL></DefaultCacheBehavior>",
         );
         out.push_str(&format!(
             "<Comment>{}</Comment>",

@@ -51,7 +51,7 @@ use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    call, create_distribution, emulator, Answer, Node, ACCOUNT_ID, API_VERSION,
+    call, create_distribution, emulator, Answer, Node, ACCOUNT_ID, API_VERSION, LEGACY_CACHE_KEY,
 };
 use crate::response_headers_policy_lifecycle::escape;
 
@@ -891,13 +891,14 @@ fn distribution_with_realtime_log(
             escape(arn)
         ));
     }
+    out.push_str(LEGACY_CACHE_KEY);
     out.push_str("</DefaultCacheBehavior>");
     if attach_ordered {
         out.push_str(&format!(
             "<CacheBehaviors><Quantity>1</Quantity><Items><CacheBehavior>\
              <PathPattern>/images/*</PathPattern><TargetOriginId>primary</TargetOriginId>\
              <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>\
-             <RealtimeLogConfigArn>{}</RealtimeLogConfigArn>\
+             <RealtimeLogConfigArn>{}</RealtimeLogConfigArn>{LEGACY_CACHE_KEY}\
              </CacheBehavior></Items></CacheBehaviors>",
             escape(arn)
         ));

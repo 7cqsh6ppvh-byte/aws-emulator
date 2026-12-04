@@ -173,7 +173,9 @@ fn config_xml(caller_reference: &str, connection_mode: &str) -> String {
          <Origin><Id>primary</Id><DomainName>a.example.com</DomainName></Origin>\
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
-         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <CachePolicyId>658327ea-f89d-4fab-a63d-7e88639e58f6</CachePolicyId>\
+         </DefaultCacheBehavior>\
          <Comment>{caller_reference}</Comment><Enabled>true</Enabled>\
          <ConnectionMode>{connection_mode}</ConnectionMode>\
          </DistributionConfig>"
