@@ -34,6 +34,10 @@
 //! other half: the member is not in the published model snapshot, so the three structures
 //! are generated from the overlay model beside it (`smithy-model/LOCAL-ADDITIONS.md`), and
 //! what that overlay restates of the snapshot must still BE what the snapshot says.
+//!
+//! The table and the expectation helpers below are shared with
+//! `list_collection_group_rows_storage_configuration`, which pins what only a LISTING adds:
+//! the same rule over every row of every page, however the page was cut.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearchserverless_opensearchserverless::state::{
@@ -46,9 +50,13 @@ use crate::collection_lifecycle::{at, call, emulator, text};
 /// One row of the table: how a create names (or omits) the group's generation, what the
 /// rest of that create asks for, and the storage stack the group it stores therefore sits
 /// on.
-struct StorageCase {
+///
+/// Shared with the suite that pins the listing's own half of the rule
+/// (`list_collection_group_rows_storage_configuration`), so the generation table lives in
+/// one place.
+pub(crate) struct StorageCase {
     /// The `generation` the create names, or `None` for a create that names none.
-    generation: Option<&'static str>,
+    pub(crate) generation: Option<&'static str>,
     /// The `standbyReplicas` the create names — `@required`, so every create names one.
     standby_replicas: &'static str,
     /// The `capacityLimits` the create names: whole, partial, or absent.
@@ -56,12 +64,12 @@ struct StorageCase {
     /// Whether the create also carries a description and tags.
     described: bool,
     /// What `storageConfiguration.v2Enabled` must report for the stored group.
-    expected_v2_enabled: bool,
+    pub(crate) expected_v2_enabled: bool,
 }
 
 /// Every `ServerlessGeneration` member plus the omitted case, crossed with the other
 /// create inputs the storage stack must NOT depend on.
-fn storage_cases() -> Vec<StorageCase> {
+pub(crate) fn storage_cases() -> Vec<StorageCase> {
     vec![
         StorageCase {
             generation: Some(SERVERLESS_GENERATION_NEXTGEN),
@@ -115,7 +123,7 @@ fn storage_cases() -> Vec<StorageCase> {
 
 impl StorageCase {
     /// The `CreateCollectionGroup` body this row asks for, under the group name `name`.
-    fn create_body(&self, name: &str) -> Value {
+    pub(crate) fn create_body(&self, name: &str) -> Value {
         let mut body = json!({ "name": name, "standbyReplicas": self.standby_replicas });
         if let Some(generation) = self.generation {
             body["generation"] = json!(generation);
@@ -131,7 +139,7 @@ impl StorageCase {
     }
 
     /// A label naming this row in an assertion.
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         format!(
             "generation={:?} standbyReplicas={} capacityLimits={} described={}",
             self.generation,
@@ -147,7 +155,7 @@ impl StorageCase {
 
 /// The `storageConfiguration` object a representation must carry for a group on (or off)
 /// the next-generation storage stack.
-fn expected_storage_configuration(v2_enabled: bool) -> Value {
+pub(crate) fn expected_storage_configuration(v2_enabled: bool) -> Value {
     json!({ "v2Enabled": v2_enabled })
 }
 
@@ -180,7 +188,7 @@ async fn list_all_summaries(router: &smithy_server_runtime::MultiServiceRouter) 
 }
 
 /// The listing row whose `id` is `id`.
-fn row_for<'a>(rows: &'a [Value], id: &str) -> &'a Value {
+pub(crate) fn row_for<'a>(rows: &'a [Value], id: &str) -> &'a Value {
     rows.iter()
         .find(|row| text(row, "id") == id)
         .unwrap_or_else(|| panic!("the listing must report the group {id}, got {rows:?}"))

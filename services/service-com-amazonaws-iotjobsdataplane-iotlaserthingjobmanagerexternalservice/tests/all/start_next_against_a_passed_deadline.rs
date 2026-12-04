@@ -103,7 +103,11 @@ fn poll_cases() -> Vec<PollCase> {
         PollCase {
             case: "a queued command execution whose own timer is exactly due",
             thing: "laser-queued-timer-due",
-            exec_timeout_seconds: Some(1),
+            // Where the deadline SITS is what this row tests, and `deadline_in` puts it
+            // exactly due; the timeout the start arms only has to arm a timer at all, so
+            // it is generous — a tight one would fall due during the row's own seeding on
+            // a loaded host and leave the head with no armed timer to move.
+            exec_timeout_seconds: Some(3_600),
             take_up_with: None,
             deadline_in: 0,
             poll_step_minutes: None,

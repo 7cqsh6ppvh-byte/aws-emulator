@@ -53,3 +53,7 @@ members, enum values and constraint traits, documentation aside) in
 is ever refreshed with `storageConfiguration`, with a member the overlay does not restate, or
 with a changed target, value set or constraint, that test fails — and the local declarations
 should then give way to the modelled shapes.
+
+`tests/all/list_collection_group_rows_storage_configuration.rs` pins the half the listing
+owns: the member on every `collectionGroupSummaries` row of every page, whatever page bound
+the request named, and after a write that moved the group.
