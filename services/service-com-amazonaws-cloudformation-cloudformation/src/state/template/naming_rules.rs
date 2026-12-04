@@ -739,6 +739,11 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
 /// `<stack name>-<logical id>-<unique id>`, fitted to the naming rules of the service that
 /// owns the type ([`naming_rules`]).
 ///
+/// That is the form CloudFormation ITSELF names a resource under. A type whose own resource
+/// PROVIDER mints the name takes that provider's form instead — `CFN-<logical id>-<unique id>`,
+/// carrying no stack name ([`provider_generated_prefix`], [`provider_generated_name`]) — so the
+/// identifier the resource reports is the one the service that owns it really holds.
+///
 /// The unique segment is derived from the stack id and the logical id rather than drawn
 /// fresh, so it is stable across reads and across a later update of the same stack — the
 /// physical id of a resource that was not replaced does not change. It is also what keeps
@@ -761,13 +766,19 @@ pub(super) fn generated_name(
     scope: StackScope<'_>,
     suffix: &str,
 ) -> String {
+    let rules = naming_rules(resource_type);
+    // A type whose own resource PROVIDER mints the name reports that provider's form instead
+    // of CloudFormation's stack-scoped one ([`provider_generated_prefix`]).
+    if let Some(prefix) = provider_generated_prefix(resource_type) {
+        return provider_generated_name(prefix, logical_id, scope, suffix, rules);
+    }
     let unique = derived_digits(
         scope.stack_id,
         logical_id,
         GENERATED_NAME_DIGEST_CHARS,
         Alphabet::Upper,
     );
-    let Some(rules) = naming_rules(resource_type) else {
+    let Some(rules) = rules else {
         return format!("{}-{logical_id}-{unique}{suffix}", scope.stack_name);
     };
     // The characters the limit leaves for the generated name itself, the required suffix
@@ -789,6 +800,90 @@ pub(super) fn generated_name(
 
 /// The two hyphens that join the three segments of a [`generated_name`].
 pub(super) const GENERATED_NAME_SEPARATORS: usize = 2;
+
+/// The prefix the RESOURCE PROVIDER of `resource_type` puts in front of the name it generates
+/// for a resource the template does not name, or `None` for a type whose unnamed resource takes
+/// CloudFormation's own stack-scoped form ([`generated_name`]).
+///
+/// Most types take that stack-scoped form, which is the one CloudFormation documents for itself
+/// ("CloudFormation generates a unique physical ID and uses that ID for the resource name"). A
+/// few are named by the type's own provider instead, which mints a name of ITS form: an
+/// `AWS::SSM::Parameter` the template does not name is created under `CFN-<logical
+/// id>-<unique segment>` — no stack name in it, and the provider's own prefix in front — which
+/// is the form such a parameter is recorded under in the behavioral corpus
+/// `simparity-behavioral-aws-v1` (check `cloudformation__sns__sqs__ssm.generated-resource-names-\
+/// resolve-at-owning-service-and-release-on-delete`, whose unnamed parameter resolves at
+/// Parameter Store under exactly that form).
+///
+/// Deliberately PARTIAL and fail-safe, as every per-type catalogue in this crate is: a type no
+/// row names takes the stack-scoped form, which is what the majority of types take. A row is
+/// added for a type whose own recorded generated name shows its provider's form.
+fn provider_generated_prefix(resource_type: &str) -> Option<&'static str> {
+    match resource_type {
+        SSM_PARAMETER => Some(PROVIDER_GENERATED_NAME_PREFIX),
+        _ => None,
+    }
+}
+
+/// The prefix those providers' generated names open with: CloudFormation's own short name, which
+/// is what says the resource was named by a deployment rather than by a client.
+const PROVIDER_GENERATED_NAME_PREFIX: &str = "CFN-";
+
+/// The alphabet the unique segment of a PROVIDER-generated name is drawn from: the mixed-case
+/// alphanumerics such a name's suffix is recorded over, which is a wider alphabet than the
+/// hexadecimal CloudFormation's own stack-scoped segment uses ([`Alphabet::Upper`]).
+const PROVIDER_GENERATED_SUFFIX_ALPHABET: &[u8] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/// `prefix` + the logical id + a unique segment: the name a type's own provider generates for a
+/// resource the template does not name ([`provider_generated_prefix`]), fitted to the naming
+/// rules of the service that owns the type.
+///
+/// The segment is [`GENERATED_NAME_DIGEST_CHARS`] characters drawn over
+/// [`PROVIDER_GENERATED_SUFFIX_ALPHABET`] from the same derivation CloudFormation's own form uses
+/// ([`derived_digits`] takes the same digest): it is a function of the stack id and the logical
+/// id, so it is stable across reads and across a later update of the same stack, and two
+/// resources of one stack — or two stacks of one name — never collide. It is never what the
+/// fitting gives up; the logical id is what loses characters, and it loses them from the FULL id
+/// the segment was derived from.
+///
+/// `suffix` is what the owning service requires on the name of the declared variant
+/// ([`super::required_name_suffix`]), so the limit is fitted around it and it is appended after
+/// the character set is applied — exactly as [`generated_name`] does with it.
+fn provider_generated_name(
+    prefix: &str,
+    logical_id: &str,
+    scope: StackScope<'_>,
+    suffix: &str,
+    rules: Option<NameRules>,
+) -> String {
+    let unique = derived_over(
+        scope.stack_id,
+        logical_id,
+        GENERATED_NAME_DIGEST_CHARS,
+        PROVIDER_GENERATED_SUFFIX_ALPHABET,
+    );
+    // The characters the limit leaves for the name itself, the required suffix taken off it
+    // first; a type whose owning service publishes no bound leaves the name as built.
+    let limit = rules
+        .map_or(usize::MAX, |rules| rules.max_characters)
+        .saturating_sub(suffix.chars().count());
+    // ...and the room the logical id has inside it: that limit, less the prefix, the unique
+    // segment and the one hyphen that joins the two.
+    let room = limit.saturating_sub(prefix.chars().count() + unique.chars().count() + 1);
+    let shortened: String = logical_id.chars().take(room).collect();
+    let name = if shortened.is_empty() {
+        // No owning service publishes a limit that small; the unique segment is what keeps the
+        // name unique, so it is what such a limit leaves.
+        format!("{prefix}{unique}")
+    } else {
+        format!("{prefix}{shortened}-{unique}")
+    };
+    match rules {
+        Some(rules) => format!("{}{suffix}", within(name, rules.characters)),
+        None => format!("{name}{suffix}"),
+    }
+}
 
 /// `stack_name` and `logical_id` shortened to `room` characters between them, each keeping
 /// as much of itself as that allows.

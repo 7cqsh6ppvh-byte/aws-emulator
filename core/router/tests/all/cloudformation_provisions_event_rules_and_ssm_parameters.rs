@@ -594,14 +594,23 @@ async fn a_stack_provisions_the_event_rules_and_parameters_its_template_declares
                 )
             });
 
-        // A declared name is the physical id; a name CloudFormation generated is the
-        // `<stack name>-<logical id>-<unique id>` form, inside the owning service's bound.
-        for (what, declared, actual, bound) in [
-            ("the rule", row.declared_rule_name, &rule_name, 64_usize),
+        // A declared name is the physical id; a name CloudFormation generated opens with the
+        // stem whoever names the type generates it under — its own
+        // `<stack name>-<logical id>-` for a rule, the `AWS::SSM::Parameter` provider's
+        // `CFN-<logical id>-` for a parameter — and stays inside the owning service's bound.
+        for (what, declared, actual, stem, bound) in [
+            (
+                "the rule",
+                row.declared_rule_name,
+                &rule_name,
+                format!("{stack_name}-{}-", row.rule_logical_id),
+                64_usize,
+            ),
             (
                 "the parameter",
                 row.declared_parameter_name,
                 &parameter_name,
+                format!("CFN-{}-", row.parameter_logical_id),
                 2048,
             ),
         ] {
@@ -613,9 +622,9 @@ async fn a_stack_provisions_the_event_rules_and_parameters_its_template_declares
                 ),
                 None => {
                     assert!(
-                        actual.starts_with(&format!("{stack_name}-")),
-                        "case {case:?}: expected {what}'s generated name to start with the \
-                         stack name, got {actual:?}"
+                        actual.starts_with(&stem),
+                        "case {case:?}: expected {what}'s generated name to start with \
+                         {stem:?}, got {actual:?}"
                     );
                     assert!(
                         actual.chars().count() <= bound,

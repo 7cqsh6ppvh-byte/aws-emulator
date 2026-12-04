@@ -245,6 +245,7 @@ pub fn named_resources(
     template::provision(template, &scope, &mut budget)
         .into_iter()
         .filter(|provisioned| states_its_name(template, provisioned))
+        .filter(|provisioned| the_declaration_fixes_the_identifier(&provisioned.resource_type))
         .filter(|provisioned| !name_in_use_is_no_obstacle(&provisioned.resource_type))
         .map(|provisioned| NamedResource {
             logical_id: provisioned.logical_id,
@@ -264,6 +265,31 @@ fn states_its_name(template: &Template, provisioned: &StoredResource) -> bool {
         .is_some_and(|declared| {
             template::name_property(&declared.resource_type, &declared.properties).is_some()
         })
+}
+
+/// Whether the IDENTIFIER a resource of `resource_type` is known by is one the TEMPLATE
+/// determines — which is what this stage has to have before it can ask the owning service
+/// whether such a resource is already there.
+///
+/// The question this stage puts is a READ of one resource, addressed by the identifier its
+/// owning service knows it by, so a declaration whose identifier nothing in the template
+/// determines leaves the stage nothing to ask about. That is the position of a type identified
+/// by an ADDRESS the owning service REPORTS ([`template::identity_is_a_reported_address`]): an
+/// `AWS::SQS::Queue` is known by the queue url "Ref returns", which Amazon SQS serves at the
+/// endpoint the call REACHED rather than at a host any template names — which is why a caller
+/// IMPORTING one has to supply that url as the resource's `ResourceIdentifier`, the one
+/// identifier CloudFormation cannot work out for itself. An identifier the owning service
+/// assigns from the name the declaration states is not in that position: the naming pipeline
+/// computes the identifier that service would assign, which is an identifier to ask about.
+///
+/// So no declaration of such a type is a candidate here — for the existence check, or for the
+/// adoption that runs over the same reads — and a resource the owning service already holds
+/// under the declared name is left to the DEPLOYMENT: that service's own create is what
+/// establishes the collision, and the refusal is reported as the failed resource's own event,
+/// carrying the provider's quoted message and the `HandlerErrorCode` class the refusal falls in
+/// ([`super::provisioning::handler_failure_reason`]).
+fn the_declaration_fixes_the_identifier(resource_type: &str) -> bool {
+    !template::identity_is_a_reported_address(resource_type)
 }
 
 /// Whether the service that owns `resource_type` VERSIONS the resources of it: one whose

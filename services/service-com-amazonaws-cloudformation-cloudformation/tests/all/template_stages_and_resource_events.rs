@@ -1385,11 +1385,19 @@ async fn a_create_reports_an_event_for_every_resource_it_provisions() {
                 }
                 // The name CloudFormation generates for a resource the template does not
                 // name is `<stack>-<logical id>-<unique>`; a type whose `Ref` returns an
-                // ARN or a URL carries that name inside it.
+                // ARN or a URL carries that name inside it. A type whose own PROVIDER mints
+                // the name carries that provider's stem instead — `CFN-<logical id>-` for an
+                // `AWS::SSM::Parameter` (`state::template::naming_rules`) — and so no stack
+                // name at all.
+                let stem = if *resource_type == "AWS::SSM::Parameter" {
+                    format!("CFN-{logical_id}-")
+                } else {
+                    format!("{}-{logical_id}-", case.stack_name)
+                };
                 assert!(
-                    physical.contains(&format!("{}-{logical_id}-", case.stack_name)),
-                    "case {:?}: {logical_id} has a generated physical id once created, got \
-                     {physical:?}",
+                    physical.contains(&stem),
+                    "case {:?}: {logical_id} has a generated physical id carrying {stem:?} \
+                     once created, got {physical:?}",
                     case.case
                 );
             }

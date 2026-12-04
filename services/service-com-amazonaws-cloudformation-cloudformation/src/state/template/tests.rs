@@ -242,6 +242,103 @@ fn a_name_is_read_from_wherever_the_type_states_it() {
     }
 }
 
+/// RULE: a resource whose declaration names it NOWHERE takes the generated name of whoever
+/// names the type — CloudFormation's own `<stack name>-<logical id>-<unique id>`, or the
+/// `CFN-<logical id>-<unique id>` a type whose own PROVIDER mints the name is created under
+/// ([`naming_rules::generated_name`]) — and the unique segment is drawn over that form's own
+/// alphabet.
+///
+/// The rows span the two forms, the types inside each, and the variant suffix an owning service
+/// requires on one of them.
+#[test]
+fn an_unnamed_resource_takes_the_generated_name_of_whoever_names_the_type() {
+    /// Which form a row's generated name is of.
+    enum Form {
+        /// CloudFormation's own: the stack name, the logical id and the unique segment.
+        CloudFormations,
+        /// The type's provider's: the `CFN-` prefix, the logical id and the unique segment.
+        TheProviders,
+    }
+    // (case, the type, the declared properties, the form, the suffix the owning service
+    // requires on the name of the declared variant).
+    let rows: &[(&str, &str, Value, Form, &str)] = &[
+        (
+            "a parameter, whose provider mints the name",
+            SSM_PARAMETER,
+            ::serde_json::json!({ "Type": "String", "Value": "a value" }),
+            Form::TheProviders,
+            "",
+        ),
+        (
+            "a queue, which takes CloudFormation's own form",
+            SQS_QUEUE,
+            ::serde_json::json!({ "VisibilityTimeout": 45 }),
+            Form::CloudFormations,
+            "",
+        ),
+        (
+            "a FIFO queue, whose name carries the suffix Amazon SQS requires",
+            SQS_QUEUE,
+            ::serde_json::json!({ "FifoQueue": true }),
+            Form::CloudFormations,
+            ".fifo",
+        ),
+        (
+            "a crawler, which takes CloudFormation's own form",
+            GLUE_CRAWLER,
+            ::serde_json::json!({}),
+            Form::CloudFormations,
+            "",
+        ),
+        (
+            "a document of the same service as the parameter, which takes CloudFormation's own",
+            crate::state::provisioner::ssm_documents::SSM_DOCUMENT,
+            ::serde_json::json!({ "Content": { "schemaVersion": "2.2" } }),
+            Form::CloudFormations,
+            "",
+        ),
+    ];
+    for (case, resource_type, properties, form, suffix) in rows {
+        let actual = named(resource_type, properties.clone());
+        let stem = match form {
+            Form::CloudFormations => "a-stack-ARes-".to_string(),
+            Form::TheProviders => "CFN-ARes-".to_string(),
+        };
+        let segment = actual
+            .strip_prefix(&stem)
+            .and_then(|rest| rest.strip_suffix(*suffix))
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            segment.chars().count(),
+            naming_rules::GENERATED_NAME_DIGEST_CHARS,
+            "case {case:?}: expected {stem}<unique segment>{suffix}, got {actual:?}"
+        );
+        // The segment is drawn over the form's own alphabet: hexadecimal for
+        // CloudFormation's, the mixed-case alphanumerics for a provider's.
+        let inside_the_alphabet = match form {
+            Form::CloudFormations => segment.chars().all(|character| {
+                character.is_ascii_digit() || character.is_ascii_uppercase()
+            }),
+            Form::TheProviders => segment.chars().all(char::is_alphanumeric),
+        };
+        assert!(
+            inside_the_alphabet,
+            "case {case:?}: expected the unique segment inside its form's alphabet, got \
+             {segment:?} in {actual:?}"
+        );
+        // ...and the name carries nothing of the OTHER form: a provider-minted name carries
+        // no stack name at all.
+        if matches!(form, Form::TheProviders) {
+            assert!(
+                !actual.contains("a-stack"),
+                "case {case:?}: expected no stack name in a provider-minted name, got \
+                 {actual:?}"
+            );
+        }
+    }
+}
+
 /// Every site [`substitute_identifier`] rewrites is one [`identifier_reads`] counts, and the
 /// count is the same whichever characters the loop identifier carries.
 ///

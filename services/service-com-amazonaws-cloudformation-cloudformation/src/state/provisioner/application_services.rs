@@ -25,6 +25,9 @@ pub(crate) use mq_configurations::*;
 // path to them.
 mod codepipeline_pipelines;
 pub(crate) use codepipeline_pipelines::*;
+// The `AWS::SQS::Queue` provider's own pre-create question about a queue that is already
+// there, beside that type's create below.
+mod sqs_queue_collision;
 
 /// The path IAM gives a user created without one ("if it is not included, it defaults to a
 /// slash", `CreateUser$Path`), which is what a user goes back to when a deployment stops
@@ -1567,7 +1570,12 @@ pub(super) async fn create_queue(
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     let mut request = Map::new();
-    request.insert("QueueName".to_string(), Value::String(queue_name(resource)));
+    let name = queue_name(resource);
+    // The provider's own question first: a queue Amazon SQS already holds under this name is a
+    // resource that already exists, which this provider answers rather than creating a second
+    // one ([`sqs_queue_collision`]).
+    sqs_queue_collision::refuse_a_queue_that_is_already_there(ctx, region, &name).await?;
+    request.insert("QueueName".to_string(), Value::String(name));
     let attributes = queue_attributes(&resource.properties);
     if !attributes.is_empty() {
         request.insert("Attributes".to_string(), Value::Object(attributes));
