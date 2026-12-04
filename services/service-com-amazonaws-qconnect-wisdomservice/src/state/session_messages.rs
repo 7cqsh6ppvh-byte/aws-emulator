@@ -14,8 +14,11 @@ use super::*;
 use crate::ops::types::{MessageConfiguration, MessageData, MessageOutput};
 
 /// The `MessageType` values the model declares
-/// (`smithy_query(query="shape",shape="MessageType")`).
+/// (`smithy_query(query="shape",shape="MessageType")`, which also declares
+/// `TOOL_USE_RESULT`): the text of a turn, and the structured payload of an orchestrated
+/// one — "the payload for a message of type `DATA`" (`MessageData$data`).
 pub const MESSAGE_TYPE_TEXT: &str = "TEXT";
+pub const MESSAGE_TYPE_DATA: &str = "DATA";
 
 /// The `Participant` values the model declares
 /// (`smithy_query(query="shape",shape="Participant")`, which also declares `AGENT`): a

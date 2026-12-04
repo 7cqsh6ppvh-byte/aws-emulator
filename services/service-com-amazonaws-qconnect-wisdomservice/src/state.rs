@@ -359,6 +359,16 @@ pub const AI_RESOURCE_STATUS_ACTIVE: &str = "ACTIVE";
 /// turned off.
 pub const AI_AGENT_TYPE_ANSWER_RECOMMENDATION: &str = "ANSWER_RECOMMENDATION";
 
+/// The AI agent type that ORCHESTRATES a session's turns, and the one type the service
+/// publishes no built-in agent for (see [`BUILT_IN_AI_AGENTS`]): an assistant runs one for
+/// the type only once a caller has created an agent of it and configured it.
+///
+/// Named here because what a session can be SENT is decided by it: the `DATA` message type
+/// is the payload of an orchestrated turn (`MessageData$data` is "the payload for a message
+/// of type `DATA`"), so a submit of that type is answerable only where an agent of this type
+/// runs.
+pub const AI_AGENT_TYPE_ORCHESTRATION: &str = "ORCHESTRATION";
+
 /// Which revision of a built-in AI agent the service's own binding to it names: the
 /// agent's floating alias, or one published version of it.
 ///

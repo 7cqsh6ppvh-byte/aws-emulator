@@ -29,6 +29,15 @@
 //! about, which the framework's walk stores as a summary of the map's SIZE and AWS states as
 //! the entries themselves.
 //!
+//! The RETRIEVAL and SESSION-MESSAGE operations are recorded that way too: a `Retrieve` whose
+//! `retrievalQuery` is past its `@length` maximum and a `SendMessage` whose `type` is outside
+//! its enumerated type are each refused by the operation's own modelled `ValidationException`
+//! with that same sentence — which names the member the value sat at, the requirement it
+//! broke and, for a member the model does not mark `@sensitive`, the value itself — and not
+//! with the door's fixed sentence. They are served in front of the door ([`serve_modelled`]),
+//! so EVERY constraint refusal of those two operations is the service's own, whichever class
+//! was broken and wherever the value travelled.
+//!
 //! Everything else stays with the service, which states it in the modelled
 //! `ValidationException` with AWS's constraint-violation sentence
 //! (`crate::service::EmulatedService::override_refusal`): a value outside a declared
@@ -92,6 +101,23 @@ fn serve_worded<O: Operation + ::smithy_server_runtime::ErasedOperation + 'stati
     wording: ::service_common::front_door::BodyWording,
 ) {
     table.add_operation(O::NAME, Box::new(FrontDoor::worded(operation, wording)));
+}
+
+/// Serve one operation IN FRONT of the door, under the same modelled name
+/// [`FrontDoorTable::serve`] would file it under: the operation is handed the request
+/// untouched, so every constraint its input declares is refused by the service itself
+/// (`crate::service::EmulatedService::override_refusal`) in the modelled
+/// `ValidationException` with AWS's constraint-violation sentence.
+///
+/// For an operation whose own recorded refusal of a body value outside a `@length` bound or
+/// an enumerated type's value set is that modelled sentence rather than the door's fixed
+/// one. Nothing is reworded here: the operation simply never passes the layer whose words
+/// are not its recorded ones.
+fn serve_modelled<O: Operation + ::smithy_server_runtime::ErasedOperation + 'static>(
+    table: &mut OperationRoutingTable,
+    operation: O,
+) {
+    table.add_operation(O::NAME, Box::new(operation));
 }
 
 /// Serve one content operation behind the authorization stage ahead of its door
@@ -178,10 +204,12 @@ fn serve_quoting<O: Operation + ::smithy_server_runtime::ErasedOperation + 'stat
 /// — simply never has a body violation to find, which the door reads off its input schema,
 /// so it is served there too and nothing has to decide which of those to list.
 ///
-/// In FRONT of the door ([`serve_quoting`]): the content operations, whose recorded answer
-/// to a body past a modelled `@length` is the operation's own modelled
-/// `ValidationException` with AWS's constraint-violation sentence. They are the only ones
-/// listed by hand, each beside the recording that puts it there.
+/// In FRONT of the door: the content operations ([`serve_quoting`], which also quotes the
+/// collection a clause about one is about) and the retrieval and session-message write
+/// ([`serve_modelled`]), whose recorded answer to a body outside a modelled `@length` bound
+/// or an enumerated type's value set is the operation's own modelled `ValidationException`
+/// with AWS's constraint-violation sentence. They are the only ones listed by hand, each
+/// beside the recording that puts it there.
 pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let mut door = FrontDoorTable::worded(length_or_enum_body);
     door.serve(crate::ops::activate_message_template::ActivateMessageTemplate::new(Arc::clone(
@@ -297,14 +325,12 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         Arc::clone(engine),
     ))
     .serve(crate::ops::render_message_template::RenderMessageTemplate::new(Arc::clone(engine)))
-    .serve(crate::ops::retrieve::Retrieve::new(Arc::clone(engine)))
     .serve(crate::ops::search_content::SearchContent::new(Arc::clone(engine)))
     .serve(crate::ops::search_message_templates::SearchMessageTemplates::new(Arc::clone(
         engine,
     )))
     .serve(crate::ops::search_quick_responses::SearchQuickResponses::new(Arc::clone(engine)))
     .serve(crate::ops::search_sessions::SearchSessions::new(Arc::clone(engine)))
-    .serve(crate::ops::send_message::SendMessage::new(Arc::clone(engine)))
     .serve(crate::ops::start_content_upload::StartContentUpload::new(Arc::clone(engine)))
     .serve(crate::ops::tag_resource::TagResource::new(Arc::clone(engine)))
     .serve(crate::ops::untag_resource::UntagResource::new(Arc::clone(engine)))
@@ -334,6 +360,18 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
     serve_quoting(
         &mut table,
         crate::ops::create_content::CreateContent::new(Arc::clone(engine)),
+    );
+
+    // The retrieval and the session-message write, served in FRONT of the door: the
+    // recorded answer to a `Retrieve` whose `retrievalQuery` is past its `@length` maximum,
+    // and to a `SendMessage` whose `type` is outside `MessageType`, is the operation's own
+    // modelled `ValidationException` carrying AWS's constraint-violation sentence — which
+    // names the member and the requirement, and the value where the model does not mark the
+    // member `@sensitive` — rather than the door's fixed sentence.
+    serve_modelled(&mut table, crate::ops::retrieve::Retrieve::new(Arc::clone(engine)));
+    serve_modelled(
+        &mut table,
+        crate::ops::send_message::SendMessage::new(Arc::clone(engine)),
     );
 
     // The one operation whose out-of-set enum refusal is the service's own.

@@ -846,14 +846,15 @@ async fn the_ranked_results_are_bounded_by_the_number_the_request_asks_for() {
     let ranked = ["refund-policy", "billing-faq", "escalation-runbook"];
 
     // The rows differ along the count asked for: none at all, one, every match, fewer than
-    // match, far more than match, and none.
+    // match, and far more than match. A count below the minimum the member publishes is
+    // refused rather than answered, which
+    // `tests/all/retrieval_and_message_input_constraints.rs` states.
     let rows: Vec<(&str, Option<i64>, usize)> = vec![
         ("no numberOfResults at all", None, ranked.len()),
         ("one result", Some(1), 1),
         ("two results", Some(2), 2),
         ("as many results as match", Some(3), 3),
         ("far more results than match", Some(1_000), ranked.len()),
-        ("no results at all", Some(0), 0),
     ];
 
     for (case, number_of_results, expected_count) in rows {

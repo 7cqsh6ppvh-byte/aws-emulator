@@ -10,6 +10,15 @@
 //! assistant associations to retrieve out of, and each one is resolved under THAT assistant,
 //! so an association of another assistant names nothing here either.
 //!
+//! Two bounds on the request are checked before any of that, because a value outside a bound
+//! is outside it whatever resource the request names: the `@length` bound the knowledge
+//! source's list of association ids declares — which the boundary walk does not reach,
+//! because the constraint sits on a member of a UNION — and the minimum of one this endpoint
+//! holds `numberOfResults` to, which the model snapshot declares no range for. Each is
+//! refused with the modelled `ValidationException` (HTTP 400) carrying AWS's
+//! constraint-violation sentence: the violation count, the value the request submitted, the
+//! member path it sat at and the requirement it broke.
+//!
 //! One named association that can be retrieved from contributes one result per content of
 //! its knowledge base that carries a term of `retrievalQuery` — the matched window of the
 //! content's own text, the source the content is reached at, and the origin of the knowledge
@@ -215,6 +224,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let configuration = &input.retrieval_configuration;
 
+        // `numberOfResults` is "The number of results to retrieve", and this endpoint holds
+        // it to a minimum of one although the model snapshot declares no range for the member
+        // at all: a request asking for fewer results than can be retrieved is refused as the
+        // constraint violation it is — in the sentence this endpoint states every constraint
+        // refusal in, naming the member path the request carried the value at — rather than
+        // answered with an empty page. Judged before any resource is resolved, because a
+        // value outside a bound is outside it whatever the request names.
+        if let Some(asked) = configuration.number_of_results {
+            if asked < MIN_NUMBER_OF_RESULTS {
+                return Err(validation(below_minimum(
+                    MEMBER_NUMBER_OF_RESULTS,
+                    asked,
+                    MIN_NUMBER_OF_RESULTS,
+                )));
+            }
+        }
+
         // The query is the caller's, and every character of it is read against every
         // searched character of every candidate content, so its size is bounded BEFORE any
         // work proportional to it runs — and before the store is even reached. The character
@@ -240,6 +266,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The one `KnowledgeSource` member this model declares: the assistant associations to
         // retrieve out of (`smithy_query(query="shape",shape="KnowledgeSource")`).
         let KnowledgeSource::assistantAssociationIds(requested) = &configuration.knowledge_source;
+
+        // The `@length` bound that member declares is checked HERE: the constraint sits on a
+        // member of a UNION, which the boundary walk's generated schemas do not carry it on,
+        // so a list outside it would otherwise be retrieved out of as if the model stated no
+        // bound at all. The clause is the one AWS states for a collection outside its bound,
+        // quoting the collection the request submitted.
+        if let Some(outside) = outside_association_bounds(requested) {
+            return Err(validation(outside));
+        }
 
         // How many of the ranked documents are reported: "The number of results to retrieve",
         // bounded above by what this endpoint serves in one answer. A request that names none
@@ -419,15 +454,94 @@ const MAX_RETRIEVAL_STEPS: usize = 512_000_000;
 /// free for another caller.
 const SCAN_YIELD_INTERVAL: usize = 16;
 
-/// How many results a retrieval reports when the request names no `numberOfResults`, and the
-/// most it reports when it names more than this endpoint serves.
+/// How many results a retrieval reports when the request names no `numberOfResults`, the
+/// fewest it may be asked for, and the most it reports when it names more than this endpoint
+/// serves.
 ///
-/// CHOSEN, not published: `numberOfResults` is "The number of results to retrieve" and the
-/// model states no range for it, so the service picks both the default and the ceiling. The
-/// ceiling is what keeps a small request from drawing a large answer, since every result
-/// carries a window of a stored asset's text ([`RETRIEVED_WINDOW`]).
+/// The MINIMUM is a bound this endpoint PUBLISHES although the model snapshot declares no
+/// range for the member: the recorded refusal of a request asking for none names it, so a
+/// request below it is refused as the constraint violation it is ([`below_minimum`]). Only
+/// that end of the range is published — no recorded answer of this operation refuses a count
+/// for being too LARGE, and the model states no maximum — so the ceiling stays what it was
+/// before: a CHOSEN guard that bounds the answer rather than refusing the request, since every
+/// result carries a window of a stored asset's text ([`RETRIEVED_WINDOW`]). The default is
+/// chosen the same way: `numberOfResults` is "The number of results to retrieve" and nothing
+/// publishes what a request naming none gets.
 const DEFAULT_NUMBER_OF_RESULTS: usize = 5;
+const MIN_NUMBER_OF_RESULTS: i32 = 1;
 const MAX_NUMBER_OF_RESULTS: usize = 100;
+
+/// The member path a clause about `numberOfResults` names: the member as the REQUEST carries
+/// it, which is inside the `retrievalConfiguration` structure rather than at the top level.
+const MEMBER_NUMBER_OF_RESULTS: &str = "retrievalConfiguration.numberOfResults";
+
+/// The `@length` bound the knowledge source's list of association ids declares
+/// (`smithy_query(query="shape",shape="KnowledgeSource")`: `assistantAssociationIds` is
+/// `len 1..5`), and the member path a clause about it names — the member as the REQUEST
+/// carries it, inside the configuration structure and the union member that holds it.
+const MIN_ASSOCIATION_IDS: usize = 1;
+const MAX_ASSOCIATION_IDS: usize = 5;
+const MEMBER_ASSOCIATION_IDS: &str =
+    "retrievalConfiguration.knowledgeSource.assistantAssociationIds";
+
+/// AWS's constraint-violation sentence for a knowledge source whose list of association ids
+/// is outside the `@length` bound the member declares, or `None` for a list within it.
+///
+/// The clause quotes the collection the request SUBMITTED — which is what AWS states a
+/// collection's bound against, rendered by the workspace's one renderer of a submitted list
+/// (`service_common::validation::rendered_list`) and held to the same ceiling a clause
+/// RESTORED from the framework's walk is held to
+/// (`service_common::validation::MAX_RESTORED_ECHO`), so one request cannot draw a longer
+/// message through this handler than through that walk — names the member path the request
+/// carried it at, and states the requirement in the framework's own words for that
+/// constraint.
+fn outside_association_bounds(requested: &[String]) -> Option<String> {
+    let kind = if requested.len() > MAX_ASSOCIATION_IDS {
+        ::smithy_server_runtime::ViolationKind::MaxLength(MAX_ASSOCIATION_IDS as i64)
+    } else if requested.len() < MIN_ASSOCIATION_IDS {
+        ::smithy_server_runtime::ViolationKind::MinLength(MIN_ASSOCIATION_IDS as i64)
+    } else {
+        return None;
+    };
+    let elements: Vec<&str> = requested.iter().map(String::as_str).collect();
+    let rendered = ::service_common::validation::rendered_list(&elements);
+    Some(one_violation_sentence(::smithy_server_runtime::Violation {
+        path: MEMBER_ASSOCIATION_IDS.to_string(),
+        kind,
+        value: Some(
+            ::service_common::validation::quoted_echo_up_to(
+                &rendered,
+                ::service_common::validation::MAX_RESTORED_ECHO,
+            )
+            .into_owned(),
+        ),
+        sensitive: false,
+    }))
+}
+
+/// AWS's constraint-violation sentence for a value below the minimum its member publishes:
+/// the framework's own clause for that constraint — the submitted value, the member path and
+/// the requirement — in the envelope `service_common::validation_message` renders every AWS
+/// constraint refusal in, so a bound this operation enforces itself and one the boundary
+/// enforces are stated in ONE wording rather than two.
+fn below_minimum(member: &str, value: i32, min: i32) -> String {
+    one_violation_sentence(::smithy_server_runtime::Violation {
+        path: member.to_string(),
+        kind: ::smithy_server_runtime::ViolationKind::MinValue(min.to_string()),
+        value: Some(value.to_string()),
+        sensitive: false,
+    })
+}
+
+/// One violation as a whole refusal MESSAGE: the framework's own clause for the constraint,
+/// in the envelope `service_common::validation_message` renders every AWS constraint refusal
+/// in. The one place the bounds this handler enforces itself are assembled, so none of them
+/// can state a clause or an envelope of its own.
+fn one_violation_sentence(violation: ::smithy_server_runtime::Violation) -> String {
+    let clause = violation.message();
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}
 
 /// The window of a content's text one result reports: its size, how much of the text it opens
 /// ahead of the first match, and the most matches it is positioned by.

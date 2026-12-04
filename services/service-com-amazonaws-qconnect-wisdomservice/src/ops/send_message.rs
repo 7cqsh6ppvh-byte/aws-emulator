@@ -9,7 +9,21 @@
 //! account holds no assistant under, and a `sessionId` that assistant does not hold, are each
 //! the modelled `ResourceNotFoundException` (HTTP 404), worded as every other read of that
 //! missing resource words it — so a session of ANOTHER assistant names nothing here. An
-//! `aiAgentId` the addressed assistant holds no AI agent under is the same refusal.
+//! `aiAgentId` the addressed assistant holds no AI agent under is the same refusal. A
+//! conversation is recorded on a session a CALLER opened, so the session the SERVICE manages
+//! for every assistant (`crate::state::system_session`) holds none to record a turn on and a
+//! submit addressed to it is refused as that same missing session, while `GetSession` still
+//! reports the control-plane record it is.
+//!
+//! What a session can be SENT is then decided by the AI agent that would process the turn:
+//! `DATA` is "the payload for a message of type `DATA`" of an ORCHESTRATED turn
+//! (`MessageData$data`), so a submit of that type is served only where the agent processing
+//! it — the one the request names through `aiAgentId`, or the one the session binds for
+//! `crate::state::AI_AGENT_TYPE_ORCHESTRATION` — is an agent of that type, and is otherwise
+//! refused with the modelled `ValidationException` naming the type the message needs. The
+//! service publishes no built-in agent for that type, so a session answers one only once a
+//! caller has created an agent of it and configured it. Every other `MessageType` is served
+//! whatever the session binds.
 //!
 //! A submitted message is answered out of the data the SESSION is associated with, which is
 //! what its assistant's `KNOWLEDGE_BASE` associations named when the session was created (see
@@ -259,12 +273,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &input.session_id,
                     ));
                 };
+                // A conversation is recorded on a session a CALLER opened: the session the
+                // service manages for every assistant is not one of those, so the message
+                // plane holds none to record a turn on and a submit addressed to it is
+                // refused as the session it cannot find — the same answer, worded the same
+                // way, as a submit naming a session this assistant does not hold. The
+                // service-managed session stays readable through `GetSession`, which reports
+                // the control-plane record it is.
+                if session.origin == crate::state::SESSION_ORIGIN_SYSTEM {
+                    return Err(not_found(
+                        crate::state::MESSAGE_SESSION_NOT_FOUND,
+                        &input.session_id,
+                    ));
+                }
                 // The AI agent that processes the message, when the submit names one: an
                 // agent is reachable only through its assistant, so one this assistant does
                 // not hold names nothing either.
-                if let Some(label) = input.ai_agent_id.as_deref() {
-                    if assistant.ai_agent(label).is_none() {
-                        return Err(not_found(crate::state::MESSAGE_AI_AGENT_NOT_FOUND, label));
+                let named_agent_type = match input.ai_agent_id.as_deref() {
+                    None => None,
+                    Some(label) => match assistant.ai_agent(label) {
+                        None => {
+                            return Err(not_found(
+                                crate::state::MESSAGE_AI_AGENT_NOT_FOUND,
+                                label,
+                            ))
+                        }
+                        Some(agent) => Some(agent.r#type.clone()),
+                    },
+                };
+                // What this session can be SENT is decided by the agent that would process
+                // the turn: the `DATA` type is the payload of an ORCHESTRATED turn, so a
+                // submit of that type is refused unless the agent processing it is of that
+                // type — the one the request names, or the one this session binds for it.
+                // Decided here, out of the resources the route addresses, and so before what
+                // the session could ANSWER out of is looked at: the type a session accepts
+                // does not depend on the data behind it.
+                if input.r#type == crate::state::MESSAGE_TYPE_DATA {
+                    let orchestrated = match named_agent_type.as_deref() {
+                        Some(agent_type) => agent_type == crate::state::AI_AGENT_TYPE_ORCHESTRATION,
+                        None => session
+                            .ai_agent_configuration
+                            .contains_key(crate::state::AI_AGENT_TYPE_ORCHESTRATION),
+                    };
+                    if !orchestrated {
+                        return Err(validation(MESSAGE_DATA_NEEDS_ORCHESTRATION.to_string()));
                     }
                 }
                 (
@@ -570,6 +622,21 @@ fn validation(message: String) -> SendMessageError {
     })
     .into()
 }
+
+/// The text a submit of the `DATA` message type is refused with when the agent that would
+/// process the turn is not an orchestrating one.
+///
+/// The sentence this endpoint's own recorded refusal of such a submit states, reproduced
+/// exactly: it is fixed text — it names the message type the request carried and the AI agent
+/// type that type needs, both of which are the model's own values
+/// (`smithy_query(query="shape",shape="MessageType,AIAgentType")`), and nothing of the
+/// request's resources, ids or values. `MessageData$data` is "the payload for a message of
+/// type `DATA`" of an orchestrated turn, and the service publishes no built-in agent for
+/// [`crate::state::AI_AGENT_TYPE_ORCHESTRATION`] (see `crate::state::BUILT_IN_AI_AGENTS`), so
+/// a session answers one only where a caller has configured an agent of that type.
+const MESSAGE_DATA_NEEDS_ORCHESTRATION: &str =
+    "Cannot send DATA message: this message type is only supported for AI Agents with type \
+     ORCHESTRATION.";
 
 /// The text a submit is refused with when no unique `messageId` was left in the mint's block
 /// of candidates — the same wording this service's other mints are refused with, so a retry is

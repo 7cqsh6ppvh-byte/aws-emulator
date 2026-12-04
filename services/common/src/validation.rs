@@ -1753,7 +1753,13 @@ pub(crate) const FRAMEWORK_ECHO_CEILING: usize = 256;
 
 /// The largest single submitted value restored into a clause by default, and the ceiling a
 /// service that states none is held to (see the module docs).
-const MAX_RESTORED_ECHO: usize = 16 * 1024;
+///
+/// `pub` for the same reason [`quoted_echo_up_to`] is: a HANDLER that words its own clause
+/// about a value no walk ahead of it reported — a bound the model carries where the walk
+/// cannot see it, or a bound the service applies itself — holds what it quotes to the SAME
+/// ceiling a restored clause is held to, so one request cannot draw a longer message through
+/// the handler than through the walk and the two paths cannot drift onto two figures.
+pub const MAX_RESTORED_ECHO: usize = 16 * 1024;
 
 /// The restored bytes all clauses of one message may carry together.
 const MAX_RESTORED_TOTAL: usize = 64 * 1024;

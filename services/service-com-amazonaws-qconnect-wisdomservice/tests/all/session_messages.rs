@@ -28,7 +28,13 @@
 //!   message out of, and associating one afterwards does not change that;
 //! * a submit addressed to an assistant, a session or an AI agent this account does not hold
 //!   is the modelled not-found of that resource, and a session of ANOTHER assistant is not
-//!   this assistant's;
+//!   this assistant's; a conversation is recorded on a session a CALLER opened, so a submit
+//!   addressed to the session the SERVICE manages is refused as a session the message plane
+//!   does not hold, while `GetSession` still reports that record;
+//! * a `DATA` message is the payload of an ORCHESTRATED turn, so a submit of that type is
+//!   served only where the AI agent that processes it — the one the request names, or the one
+//!   the session binds for the type — is of type `ORCHESTRATION`, and is otherwise refused as
+//!   a message type that agent does not support;
 //! * a replayed `clientToken` answers with the turn it already recorded rather than
 //!   submitting the message twice, while the same token carrying a different message is the
 //!   modelled idempotency conflict.
@@ -54,10 +60,26 @@ const ENDPOINT_HOST: &str = "wisdom.us-west-2.amazonaws.com";
 /// names the system-managed session every assistant is provisioned with.
 const ABSENT_UUID: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 
+/// The `sessionId` of the session the SERVICE manages for every assistant, which no
+/// `CreateSession` opened (`tests/all/service_managed_defaults.rs` states what it reports).
+const SYSTEM_SESSION_ID: &str = "00000000-0000-0000-0000-000000000000";
+
 /// Every `MessageType` the model declares
 /// (`smithy_query(query="shape",shape="MessageType")`), which is the set a submit's `type`
 /// member ranges over.
 const MESSAGE_TYPES: [&str; 3] = ["TEXT", "TOOL_USE_RESULT", "DATA"];
+
+/// The `AIAgentType` a `DATA` message is processed by
+/// (`smithy_query(query="shape",shape="AIAgentType")`), and the one type the service
+/// publishes no built-in agent for: `MessageData$data` is "the payload for a message of type
+/// `DATA`", and a submit of that type is only supported for an AI agent of this type, so a
+/// session that is to be sent one is created under an assistant bound to one.
+const AI_AGENT_TYPE_ORCHESTRATION: &str = "ORCHESTRATION";
+
+/// One `AIAgentType` that is NOT the orchestrating one, which the rows below submit a `DATA`
+/// message under to show the rule is about the agent's TYPE
+/// (`smithy_query(query="shape",shape="AIAgentType")`).
+const AI_AGENT_TYPE_MANUAL_SEARCH: &str = "MANUAL_SEARCH";
 
 /// Every `MessageFilterType` the model declares
 /// (`smithy_query(query="shape",shape="MessageFilterType")`).
@@ -89,6 +111,9 @@ const MESSAGE_SESSION_NOT_FOUND: &str = "Session does not exist.";
 const MESSAGE_MESSAGE_NOT_FOUND: &str = "Message does not exist.";
 const MESSAGE_AI_AGENT_NOT_FOUND: &str = "AI Agent does not exist.";
 const MESSAGE_NO_ASSOCIATION: &str = "Could not find Active Association of type KNOWLEDGE_BASE";
+const MESSAGE_DATA_NEEDS_ORCHESTRATION: &str =
+    "Cannot send DATA message: this message type is only supported for AI Agents with type \
+     ORCHESTRATION.";
 
 /// How long a poll for a content's ingestion may run before the suite gives up. Generous on
 /// purpose: the condition it waits for is the clock-owed move to `ACTIVE`, and nothing here
@@ -310,6 +335,65 @@ impl Emulator {
         reply.string("/session/sessionId")
     }
 
+    /// One AI agent of `agent_type` under `assistant_id`, answering with its minted id.
+    ///
+    /// The configuration is the union member the type is configured through, with no member
+    /// of its own set: a create is refused for a configuration of ANOTHER type, which is
+    /// what the pair below keeps in step.
+    async fn ai_agent(&self, assistant_id: &str, agent_type: &str, name: &str) -> String {
+        let created = self
+            .send(
+                "POST",
+                &format!("/assistants/{assistant_id}/aiagents"),
+                Some(json!({
+                    "name": name,
+                    "type": agent_type,
+                    "visibilityStatus": "SAVED",
+                    "configuration": { configuration_member(agent_type): {} },
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case \"AI agent {name}\": expected HTTP 200, got {} with {}",
+            created.status, created.body
+        );
+        created.string("/aiAgent/aiAgentId")
+    }
+
+    /// Bind `ai_agent_id` to `agent_type` on `assistant_id` (`UpdateAssistantAIAgent`), which
+    /// is what the sessions created AFTERWARDS carry for the type.
+    async fn bind_ai_agent(&self, assistant_id: &str, agent_type: &str, ai_agent_id: &str) {
+        let configured = self
+            .send(
+                "POST",
+                &format!("/assistants/{assistant_id}/aiagentConfiguration"),
+                Some(json!({
+                    "aiAgentType": agent_type,
+                    "configuration": { "aiAgentId": ai_agent_id },
+                })),
+            )
+            .await;
+        assert_eq!(
+            configured.status, 200,
+            "case \"bind {agent_type} to {ai_agent_id}\": expected HTTP 200, got {} with {}",
+            configured.status, configured.body
+        );
+    }
+
+    /// One AI agent of type `ORCHESTRATION` under `assistant_id`, bound to the assistant for
+    /// that type, so the sessions created afterwards can be sent a `DATA` message: the
+    /// service publishes no built-in agent for the type, and a submit of that type is only
+    /// supported for an agent of it.
+    async fn orchestration_agent(&self, assistant_id: &str, name: &str) -> String {
+        let ai_agent_id = self
+            .ai_agent(assistant_id, AI_AGENT_TYPE_ORCHESTRATION, name)
+            .await;
+        self.bind_ai_agent(assistant_id, AI_AGENT_TYPE_ORCHESTRATION, &ai_agent_id)
+            .await;
+        ai_agent_id
+    }
+
     /// `SendMessage` of one message to one session.
     async fn send_message(&self, assistant: &str, session: &str, body: Value) -> Reply {
         self.send(
@@ -362,6 +446,17 @@ impl Emulator {
     }
 }
 
+/// The `AIAgentConfiguration` union member one `AIAgentType` is configured through
+/// (`smithy_query(query="shape",shape="AIAgentConfiguration")`: one member per type, named
+/// after it), for the two types this suite creates an agent of.
+fn configuration_member(agent_type: &str) -> &'static str {
+    match agent_type {
+        AI_AGENT_TYPE_ORCHESTRATION => "orchestrationAIAgentConfiguration",
+        AI_AGENT_TYPE_MANUAL_SEARCH => "manualSearchAIAgentConfiguration",
+        other => panic!("case {other:?}: this suite creates no agent of that type"),
+    }
+}
+
 /// A `UuidOrArn` label as it travels in a URL: an ARN's slashes are percent-encoded, which is
 /// what the model's "URLs cannot contain the ARN" note is about.
 fn encode(label: &str) -> String {
@@ -404,7 +499,8 @@ fn message_of(message_type: &str, text: &str) -> Value {
 }
 
 /// A fixture: one assistant with a knowledge base associated BEFORE the session is created,
-/// one stored document, and one session to submit messages to.
+/// an AI agent of the type a `DATA` message needs bound to it, one stored document, and one
+/// session to submit messages to.
 struct Fixture {
     assistant: String,
     knowledge_base: String,
@@ -429,6 +525,12 @@ impl Fixture {
     /// reports itself `ACTIVE` — rather than for a span.
     async fn new(emulator: &Emulator, name: &str) -> Self {
         let assistant = emulator.assistant(&format!("{name}-assistant")).await;
+        // Bound BEFORE any session is created: a session's AI agent bindings are its
+        // assistant's as they stood when it was created, and a `DATA` submit needs the
+        // orchestrating one.
+        emulator
+            .orchestration_agent(&assistant, &format!("{name}-orchestrator"))
+            .await;
         let knowledge_base = emulator.knowledge_base(&format!("{name}-knowledge-base")).await;
         let content = emulator
             .content(&knowledge_base, DOCUMENT_NAME, DOCUMENT_TITLE, DOCUMENT_ASSET)
@@ -1079,10 +1181,14 @@ async fn a_submit_is_refused_for_what_the_session_cannot_answer_out_of() {
             (404, NOT_FOUND, MESSAGE_NO_ASSOCIATION.to_string()),
         ),
         (
+            // A conversation is recorded on a session a CALLER opened, and the service's own
+            // session is not one of those: the message plane holds none to record a turn on,
+            // so the submit is refused as the session it cannot find — while `GetSession`
+            // still reports the control-plane record (`tests/all/service_managed_defaults.rs`).
             "the system-managed session, which the assistant was provisioned with",
             bare.as_str(),
-            "00000000-0000-0000-0000-000000000000",
-            (404, NOT_FOUND, MESSAGE_NO_ASSOCIATION.to_string()),
+            SYSTEM_SESSION_ID,
+            (404, NOT_FOUND, MESSAGE_SESSION_NOT_FOUND.to_string()),
         ),
         (
             "an assistant this account holds none under",
@@ -1120,6 +1226,20 @@ async fn a_submit_is_refused_for_what_the_session_cannot_answer_out_of() {
         answered.status, 200,
         "case \"a session created after the association\": expected HTTP 200, got {} with {}",
         answered.status, answered.body
+    );
+
+    // The service-managed session is refused by the SUBMIT above, not gone: its
+    // control-plane record still reads back, which is what makes that row a statement about
+    // the conversation plane rather than about the session's existence.
+    let system_session = emulator
+        .send("GET", &format!("/assistants/{bare}/sessions/{SYSTEM_SESSION_ID}"), None)
+        .await;
+    assert_eq!(
+        (system_session.status, system_session.string("/session/sessionId")),
+        (200, SYSTEM_SESSION_ID.to_string()),
+        "case \"the system-managed session reads back\": expected HTTP 200 naming \
+         {SYSTEM_SESSION_ID}, got {}",
+        system_session.body
     );
 
     // An AI agent the addressed assistant does not hold names nothing either.
@@ -1318,6 +1438,122 @@ async fn a_replayed_client_token_answers_with_the_turn_it_recorded() {
             "case {case:?}: expected HTTP 409 {CONFLICT:?} for a different message under the \
              same token, got {}",
             conflicting.body
+        );
+    }
+}
+
+/// RULE: a `DATA` message is the payload of an ORCHESTRATED turn, so a submit of that type is
+/// served only where the AI agent that processes it is of type `ORCHESTRATION` — the one the
+/// request names, or the one the session binds for the type — and is otherwise refused 400
+/// `ValidationException` with the sentence that names the type it needs. Every other
+/// `MessageType` is served whatever agent the session binds.
+#[tokio::test]
+async fn a_data_message_is_served_only_for_an_orchestrating_agent() {
+    let emulator = Emulator::new();
+    // The fixture's assistant binds an orchestrating agent; this one binds none, so its
+    // sessions carry no binding for the type.
+    let orchestrated = Fixture::new(&emulator, "orchestrated").await;
+    let plain_assistant = emulator.assistant("unorchestrated-assistant").await;
+    emulator
+        .association(&plain_assistant, &orchestrated.knowledge_base)
+        .await;
+    let plain_session = emulator
+        .session(&plain_assistant, "unorchestrated-session")
+        .await;
+    let search_agent = emulator
+        .ai_agent(&plain_assistant, AI_AGENT_TYPE_MANUAL_SEARCH, "searcher")
+        .await;
+    let orchestrator = emulator
+        .ai_agent(&plain_assistant, AI_AGENT_TYPE_ORCHESTRATION, "orchestrator")
+        .await;
+
+    // The rows differ along what the rule generalises over: the `MessageType` submitted, how
+    // the agent that would process it is chosen (the session's binding, or an `aiAgentId` the
+    // submit names), and that agent's own type.
+    let rows: Vec<(&str, &str, &str, Option<&str>, bool)> = vec![
+        (
+            "a DATA message to a session binding an orchestrating agent",
+            orchestrated.session.as_str(),
+            "DATA",
+            None,
+            true,
+        ),
+        (
+            "a DATA message to a session binding none",
+            plain_session.as_str(),
+            "DATA",
+            None,
+            false,
+        ),
+        (
+            "a DATA message naming an orchestrating agent, to a session binding none",
+            plain_session.as_str(),
+            "DATA",
+            Some(orchestrator.as_str()),
+            true,
+        ),
+        (
+            "a DATA message naming an agent of another type",
+            plain_session.as_str(),
+            "DATA",
+            Some(search_agent.as_str()),
+            false,
+        ),
+        (
+            "a TEXT message to a session binding no orchestrating agent",
+            plain_session.as_str(),
+            "TEXT",
+            None,
+            true,
+        ),
+        (
+            "a TOOL_USE_RESULT message to a session binding no orchestrating agent",
+            plain_session.as_str(),
+            "TOOL_USE_RESULT",
+            None,
+            true,
+        ),
+        (
+            "a TEXT message naming an agent of another type",
+            plain_session.as_str(),
+            "TEXT",
+            Some(search_agent.as_str()),
+            true,
+        ),
+    ];
+
+    for (case, session, message_type, ai_agent_id, served) in rows {
+        let assistant = if session == orchestrated.session.as_str() {
+            orchestrated.assistant.as_str()
+        } else {
+            plain_assistant.as_str()
+        };
+        let mut body = json!({
+            "type": message_type,
+            "message": message_of(message_type, MATCHING_QUESTION),
+        });
+        if let Some(ai_agent_id) = ai_agent_id {
+            body["aiAgentId"] = json!(ai_agent_id);
+        }
+        let reply = emulator.send_message(assistant, session, body).await;
+        if served {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: expected HTTP 200, got {} with {}",
+                reply.status, reply.body
+            );
+            continue;
+        }
+        assert_eq!(
+            reply.refusal(),
+            (
+                400,
+                VALIDATION.to_string(),
+                MESSAGE_DATA_NEEDS_ORCHESTRATION.to_string()
+            ),
+            "case {case:?}: expected HTTP 400 {VALIDATION:?} \
+             {MESSAGE_DATA_NEEDS_ORCHESTRATION:?}, got {}",
+            reply.body
         );
     }
 }
