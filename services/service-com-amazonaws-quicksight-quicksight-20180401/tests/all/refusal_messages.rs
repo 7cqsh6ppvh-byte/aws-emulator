@@ -2563,3 +2563,483 @@ async fn the_surface_follows_the_route_not_a_label_that_reads_like_the_namespace
     assert_each_refusal_states_its_id_where_its_surface_states_it(&harness, &rows, &mut reported)
         .await;
 }
+
+// =============================================================================
+// The refusals the request's own VALUES earn, before any handler runs
+// =============================================================================
+//
+// The suites below are about the other half of this service's refusal wording: a request
+// whose values break the model's own constraints, which the framework refuses before a
+// handler runs and which QuickSight states in AWS's constraint envelope —
+// `N validation error(s) detected: <clause>` — with three renderings of its own
+// (`src/service/validation.rs`), plus the one class it answers in a modelled error of its
+// own (`src/service/ingestion_identifier.rs`).
+//
+// Each table varies what the rule generalises over — the operation, the member, the
+// expression or bound the model declares, the form and the length of the submitted value —
+// rather than re-running one call.
+
+/// A UUID the `AutomateId` pattern admits, for the automation route's two labels, so the
+/// only value a case refuses is the one it is about.
+/// Source: smithy_query(query="operation", operation="StartAutomationJob") — `AutomateId`
+/// is `^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`.
+const AUTOMATION_UUID: &str = "123e4567-e89b-42d3-a456-426614174000";
+
+/// The response header `restJson1` conveys a failure's error SHAPE in, which is what an
+/// SDK resolves the error class from.
+const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
+
+/// The error class the JSON protocols answer a constraint refusal with, and the one the
+/// framework's own envelope names.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The error class every operation that addresses an ingestion models for a parameter whose
+/// value is not valid.
+/// Source: smithy_query(query="operation",
+/// operation="CancelIngestion,CreateIngestion,DescribeIngestion").
+const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
+
+/// The member the framework's synthetic constraint envelope carries its text in.
+const FRAMEWORK_TEXT_MEMBER: &str = "message";
+
+/// The member `InvalidParameterValueException` declares its text in.
+/// Source: smithy_query(query="shape", shape="InvalidParameterValueException").
+const MODELLED_TEXT_MEMBER: &str = "Message";
+
+/// One case of the constraint-envelope tables: a call, and the whole sentence its refusal
+/// states.
+struct ClauseRow {
+    case: &'static str,
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+    /// The envelope's whole text, which is what a client reads and asserts on.
+    message: String,
+}
+
+/// Drive each row and hold its refusal to the status, the error class and the exact
+/// sentence the constraint envelope states.
+async fn assert_each_row_states_the_constraint_envelope(harness: &Harness, rows: &[ClauseRow]) {
+    for row in rows {
+        let (status, body, headers) = harness
+            .call_reporting_headers(WEST, row.method, &row.path, row.body.clone())
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected the constraint refusal's 400, got {status} with {body}",
+            row.case
+        );
+        let shape = headers
+            .get(ERROR_TYPE_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert_eq!(
+            shape, VALIDATION_EXCEPTION,
+            "case {:?}: expected the constraint refusal's error class, got {shape:?}",
+            row.case
+        );
+        let stated = body[FRAMEWORK_TEXT_MEMBER].as_str().unwrap_or_default();
+        assert_eq!(
+            stated, row.message,
+            "case {:?}: expected {:?}, got {stated:?}",
+            row.case, row.message
+        );
+    }
+}
+
+/// A `@pattern` clause quotes the expression the service ADVERTISES — the model's
+/// expression without the `^`/`$` pair that makes its match total — whichever member,
+/// whichever operation, and whether the value itself is quoted back or withheld.
+///
+/// The rows span the three places such a value arrives in: a `@sensitive` body member whose
+/// value a clause never states, a plain body member, and a path label; and the two
+/// expression forms the model writes, one wrapped in that pair and one that carries no
+/// anchors at all.
+/// Source: smithy_query(query="operation",
+/// operation="StartAutomationJob,StartDashboardSnapshotJob,DescribeNamespace") —
+/// `SensitiveIOPayload`, `ShortRestrictiveResourceId`, `AwsAccountId` and `Namespace`.
+#[tokio::test]
+async fn a_pattern_clause_quotes_the_expression_without_the_models_anchors() {
+    let harness = Harness::new();
+    let jobs = format!(
+        "/accounts/{ACCOUNT}/automation-groups/{AUTOMATION_UUID}/automations/\
+         {AUTOMATION_UUID}/jobs"
+    );
+    let rows = vec![
+        ClauseRow {
+            case: "the automation payload, whose value the model withholds",
+            method: "POST",
+            path: jobs.clone(),
+            body: Some(json!({ "InputPayload": "a payload with no object in it" })),
+            message: "1 validation error detected: Value at 'inputPayload' failed to satisfy \
+                      constraint: Member must satisfy regular expression pattern: \
+                      [\\s\\S]*[{\\[].*[}\\]]\\s*"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "a snapshot job id outside its grammar",
+            method: "POST",
+            path: format!("/accounts/{ACCOUNT}/dashboards/snapshot-dash/snapshot-jobs"),
+            body: Some(json!({
+                "SnapshotJobId": "job one!",
+                "SnapshotConfiguration": {
+                    "FileGroups": [{
+                        "Files": [{
+                            "FormatType": "PDF",
+                            "SheetSelections": [{ "SheetId": "sheet-1", "SelectionScope": "ALL_VISUALS" }],
+                        }],
+                    }],
+                },
+            })),
+            message: "1 validation error detected: Value at 'snapshotJobId' failed to \
+                      satisfy constraint: Member must satisfy regular expression pattern: \
+                      [\\w\\-]+"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "an account id of the right length that is not twelve digits",
+            method: "GET",
+            path: "/accounts/notanaccount/namespaces/default".to_string(),
+            body: None,
+            message: "1 validation error detected: Value at 'awsAccountId' \
+                      failed to satisfy constraint: Member must satisfy regular expression \
+                      pattern: [0-9]{12}"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "a namespace name outside its grammar",
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/namespaces/not%20a%20namespace"),
+            body: None,
+            message: "1 validation error detected: Value at 'namespace' failed \
+                      to satisfy constraint: Member must satisfy regular expression pattern: \
+                      [a-zA-Z0-9._-]*"
+                .to_string(),
+        },
+    ];
+    assert_each_row_states_the_constraint_envelope(&harness, &rows).await;
+}
+
+/// A clause states the value the request carried for a `@length` requirement ALONE: every
+/// other requirement — a `@range`'s bound, an enumerated type's value set — is the rule
+/// itself, and its clause names the member and that rule and no value.
+///
+/// The rows take the two members whose ranges this service declares on a request parameter
+/// and a page size, each at its maximum and its minimum and one far outside the range to
+/// show the sentence does not vary with the number; an enumerated member, so the rule is
+/// shown to be the constraint class's rather than one trait's; and a `@length`, which does
+/// state what was measured.
+/// Source: smithy_query(query="operation",
+/// operation="PredictQAResults,ListDataSets,ListIngestions,DescribeNamespace") —
+/// `MaxTopicsToConsider` is `@range` 1..4, both page sizes are `@range` 1..100,
+/// `IncludeGeneratedAnswer` is an enum of INCLUDE/EXCLUDE and `Namespace` is `@length`
+/// 0..64.
+#[tokio::test]
+async fn only_a_length_clause_states_the_value_the_request_carried() {
+    let harness = Harness::new();
+    let predict = format!("/accounts/{ACCOUNT}/qa/predict");
+    let question = json!({ "QueryText": "which region sells most?" });
+    let with_topics = |topics: i64| {
+        let mut body = question.clone();
+        body["MaxTopicsToConsider"] = json!(topics);
+        Some(body)
+    };
+    let over_length_namespace = "n".repeat(65);
+    let rows = vec![
+        ClauseRow {
+            case: "one topic past the maximum",
+            method: "POST",
+            path: predict.clone(),
+            body: with_topics(5),
+            message: "1 validation error detected: Value at 'maxTopicsToConsider' failed to \
+                      satisfy constraint: Member must have value less than or equal to 4"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "far past the maximum",
+            method: "POST",
+            path: predict.clone(),
+            body: with_topics(4_000),
+            message: "1 validation error detected: Value at 'maxTopicsToConsider' failed to \
+                      satisfy constraint: Member must have value less than or equal to 4"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "below the minimum",
+            method: "POST",
+            path: predict.clone(),
+            body: with_topics(0),
+            message: "1 validation error detected: Value at 'maxTopicsToConsider' failed to \
+                      satisfy constraint: Member must have value greater than or equal to 1"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "a page size past its maximum",
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/data-sets?max-results=101"),
+            body: None,
+            message: "1 validation error detected: Value at 'maxResults' failed to satisfy \
+                      constraint: Member must have value less than or equal to 100"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "another call's page size below its minimum",
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/data-sets/range-set/ingestions?max-results=0"),
+            body: None,
+            message: "1 validation error detected: Value at 'maxResults' failed to satisfy \
+                      constraint: Member must have value greater than or equal to 1"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "a value outside an enumerated member's value set",
+            method: "POST",
+            path: predict.clone(),
+            body: Some(json!({
+                "QueryText": "which region sells most?",
+                "IncludeGeneratedAnswer": "MAYBE",
+            })),
+            message: "1 validation error detected: Value at 'includeGeneratedAnswer' failed to \
+                      satisfy constraint: Member must satisfy enum value set: [INCLUDE, EXCLUDE]"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "a name past its length maximum states what was measured",
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/namespaces/{over_length_namespace}"),
+            body: None,
+            message: format!(
+                "1 validation error detected: Value '{over_length_namespace}' at 'namespace' \
+                 failed to satisfy constraint: Member must have length less than or equal to 64"
+            ),
+        },
+    ];
+    assert_each_row_states_the_constraint_envelope(&harness, &rows).await;
+}
+
+/// A clause about a COLLECTION quotes the collection the way a collection renders, and
+/// never the validating walk's own size summary: an empty list is `[]` and an empty map is
+/// `{}`.
+///
+/// The rows take an empty list at the top level of a request and one nested inside a
+/// structure, so the rendering is shown to belong to the member's TYPE rather than to its
+/// depth; the closing assertion is that no clause of either answer carries the walk's
+/// summary.
+/// Source: smithy_query(query="shape", shape="SnapshotConfiguration,SnapshotFileGroup") —
+/// `FileGroups` is `@length` 1..7 and `Files` is `@length` 1..1.
+#[tokio::test]
+async fn a_collection_clause_quotes_the_collection_and_never_a_count() {
+    let harness = Harness::new();
+    let snapshot_jobs = format!("/accounts/{ACCOUNT}/dashboards/snapshot-dash/snapshot-jobs");
+    let rows = vec![
+        ClauseRow {
+            case: "the required file groups sent empty",
+            method: "POST",
+            path: snapshot_jobs.clone(),
+            body: Some(json!({
+                "SnapshotJobId": "snapshot-job-1",
+                "SnapshotConfiguration": { "FileGroups": [] },
+            })),
+            message: "1 validation error detected: Value '[]' at \
+                      'snapshotConfiguration.fileGroups' failed to satisfy constraint: Member \
+                      must have length greater than or equal to 1"
+                .to_string(),
+        },
+        ClauseRow {
+            case: "a list nested inside a file group sent empty",
+            method: "POST",
+            path: snapshot_jobs.clone(),
+            body: Some(json!({
+                "SnapshotJobId": "snapshot-job-2",
+                "SnapshotConfiguration": { "FileGroups": [{ "Files": [] }] },
+            })),
+            message: "1 validation error detected: Value '[]' at \
+                      'snapshotConfiguration.fileGroups.1.member.files' failed to satisfy \
+                      constraint: Member must have length greater than or equal to 1"
+                .to_string(),
+        },
+    ];
+    assert_each_row_states_the_constraint_envelope(&harness, &rows).await;
+
+    for row in &rows {
+        let (_, body) = harness
+            .call_in_region(WEST, row.method, &row.path, row.body.clone())
+            .await;
+        let stated = body[FRAMEWORK_TEXT_MEMBER].as_str().unwrap_or_default();
+        assert!(
+            !stated.contains(" items") && !stated.contains(" entries"),
+            "case {:?}: a clause must never carry the walk's own size summary, got {stated:?}",
+            row.case
+        );
+    }
+}
+
+/// One case of the ingestion-identifier table: the call, and the identifier it addresses
+/// its ingestion with.
+struct IngestionIdRow {
+    case: &'static str,
+    method: &'static str,
+    ingestion_id: String,
+}
+
+/// A value outside the ingestion identifier's modelled grammar is refused with the error
+/// those operations MODEL for a parameter whose value is not valid — its own error class,
+/// its own body member, and QuickSight's own sentence naming the member and the value the
+/// request sent — rather than with the framework's constraint envelope.
+///
+/// The rows span the three operations that address an ingestion by that label, the two
+/// halves of the grammar the model declares for it (the characters it admits and the length
+/// it may reach), and several forms and lengths of offending value.
+/// Source: smithy_query(query="operation",
+/// operation="CancelIngestion,CreateIngestion,DescribeIngestion") — `IngestionId` is
+/// `@length` 1..128 over `@pattern` `^[a-zA-Z0-9-_]+$`, and each operation models
+/// `InvalidParameterValueException` (`@httpError` 400, members `Message` and `RequestId`).
+#[tokio::test]
+async fn an_ingestion_identifier_outside_its_grammar_earns_the_modelled_refusal() {
+    let harness = Harness::new();
+    let over_length = "i".repeat(129);
+    let far_over_length = "ingestion-".repeat(40);
+    let rows = vec![
+        IngestionIdRow {
+            case: "the cancel, one character past the maximum",
+            method: "DELETE",
+            ingestion_id: over_length.clone(),
+        },
+        IngestionIdRow {
+            case: "the read, far past the maximum",
+            method: "GET",
+            ingestion_id: far_over_length.clone(),
+        },
+        IngestionIdRow {
+            case: "the create, past the maximum",
+            method: "PUT",
+            ingestion_id: over_length.clone(),
+        },
+        IngestionIdRow {
+            case: "the cancel, a character the grammar does not admit",
+            method: "DELETE",
+            ingestion_id: "ingestion.one".to_string(),
+        },
+        IngestionIdRow {
+            case: "the read, a character the grammar does not admit",
+            method: "GET",
+            ingestion_id: "ingestion~two".to_string(),
+        },
+        IngestionIdRow {
+            case: "the create, a character the grammar does not admit",
+            method: "PUT",
+            ingestion_id: "ingestion:three".to_string(),
+        },
+    ];
+
+    for row in &rows {
+        let path = format!(
+            "/accounts/{ACCOUNT}/data-sets/ingestion-id-set/ingestions/{}",
+            row.ingestion_id
+        );
+        let (status, body, headers) = harness
+            .call_reporting_headers(WEST, row.method, &path, None)
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected the modelled refusal's 400, got {status} with {body}",
+            row.case
+        );
+        let shape = headers
+            .get(ERROR_TYPE_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert_eq!(
+            shape, INVALID_PARAMETER_VALUE,
+            "case {:?}: expected the error class the operation models, got {shape:?}",
+            row.case
+        );
+        let expected = format!(
+            "Invalid IngestionId. Check if it contains invalid characters or exceeds length \
+             limit: {}",
+            row.ingestion_id
+        );
+        let stated = body[MODELLED_TEXT_MEMBER].as_str().unwrap_or_default();
+        assert_eq!(
+            stated, expected,
+            "case {:?}: expected {expected:?}, got {stated:?}",
+            row.case
+        );
+        assert!(
+            body.get(FRAMEWORK_TEXT_MEMBER).is_none(),
+            "case {:?}: the text must travel in the member the model declares alone, got {body}",
+            row.case
+        );
+    }
+}
+
+/// The identifier rule refuses nothing the model admits: an identifier INSIDE its grammar
+/// reaches the handler, which answers for the resource the request addressed — and a
+/// request that breaks the identifier's grammar AND another member's constraint keeps the
+/// constraint envelope, which is what states several clauses at once.
+#[tokio::test]
+async fn an_admissible_ingestion_identifier_reaches_the_handler() {
+    let harness = Harness::new();
+    let set = "ingestion-control-set";
+    let admissible = [
+        ("the shortest value the grammar admits", "i".to_string()),
+        ("the longest value the grammar admits", "i".repeat(128)),
+        (
+            "a value holding each class of character the grammar admits",
+            "Ingestion-9_x".to_string(),
+        ),
+    ];
+    for (case, ingestion_id) in admissible {
+        let path = format!("/accounts/{ACCOUNT}/data-sets/{set}/ingestions/{ingestion_id}");
+        for method in ["GET", "DELETE"] {
+            let (status, body, headers) = harness
+                .call_reporting_headers(WEST, method, &path, None)
+                .await;
+            assert_eq!(
+                status, 404,
+                "case {case:?} ({method}): an admissible identifier must reach the handler, got \
+                 {status} with {body}"
+            );
+            let shape = headers
+                .get(ERROR_TYPE_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            assert_eq!(
+                shape, "ResourceNotFoundException",
+                "case {case:?} ({method}): expected the handler's own miss, got {shape:?}"
+            );
+        }
+    }
+
+    // The identifier beside another member's constraint: more than one member is wrong, so
+    // the answer is the envelope that states a clause for each.
+    let (status, body, headers) = harness
+        .call_reporting_headers(
+            WEST,
+            "GET",
+            &format!("/accounts/nope/data-sets/{set}/ingestions/ingestion.one"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"two members outside their grammars\": expected 400, got {status} with {body}"
+    );
+    let shape = headers
+        .get(ERROR_TYPE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert_eq!(
+        shape, VALIDATION_EXCEPTION,
+        "case \"two members outside their grammars\": expected the constraint envelope's class, \
+         got {shape:?}"
+    );
+    let stated = body[FRAMEWORK_TEXT_MEMBER].as_str().unwrap_or_default();
+    for member in ["awsAccountId", "ingestionId"] {
+        assert!(
+            stated.contains(&format!("at '{member}'")),
+            "case \"two members outside their grammars\": expected a clause for {member}, got \
+             {stated:?}"
+        );
+    }
+}

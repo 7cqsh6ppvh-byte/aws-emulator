@@ -244,6 +244,22 @@ pub fn ingestion_status_message(ingestion_arn: &str, status: &str) -> String {
     format!("{INGESTION} {ingestion_arn} is in status {status}")
 }
 
+/// The refusal QuickSight reports for an identifier whose value lies outside the grammar
+/// the model declares for it: the member the request carried the value in, as the model
+/// spells that member, and the value exactly as the request sent it.
+///
+/// ONE sentence for both halves of such a grammar — the characters the identifier admits
+/// and the length it may reach — because the service states one refusal for the member
+/// rather than one per bound, and the caller fixes the value from this text alone. The
+/// value is the only variable part beside the member name, and it is the request's own:
+/// nothing about it is read from the service's state.
+pub fn invalid_identifier_message(member: &str, value: &str) -> String {
+    format!(
+        "Invalid {member}. Check if it contains invalid characters or exceeds length limit: \
+         {value}"
+    )
+}
+
 /// The sentence a refresh of a data set that is not held in SPICE is refused with.
 ///
 /// An ingestion loads a data set's rows into SPICE, so what forbids the call is the

@@ -24,8 +24,8 @@
 //!   correctly. The default returns `None`, so every request resolves through the
 //!   generated routing table. Return `Some(op)` to route one yourself.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. This service words it itself, in one place for every
+//!   constrained member of every operation: see [`validation`].
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -51,6 +51,8 @@ use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
 pub mod error_document_request_id;
+pub mod ingestion_identifier;
+pub mod validation;
 pub mod wire;
 
 /// The `com-amazonaws-quicksight-quicksight-20180401` emulated service: the generated [`ServiceDefinition`] plus
@@ -65,10 +67,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// borrow of it.
     protocol: wire::RequestIdMirroredRestJson,
     /// The wrapper every request the generated routing table can serve is served through,
-    /// which states the request id in the error document of the refusals whose surface
+    /// which answers a request whose ingestion identifier lies outside its modelled grammar
+    /// with the error those operations model for it (see [`ingestion_identifier`]) and
+    /// otherwise states the request id in the error document of the refusals whose surface
     /// states it there (see [`error_document_request_id`]). Held rather than built per
     /// request: [`Service::override_operation`] hands back a borrow of it.
-    request_id_document: error_document_request_id::NamespaceScopedRequestIdOperation,
+    request_id_document: ingestion_identifier::IngestionIdCheckedOperation<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -79,7 +83,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             protocol: wire::RequestIdMirroredRestJson::new(),
-            request_id_document: error_document_request_id::NamespaceScopedRequestIdOperation,
+            request_id_document: ingestion_identifier::IngestionIdCheckedOperation::new(),
         }
     }
 }
@@ -107,8 +111,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
         // Every request the generated routing table can serve is served through the
-        // wrapper that owns the document half of the request-id rule (see
-        // [`error_document_request_id`]): it delegates to that same table entry, so the
+        // wrapper that owns this service's two pre-handler rules — the modelled refusal of
+        // an ingestion identifier outside its grammar (see [`ingestion_identifier`]) and
+        // the document half of the request-id rule (see [`error_document_request_id`]).
+        // Every other request is delegated to that same table entry, so the
         // routing stays the model's and the framework still owns the whole
         // deserialize → validate → handle → serialize sequence. A request whose method and
         // path name no modelled operation is declined here, so the framework answers it as
@@ -125,16 +131,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared bound) to let this service
+        // reword it. The wording is this service's own, in one place for every
+        // constrained member of every operation: the AWS constraint envelope, with the
+        // three renderings QuickSight's own refusals carry — see [`validation`], which
+        // states the rules and the code that travels with the message.
+        validation::refusal(refusal)
     }
 
     fn override_routing_error(
