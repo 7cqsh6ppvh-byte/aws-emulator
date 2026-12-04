@@ -221,7 +221,7 @@ async fn the_account_holds_the_role_aws_creates_for_each_of_its_account_wide_ser
             .unwrap_or_else(|error| panic!("case {case:?}: {error} in {trust_policy:?}"));
         assert_eq!(
             document["Statement"][0]["Principal"]["Service"],
-            serde_json::json!(*service_principal),
+            serde_json::json!([*service_principal]),
             "case {case:?}: expected the trust policy to name the service, got {:?}",
             document["Statement"][0]["Principal"]["Service"]
         );

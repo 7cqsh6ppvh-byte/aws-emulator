@@ -41,6 +41,7 @@ pub mod password_history;
 pub mod permissions_boundary;
 pub mod policy_arn_identity;
 pub mod policy_document_reports;
+pub mod policy_element_order;
 pub mod policy_statement_grammar;
 pub mod reported_entities;
 pub mod reported_services;
@@ -88,6 +89,7 @@ pub use password_history::*;
 pub use permissions_boundary::*;
 pub use policy_arn_identity::*;
 pub use policy_document_reports::*;
+pub use policy_element_order::*;
 pub use policy_statement_grammar::*;
 pub use reported_entities::*;
 pub use reported_services::*;
@@ -261,6 +263,17 @@ pub const MAX_INSTANCE_PROFILES_PER_ACCOUNT: usize = 1_000;
 /// documentation says "the error message describes the limit exceeded". It is also
 /// what stops the policy map growing without end.
 pub const MAX_POLICIES_PER_ACCOUNT: usize = 1_500;
+
+/// The size, in non-whitespace characters, of the trust policy ONE role may carry.
+/// AWS's "IAM and STS character quotas" page gives "Role trust policy length:
+/// 2,048 characters", measured the way every other policy-size quota of this service
+/// is ([`policy_document_characters`], which skips whitespace because IAM "doesn't
+/// count whitespace when calculating the size of a policy against this limitation");
+/// a `CreateRole` or `UpdateAssumeRolePolicy` carrying a longer document is refused
+/// with `LimitExceededException`, whose documentation says "the error message
+/// describes the limit exceeded" — here by the quota's own name
+/// ([`trust_policy_size_quota_exceeded`]).
+pub const MAX_ROLE_TRUST_POLICY_CHARACTERS: usize = 2_048;
 
 /// The size, in non-whitespace characters, of one managed policy document. AWS's
 /// "IAM and STS character quotas" page gives "Managed policy size: 6,144
@@ -2226,19 +2239,21 @@ pub fn service_linked_role_path(service_principal: &str) -> String {
 /// Computed from the principal, so the document a read returns says which service
 /// controls the role rather than being a fixed blob.
 ///
-/// Written in the order a policy document states a statement in — the language version, then
-/// the statement's effect, the principal it names and the action it allows. Building it out of
-/// a JSON map instead would answer with the members sorted by name (the order a map holds them
-/// in), which is not the order any policy document AWS serves carries, and a client that diffs
-/// or hashes the document it read to detect drift reads the order as part of it. The PRINCIPAL
-/// is written by the JSON serializer, so a value carrying a quote or a backslash is escaped
-/// rather than breaking the document.
+/// The TEXT is the service's own, not a caller's, and a read of such a role reports it as the
+/// service wrote it — so its shape and its spacing are part of what the document is. RECORDED
+/// behaviour (the wire corpus `simparity-wire-aws-v1` records `CreateServiceLinkedRole` answering
+/// with it): a space follows every `:` and `,` between the JSON tokens, the statement states the
+/// action it allows first and names no `Sid`, and both the action and the service principal are
+/// written as one-element ARRAYS — `{"Action": ["sts:AssumeRole"], …, "Principal": {"Service":
+/// ["<service principal>"]}}` — which is the form a policy linter reading those members as lists
+/// expects. The PRINCIPAL is written by the JSON serializer, so a value carrying a quote or a
+/// backslash is escaped rather than breaking the document.
 pub fn service_linked_role_trust_policy(service_principal: &str) -> String {
     let principal = ::serde_json::Value::String(service_principal.to_string()).to_string();
     format!(
-        "{{\"Version\":\"{POLICY_LANGUAGE_VERSION}\",\"Statement\":[{{\"Effect\":\"Allow\",\
-         \"Principal\":{{\"Service\":{principal}}},\
-         \"Action\":\"sts:AssumeRole\"}}]}}"
+        "{{\"Version\": \"{POLICY_LANGUAGE_VERSION}\", \"Statement\": \
+         [{{\"Action\": [\"sts:AssumeRole\"], \"Effect\": \"Allow\", \
+         \"Principal\": {{\"Service\": [{principal}]}}}}]}}"
     )
 }
 
@@ -3644,6 +3659,20 @@ pub fn instance_profile_role_quota_exceeded(quota: usize) -> String {
 /// that entity ([`inline_policy_size_exceeded`]).
 pub fn policy_size_quota_exceeded(quota: usize) -> String {
     format!("Cannot exceed quota for PolicySize: {quota}")
+}
+
+/// The message IAM refuses a role's TRUST policy past its size quota with — the fixed
+/// text `Cannot exceed quota for ACLSizePerRole: ` and the quota itself
+/// ([`MAX_ROLE_TRUST_POLICY_CHARACTERS`]).
+///
+/// The quota NAME is what identifies which of the operation's several `LimitExceeded`
+/// causes fired, and the one IAM names for a trust document past the role's own limit is
+/// `ACLSizePerRole` — recorded behaviour for a `CreateRole` and an
+/// `UpdateAssumeRolePolicy` carrying one. The sentence is shaped like every other
+/// `Cannot exceed quota for <quota>: <limit>` refusal in this crate
+/// ([`policy_size_quota_exceeded`]) and carries nothing of the role or the document.
+pub fn trust_policy_size_quota_exceeded(quota: usize) -> String {
+    format!("Cannot exceed quota for ACLSizePerRole: {quota}")
 }
 
 /// The message IAM refuses an INLINE policy document past the embedding entity's

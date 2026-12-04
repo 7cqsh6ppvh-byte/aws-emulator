@@ -253,6 +253,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A role's trust policy is bounded by the role's own QUOTA, which is far below what
+        // `policyDocumentType` admits: a replacement past it is refused for its SIZE before it
+        // is read as a policy at all, with the quota the refusal names
+        // (`crate::state::trust_policy_size_quota_exceeded`) and nothing of the role or the
+        // document, and the role keeps the document it already held. The measure is the one
+        // every policy-size quota of this service is taken by
+        // (`crate::state::policy_document_characters`).
+        if crate::state::policy_document_characters(&input.policy_document)
+            > crate::state::MAX_ROLE_TRUST_POLICY_CHARACTERS
+        {
+            return Err(UpdateAssumeRolePolicyErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::trust_policy_size_quota_exceeded(
+                        crate::state::MAX_ROLE_TRUST_POLICY_CHARACTERS,
+                    )),
+                },
+            )
+            .into());
+        }
+
         // A trust policy is "the policy that grants an entity permission to assume the
         // role", and it must be an IAM JSON policy document, not merely the non-empty
         // string `policyDocumentType`'s pattern asks for — and a resource-based one, so

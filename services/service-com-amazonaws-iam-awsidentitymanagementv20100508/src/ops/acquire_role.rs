@@ -540,6 +540,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The rendered document is bounded by the role's own trust-policy QUOTA, the same one
+        // the operations taking a trust policy from a caller are bounded by: a template whose
+        // replacement values render a document past it would create a role carrying a trust
+        // policy no role may hold, so the acquisition is refused with the quota the refusal
+        // names (`crate::state::trust_policy_size_quota_exceeded`) and nothing is created.
+        if assume_role_policy_document.as_deref().is_some_and(|document| {
+            crate::state::policy_document_characters(document)
+                > crate::state::MAX_ROLE_TRUST_POLICY_CHARACTERS
+        }) {
+            return Err(AcquireRoleErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::trust_policy_size_quota_exceeded(
+                        crate::state::MAX_ROLE_TRUST_POLICY_CHARACTERS,
+                    )),
+                },
+            )
+            .into());
+        }
+
         // "A list of inline policy templates that the service embeds in roles that you
         // create from this template": each one's name and document rendered, each document
         // held to the identity-policy grammar, and the set held to the role inline-policy

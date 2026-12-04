@@ -6,17 +6,20 @@
 //! operation:
 //!
 //! * a CREATE answers with the policy document the REQUEST carried, while the account holds
-//!   IAM's rendering of it — the whitespace between the JSON tokens dropped, a one-element
-//!   string-or-array element written as the string it names, an account principal named by an
-//!   id alone written as that account's root-user ARN — and that rendering is what every later
-//!   READ of the role reports (`GetRole`, `ListRoles`). Both forms are percent-encoded, which
+//!   IAM's rendering of it — the whitespace between the JSON tokens dropped, the policy's
+//!   elements in the order a held policy states them, a one-element string-or-array element
+//!   written as the string it names, an account principal named by an id alone written as that
+//!   account's root-user ARN — and that rendering is what every later READ of the role reports
+//!   (`GetRole`, `ListRoles`). Both forms are percent-encoded, which
 //!   is how every IAM response carries a policy document ("policies returned by this operation
 //!   are URL-encoded compliant with RFC 3986", `GetRole`), so this suite reads each of them
-//!   through the runtime's own URI decoder.
+//!   through the runtime's own URI decoder. The ORDER half of that rendering is driven over its
+//!   own table in `tests/all/trust_policy_element_order.rs`.
 //! * the trust document of a SERVICE-LINKED role is the one statement that lets the linked
-//!   service assume it, written in the order a policy document states a statement in — the
-//!   language version, then the effect, the principal and the action — since what a client
-//!   hashes or diffs to detect drift is the document's text.
+//!   service assume it, written as the SERVICE writes it rather than as a caller's document is
+//!   rendered — a space after each `:` and `,`, the statement's action first, and the action and
+//!   the service principal each spelled as a one-element array — since what a client hashes or
+//!   diffs to detect drift is the document's text.
 //!
 //! No single recorded request is the specification, so every suite here is a TABLE whose rows
 //! differ along what the rule generalises over: the spacing of the submitted document, the list
@@ -232,16 +235,20 @@ async fn the_stored_rendering_is_a_fixed_point_of_a_write_back() {
 }
 
 /// The trust document of a service-linked role linked to `service_principal`: the one statement
-/// that lets that service assume it, in the order a policy document states a statement in.
+/// that lets that service assume it, as the SERVICE writes it.
+///
+/// RECORDED behaviour (the wire corpus `simparity-wire-aws-v1`, the service-linked-role
+/// fixtures): the text carries a space after each `:` and `,`, its statement states the action it
+/// allows first and names no `Sid`, and both the action and the service principal are written as
+/// one-element ARRAYS — so a client reading those members as lists reads lists.
 fn service_linked_trust_document(service_principal: &str) -> String {
     format!(
-        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Principal":{{"Service":"{service_principal}"}},"Action":"sts:AssumeRole"}}]}}"#
+        r#"{{"Version": "2012-10-17", "Statement": [{{"Action": ["sts:AssumeRole"], "Effect": "Allow", "Principal": {{"Service": ["{service_principal}"]}}}}]}}"#
     )
 }
 
 /// RULE: a service-linked role's trust document names the service the role is linked to, written
-/// in the order a policy states a statement in — and the create and every later read report that
-/// one text.
+/// as the service writes it — and the create and every later read report that one text.
 #[tokio::test]
 async fn a_service_linked_roles_trust_document_names_its_service_in_the_order_a_policy_states_it()
 {

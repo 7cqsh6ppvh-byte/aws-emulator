@@ -553,11 +553,13 @@ pub(crate) async fn page(
 #[tokio::test]
 async fn a_trust_policy_of_any_size_is_reported_encoded_in_full() {
     // Rows: how many statements the document carries, which is what its LENGTH varies with —
-    // one statement, a handful, and one two orders of magnitude larger, which is a document of
-    // thousands of characters and so a report of tens of thousands, still inside the member's
-    // `@length 1..131072` (`smithy_query(query="shape",shape="policyDocumentType")`). The
-    // recorded case is one statement; these are the same rule at other sizes.
-    for statements in [1_usize, 7, 200] {
+    // one statement, a handful, and one an order of magnitude larger, which is a document of
+    // over a thousand characters and so a report of several thousand, still inside the role's
+    // own trust-policy quota (`crate::role_trust_policy_size_quota`, 2,048 characters) and the
+    // member's `@length 1..131072`
+    // (`smithy_query(query="shape",shape="policyDocumentType")`). The recorded case is one
+    // statement; these are the same rule at other sizes.
+    for statements in [1_usize, 7, 15] {
         let document = trust_policy_of_statements(statements);
         let router = router();
         let role = format!("size-role-{statements}");

@@ -45,7 +45,10 @@ type JsonValue<'a> = jsonc_parser::ast::Value<'a>;
 /// Strict JSON, not JSONC: an IAM policy document is plain JSON, so a comment, a trailing
 /// comma or an unquoted property name is no document at all — the same reading the
 /// validator that admitted the document took of it.
-const STRICT_JSON: jsonc_parser::ParseOptions = jsonc_parser::ParseOptions {
+///
+/// Shared with the other reading of a policy document's text ([`super::policy_element_order`]),
+/// so the two cannot diverge on what strict JSON means.
+pub(crate) const STRICT_JSON: jsonc_parser::ParseOptions = jsonc_parser::ParseOptions {
     allow_comments: false,
     allow_loose_object_property_names: false,
     allow_trailing_commas: false,

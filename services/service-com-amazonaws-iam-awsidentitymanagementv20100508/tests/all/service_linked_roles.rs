@@ -229,13 +229,13 @@ async fn create_service_linked_role_persists_the_role_and_get_role_returns_it() 
         );
         assert_eq!(
             statement["Principal"]["Service"],
-            serde_json::json!(case.service_principal),
+            serde_json::json!([case.service_principal]),
             "case {label:?}: expected the trust policy to name the service principal, got {:?}",
             statement["Principal"]["Service"]
         );
         assert_eq!(
             statement["Action"],
-            serde_json::json!("sts:AssumeRole"),
+            serde_json::json!(["sts:AssumeRole"]),
             "case {label:?}: expected sts:AssumeRole to be granted, got {:?}",
             statement["Action"]
         );
