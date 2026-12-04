@@ -964,18 +964,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a submitted application is exactly what this operation is for, so the
         // non-terminal statuses are all accepted. Checked after the retry above, which
         // changes nothing at all, and before the revision, which the status refusal does
-        // not depend on.
-        if application.is_terminal() {
-            return Err(AmendBenefitApplicationErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::status_conflict_message(
-                        &application.id,
-                        &application.status,
-                        "amended",
-                    ),
-                },
-            )
-            .into());
+        // not depend on. The gate and the refusal it is answered with are the one
+        // construction [`crate::state::terminal_change_refusal`].
+        if let Some(refusal) = crate::state::terminal_change_refusal(application, "amended") {
+            return Err(AmendBenefitApplicationErrorModeled::ConflictException(refusal).into());
         }
 
         if application.revision_text() != input.revision {

@@ -238,18 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(CancelBenefitApplicationErrorModeled::ResourceNotFoundException)?;
 
         // AWS has finished with a terminal application, so there is nothing left to
-        // cancel and the record is left exactly as it is.
-        if application.is_terminal() {
-            return Err(CancelBenefitApplicationErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::status_conflict_message(
-                        &application.id,
-                        &application.status,
-                        "canceled",
-                    ),
-                },
-            )
-            .into());
+        // cancel and the record is left exactly as it is. The gate and the refusal it is
+        // answered with are the one construction
+        // [`crate::state::terminal_change_refusal`], which every write path of this
+        // service that refuses a change to a terminal record reaches.
+        if let Some(refusal) = crate::state::terminal_change_refusal(application, "canceled") {
+            return Err(CancelBenefitApplicationErrorModeled::ConflictException(refusal).into());
         }
 
         // `Reason` is optional, so an application cancelled without one carries no

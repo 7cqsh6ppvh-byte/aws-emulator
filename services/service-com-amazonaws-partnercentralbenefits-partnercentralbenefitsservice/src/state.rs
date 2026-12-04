@@ -3421,9 +3421,8 @@ pub fn status_conflict_message(id: &str, status: &str, action: &str) -> String {
 /// A terminal application ([`BenefitApplication::is_terminal`]) accepts no change to its
 /// stored record, whichever part of that record the change names — its content, its status,
 /// the resources it is linked to, or the tag set it carries — so the gate is one
-/// construction the tag-MUTATING operations share, worded by [`status_conflict_message`]
-/// exactly as the application write paths word their own. `action` is the past participle
-/// of the refused change.
+/// construction every operation that refuses such a change reaches, worded by
+/// [`status_conflict_message`]. `action` is the past participle of the refused change.
 pub fn terminal_change_refusal(
     application: &BenefitApplication,
     action: &str,

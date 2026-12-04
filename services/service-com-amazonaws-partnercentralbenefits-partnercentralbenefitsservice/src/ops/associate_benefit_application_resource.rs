@@ -273,19 +273,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // see [`crate::state::TERMINAL_STATUSES`], the same gate
         // `crate::ops::disassociate_benefit_application_resource` applies. Tracking the
         // resources of a submitted application is part of managing it, so every
-        // non-terminal status is accepted.
-        if application.is_terminal() {
+        // non-terminal status is accepted. The gate and the refusal it is answered with
+        // are the one construction [`crate::state::terminal_change_refusal`].
+        if let Some(refusal) =
+            crate::state::terminal_change_refusal(application, "associated with an AWS resource")
+        {
             return Err(
-                AssociateBenefitApplicationResourceErrorModeled::ConflictException(
-                    ConflictException {
-                        message: crate::state::status_conflict_message(
-                            &application.id,
-                            &application.status,
-                            "associated with an AWS resource",
-                        ),
-                    },
-                )
-                .into(),
+                AssociateBenefitApplicationResourceErrorModeled::ConflictException(refusal).into(),
             );
         }
 

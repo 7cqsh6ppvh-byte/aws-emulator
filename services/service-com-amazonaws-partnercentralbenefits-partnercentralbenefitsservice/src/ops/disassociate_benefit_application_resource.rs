@@ -217,19 +217,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // see [`crate::state::TERMINAL_STATUSES`], the same gate
         // `crate::ops::amend_benefit_application` applies. A disassociation from a
         // submitted application is part of managing it, so every non-terminal status is
-        // accepted.
-        if application.is_terminal() {
+        // accepted. The gate and the refusal it is answered with are the one construction
+        // [`crate::state::terminal_change_refusal`].
+        if let Some(refusal) = crate::state::terminal_change_refusal(
+            application,
+            "disassociated from an AWS resource",
+        ) {
             return Err(
-                DisassociateBenefitApplicationResourceErrorModeled::ConflictException(
-                    ConflictException {
-                        message: crate::state::status_conflict_message(
-                            &application.id,
-                            &application.status,
-                            "disassociated from an AWS resource",
-                        ),
-                    },
-                )
-                .into(),
+                DisassociateBenefitApplicationResourceErrorModeled::ConflictException(refusal)
+                    .into(),
             );
         }
 
