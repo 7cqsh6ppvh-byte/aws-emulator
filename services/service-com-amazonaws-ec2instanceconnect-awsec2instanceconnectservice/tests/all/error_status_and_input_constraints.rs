@@ -438,6 +438,146 @@ async fn a_value_outside_a_modelled_constraint_is_refused_as_invalid_args() {
     }
 }
 
+/// Rule 5: a refusal carries its reason on the member the refusing shape declares.
+///
+/// `InvalidArgsException` declares exactly one member, `Message`
+/// (`smithy_query(query="shape",shape="InvalidArgsException")`), so the body of a refusal
+/// stating that error has to carry the reason under THAT name — whichever layer took the
+/// refusal, the boundary validator or a handler. A body that spells it differently, or
+/// omits it, tells an SDK only "bad request": the modelled member is where a client reads
+/// the reason from.
+///
+/// The rows span what the rule generalises over: both operations, each member of both
+/// inputs, every violation class the model declares for them (a `@length` minimum and
+/// maximum, a `@pattern`, a `@range` maximum, an absent `@required` member), and the two
+/// layers that refuse — the boundary validator for every modelled constraint, and the
+/// handler for `InstanceOSUser`'s pattern and for an `AvailabilityZone` that names no zone.
+#[tokio::test]
+async fn every_refusal_carries_its_reason_on_the_modelled_message_member() {
+    let valid_key = ssh_key("message-member");
+    // (case, target, request body, a fragment the reason must contain). The fragments are
+    // the model's own bounds, from
+    // `smithy_query(query="operation",operation="SendSSHPublicKey,SendSerialConsoleSSHPublicKey")`.
+    let rows: [(&str, &str, Value, &str); 10] = [
+        (
+            "SSHPublicKey far under the 80-character minimum",
+            SEND_SSH,
+            json!({"InstanceId": INSTANCE_ID, "InstanceOSUser": "ec2-user", "SSHPublicKey": "ssh-ed25519 AAAA"}),
+            "at 'sSHPublicKey' failed to satisfy constraint: Member must have length greater \
+             than or equal to 80",
+        ),
+        (
+            "SSHPublicKey one character under the 80-character minimum",
+            SEND_SERIAL,
+            json!({"InstanceId": INSTANCE_ID, "SerialPort": 0, "SSHPublicKey": "k".repeat(79)}),
+            "at 'sSHPublicKey' failed to satisfy constraint: Member must have length greater \
+             than or equal to 80",
+        ),
+        (
+            "SSHPublicKey one character over the 4096-character maximum",
+            SEND_SSH,
+            json!({"InstanceId": INSTANCE_ID, "InstanceOSUser": "ec2-user", "SSHPublicKey": "k".repeat(4097)}),
+            "failed to satisfy constraint: Member must have length less than or equal to 4096",
+        ),
+        (
+            "InstanceId under the 10-character minimum",
+            SEND_SSH,
+            json!({"InstanceId": "i-0bcde", "InstanceOSUser": "ec2-user", "SSHPublicKey": valid_key}),
+            "at 'instanceId' failed to satisfy constraint: Member must have length greater \
+             than or equal to 10",
+        ),
+        (
+            "InstanceId outside its pattern",
+            SEND_SERIAL,
+            json!({"InstanceId": "i-0123456789z", "SerialPort": 0, "SSHPublicKey": valid_key}),
+            "at 'instanceId' failed to satisfy constraint: Member must satisfy regular \
+             expression pattern: i-[a-f0-9]+",
+        ),
+        (
+            "InstanceOSUser over the 32-character maximum",
+            SEND_SSH,
+            json!({"InstanceId": INSTANCE_ID, "InstanceOSUser": "u".repeat(40), "SSHPublicKey": valid_key}),
+            "at 'instanceOSUser' failed to satisfy constraint: Member must have length less \
+             than or equal to 32",
+        ),
+        (
+            // The one constraint the handler evaluates itself, not the boundary validator.
+            "InstanceOSUser outside its pattern",
+            SEND_SSH,
+            json!({"InstanceId": INSTANCE_ID, "InstanceOSUser": "root/admin", "SSHPublicKey": valid_key}),
+            "at 'instanceOSUser' failed to satisfy constraint: Member must satisfy regular \
+             expression pattern:",
+        ),
+        (
+            "SerialPort above the modelled range maximum",
+            SEND_SERIAL,
+            json!({"InstanceId": INSTANCE_ID, "SerialPort": 7, "SSHPublicKey": valid_key}),
+            "at 'serialPort' failed to satisfy constraint: Member must have value less than \
+             or equal to 0",
+        ),
+        (
+            "the required SSHPublicKey absent altogether",
+            SEND_SSH,
+            json!({"InstanceId": INSTANCE_ID, "InstanceOSUser": "ec2-user"}),
+            "failed to satisfy constraint: Member must not be null",
+        ),
+        (
+            // Refused by the handler, for the name alone (rule 4).
+            "an AvailabilityZone whose Region publishes no such zone",
+            SEND_SSH,
+            json!({"InstanceId": INSTANCE_ID, "InstanceOSUser": "ec2-user", "SSHPublicKey": valid_key, "AvailabilityZone": "us-east-1h"}),
+            "Unrecognized zone us-east-1h",
+        ),
+    ];
+
+    for (case, target, body, fragment) in rows {
+        let emulator = Emulator::new();
+        emulator.enable_serial_console();
+        // Registered and able to take a key, so the only thing wrong is the input.
+        emulator.register(running_instance(INSTANCE_ID, "us-east-1a"));
+
+        let (status, response) = emulator.call(target, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} ({response})"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidArgsException",
+            "case {case:?}: expected InvalidArgsException, got {response}"
+        );
+        let reason = response.get("Message").and_then(Value::as_str);
+        assert!(
+            reason.is_some(),
+            "case {case:?}: the refusal must carry its reason on the modelled `Message` \
+             member, got {response}"
+        );
+        let reason = reason.unwrap_or_default();
+        assert!(
+            reason.contains(fragment),
+            "case {case:?}: expected the reason to state {fragment:?}, got {reason:?}"
+        );
+        // `Message` is the only member the shape declares, so no other spelling of it may
+        // appear beside `__type`: a client reading the modelled member must find the
+        // whole reason there.
+        let members: BTreeMap<String, Value> = response
+            .as_object()
+            .map(|map| map.clone().into_iter().collect())
+            .unwrap_or_default();
+        let names: Vec<&str> = members.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            vec!["Message", "__type"],
+            "case {case:?}: expected only the modelled member beside __type, got {response}"
+        );
+        assert_eq!(
+            emulator.stored_key_count(),
+            0,
+            "case {case:?}: a refused request must store nothing"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_os_user_values_the_modelled_pattern_admits_are_the_ones_accepted() {
     // The catalog's source is `InstanceOSUser`'s own `@pattern`, an alternation of

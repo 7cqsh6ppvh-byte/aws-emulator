@@ -22,7 +22,10 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   generated routing table. Here it serves each operation through
+//!   [`modelled_refusal`], so a request the model's own rules refuse is stated as this
+//!   service's modelled error; the wrapper hands on every request it does not refuse, so
+//!   the generated operation is still what serves one.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -40,10 +43,13 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
-};
+mod boundary_refusal;
+mod modelled_refusal;
+
+use std::collections::HashMap;
 use std::sync::Arc;
+
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 
 /// The `com-amazonaws-ec2instanceconnect-awsec2instanceconnectservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -52,6 +58,12 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// One wrapper per operation, each stating a refusal of the model's own rules as this
+    /// service's modelled `InvalidArgsException` rather than leaving it to the framework's
+    /// own envelope (see [`modelled_refusal`]). Keyed by the operation name the generated
+    /// routing table uses, and holding no engine and no operation instance: a request a
+    /// wrapper does not refuse is served by the generated operation itself.
+    modelled_refusals: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -61,6 +73,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            modelled_refusals: modelled_refusal::modelled_refusal_table::<Eng>(),
         }
     }
 }
@@ -87,12 +100,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Serve the request through this service's own refusal wrapper for the operation
+        // the model's routing key names, so a request the model's own rules refuse is
+        // answered as the modelled `InvalidArgsException` — serialised as that shape, so the
+        // reason reaches the caller on the member the model declares for it
+        // (`modelled_refusal`). The wrapper hands on every request it does not refuse, so
+        // what SERVES a request is still the generated operation, and a routing key no
+        // wrapper is registered under resolves through the generated table as before.
+        let key = self
+            .entry
+            .wire_protocol(req)
+            .protocol()
+            .routing_key(req)
+            .ok()?;
+        self.modelled_refusals.get(key).map(Box::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -108,6 +129,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // message is the framework's own validation envelope, which is the wording the
             // recorded answer carries ("1 validation error detected: Value '…' at '…'
             // failed to satisfy constraint: …").
+            //
+            // Such a refusal is normally SERIALISED as the modelled shape before the walk
+            // reaches here, by `modelled_refusal`, because only the modelled shape puts the
+            // reason on the member the model declares. This rewording stays as the backstop
+            // for a refusal that was not serialisable as that shape: it keeps the error code
+            // a client branches on, whatever the envelope.
             Refusal::Invalid(violations) => Some(Refused {
                 code: "InvalidArgsException".to_string(),
                 message: crate::state::invalid_args_message(violations)
