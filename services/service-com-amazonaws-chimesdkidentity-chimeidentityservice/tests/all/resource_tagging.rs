@@ -25,6 +25,12 @@
 //! this service's store and the family's shared directory, so a delete cannot land between
 //! them — pinned by `a_tagging_call_holds_this_services_store_across_its_shared_directory_access`
 //! and `a_tag_write_cannot_outlive_the_delete_of_the_resource_it_names`.
+//!
+//! And so is the question those three answer first: WHOSE store resolves the `ResourceARN`.
+//! That is settled by the resource TYPE the ARN's resource path names and never by the id it
+//! carries, so every spelling of one of this service's own types — an empty id and no id
+//! segment among them — is resolved here and refused when this store holds no resource under
+//! it (`a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries`).
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -727,6 +733,219 @@ async fn list_raw(emulator: &Emulator, arn: &str) -> (u16, Value) {
     emulator
         .call("GET", &format!("/tags?arn={}", uri_encode(arn)), None)
         .await
+}
+
+/// One row of the ARN-form table: the ARN a tagging call names, and whether THIS service's
+/// store is the one that resolves it.
+struct ArnFormCase {
+    case: &'static str,
+    arn: String,
+    /// `true` when the resource path names a type this service mints, so the store holding
+    /// no resource under that ARN is what the call is refused for; `false` when the path
+    /// names another member's type, which this service cannot check and so takes at its
+    /// word, or names a resource this store does hold.
+    resolved_here: bool,
+}
+
+/// RULE: WHOSE store resolves a tagging call's `ResourceARN` is settled by the resource TYPE
+/// its resource path names, never by the id that path carries — so every spelling of one of
+/// this service's own types is resolved HERE, and one this store holds no resource under is
+/// refused with the `NotFound` code and writes nothing, while an ARN of a resource type this
+/// service does not mint stays another member's and is served.
+///
+/// The table spans what the rule generalises over: the id (one nothing was minted under, an
+/// empty one, none at all), the id SEPARATOR the ARN form allows (`/` and `:`), the DEPTH of
+/// the path (the app instance, each of its two identity children), whether the app instance
+/// in the path is live, and whose type the path names (this service's three, a sibling
+/// member's child type, another family member's type). Every row is a value the model's own
+/// `ChimeArn` admits: its pattern (`smithy_query(query="shape",shape="ChimeArn")`,
+/// `^arn:[a-z0-9-\.]{1,63}:…:[^/].{0,1023}$`) only forbids a resource field that STARTS with
+/// `/`, so an id-less resource path reaches the handler rather than failing validation.
+#[tokio::test]
+async fn a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries() {
+    let emulator = Emulator::new();
+    let instance = emulator.app_instance("arn-id-forms", "tok-arn-forms").await;
+    let user = emulator.user(&instance, "alice", "tok-arn-forms-u").await;
+    let held_bot = crate::app_instance_bots::bot(&emulator, &instance, "tok-arn-forms-b", "greeter")
+        .await;
+
+    // The app-instance ARN space this emulator mints in, which every hand-written row below
+    // is spelled in: the live instance's own ARN without its id segment.
+    let (space, _minted_id) = instance
+        .rsplit_once('/')
+        .expect("an app instance ARN carries its id under the app-instance type");
+    // And the family's ARN prefix up to the resource field, so a row can name ANOTHER family
+    // member's resource type in the same account and Region.
+    let family = space
+        .strip_suffix("app-instance")
+        .expect("the app-instance resource type ends the space prefix");
+
+    let rows = vec![
+        // The app instance itself, in every spelling of its own type.
+        ArnFormCase {
+            case: "the app-instance type with an empty id",
+            arn: format!("{space}/"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "the app-instance type with no id segment at all",
+            arn: space.to_string(),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "the app-instance type with an empty colon-separated id",
+            arn: format!("{space}:"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "the app-instance type with a colon-separated id nothing was minted under",
+            arn: format!("{space}:no-such-instance"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "an app instance nothing was minted under",
+            arn: format!("{instance}x"),
+            resolved_here: true,
+        },
+        // Its two identity children, with an empty id and with no id segment.
+        ArnFormCase {
+            case: "a user of a live app instance with an empty id",
+            arn: format!("{instance}/user/"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a bot of a live app instance with an empty id",
+            arn: format!("{instance}/bot/"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "the user segment of a live app instance with no id segment",
+            arn: format!("{instance}/user"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "the bot segment of a live app instance with no id segment",
+            arn: format!("{instance}/bot"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a user of a live app instance nothing was minted under",
+            arn: format!("{instance}/user/absent"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a user with an empty id under an app instance that never existed",
+            arn: format!("{instance}x/user/"),
+            resolved_here: true,
+        },
+        // The live resource of each of the three kinds, which the same store resolves the
+        // other way.
+        ArnFormCase {
+            case: "a live app instance",
+            arn: instance.clone(),
+            resolved_here: false,
+        },
+        ArnFormCase {
+            case: "a live AppInstanceUser",
+            arn: user.clone(),
+            resolved_here: false,
+        },
+        ArnFormCase {
+            case: "a live AppInstanceBot",
+            arn: held_bot.clone(),
+            resolved_here: false,
+        },
+        // A resource type this service does not mint stays another member's, whatever id it
+        // carries: this service cannot read a sibling's store, so it takes the ARN at its
+        // word and the owning member refuses it at its own endpoint.
+        ArnFormCase {
+            case: "a sibling member's channel under a live app instance",
+            arn: format!("{instance}/channel/c1"),
+            resolved_here: false,
+        },
+        ArnFormCase {
+            case: "a sibling member's channel with an empty id",
+            arn: format!("{instance}/channel/"),
+            resolved_here: false,
+        },
+        ArnFormCase {
+            case: "another family member's resource type",
+            arn: format!("{family}meeting/m1"),
+            resolved_here: false,
+        },
+    ];
+
+    let directory = emulator.engine().state::<ChimeTagDirectory>();
+
+    for ArnFormCase {
+        case,
+        arn,
+        resolved_here,
+    } in &rows
+    {
+        let answers = [
+            ("TagResource", tag(&emulator, arn, &owned(&[("env", "dev")])).await),
+            ("UntagResource", untag(&emulator, arn, &keys(&["env"])).await),
+            ("ListTagsForResource", list_raw(&emulator, arn).await),
+        ];
+
+        if *resolved_here {
+            for (operation, (status, payload)) in &answers {
+                assert_eq!(
+                    (
+                        *status,
+                        payload["Code"].as_str(),
+                        payload["Message"].as_str()
+                    ),
+                    (
+                        400,
+                        Some("NotFound"),
+                        Some(format!("resource {arn} does not exist").as_str())
+                    ),
+                    "case {case:?} ({operation}): expected the absent-resource refusal for \
+                     {arn}, got {status} {payload:?}"
+                );
+            }
+            let held = directory.lock().tags_of(arn);
+            assert!(
+                held.is_empty(),
+                "case {case:?}: expected the refused write to store nothing under {arn}, got \
+                 {held:?}"
+            );
+        } else {
+            let (tag_status, tag_body) = &answers[0].1;
+            assert_eq!(
+                *tag_status, 204,
+                "case {case:?}: expected the tag write to be served for {arn}, got \
+                 {tag_status} {tag_body:?}"
+            );
+            // The untag names the one key that write applied, so the resource is left
+            // carrying none and the listing reports that empty set rather than a refusal.
+            let (untag_status, untag_body) = &answers[1].1;
+            assert_eq!(
+                *untag_status, 204,
+                "case {case:?}: expected the untag to be served for {arn}, got \
+                 {untag_status} {untag_body:?}"
+            );
+            let (status, listed) = list(&emulator, arn).await;
+            assert_eq!(
+                (status, &listed),
+                (200, &BTreeMap::new()),
+                "case {case:?}: expected the listing to report the untagged resource for \
+                 {arn}, got {status} {listed:?}"
+            );
+        }
+    }
+
+    // And nothing any refused row asked for reached the family's shared directory: only the
+    // rows this service served were ever written there, and each of those was untagged
+    // again, which drops its entry.
+    let tagged = directory.lock().tagged_resources();
+    assert_eq!(
+        tagged, 0,
+        "expected no resource left carrying tags once every served row was untagged, got \
+         {tagged}"
+    );
 }
 
 /// One row of the interleaving table: the pairs the in-flight `TagResource` carries, and

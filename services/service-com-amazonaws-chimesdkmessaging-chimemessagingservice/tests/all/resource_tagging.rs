@@ -16,6 +16,13 @@
 //! non-ASCII, at the modelled length bounds), which resource is tagged (a channel and a
 //! channel FLOW, each tagged at create time and afterwards), how many keys an untag names
 //! (one, several, one the resource never carried), and the order the calls arrive in.
+//!
+//! And the question those three routes answer first is pinned too: WHOSE store resolves the
+//! `ResourceARN`. That is settled by the resource TYPE the ARN's resource path names and
+//! never by the id it carries, so every spelling of one of this service's own types — an
+//! empty id and no id segment among them — is resolved here and refused when this store
+//! holds no resource under it
+//! (`a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -519,4 +526,170 @@ async fn a_tagging_call_this_service_cannot_serve_is_refused_and_writes_nothing(
         (200, Some("re-valued")),
         "case re-valuing a key at the maximum: expected the new value, got {listed:?}"
     );
+}
+
+/// One row of the ARN-form table: the ARN a tagging call names, and whether THIS service's
+/// store is the one that resolves it.
+struct ArnFormCase {
+    case: &'static str,
+    arn: String,
+    /// `true` when the resource path names a type this service mints, so the store holding
+    /// no resource under that ARN is what the call is refused for; `false` when the path
+    /// names another member's type, which this service cannot check and so takes at its
+    /// word, or names a resource this store does hold.
+    resolved_here: bool,
+}
+
+/// RULE: WHOSE store resolves a tagging call's `ResourceARN` is settled by the resource TYPE
+/// its resource path names, never by the id that path carries — so every spelling of one of
+/// this service's own types is resolved HERE, and one this store holds no resource under is
+/// refused with the `NotFound` code and writes nothing, while an ARN of a resource type this
+/// service does not mint stays another member's and is served.
+///
+/// The table spans what the rule generalises over: the id (one nothing was created under, an
+/// empty one, none at all), the id SEPARATOR the ARN form allows (`/` and `:`), the DEPTH and
+/// the child SEGMENT of the path (each of this service's two types, the app instance itself,
+/// an identity of it), whether the app instance in the path is the one the live resources hang
+/// off, and whose type the path names (this service's two, the Chime SDK Identity service's
+/// three, another family member's type).
+#[tokio::test]
+async fn a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries() {
+    let emulator = Emulator::new();
+    let channel = emulator.channel("arn-id-forms", "tok-arn-forms", &[]).await;
+    let flow = emulator
+        .channel_flow("arn-id-forms", "tok-arn-forms-f", &[])
+        .await;
+
+    // The same app-instance space spelled with the OTHER id separator AWS writes a resource
+    // id with (`app-instance:<id>`), which names the same resource type.
+    let colon_spelled_instance = APP_INSTANCE.replace("app-instance/", "app-instance:");
+
+    let rows = vec![
+        // This service's two resource types with no id, in both spellings of "no id".
+        ArnFormCase {
+            case: "a channel with an empty id",
+            arn: format!("{APP_INSTANCE}/channel/"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "the channel segment with no id segment at all",
+            arn: format!("{APP_INSTANCE}/channel"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a channel flow with an empty id",
+            arn: format!("{APP_INSTANCE}/channel-flow/"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "the channel-flow segment with no id segment at all",
+            arn: format!("{APP_INSTANCE}/channel-flow"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a channel with an empty id under an app instance with no resources",
+            arn: format!("{APP_INSTANCE}2/channel/"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a channel nothing was created under",
+            arn: format!("{channel}x"),
+            resolved_here: true,
+        },
+        // The other id separator of the same app-instance space: still this service's type,
+        // and still an ARN this store holds no resource under.
+        ArnFormCase {
+            case: "a channel with an empty id under a colon-separated app instance",
+            arn: format!("{colon_spelled_instance}/channel/"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "the live channel's id under a colon-separated app instance",
+            arn: channel.replace("app-instance/", "app-instance:"),
+            resolved_here: true,
+        },
+        // The live resource of each kind, which the same store resolves the other way.
+        ArnFormCase {
+            case: "a live channel",
+            arn: channel.clone(),
+            resolved_here: false,
+        },
+        ArnFormCase {
+            case: "a live channel flow",
+            arn: flow.clone(),
+            resolved_here: false,
+        },
+        // A resource type this service does not mint stays another member's, whatever id it
+        // carries: this service cannot read a sibling's store, so it takes the ARN at its
+        // word and the owning member refuses it at its own endpoint.
+        ArnFormCase {
+            case: "the app instance itself, which another member mints",
+            arn: APP_INSTANCE.to_string(),
+            resolved_here: false,
+        },
+        ArnFormCase {
+            case: "an identity of the app instance, which another member mints",
+            arn: format!("{APP_INSTANCE}/user/alice"),
+            resolved_here: false,
+        },
+        ArnFormCase {
+            case: "another family member's resource type",
+            arn: "arn:aws:chime:us-east-1:111122223333:meeting/m1".to_string(),
+            resolved_here: false,
+        },
+    ];
+
+    for ArnFormCase {
+        case,
+        arn,
+        resolved_here,
+    } in &rows
+    {
+        let answers = [
+            ("TagResource", emulator.tag(arn, &owned(&[("env", "dev")])).await),
+            ("UntagResource", emulator.untag(arn, &keys(&["env"])).await),
+            ("ListTagsForResource", emulator.list_raw(arn).await),
+        ];
+
+        if *resolved_here {
+            for (operation, (status, payload)) in &answers {
+                assert_eq!(
+                    (
+                        *status,
+                        payload["Code"].as_str(),
+                        payload["Message"].as_str()
+                    ),
+                    (
+                        400,
+                        Some("NotFound"),
+                        Some(format!("resource {arn} does not exist").as_str())
+                    ),
+                    "case {case:?} ({operation}): expected the absent-resource refusal for \
+                     {arn}, got {status} {payload:?}"
+                );
+            }
+        } else {
+            let (tag_status, tag_body) = &answers[0].1;
+            assert_eq!(
+                *tag_status, 204,
+                "case {case:?}: expected the tag write to be served for {arn}, got \
+                 {tag_status} {tag_body:?}"
+            );
+            // The untag names the one key that write applied, so the resource is left
+            // carrying none and the listing reports that empty set rather than a refusal.
+            let (untag_status, untag_body) = &answers[1].1;
+            assert_eq!(
+                *untag_status, 204,
+                "case {case:?}: expected the untag to be served for {arn}, got \
+                 {untag_status} {untag_body:?}"
+            );
+            let (status, listed) = emulator.list(arn).await;
+            assert_eq!(
+                (status, &listed),
+                (200, &BTreeMap::new()),
+                "case {case:?}: expected the listing to report the untagged resource for \
+                 {arn}, got {status} {listed:?}"
+            );
+        }
+    }
 }

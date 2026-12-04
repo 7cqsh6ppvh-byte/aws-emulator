@@ -618,12 +618,22 @@ pub fn names_app_instance(arn: &str) -> bool {
         return false;
     };
     let tokens: Vec<&str> = resource.split('/').collect();
-    matches!(tokens.as_slice(), ["app-instance", id] if !id.is_empty())
+    matches!(tokens.as_slice(), [APP_INSTANCE_RESOURCE_TYPE, id] if !id.is_empty())
 }
 
 /// The ARN vendor field (`aws.api#service$arnNamespace`) every resource of the Amazon
 /// Chime SDK family carries.
 const ARN_SERVICE: &str = "chime";
+
+/// The resource TYPE every ARN this service addresses carries: an app instance is
+/// `app-instance/<id>`, and both of this service's own resources extend that same path.
+const APP_INSTANCE_RESOURCE_TYPE: &str = "app-instance";
+
+/// The SEGMENT a channel hangs off its app instance under.
+const CHANNEL_SEGMENT: &str = "channel";
+
+/// The SEGMENT a channel flow hangs off its app instance under.
+const CHANNEL_FLOW_SEGMENT: &str = "channel-flow";
 
 /// Whether `arn` names a resource THIS service mints, so that this service's store is
 /// what says whether it exists.
@@ -634,16 +644,37 @@ const ARN_SERVICE: &str = "chime";
 /// way). The app instance itself and its identity children (`…/user/<id>`, `…/bot/<id>`)
 /// are the Chime SDK Identity service's, and every other family member's resources carry
 /// a different resource type altogether, so none of them reads as this service's.
+///
+/// The question is about the resource TYPE the ARN names, never about the id it carries:
+/// which store can resolve an ARN is settled by whose resource type it spells, so a path
+/// of one of this service's own types with no id at all (`…/channel`, `…/channel/`) is
+/// this store's to resolve too. The store is then what says whether it holds a resource
+/// under that ARN, and no id is the id of no resource — so "this service holds nothing
+/// under it" and "another member's resource, which this service cannot check" stay
+/// different answers.
+///
+/// The app-instance type and the id under it are read through the workspace's one ARN parse
+/// ([`::service_common::arn`]), so both separators AWS writes a resource id with
+/// (`app-instance/<id>`, `app-instance:<id>`) reach the same answer here and in the sibling
+/// that mints the app instance.
 #[must_use]
 pub fn names_messaging_resource(arn: &str) -> bool {
-    let Some(resource) = ::service_common::arn::resource(arn) else {
+    if ::service_common::arn::resource_type(arn) != Some(APP_INSTANCE_RESOURCE_TYPE) {
+        return false;
+    }
+    // What the resource field carries UNDER that type: the app instance's own id, and the
+    // segment pair one of this service's resources hangs off it under. A resource field that
+    // is the type alone carries no child segment at all, so it names the app instance rather
+    // than anything of this service's.
+    let Some(under_type) =
+        ::service_common::arn::resource_id_of_type(arn, APP_INSTANCE_RESOURCE_TYPE)
+    else {
         return false;
     };
-    let tokens: Vec<&str> = resource.split('/').collect();
+    let tokens: Vec<&str> = under_type.split('/').collect();
     match tokens.as_slice() {
-        ["app-instance", id, child, child_id] => {
-            !id.is_empty() && !child_id.is_empty() && matches!(*child, "channel" | "channel-flow")
-        }
+        // The child with its id segment, and the child type with no id segment at all.
+        [_, child] | [_, child, _] => matches!(*child, CHANNEL_SEGMENT | CHANNEL_FLOW_SEGMENT),
         _ => false,
     }
 }
@@ -652,14 +683,14 @@ pub fn names_messaging_resource(arn: &str) -> bool {
 /// `/channel/<id>`, which is what `CreateChannel` mints.
 #[must_use]
 pub fn names_channel(arn: &str) -> bool {
-    names_app_instance_child(arn, "channel")
+    names_app_instance_child(arn, CHANNEL_SEGMENT)
 }
 
 /// Whether `arn` names a CHANNEL FLOW of this service — an app instance's ARN extended by
 /// `/channel-flow/<id>`, which is what `CreateChannelFlow` mints.
 #[must_use]
 pub fn names_channel_flow(arn: &str) -> bool {
-    names_app_instance_child(arn, "channel-flow")
+    names_app_instance_child(arn, CHANNEL_FLOW_SEGMENT)
 }
 
 /// Whether `arn` names one of the two IDENTITIES an app instance owns — an
@@ -691,7 +722,7 @@ fn names_app_instance_child(arn: &str, child_type: &str) -> bool {
     let tokens: Vec<&str> = parsed.resource.split('/').collect();
     matches!(
         tokens.as_slice(),
-        ["app-instance", id, child, child_id]
+        [APP_INSTANCE_RESOURCE_TYPE, id, child, child_id]
             if !id.is_empty() && !child_id.is_empty() && *child == child_type
     )
 }

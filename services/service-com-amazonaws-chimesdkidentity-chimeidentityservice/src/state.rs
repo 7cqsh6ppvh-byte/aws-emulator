@@ -680,7 +680,11 @@ impl ComAmazonawsChimesdkidentityChimeidentityserviceState {
     /// The family's one rule for that question lives in
     /// [`::service_common::chime_tags::addresses_taggable_resource`]; this store answers
     /// the half of it only this service can — whether an ARN that names a resource THIS
-    /// service mints ([`names_identity_resource`]) is one it still holds.
+    /// service mints ([`names_identity_resource`]) is one it still holds. An id this store
+    /// holds no record under is no resource, whether the ARN carries an id nothing was
+    /// minted under or no id at all, so the answer is this store's either way; `None` —
+    /// "another member's resource, which this store cannot check" — is reserved for an ARN
+    /// of a resource type this service does not mint.
     pub fn taggable(&self, arn: &str) -> bool {
         ::service_common::chime_tags::addresses_taggable_resource(
             arn,
@@ -854,6 +858,17 @@ pub fn identity_names<Eng: Send + Sync + 'static>(
         )
 }
 
+/// The resource TYPE every ARN of this service carries: an `AppInstance` is
+/// `app-instance/<id>`, and both of its identity children extend that same path, so this
+/// token is what says an ARN is in the app-instance space at all.
+const APP_INSTANCE_RESOURCE_TYPE: &str = "app-instance";
+
+/// The SEGMENT an `AppInstanceUser` hangs off its app instance under.
+const USER_SEGMENT: &str = "user";
+
+/// The SEGMENT an `AppInstanceBot` hangs off its app instance under.
+const BOT_SEGMENT: &str = "bot";
+
 /// Whether `arn` names a resource THIS service mints, so that this service's store is
 /// what says whether it exists.
 ///
@@ -863,17 +878,39 @@ pub fn identity_names<Eng: Send + Sync + 'static>(
 /// off the same app instance under a segment of its own (Chime SDK Messaging's
 /// `…/channel/<id>`), and every other family member's resources carry a different resource
 /// type altogether, so neither reads as this service's.
+///
+/// The question is about the resource TYPE the ARN names, never about the id it carries:
+/// which store can resolve an ARN is settled by whose resource type it spells, so EVERY
+/// spelling of this service's own types is this store's to resolve — the two id-separator
+/// forms (`app-instance/<id>`, `app-instance:<id>`), and the forms that carry a type with
+/// no id at all (`app-instance`, `app-instance/`, `…/user`, `…/user/`). The store is then
+/// what says whether it holds a resource under that ARN, and no id is the id of no
+/// resource — so "this service holds nothing under it" and "another member's resource,
+/// which this service cannot check" stay different answers, and an id-less ARN of this
+/// service's own type earns the first.
 pub fn names_identity_resource(arn: &str) -> bool {
-    let Some(resource) = arn.splitn(6, ':').nth(5) else {
+    if ::service_common::arn::resource_type(arn) != Some(APP_INSTANCE_RESOURCE_TYPE) {
         return false;
-    };
-    let tokens: Vec<&str> = resource.split('/').collect();
-    match tokens.as_slice() {
-        ["app-instance", id] => !id.is_empty(),
-        // Every other shape this service mints is one of an app instance's two IDENTITY
-        // children, so the one parser that tells those apart answers for them here too.
-        _ => identity_kind(arn).is_some(),
     }
+    // What the resource field carries UNDER the type: the app instance's own id, and the
+    // segment pair an identity hangs off it under. `None` is the resource field that is the
+    // type alone, which names this type with no id.
+    let Some(under_type) =
+        ::service_common::arn::resource_id_of_type(arn, APP_INSTANCE_RESOURCE_TYPE)
+    else {
+        return true;
+    };
+    let tokens: Vec<&str> = under_type.split('/').collect();
+    matches!(
+        tokens.as_slice(),
+        // The app instance itself, …
+        [_]
+            // … and either of its two identity children, with its id segment or without
+            // it. A child under any other segment belongs to a sibling member, and a path
+            // deeper than an identity names no resource of this service.
+            | [_, USER_SEGMENT | BOT_SEGMENT]
+            | [_, USER_SEGMENT | BOT_SEGMENT, _]
+    )
 }
 
 /// One of the two IDENTITY kinds an `AppInstance` owns.
@@ -906,14 +943,20 @@ impl IdentityKind {
 /// The kind is the ARN's child SEGMENT: an identity hangs off its app instance as
 /// `…/user/<id>` or `…/bot/<id>`, so a sibling service's child segment, a deeper path
 /// under an identity and an app instance's own ARN all name no identity.
+///
+/// A narrower question than [`names_identity_resource`], and deliberately so: this one
+/// answers which identity an ARN NAMES, so a path carrying no id names neither kind, while
+/// which store resolves an ARN is decided by its resource type alone.
 pub fn identity_kind(arn: &str) -> Option<IdentityKind> {
     let resource = arn.splitn(6, ':').nth(5)?;
     let tokens: Vec<&str> = resource.split('/').collect();
     match tokens.as_slice() {
-        ["app-instance", id, child, child_id] if !id.is_empty() && !child_id.is_empty() => {
+        [APP_INSTANCE_RESOURCE_TYPE, id, child, child_id]
+            if !id.is_empty() && !child_id.is_empty() =>
+        {
             match *child {
-                "user" => Some(IdentityKind::AppInstanceUser),
-                "bot" => Some(IdentityKind::AppInstanceBot),
+                USER_SEGMENT => Some(IdentityKind::AppInstanceUser),
+                BOT_SEGMENT => Some(IdentityKind::AppInstanceBot),
                 _ => None,
             }
         }
@@ -964,7 +1007,7 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// The account segment comes from `engine::emulator_arn`, which is the single source
 /// of the emulator's account id.
 pub fn new_app_instance_arn(region: &str) -> String {
-    let resource = format!("app-instance/{}", new_uuid_v4());
+    let resource = format!("{APP_INSTANCE_RESOURCE_TYPE}/{}", new_uuid_v4());
     ::engine::emulator_arn(ARN_SERVICE, region, &resource)
 }
 
