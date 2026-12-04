@@ -875,6 +875,52 @@ fn geo_proximity_collision(
     ))
 }
 
+/// Why one failover record set may not stand beside its siblings, if it may
+/// not.
+///
+/// A failover group answers from ONE record set per role: `Failover`'s own
+/// documentation is about exactly that pairing — "To configure failover, you add
+/// the `Failover` element to two resource record sets. For one resource record
+/// set, you specify `PRIMARY` as the value for `Failover`; for the other
+/// resource record set, you specify `SECONDARY`" — and the modelled
+/// `ResourceRecordSetFailover` holds those two values and no others. Two members
+/// of one group in the same role would leave its answer undefined: the role is
+/// what the precedence between them is read from, so there would be no rule to
+/// choose between the two. A group therefore holds at most one record set per
+/// role, whichever role it is.
+///
+/// Judged against the state the batch would LEAVE, over the group the change
+/// wrote into, so the outcome does not depend on the order the changes were
+/// written in — a batch that moves a role from one sibling to another in one
+/// request is accepted — and reported once per colliding pair, over the record
+/// set that TAKES a role a sibling already holds.
+///
+/// The refusal names that record set, the one the caller has to put right, by the
+/// three members that identify it: the name and the type, which every member of
+/// one group shares, and the `SetIdentifier` that tells it from its siblings.
+fn failover_role_collision(
+    stored: &BTreeMap<RecordKey, ResourceRecordSet>,
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+    key: &RecordKey,
+    record: &ResourceRecordSet,
+) -> Option<String> {
+    let role = record.failover.as_deref()?;
+    surviving_group(stored, staged, key).find(|(member, other)| {
+        *member != key
+            && (!staged.contains_key(*member) || *member < key)
+            && other.failover.as_deref() == Some(role)
+    })?;
+    Some(format!(
+        "RRSet with DNS name {}, type {}, SetIdentifier {}, and marked  as  {role} cannot be \
+         created because a failover RRSet with the same name and type has already been marked \
+         as {},",
+        record.name,
+        record.r#type,
+        set_identifier_of(record).unwrap_or("null"),
+        role.to_ascii_lowercase()
+    ))
+}
+
 /// Why one change is not a well-formed change at all, if it is not.
 ///
 /// A fault in the REQUEST's shape, not in what the batch would do to a zone: it
@@ -1751,15 +1797,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // WHERE EACH GEOPROXIMITY SIBLING ROUTES FROM: a group holds at most one
-        // record set per place, so this is per RECORD SET the batch wrote rather
-        // than once per group — each one is held against the siblings it would
-        // stand beside.
+        // WHAT EACH MEMBER OF A ROUTING GROUP CLAIMS, which no sibling of it may
+        // claim as well: the place a geoproximity member routes from, and the
+        // role a failover member answers in. A group holds at most one record
+        // set per place and at most one per role, so both are checked per RECORD
+        // SET the batch wrote rather than once per group — each one is held
+        // against the siblings it would stand beside.
         for (key, record) in staged
             .iter()
             .filter_map(|(key, pending)| pending.as_ref().map(|record| (key, record)))
         {
             if let Some(problem) = geo_proximity_collision(&zone.records, &staged, key, record) {
+                problems.push(problem);
+            }
+            if let Some(problem) = failover_role_collision(&zone.records, &staged, key, record) {
                 problems.push(problem);
             }
         }

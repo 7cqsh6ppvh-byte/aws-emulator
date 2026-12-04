@@ -104,6 +104,15 @@ struct GroupCase {
     value: &'static str,
     /// The routing-policy element(s) each seeded sibling carries.
     routing: &'static str,
+    /// The routing-policy element(s) the control change's sibling carries, where
+    /// the policy's OWN cardinality keeps it from repeating what the seeded
+    /// siblings carry: a failover group holds one record set per role — "for one
+    /// resource record set, you specify PRIMARY as the value for Failover; for
+    /// the other resource record set, you specify SECONDARY"
+    /// (`ResourceRecordSet$Failover`) — so the sibling joining such a group
+    /// takes the other role. `None` where every sibling of the group carries
+    /// `routing` alike.
+    joining_routing: Option<&'static str>,
     /// One identifier per seeded sibling, so the list's length is the group's
     /// size.
     identifiers: &'static [&'static str],
@@ -122,6 +131,7 @@ const GROUP_CASES: &[GroupCase] = &[
         rr_type: "A",
         value: "192.0.2.10",
         routing: "<Weight>10</Weight>",
+        joining_routing: None,
         identifiers: &["blue", "green"],
     },
     GroupCase {
@@ -130,6 +140,7 @@ const GROUP_CASES: &[GroupCase] = &[
         rr_type: "A",
         value: "192.0.2.11",
         routing: "<Weight>0</Weight>",
+        joining_routing: None,
         identifiers: &["only"],
     },
     GroupCase {
@@ -138,6 +149,7 @@ const GROUP_CASES: &[GroupCase] = &[
         rr_type: "A",
         value: "192.0.2.12",
         routing: "<Weight>255</Weight>",
+        joining_routing: None,
         identifiers: &["blue", "green", "canary"],
     },
     GroupCase {
@@ -146,15 +158,17 @@ const GROUP_CASES: &[GroupCase] = &[
         rr_type: "AAAA",
         value: "2001:db8::1",
         routing: "<Region>us-west-2</Region>",
+        joining_routing: None,
         identifiers: &["west", "east"],
     },
     GroupCase {
-        label: "a failover CNAME group",
+        label: "a failover CNAME group holding its PRIMARY",
         name: "failover.example.com",
         rr_type: "CNAME",
         value: "target.example.net.",
         routing: "<Failover>PRIMARY</Failover>",
-        identifiers: &["primary", "secondary"],
+        joining_routing: Some("<Failover>SECONDARY</Failover>"),
+        identifiers: &["primary"],
     },
     GroupCase {
         label: "a geolocation TXT group",
@@ -162,6 +176,7 @@ const GROUP_CASES: &[GroupCase] = &[
         rr_type: "TXT",
         value: "\"owned\"",
         routing: "<GeoLocation><CountryCode>US</CountryCode></GeoLocation>",
+        joining_routing: None,
         identifiers: &["us", "row"],
     },
     GroupCase {
@@ -170,6 +185,7 @@ const GROUP_CASES: &[GroupCase] = &[
         rr_type: "MX",
         value: "10 mail.example.net.",
         routing: "<MultiValueAnswer>true</MultiValueAnswer>",
+        joining_routing: None,
         identifiers: &["one", "two"],
     },
 ];
@@ -243,7 +259,7 @@ async fn a_simple_record_set_is_refused_where_a_routing_group_already_answers() 
         // was refused is the mixing of the two kinds and not the name itself.
         let joining = Rrset::new(case.name, case.rr_type)
             .set_identifier("joining")
-            .routing(case.routing)
+            .routing(case.joining_routing.unwrap_or(case.routing))
             .ttl(60)
             .values(&[case.value]);
         let accepted = submit(&router, &zone_id, &change("CREATE", &joining)).await;
