@@ -32,8 +32,8 @@
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service words one here: the constraint clauses
 //!   the framework states, with a `@pattern` requirement reported as the service
-//!   publishes the expression and stated BEFORE the bounds on the same member's
-//!   value. See the inline note on that method.
+//!   publishes the expression and stated in this service's own clause order
+//!   (`clause_order`). See the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -55,9 +55,6 @@ use smithy_server_runtime::{
 
 use service_common::data_events::DeliveringDataEvents;
 use service_common::validation::SubmittedEcho;
-// The order this service states the clauses of one refusal in: a member's `@pattern`
-// requirement before the bounds on it. The tree's one statement of that order.
-use service_common::validation_message::in_pattern_first_order;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -66,6 +63,11 @@ use crate::state::cloudtrail_data_events::EventBusDataEvents;
 /// The order this service lists an enumerated type's admissible values in, applied to
 /// every refusal this file words.
 pub mod enum_value_sets;
+
+/// The order this service states the clauses of ONE refusal in: the members as the
+/// validating walk found them, and within one member the ceiling on the value's size, then
+/// the expression it must match, then the rest. The one statement of that order.
+mod clause_order;
 
 /// Which member positions of this model hold an ARN, and which of them this service words
 /// the refusal of itself: reference data read off the model.
@@ -160,12 +162,11 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
 /// file words carries it, whichever operation and member the request broke.
 ///
 /// The clauses are stated in the order this service states them
-/// ([`in_pattern_first_order`]): the members as the validating walk found them, and
-/// within ONE member the EXPRESSION the value had to match before the bounds on it.
-/// The framework's own walk collects a member's violations in the order it CHECKS
-/// them, which puts a `@length` ahead of a `@pattern`; this service reports the
-/// expression clause first, so a value outside both is refused for its grammar
-/// first and its size second.
+/// ([`clause_order::as_this_service_states_them`]): the members as the validating
+/// walk found them, and within ONE member the CEILING on the value's size, then the
+/// EXPRESSION it had to match, then the rest. So a value longer than its member
+/// admits is refused for its size first and its grammar second, and one shorter than
+/// its member admits for its grammar first and its size second.
 ///
 /// A constraint one ELEMENT of a collection broke is stated at the member the
 /// collection sat at, over the element shape's whole set and quoting the
@@ -190,7 +191,7 @@ fn constraint_envelope(
     // validation error about one member. Recognised through a set rather than by rescanning
     // the clauses already collected, so the cost stays linear in the violation count.
     let mut stated: HashSet<String> = HashSet::new();
-    for violation in in_pattern_first_order(violations) {
+    for violation in clause_order::as_this_service_states_them(violations) {
         let violation = enum_value_sets::as_this_service_states_it(violation);
         let clause =
             match collection_element_refusals::element_set_clause(&violation, quoted_collection) {

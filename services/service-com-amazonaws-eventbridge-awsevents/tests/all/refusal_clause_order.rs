@@ -5,23 +5,26 @@
 //! through the real `MultiServiceRouter`.
 //!
 //! The RULE asserted here: when one request member breaks several of the constraints its
-//! shape declares, the refusal states that member's `@pattern` requirement BEFORE the
-//! bounds on its value, and the members themselves stay in the order the validating walk
-//! reported them. The expression is the SHAPE the value must have and every bound is a
-//! limit on it, so a value outside both is refused for its grammar first and its size
-//! second — whichever operation, member, bound direction and bound value are involved.
+//! shape declares, the refusal states that member's clauses in the order the front door
+//! CHECKS the value — the `@length` CEILING on its size first, then the `@pattern`
+//! expression it must match, then every other requirement, the `@length` FLOOR included —
+//! and the members themselves stay in the order the validating walk reported them. So a
+//! value LONGER than its member admits is refused for its size first and its grammar
+//! second, and one SHORTER than its member admits for its grammar first and its size
+//! second — whichever operation, member and bound value are involved.
 //!
 //! Nothing but the order is this suite's subject: the envelope (`1 validation error
 //! detected: ` for one clause, `<n> validation errors detected: ` over clauses joined with
 //! `; `), the value echo, the member path and each requirement sentence are asserted as
 //! they already stand, so a change of order cannot quietly reword a clause.
 //!
-//! The rows span the class rather than one case: they differ along the OPERATION (eight of
+//! The rows span the class rather than one case: they differ along the OPERATION (ten of
 //! them), along the MEMBER (a required name, an optional bus name, a name prefix, a home
-//! region), along the bound DIRECTION (a `@length` floor and a `@length` ceiling), along the
-//! bound VALUE (1, 9, 20, 64) and along the NUMBER of members one request breaks. The
-//! controls at the end pin what the order must leave alone: a single-clause refusal, a
-//! bound-only refusal, a `@range` refusal and an absent required member.
+//! region, a partner account id), along the bound DIRECTION (a `@length` floor and a
+//! `@length` ceiling), along the bound VALUE (1, 9, 12, 20, 64) and along the NUMBER of
+//! members one request breaks. The controls at the end pin what the order must leave alone:
+//! a single-clause refusal, a bound-only refusal, a `@range` refusal and an absent required
+//! member.
 
 use std::sync::Arc;
 
@@ -63,6 +66,17 @@ const ENDPOINT_NAME_PATTERN: &str = r"^[\.\-_A-Za-z0-9]+$";
 /// (`smithy_query(query="operation", operation="ListEndpoints")`: `@length 9..20`) — the
 /// one member of these rows whose `@length` floor is not 1 and whose ceiling is not 64.
 const HOME_REGION_PATTERN: &str = r"^[\-a-z0-9]+$";
+
+/// `AccountId`'s modelled expression, which `CreatePartnerEventSource.Account` and
+/// `DeletePartnerEventSource.Account` target (`smithy_query(query="shape",
+/// shape="AccountId")`: `@length 12..12`) — a member whose floor and ceiling are the same
+/// twelve characters.
+const ACCOUNT_ID_PATTERN: &str = r"^\d{12}$";
+
+/// A partner event source name both partner-event-source rows carry, inside
+/// `EventSourceName`'s own expression and bounds, so the only member those rows break is the
+/// account id.
+const PARTNER_EVENT_SOURCE_NAME: &str = "aws.partner/sim2real/probe";
 
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -182,14 +196,16 @@ async fn refused(
 }
 
 /// A value that breaks BOTH its member's expression and one of its member's `@length`
-/// bounds is refused with the expression clause first and the bound clause second — over
-/// every operation, member, bound direction and bound value below.
+/// bounds is refused with the CEILING clause before the expression clause and the expression
+/// clause before the FLOOR clause — over every operation, member, bound direction and bound
+/// value below.
 #[tokio::test]
-async fn one_members_expression_is_stated_before_the_bounds_on_its_value() {
+async fn one_members_clauses_are_stated_in_the_order_the_value_is_checked_in() {
     let router = emulator();
     let over_long_rule_name = "!".repeat(65);
     let over_long_home_region = "A".repeat(21);
-    let rows: [(&str, &str, Value, String); 10] = [
+    let over_long_account = "not-an-account";
+    let rows: [(&str, &str, Value, String); 12] = [
         (
             "DescribeRule's required name, submitted empty",
             "DescribeRule",
@@ -286,12 +302,12 @@ async fn one_members_expression_is_stated_before_the_bounds_on_its_value() {
                 clause(
                     &over_long_home_region,
                     "homeRegion",
-                    &pattern_requirement(HOME_REGION_PATTERN),
+                    &max_length_requirement(20),
                 ),
                 clause(
                     &over_long_home_region,
                     "homeRegion",
-                    &max_length_requirement(20),
+                    &pattern_requirement(HOME_REGION_PATTERN),
                 ),
             ]),
         ),
@@ -303,13 +319,36 @@ async fn one_members_expression_is_stated_before_the_bounds_on_its_value() {
                 clause(
                     &over_long_rule_name,
                     "name",
-                    &pattern_requirement(RULE_NAME_PATTERN),
+                    &max_length_requirement(64),
                 ),
                 clause(
                     &over_long_rule_name,
                     "name",
-                    &max_length_requirement(64),
+                    &pattern_requirement(RULE_NAME_PATTERN),
                 ),
+            ]),
+        ),
+        (
+            "a partner account id past its ceiling of 12 and outside its expression",
+            "CreatePartnerEventSource",
+            json!({ "Name": PARTNER_EVENT_SOURCE_NAME, "Account": over_long_account }),
+            envelope(&[
+                clause(over_long_account, "account", &max_length_requirement(12)),
+                clause(
+                    over_long_account,
+                    "account",
+                    &pattern_requirement(ACCOUNT_ID_PATTERN),
+                ),
+            ]),
+        ),
+        (
+            "the same account id on the delete, below its floor of 12 and outside its \
+             expression",
+            "DeletePartnerEventSource",
+            json!({ "Name": PARTNER_EVENT_SOURCE_NAME, "Account": "nope" }),
+            envelope(&[
+                clause("nope", "account", &pattern_requirement(ACCOUNT_ID_PATTERN)),
+                clause("nope", "account", &min_length_requirement(12)),
             ]),
         ),
     ];

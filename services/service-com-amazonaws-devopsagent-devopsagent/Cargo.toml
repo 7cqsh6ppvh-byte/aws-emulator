@@ -37,6 +37,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # supplies the bundle instead of describing it; yaml-rust2 is the pure-Rust YAML 1.2
 # reader the other services that read caller YAML in this tree use.
 yaml-rust2 = { version = "0.10", default-features = false }
+# `mime_guess`: the media type an asset file's PATH identifies, looked up in the shared
+# extension-to-media-type table (the Apache/IANA registry) rather than in a list of
+# extensions written out here.
+mime_guess = "2.0"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

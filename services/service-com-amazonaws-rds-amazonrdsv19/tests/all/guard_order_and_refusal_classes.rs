@@ -29,7 +29,9 @@
 //!    instance identifier that is no identifier TOKEN of its member at all.
 
 use service_com_amazonaws_rds_amazonrdsv19::ops::types::SOURCE_TYPE_VALUES;
-use service_com_amazonaws_rds_amazonrdsv19::state::EVENT_SUBSCRIPTION_SOURCE_TYPES;
+use service_com_amazonaws_rds_amazonrdsv19::state::{
+    EVENT_SUBSCRIPTION_SOURCE_TYPES, PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES,
+};
 
 use crate::db_instances::{call, call_in, emulator, expect_error, expect_ok, text, REGION};
 
@@ -68,15 +70,16 @@ const SOURCE_IDS_NEED_A_SOURCE_TYPE: &str =
     "If SourceIds are supplied, SourceType must also be provided.";
 
 /// The sentence Amazon RDS refuses a `SourceType` no subscription may name with: fixed
-/// text, every valid type single-quoted, in the order the service lists them.
+/// text, every PUBLISHED type single-quoted, in the order the service names them. The set
+/// this sentence publishes is narrower than the set a subscription may NAME — the modelled
+/// `SourceType` enum carries four types the sentence is silent about — which the test below
+/// pins in both directions.
 const INVALID_EVENT_SOURCE_TYPE: &str = "Invalid event source type. Valid types are \
                                          'db-instance', 'db-security-group', \
                                          'db-parameter-group', 'db-snapshot', 'db-cluster', \
                                          'db-cluster-snapshot', 'custom-engine-version', \
                                          'db-proxy', 'blue-green-deployment', \
-                                         'db-shard-group', 'zero-etl', 'db-cluster-group', \
-                                         'integration-s3tables', \
-                                         'db-cluster-group-snapshot', 'data-group'";
+                                         'db-shard-group', 'zero-etl'";
 
 /// The identifier-rule refusal, which names the request member at fault and states the
 /// whole rule; nothing else in it varies and the rejected value never appears.
@@ -768,10 +771,11 @@ async fn subscription_categories_and_sources_are_refused_without_their_source_ty
 async fn an_unpublished_event_source_type_is_refused_with_the_published_list() {
     let router = emulator();
 
-    // The list the refusal names is the one the model's `SourceType` enum carries, so the
-    // sentence this test pins and the set the service admits cannot drift apart: the two
-    // are the same VALUES (the service lists them in its own order, which is why the
-    // constant is not the generated one).
+    // The set the refusal PUBLISHES and the set a subscription may NAME are two facts: the
+    // sentence names the source types Amazon RDS publishes for a subscription, and the
+    // service admits every value the model's `SourceType` enum declares, which is wider.
+    // Both halves are pinned, so neither can drift: every published type is admitted, and
+    // the four the enum has grown since are admitted without being named.
     let mut admitted: Vec<&str> = EVENT_SUBSCRIPTION_SOURCE_TYPES.to_vec();
     admitted.sort_unstable();
     let mut modelled: Vec<&str> = SOURCE_TYPE_VALUES.to_vec();
@@ -781,10 +785,25 @@ async fn an_unpublished_event_source_type_is_refused_with_the_published_list() {
         "expected the admitted source types to be exactly the model's SourceType values, \
          got {admitted:?} against {modelled:?}"
     );
-    for source_type in EVENT_SUBSCRIPTION_SOURCE_TYPES {
+    for source_type in PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES {
         assert!(
             INVALID_EVENT_SOURCE_TYPE.contains(&format!("'{source_type}'")),
             "expected the refusal to name {source_type:?}, got {INVALID_EVENT_SOURCE_TYPE:?}"
+        );
+        assert!(
+            EVENT_SUBSCRIPTION_SOURCE_TYPES.contains(&source_type),
+            "expected the published type {source_type:?} to be admitted, got \
+             {EVENT_SUBSCRIPTION_SOURCE_TYPES:?}"
+        );
+    }
+    for source_type in EVENT_SUBSCRIPTION_SOURCE_TYPES {
+        if PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES.contains(&source_type) {
+            continue;
+        }
+        assert!(
+            !INVALID_EVENT_SOURCE_TYPE.contains(&format!("'{source_type}'")),
+            "expected the refusal to name only the published types, found {source_type:?} in \
+             {INVALID_EVENT_SOURCE_TYPE:?}"
         );
     }
 

@@ -42,10 +42,9 @@ pub fn event_categories_to_wire(source_type: &str, categories: &[&str]) -> Event
 /// (`crate::ops::types::SOURCE_TYPE_VALUES`), which is wider than the list
 /// `CreateEventSubscriptionMessage$SourceType`'s prose spells out — by `db-shard-group` and
 /// by the DB cluster group, DB cluster group snapshot, data group and Amazon S3 Tables
-/// integration types the enum declares after it; the ORDER is the one Amazon RDS lists the
-/// valid types in when it refuses a value outside the set
-/// ([`invalid_event_subscription_source_type_message`]), so the refusal names them exactly
-/// as the service does, with the types the prose does not spell out last.
+/// integration types the enum declares after it. A value the model declares is accepted
+/// whether or not the refusal sentence names it, which is why the list that sentence
+/// publishes is held apart ([`PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES`]).
 ///
 /// Wider than the source types [`EVENT_CATEGORIES`] carries a category map for, which is
 /// the narrower list `DescribeEventCategories`'s own member documents: a subscription may
@@ -70,18 +69,42 @@ pub const EVENT_SUBSCRIPTION_SOURCE_TYPES: [&str; 15] = [
     "data-group",
 ];
 
+/// The source types the refusal of a subscription's `SourceType` NAMES as valid, in the
+/// order it names them.
+///
+/// It is what that sentence PUBLISHES, not the gate: acceptance is decided by
+/// [`EVENT_SUBSCRIPTION_SOURCE_TYPES`], the set the model's `SourceType` enum declares,
+/// which is wider — the sentence names the source types Amazon RDS documents a subscription
+/// for and is silent about the ones the enum has grown since, exactly as the sibling
+/// refusal a `DescribeEvents` source type gets publishes its own list
+/// ([`invalid_event_source_type_message`]). Held separately for that reason: a published
+/// list that doubled as the gate would refuse values the model admits.
+pub const PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES: [&str; 11] = [
+    "db-instance",
+    "db-security-group",
+    "db-parameter-group",
+    "db-snapshot",
+    "db-cluster",
+    "db-cluster-snapshot",
+    "custom-engine-version",
+    "db-proxy",
+    "blue-green-deployment",
+    "db-shard-group",
+    "zero-etl",
+];
+
 /// The message Amazon RDS refuses a `SourceType` no subscription can be created for with.
 ///
 /// A statement about the PARAMETER and not about the value: the fixed sentence says the
 /// source type is not valid and then names the types that ARE valid — it echoes nothing
 /// from the request, so neither does this. Each type is named in single quotes, the way the
 /// service writes a list of literal values inside a sentence, in the order
-/// [`EVENT_SUBSCRIPTION_SOURCE_TYPES`] carries them, and the sentence ends with that list
-/// (no trailing period). The sibling refusal a `DescribeEvents` source type gets is worded
-/// with one more clause ([`invalid_event_source_type_message`]) and over the narrower set
-/// that report covers.
+/// [`PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES`] carries them, and the sentence ends with
+/// that list (no trailing period). The sibling refusal a `DescribeEvents` source type gets
+/// is worded with one more clause ([`invalid_event_source_type_message`]) and over a
+/// different set.
 pub fn invalid_event_subscription_source_type_message() -> String {
-    let quoted: Vec<String> = EVENT_SUBSCRIPTION_SOURCE_TYPES
+    let quoted: Vec<String> = PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES
         .iter()
         .map(|source_type| format!("'{source_type}'"))
         .collect();

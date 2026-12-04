@@ -6,11 +6,11 @@
 //! THE RULE: `AssetFile$metadata` is an open `Document`, so the document a file is served with is
 //! the one the CALLER wrote for it, completed with the member this service maintains for a file —
 //! the media type of its content, under `mimeType` — and never with a member the caller wrote
-//! replaced. What the service maintains is the FORM the file was stored in: text is the markdown
-//! this plane's assets are authored in, bytes are an opaque stream, because nothing else about
-//! them says what they are. The NAME the file is stored under and the syntax its bytes happen to
-//! parse as are no part of it: a text file named for a data format, and a text file whose text IS
-//! a document of that format, are both still the authored text they were stored as. A caller that
+//! replaced. What the service maintains is the media type the file's own PATH identifies: a file
+//! stored at a path whose extension names a media type IS that type, whatever form its content
+//! arrived in and whatever its bytes happen to parse as. A path whose extension names no media
+//! type identifies nothing, so such a file falls back to the FORM it was stored in: text is the
+//! markdown this plane's assets are authored in, bytes are an opaque stream. A caller that
 //! declares a media type of its own — on the create, or on a later update of the file's metadata —
 //! declares what the file is, and that is what every read of it reports.
 //!
@@ -40,8 +40,8 @@ const AUTHORIZATION: &str = concat!(
     "SignedHeaders=host, Signature=0123456789abcdef"
 );
 
-/// A media type a CALLER may declare for a file of its own, which is never one this service
-/// maintains for a stored file (IANA `application/json`).
+/// A media type a CALLER may declare for a file of its own, which the registry also names for a
+/// `.json` path (IANA `application/json`).
 const DECLARED_JSON: &str = "application/json";
 
 /// Another such declared type, for a row that declares one on the create (IANA `text/plain`).
@@ -170,18 +170,18 @@ struct Row {
 }
 
 #[tokio::test]
-async fn a_files_served_media_type_is_the_form_it_holds_unless_the_caller_declares_one() {
+async fn a_files_served_media_type_is_the_one_its_path_names_unless_the_caller_declares_one() {
     let rows: Vec<Row> = vec![
         Row {
-            case: "a text file at a data-format path, typed by an update",
+            case: "a text file at a data-format path, re-declared by an update",
             path: "data.json",
-            // Text that IS a JSON document, stored at a `.json` path: neither types the file.
+            // Text that IS a JSON document, stored at a `.json` path: the path types it.
             content: json!({"text": "{\"stage\": \"published\"}"}),
             described: None,
-            created_media_type: MEDIA_TYPE_MARKDOWN,
+            created_media_type: DECLARED_JSON,
             updated_content: None,
-            updated_metadata: Some(json!({"mimeType": DECLARED_JSON})),
-            updated_media_type: DECLARED_JSON,
+            updated_metadata: Some(json!({"mimeType": DECLARED_PLAIN_TEXT})),
+            updated_media_type: DECLARED_PLAIN_TEXT,
         },
         Row {
             case: "a text file declared otherwise on the create, re-declared by the update",
@@ -198,10 +198,10 @@ async fn a_files_served_media_type_is_the_form_it_holds_unless_the_caller_declar
             path: "binary.md",
             content: json!({"bytes": "AAECAw=="}),
             described: None,
-            created_media_type: MEDIA_TYPE_OCTET_STREAM,
+            created_media_type: MEDIA_TYPE_MARKDOWN,
             updated_content: Some(json!({"bytes": "BAUGBw=="})),
             updated_metadata: None,
-            updated_media_type: MEDIA_TYPE_OCTET_STREAM,
+            updated_media_type: MEDIA_TYPE_MARKDOWN,
         },
         Row {
             case: "a text file at a path with no extension, turned into bytes by the update",

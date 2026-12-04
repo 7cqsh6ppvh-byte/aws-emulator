@@ -124,6 +124,11 @@ struct Descriptor {
     /// The properties whose own KEYS are data rather than member names, as
     /// `(property, member)`.
     keyed_maps: &'static [(&'static str, &'static str)],
+    /// Whether the values inside those keyed maps are marshalled as TEXT, for a type whose
+    /// registry schema types them as strings: a number or a boolean a template states inside
+    /// such a property reaches the service as its own textual spelling
+    /// ([`with_text_leaves`]), which is what a read of the deployed resource then reports.
+    text_valued_maps: bool,
     /// Whether the tag set reaches the create as its own `tags` map.
     takes_tags: bool,
     /// The members an answered resource reports, as `(attribute, member)` — the values this
@@ -212,6 +217,7 @@ impl Resource {
                 parent_property: None,
                 name: Some((NAME_PROPERTY, "name")),
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: true,
                 attributes: &[("ProfileArn", "profileArn"), ("ProfileId", "profileId")],
                 identity: Identity::Minted("ProfileId"),
@@ -247,6 +253,7 @@ impl Resource {
                 parent_property: None,
                 name: Some(("BundleName", "bundleName")),
                 keyed_maps: &[("Components", "components")],
+                text_valued_maps: true,
                 takes_tags: true,
                 attributes: &[
                     ("BundleArn", "bundleArn"),
@@ -287,6 +294,7 @@ impl Resource {
                 parent_property: None,
                 name: Some((NAME_PROPERTY, "name")),
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: true,
                 attributes: &[
                     ("ConsentPortalArn", "consentPortalArn"),
@@ -326,6 +334,7 @@ impl Resource {
                 parent_property: None,
                 name: Some(("DatasetName", "datasetName")),
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: true,
                 attributes: &[("DatasetArn", "datasetArn"), ("DatasetId", "datasetId")],
                 identity: Identity::Minted("DatasetId"),
@@ -361,6 +370,7 @@ impl Resource {
                 parent_property: None,
                 name: Some(("EvaluatorName", "evaluatorName")),
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: true,
                 attributes: &[
                     ("EvaluatorArn", "evaluatorArn"),
@@ -399,6 +409,7 @@ impl Resource {
                 parent_property: Some(GATEWAY_PROPERTY),
                 name: None,
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: false,
                 attributes: &[("RateLimitId", "rateLimitId")],
                 identity: Identity::Minted("RateLimitId"),
@@ -430,6 +441,7 @@ impl Resource {
                 parent_property: Some(GATEWAY_PROPERTY),
                 name: None,
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: false,
                 attributes: &[("GatewayArn", "gatewayArn"), ("RuleId", "ruleId")],
                 identity: Identity::Minted("RuleId"),
@@ -462,6 +474,7 @@ impl Resource {
                 parent_property: None,
                 name: Some((NAME_PROPERTY, "name")),
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: true,
                 attributes: &[
                     ("CredentialProviderArn", "credentialProviderArn"),
@@ -503,6 +516,7 @@ impl Resource {
                     "onlineEvaluationConfigName",
                 )),
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: true,
                 attributes: &[
                     ("OnlineEvaluationConfigArn", "onlineEvaluationConfigArn"),
@@ -541,6 +555,7 @@ impl Resource {
                 parent_property: Some(POLICY_ENGINE_PROPERTY),
                 name: Some((NAME_PROPERTY, "name")),
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: false,
                 attributes: &[("PolicyArn", "policyArn"), ("PolicyId", "policyId")],
                 identity: Identity::Minted("PolicyId"),
@@ -572,6 +587,7 @@ impl Resource {
                 parent_property: None,
                 name: Some((NAME_PROPERTY, "name")),
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: true,
                 attributes: &[
                     ("PolicyEngineArn", "policyEngineArn"),
@@ -608,6 +624,7 @@ impl Resource {
                 parent_property: None,
                 name: None,
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: false,
                 attributes: &[],
                 identity: Identity::Declared(RESOURCE_ARN_PROPERTY),
@@ -642,6 +659,7 @@ impl Resource {
                 parent_property: Some(AGENT_RUNTIME_PROPERTY),
                 name: Some((NAME_PROPERTY, "name")),
                 keyed_maps: &[],
+                text_valued_maps: false,
                 takes_tags: true,
                 attributes: &[
                     ("AgentRuntimeArn", "agentRuntimeArn"),
@@ -1010,7 +1028,13 @@ fn estate_request(
         if let Some(map) = declared.get(*property).and_then(Value::as_object) {
             let mut carried = Map::new();
             for (key, value) in map {
-                carried.insert(key.clone(), camel_cased(value, 0)?);
+                let value = camel_cased(value, 0)?;
+                let value = if descriptor.text_valued_maps {
+                    with_text_leaves(value, MAX_PROPERTY_DEPTH)
+                } else {
+                    value
+                };
+                carried.insert(key.clone(), value);
             }
             request.insert((*member).to_string(), Value::Object(carried));
         }
@@ -1019,6 +1043,49 @@ fn estate_request(
         request.insert(member.to_string(), Value::String(name.to_string()));
     }
     Ok(request)
+}
+
+/// How deep into a declared property this marshalling descends.
+///
+/// The document below is the TEMPLATE's, so how deeply it nests is the stack author's
+/// choice, and recursion on a caller-controlled depth is what a bound is for: past this
+/// depth the subtree is carried exactly as it came, which is what the request would hold if
+/// nothing marshalled it at all. It is far past the nesting a template of this family
+/// carries and is stated so no declaration can drive the walk deeper than this.
+const MAX_PROPERTY_DEPTH: usize = 64;
+
+/// One declared value with every scalar LEAF as its own textual spelling
+/// ([`crate::state::scalar_text`]): the marshalling a property whose schema types its values
+/// as strings goes through, so a number or a boolean a template states inside one reaches
+/// the service as text.
+///
+/// Objects and arrays are the structure of the property and are kept, walked to the leaves
+/// so a nested value is marshalled the way a top-level one is. A null leaf has no textual
+/// spelling — JSON's null is the absence of a value rather than a value — so it is carried
+/// as it came, and so is a subtree at `remaining_depth` zero.
+fn with_text_leaves(value: Value, remaining_depth: usize) -> Value {
+    let Some(deeper) = remaining_depth.checked_sub(1) else {
+        return value;
+    };
+    match value {
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .map(|(name, member)| (name, with_text_leaves(member, deeper)))
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(
+            values
+                .into_iter()
+                .map(|element| with_text_leaves(element, deeper))
+                .collect(),
+        ),
+        Value::Null => Value::Null,
+        scalar => match crate::state::scalar_text(&scalar) {
+            Some(text) => Value::String(text),
+            None => scalar,
+        },
+    }
 }
 
 /// One URI with its labels bound: the parent's identifier and the resource's own, each
