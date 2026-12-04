@@ -170,7 +170,9 @@ pub(crate) fn touched_windows(start: i64, end: i64, step_seconds: i64) -> Vec<i6
 }
 
 /// The response's `unprocessedEndTimes`, as epoch seconds per key.
-fn unprocessed_end_times(answer: &Answer) -> BTreeMap<String, Vec<i64>> {
+/// `pub(crate)` so a sibling suite asserting which steps could be reported on reads the
+/// instances through this one reducer rather than forking it.
+pub(crate) fn unprocessed_end_times(answer: &Answer) -> BTreeMap<String, Vec<i64>> {
     let json = answer.json();
     json.get("unprocessedEndTimes")
         .and_then(serde_json::Value::as_object)
@@ -260,8 +262,9 @@ pub(crate) fn assert_value(
     }
 }
 
-/// How many datums the response reports.
-fn datum_count(answer: &Answer) -> usize {
+/// How many datums the response reports. `pub(crate)` so a sibling suite about a BATCH of
+/// metrics counts the answered datums through this one reducer rather than forking it.
+pub(crate) fn datum_count(answer: &Answer) -> usize {
     let json = answer.json();
     json.get("frameMetricData")
         .and_then(serde_json::Value::as_array)

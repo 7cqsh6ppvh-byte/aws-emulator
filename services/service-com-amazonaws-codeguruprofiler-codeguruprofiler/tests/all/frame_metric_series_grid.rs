@@ -12,6 +12,9 @@
 //!   of the reported resolution aligned to UTC, each reported as the instant it begins, so a
 //!   period whose bounds are not themselves window-aligned still reports on whole windows,
 //!   and a period shorter than one step reports on the one window it sits in.
+//! * A BATCH is answered entry by entry: one datum per requested frame metric, in the
+//!   order the request asked about them, each echoing the metric it answers for and each
+//!   carrying one value position per reported step.
 //! * A step the group holds no metric data for keeps its position in
 //!   `frameMetricData[].values` — the list is read index by index against `endTimes` — and
 //!   carries NO value there. `AggregatedRelativeTotalTime` is the named frame's count
@@ -26,8 +29,8 @@
 //! [`crate::profile_times::place_receipts`].
 
 use crate::frame_metric_data::{
-    assert_value, datum, end_times, frame_metric, frame_metric_data, iso, profile_of,
-    touched_windows,
+    assert_value, datum, datum_count, end_times, frame_metric, frame_metric_data, iso,
+    profile_of, touched_windows, unprocessed_end_times,
 };
 use crate::interval_validation::create_group;
 use crate::profile_times::place_receipts;
@@ -630,4 +633,367 @@ async fn an_aligned_twenty_minute_period_reports_five_five_minute_steps() {
         "expected the five five-minute windows the twenty-minute period reaches into, got \
          {reported:?}"
     );
+}
+
+/// The group the batch cases below read, and when its one profile was received: inside the
+/// window that begins at [`DAY_START`] at every resolution those cases report at, so the
+/// step that window opens is the one carrying each datum's value.
+const BATCH_GROUP: &str = "series-batch";
+const BATCH_PROFILE_AT: i64 = DAY_START + 130;
+
+/// The root frame's own count, per thread state, in the call graph that profile records —
+/// the denominator every value of a batch is relative to.
+const BATCH_ROOT_RUNNABLE: f64 = 100.0;
+const BATCH_ROOT_WALL_TIME: f64 = 200.0;
+
+/// The call graph the batch group's one profile records, in the shape an agent profile
+/// records one: a frame states its own counts in `counts` keyed by thread state and the
+/// frames it calls under `children`, so the root frame's `counts` is the time the whole
+/// profile recorded.
+///
+/// `shop.Checkout.handle` calls `shop.Checkout.priceCart`, and `shop.Inventory.reserve`
+/// records a count in one thread state only — so a batch can ask about a frame the profile
+/// holds, a frame it holds but recorded nothing for in the states asked about, and a frame
+/// it does not hold at all.
+fn batch_callgraph() -> serde_json::Value {
+    serde_json::json!({
+        "counts": { "RUNNABLE": BATCH_ROOT_RUNNABLE, "WALL_TIME": BATCH_ROOT_WALL_TIME },
+        "children": {
+            "shop.Checkout.handle": {
+                "counts": { "RUNNABLE": 80, "WALL_TIME": 50 },
+                "children": {
+                    "shop.Checkout.priceCart": { "counts": { "RUNNABLE": 10, "WALL_TIME": 30 } }
+                }
+            },
+            "shop.Inventory.reserve": { "counts": { "RUNNABLE": 5 } }
+        }
+    })
+}
+
+/// One requested frame metric of a batch: the frame it names, the thread states it asks
+/// about, and the value the step holding the group's one profile must carry for it —
+/// `None` where that step holds no metric data for the metric at all.
+struct BatchMetric {
+    frame_name: &'static str,
+    thread_states: &'static [&'static str],
+    expected: Option<f64>,
+}
+
+/// One row of the batch table: the metrics a request asks about, in the order it asks.
+struct BatchCase {
+    label: &'static str,
+    metrics: Vec<BatchMetric>,
+}
+
+/// The batch table. Rows differ along what the rule generalises over: how many metrics one
+/// request asks about, whether they name distinct frames or one frame in several
+/// thread-state sets, whether the same metric is asked about twice, the ORDER the states
+/// are named in, and whether a named frame is one the profile holds, one it holds but
+/// recorded nothing for in the states asked about, or one it does not hold at all.
+///
+/// Every expected value is the named frame's own recorded count over the ROOT frame's
+/// count, both over the states the metric asks about, written out from
+/// [`batch_callgraph`]'s numbers.
+fn batch_cases() -> Vec<BatchCase> {
+    vec![
+        BatchCase {
+            label: "a batch of one",
+            metrics: vec![BatchMetric {
+                frame_name: "shop.Checkout.handle",
+                thread_states: &["RUNNABLE"],
+                expected: Some(80.0 / BATCH_ROOT_RUNNABLE),
+            }],
+        },
+        BatchCase {
+            label: "a mixed batch of three over two thread states",
+            metrics: vec![
+                BatchMetric {
+                    frame_name: "shop.Checkout.handle",
+                    thread_states: &["RUNNABLE"],
+                    expected: Some(80.0 / BATCH_ROOT_RUNNABLE),
+                },
+                BatchMetric {
+                    frame_name: "shop.Inventory.reserve",
+                    thread_states: &["RUNNABLE"],
+                    expected: Some(5.0 / BATCH_ROOT_RUNNABLE),
+                },
+                BatchMetric {
+                    frame_name: "shop.Checkout.priceCart",
+                    thread_states: &["WALL_TIME"],
+                    expected: Some(30.0 / BATCH_ROOT_WALL_TIME),
+                },
+            ],
+        },
+        BatchCase {
+            label: "one frame asked about in four thread-state sets",
+            metrics: vec![
+                BatchMetric {
+                    frame_name: "shop.Checkout.handle",
+                    thread_states: &["RUNNABLE"],
+                    expected: Some(80.0 / BATCH_ROOT_RUNNABLE),
+                },
+                BatchMetric {
+                    frame_name: "shop.Checkout.handle",
+                    thread_states: &["WALL_TIME"],
+                    expected: Some(50.0 / BATCH_ROOT_WALL_TIME),
+                },
+                BatchMetric {
+                    frame_name: "shop.Checkout.handle",
+                    thread_states: &["RUNNABLE", "WALL_TIME"],
+                    expected: Some(
+                        (80.0 + 50.0) / (BATCH_ROOT_RUNNABLE + BATCH_ROOT_WALL_TIME),
+                    ),
+                },
+                // The same two states named the other way round: the states a metric asks
+                // about are the ones its counts are taken over, not an order.
+                BatchMetric {
+                    frame_name: "shop.Checkout.handle",
+                    thread_states: &["WALL_TIME", "RUNNABLE"],
+                    expected: Some(
+                        (80.0 + 50.0) / (BATCH_ROOT_RUNNABLE + BATCH_ROOT_WALL_TIME),
+                    ),
+                },
+            ],
+        },
+        BatchCase {
+            label: "the same metric asked about twice keeps both positions",
+            metrics: vec![
+                BatchMetric {
+                    frame_name: "shop.Checkout.priceCart",
+                    thread_states: &["RUNNABLE"],
+                    expected: Some(10.0 / BATCH_ROOT_RUNNABLE),
+                },
+                BatchMetric {
+                    frame_name: "shop.Checkout.priceCart",
+                    thread_states: &["RUNNABLE"],
+                    expected: Some(10.0 / BATCH_ROOT_RUNNABLE),
+                },
+            ],
+        },
+        BatchCase {
+            label: "a frame held with no count in the state asked about, beside one not held",
+            metrics: vec![
+                // The profile holds this frame, so the step has metric data for it; it
+                // recorded nothing in this state, which is the share zero.
+                BatchMetric {
+                    frame_name: "shop.Inventory.reserve",
+                    thread_states: &["WALL_TIME"],
+                    expected: Some(0.0),
+                },
+                // No frame of this name anywhere in the profile: no metric data at all, so
+                // the position is kept and carries no value.
+                BatchMetric {
+                    frame_name: "shop.Absent.frame",
+                    thread_states: &["RUNNABLE"],
+                    expected: None,
+                },
+                // A state no frame of the profile recorded, the root frame included.
+                BatchMetric {
+                    frame_name: "shop.Checkout.handle",
+                    thread_states: &["BLOCKED"],
+                    expected: Some(0.0),
+                },
+            ],
+        },
+    ]
+}
+
+/// One row of the batch period table: the period a request names, the resolution it asks
+/// the series at, and how many steps the series must hold — written out as a literal
+/// beside the predictor the other assertions use.
+struct BatchPeriodCase {
+    label: &'static str,
+    resolution: &'static str,
+    /// That resolution's length in seconds.
+    step: i64,
+    start: i64,
+    end: i64,
+    steps: usize,
+}
+
+/// The batch period table. Rows differ along the resolution, how long the period is in
+/// steps, whether its bounds are themselves aligned to the resolution, and whether its
+/// length is a whole number of steps.
+///
+/// Each row's step count is the windows from the one its start sits in through the one its
+/// END sits in, INCLUSIVE — so an aligned twenty-minute period at the five-minute
+/// resolution holds FIVE steps, one more than the four whole five-minute stretches its
+/// length holds, and a period sitting inside one window holds that one.
+fn batch_period_cases() -> Vec<BatchPeriodCase> {
+    vec![
+        BatchPeriodCase {
+            label: "an aligned twenty-minute period at five-minute steps",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            start: DAY_START,
+            end: DAY_START + 20 * 60,
+            steps: 5,
+        },
+        BatchPeriodCase {
+            label: "an aligned hour of five-minute steps",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            start: DAY_START,
+            end: DAY_START + HOUR,
+            steps: 13,
+        },
+        BatchPeriodCase {
+            label: "an hour of five-minute steps whose bounds sit mid-window",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            start: DAY_START + 100,
+            end: DAY_START + 100 + HOUR,
+            steps: 13,
+        },
+        BatchPeriodCase {
+            label: "a period sitting inside one five-minute window",
+            resolution: "PT5M",
+            step: FIVE_MINUTES,
+            start: DAY_START + 30,
+            end: DAY_START + 90,
+            steps: 1,
+        },
+        BatchPeriodCase {
+            label: "two aligned hours at hourly steps",
+            resolution: "PT1H",
+            step: HOUR,
+            start: DAY_START,
+            end: DAY_START + 2 * HOUR,
+            steps: 3,
+        },
+    ]
+}
+
+/// Every entry of a batch is answered, in request order and index-aligned with a series
+/// that holds one step per aggregation window the requested period touches — the window its
+/// start sits in through the window its END sits in, so a period whose length is a whole
+/// number of steps still reports on the window its end opens.
+#[tokio::test]
+async fn every_entry_of_a_batch_is_answered_against_the_touched_windows() {
+    let harness = Harness::new();
+    create_group(&harness, BATCH_GROUP).await;
+    let body =
+        serde_json::to_vec(&profile_of(batch_callgraph())).expect("a serializable document");
+    let posted = harness
+        .post_agent_profile(BATCH_GROUP, "application/json", None, body)
+        .await;
+    assert_eq!(
+        posted.status,
+        204,
+        "posting the profile must succeed, got {} {}",
+        posted.status,
+        String::from_utf8_lossy(&posted.body)
+    );
+    place_receipts(&harness, BATCH_GROUP, &[BATCH_PROFILE_AT]);
+
+    for period in batch_period_cases() {
+        for batch in batch_cases() {
+            let label = format!("{} over {}", batch.label, period.label);
+            let requested: Vec<serde_json::Value> = batch
+                .metrics
+                .iter()
+                .map(|metric| frame_metric(metric.frame_name, metric.thread_states))
+                .collect();
+            let answer = frame_metric_data(
+                &harness,
+                BATCH_GROUP,
+                &format!(
+                    "?startTime={}&endTime={}&targetResolution={}",
+                    iso(period.start),
+                    iso(period.end),
+                    period.resolution
+                ),
+                &requested,
+            )
+            .await;
+            assert_eq!(
+                answer.status,
+                200,
+                "case {label:?}: expected 200, got {} {}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+
+            // The series: one step per window the period touches, each reported as the
+            // instant it begins.
+            let reported = end_times(&answer);
+            let expected_steps = touched_windows(period.start, period.end, period.step);
+            assert_eq!(
+                reported, expected_steps,
+                "case {label:?}: expected the windows {expected_steps:?}, got {reported:?}"
+            );
+            assert_eq!(
+                reported.len(),
+                period.steps,
+                "case {label:?}: expected {} steps, got {}: {reported:?}",
+                period.steps,
+                reported.len()
+            );
+            // The last step is the window the period's END sits in, so the period's end is
+            // reported on whether or not it sits on a window boundary.
+            assert_eq!(
+                reported.last().copied(),
+                Some(period.end.div_euclid(period.step) * period.step),
+                "case {label:?}: the last step must be the window the period's end sits in, \
+                 got {reported:?}"
+            );
+            assert!(
+                unprocessed_end_times(&answer).is_empty(),
+                "case {label:?}: every window of the period has been aggregated, so no step \
+                 is an unprocessed instance, got {:?}",
+                unprocessed_end_times(&answer)
+            );
+
+            // The batch: one datum per requested metric, in request order, each echoing the
+            // metric it answers for and index-aligned with the steps above.
+            assert_eq!(
+                datum_count(&answer),
+                requested.len(),
+                "case {label:?}: expected one datum per requested metric, got {}",
+                datum_count(&answer)
+            );
+            let holding_window =
+                BATCH_PROFILE_AT.div_euclid(period.step) * period.step;
+            let holding = reported
+                .iter()
+                .position(|at| *at == holding_window)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {label:?}: the window {holding_window} holding the profile must \
+                         be a step, got {reported:?}"
+                    )
+                });
+            for (index, metric) in batch.metrics.iter().enumerate() {
+                let (answered_for, values) = datum(&answer, index);
+                assert_eq!(
+                    answered_for, requested[index],
+                    "case {label:?}: datum {index} must answer for the metric asked about at \
+                     that position, expected {:?}, got {answered_for:?}",
+                    requested[index]
+                );
+                assert_eq!(
+                    values.len(),
+                    reported.len(),
+                    "case {label:?}: datum {index} must carry one position per step, got {} \
+                     for {}: {values:?}",
+                    values.len(),
+                    reported.len()
+                );
+                assert_value(
+                    &values,
+                    holding,
+                    metric.expected,
+                    &format!("{label}: datum {index} at the step holding the profile"),
+                );
+                assert!(
+                    values
+                        .iter()
+                        .enumerate()
+                        .all(|(position, value)| position == holding || value.is_none()),
+                    "case {label:?}: no step other than {holding} holds a profile, so no \
+                     other position of datum {index} carries a value, got {values:?}"
+                );
+            }
+        }
+    }
 }
