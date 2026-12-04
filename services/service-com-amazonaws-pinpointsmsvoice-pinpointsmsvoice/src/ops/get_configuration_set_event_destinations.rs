@@ -177,19 +177,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(denied);
         }
 
-        let set = store
-            .configuration_sets
-            .get(&input.configuration_set_name)
-            .ok_or_else(|| {
-                GetConfigurationSetEventDestinationsErrorModeled::NotFoundException(
-                    NotFoundException {
-                        message: Some(format!(
-                            "configuration set {} does not exist",
-                            input.configuration_set_name
-                        )),
-                    },
-                )
-            })?;
+        // Resolving the named set, and the sentence a name that resolves to nothing is
+        // answered with, are `types::resource_resolution`'s to decide; this handler only
+        // wraps the payload in its own operation's variant.
+        let set = super::types::resource_resolution::configuration_set(
+            &store,
+            &input.configuration_set_name,
+        )
+        .map_err(GetConfigurationSetEventDestinationsErrorModeled::NotFoundException)?;
 
         // A set that exists but has no destinations reports an empty list; only a set
         // that does not exist is a `NotFoundException`. The three nested destination

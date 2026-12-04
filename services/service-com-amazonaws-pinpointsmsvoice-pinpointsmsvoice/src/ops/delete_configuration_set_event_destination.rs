@@ -178,40 +178,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An event destination lives inside a configuration set, so an absent set is the
         // modelled `NotFoundException` just as an absent destination is: neither names a
-        // destination this request can remove.
-        let set = store
-            .configuration_sets
-            .get_mut(&input.configuration_set_name)
-            .ok_or_else(|| {
-                DeleteConfigurationSetEventDestinationErrorModeled::NotFoundException(
-                    NotFoundException {
-                        message: Some(format!(
-                            "configuration set {} does not exist",
-                            input.configuration_set_name
-                        )),
-                    },
-                )
-            })?;
-
-        // A delete is not idempotent here: the destination has to exist to be removed, so
-        // a second delete of the same name is the same 404 an unknown name gets.
-        if set
-            .event_destinations
-            .remove(&input.event_destination_name)
-            .is_none()
-        {
-            return Err(
-                DeleteConfigurationSetEventDestinationErrorModeled::NotFoundException(
-                    NotFoundException {
-                        message: Some(format!(
-                            "event destination {} does not exist in configuration set {}",
-                            input.event_destination_name, input.configuration_set_name
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
+        // destination this request can remove. A delete is not idempotent here either —
+        // the destination has to exist to be removed, so a second delete of the same name
+        // is the same 404 an unknown name gets. Both steps of that address, and the
+        // sentence each answers with, are `types::resource_resolution`'s to decide; this
+        // handler only wraps the payload in its own operation's variant.
+        super::types::resource_resolution::remove_event_destination(
+            &mut store,
+            &input.configuration_set_name,
+            &input.event_destination_name,
+        )
+        .map_err(DeleteConfigurationSetEventDestinationErrorModeled::NotFoundException)?;
 
         Ok(DeleteConfigurationSetEventDestinationOutput {})
     }

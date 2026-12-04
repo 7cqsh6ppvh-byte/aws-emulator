@@ -197,33 +197,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An event destination lives inside a configuration set, so an absent set is the
         // modelled `NotFoundException` just as an absent destination is: neither names a
-        // destination this request can update.
-        let set = store
-            .configuration_sets
-            .get_mut(&input.configuration_set_name)
-            .ok_or_else(|| {
-                UpdateConfigurationSetEventDestinationErrorModeled::NotFoundException(
-                    NotFoundException {
-                        message: Some(format!(
-                            "configuration set {} does not exist",
-                            input.configuration_set_name
-                        )),
-                    },
-                )
-            })?;
-        let destination = set
-            .event_destinations
-            .get_mut(&input.event_destination_name)
-            .ok_or_else(|| {
-                UpdateConfigurationSetEventDestinationErrorModeled::NotFoundException(
-                    NotFoundException {
-                        message: Some(format!(
-                            "event destination {} does not exist in configuration set {}",
-                            input.event_destination_name, input.configuration_set_name
-                        )),
-                    },
-                )
-            })?;
+        // destination this request can update. Both steps of that address, and the
+        // sentence each answers with, are `types::resource_resolution`'s to decide; this
+        // handler only wraps the payload in its own operation's variant.
+        let destination = super::types::resource_resolution::event_destination_mut(
+            &mut store,
+            &input.configuration_set_name,
+            &input.event_destination_name,
+        )
+        .map_err(UpdateConfigurationSetEventDestinationErrorModeled::NotFoundException)?;
 
         // This UPDATES a destination rather than replacing it, and every member of the
         // definition is optional, so a member the request carries replaces the stored one

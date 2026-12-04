@@ -235,20 +235,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // An event destination lives inside a configuration set, so the set must exist
-        // before one can be attached to it.
-        let set = store
-            .configuration_sets
-            .get_mut(&input.configuration_set_name)
-            .ok_or_else(|| {
-                CreateConfigurationSetEventDestinationErrorModeled::NotFoundException(
-                    NotFoundException {
-                        message: Some(format!(
-                            "configuration set {} does not exist",
-                            input.configuration_set_name
-                        )),
-                    },
-                )
-            })?;
+        // before one can be attached to it. Resolving that name, and the sentence an
+        // unresolved one is answered with, are `types::resource_resolution`'s to decide;
+        // this handler only wraps the payload in its own operation's variant.
+        let set = super::types::resource_resolution::configuration_set_mut(
+            &mut store,
+            &input.configuration_set_name,
+        )
+        .map_err(CreateConfigurationSetEventDestinationErrorModeled::NotFoundException)?;
 
         // The name identifies the destination within its set, so a second create under
         // the same name is a conflict; changing one is `Update...`, not `Create...`.

@@ -168,22 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Removing the set removes the event destinations it owns with it: they are
         // held inside the set's own record, so there is nothing left behind for a
-        // later create of the same name to inherit.
-        if store
-            .configuration_sets
-            .remove(&input.configuration_set_name)
-            .is_none()
-        {
-            return Err(DeleteConfigurationSetErrorModeled::NotFoundException(
-                NotFoundException {
-                    message: Some(format!(
-                        "configuration set {} does not exist",
-                        input.configuration_set_name
-                    )),
-                },
-            )
-            .into());
-        }
+        // later create of the same name to inherit. Resolving the name, and the sentence
+        // a name that resolves to nothing is answered with, are
+        // `types::resource_resolution`'s to decide; this handler only wraps the payload in
+        // its own operation's variant.
+        super::types::resource_resolution::remove_configuration_set(
+            &mut store,
+            &input.configuration_set_name,
+        )
+        .map_err(DeleteConfigurationSetErrorModeled::NotFoundException)?;
 
         Ok(DeleteConfigurationSetOutput {})
     }

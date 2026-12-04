@@ -40,6 +40,12 @@ pub mod member_form;
 /// (`types::refusal_wording::invalid_parameters`), which keeps the sentence's origin
 /// visible at the call site.
 pub mod refusal_wording;
+/// How this service resolves the resource a request's path names, and the one
+/// `NotFoundException` it answers when that name resolves to nothing — not a modelled
+/// shape, so it carries no `_types` suffix and is NOT glob-re-exported: a caller names the
+/// module (`types::resource_resolution::configuration_set_mut`), which keeps the refusal's
+/// origin visible at the call site.
+pub mod resource_resolution;
 pub mod send_voice_message_types;
 pub mod shared_types;
 pub mod update_configuration_set_event_destination_types;
