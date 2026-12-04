@@ -3150,9 +3150,11 @@ async fn a_metadata_filter_container_carries_between_one_operand_and_the_stated_
 
 /// A member the discovery surface publishes for content no store holds is ABSENT, not
 /// empty: a record seeded with no skill package reports no `artifact` (the member only a
-/// batch-get carries at all), and a signature agent card — the seventh descriptor entry key,
-/// which the control plane's own model declares no member for — is reported by neither read,
-/// under any search type.
+/// batch-get carries at all), and one seeded with no signature agent card — the seventh
+/// descriptor entry key — reports no `descriptors.signatureAgentCard` either, under any
+/// search type. What a record of the owning store DOES carry under that key is projected
+/// like its six siblings, which the suite driving both planes end to end pins
+/// (`tests/all/owner_store_is_the_discovery_surface.rs`).
 #[tokio::test]
 async fn no_discovery_answer_carries_a_package_or_a_signature_card_no_store_holds() {
     let router = seeded_router();
@@ -4203,9 +4205,8 @@ async fn a_descriptor_spending_the_budget_shortens_the_same_key_ordered_metadata
 
 /// Every descriptor entry the model declares contributes its text, member by member — the
 /// entry keys are the model's own set (`state::DESCRIPTOR_TYPE_KEYS`, the member names of
-/// `smithy_query(query="shape", shape="Descriptors")`), and the seventh,
-/// `signatureAgentCard`, is an entry the plane that owns registry records holds no member
-/// for, so no seeded record can carry one.
+/// `smithy_query(query="shape", shape="Descriptors")`), the seventh,
+/// `signatureAgentCard`, among them.
 #[test]
 fn descriptor_text_reads_every_descriptor_entry_the_model_declares() {
     let source = Some(discovered::DescriptorSource {

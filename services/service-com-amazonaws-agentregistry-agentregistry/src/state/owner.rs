@@ -201,6 +201,13 @@ fn record(
 
 /// The record's descriptor set, member by member: the two models declare parallel
 /// descriptor structures, so each entry is rebuilt in this model's own shape.
+///
+/// EVERY entry both models declare is carried over, with every value the entry holds, so a
+/// discovery read reports the descriptor content the store holds rather than a part of it;
+/// what a projection drops is only what THIS model declares no member for (a descriptor
+/// source's credential-provider configurations, the data nested under an agent skills
+/// definition beside its skill markdown), since a read cannot report a member its own
+/// output shape does not have.
 fn descriptors(held: &owner::Descriptors) -> discovery::Descriptors {
     discovery::Descriptors {
         mcp_server: held.mcp_server.as_ref().map(|held| discovery::McpServerDescriptor {
@@ -253,14 +260,18 @@ fn descriptors(held: &owner::Descriptors) -> discovery::Descriptors {
         agui: held.agui.as_ref().map(|held| discovery::AgUiDescriptor {
             source: held.source.as_ref().map(source),
         }),
-        // The discovery surface publishes a seventh descriptor entry, the signature agent
-        // card of a web bot, that the owner's `Descriptors` declares no member for
-        // (`owner::Descriptors` carries six: mcpServer, a2aAgentCard,
-        // agentSkillsDefinition, custom, http, agui). A record therefore never carries
-        // one, and the entry is absent rather than invented: a descriptor is content the
-        // control plane was given for a record, so one no store holds is one no read may
-        // report. It will project like its six siblings the moment that model declares it.
-        signature_agent_card: None,
+        signature_agent_card: held.signature_agent_card.as_ref().map(|held| {
+            discovery::SignatureAgentCardDescriptor {
+                data: held.data.clone(),
+                data_schema_version: held.data_schema_version.clone(),
+                source: held.source.as_ref().map(source),
+                additional_data: held.additional_data.as_ref().map(|held| {
+                    discovery::SignatureAgentCardAdditionalData {
+                        category: held.category.clone(),
+                    }
+                }),
+            }
+        }),
     }
 }
 

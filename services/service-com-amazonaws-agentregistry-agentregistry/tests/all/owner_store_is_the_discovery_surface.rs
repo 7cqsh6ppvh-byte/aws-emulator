@@ -1589,3 +1589,359 @@ async fn a_batch_get_reports_the_package_of_the_revision_it_serves() {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// The DESCRIPTOR SET of the record revision the discovery surface serves: every entry the
+// two models both declare, carried value by value from the plane that owns the record.
+// ---------------------------------------------------------------------------------------
+
+/// An MCP server descriptor payload the owning plane admits: a server definition's name,
+/// description and version ("The content is validated against the MCP protocol schema",
+/// `McpServerDescriptor`).
+const MCP_SERVER_PAYLOAD: &str =
+    r#"{"name":"discovery-probe","description":"a probe server","version":"1.2.3"}"#;
+
+/// The URL a descriptor of the rows below is synchronized from, as
+/// `DescriptorSourceFromUrl$url` admits one (`^(https|s3)://.*$`).
+const DESCRIPTOR_URL: &str = "https://example.invalid/descriptors/probe.json";
+
+/// A value of `BotCategory`, the enum `SignatureAgentCardAdditionalData$category` targets
+/// (`smithy_query(query="shape", shape="BotCategory")` lists the whole set; this is one of
+/// them that no other suite names).
+const BOT_CATEGORY: &str = "page_preview";
+
+/// The term every record of the rows below carries in its name, so they are told apart from
+/// the records the other suites of this file seed.
+const DESCRIPTOR_RECORD_PREFIX: &str = "descriptor-entry";
+
+/// One descriptor row: the record type its record is created as, the `descriptors` the
+/// owning plane is given, and the `descriptors` a discovery read owes for them.
+struct DescriptorRow {
+    /// What a failed assertion of this row reports.
+    case: &'static str,
+    /// The `recordType` the record is created with, one of `RECORD_TYPE_VALUES`.
+    record_type: &'static str,
+    /// The descriptor set `CreateRegistryRecord` is handed.
+    stored: Value,
+    /// The descriptor set a discovery read must report for it.
+    published: Value,
+}
+
+impl DescriptorRow {
+    /// A row whose stored descriptor set this model declares every member of, so a
+    /// discovery read reports it unchanged.
+    fn carried(case: &'static str, record_type: &'static str, stored: Value) -> Self {
+        Self {
+            case,
+            record_type,
+            published: stored.clone(),
+            stored,
+        }
+    }
+
+    /// A row whose stored set carries a member the discovery model declares none for, so
+    /// the published set is the narrower one spelled out here.
+    fn narrowed(
+        case: &'static str,
+        record_type: &'static str,
+        stored: Value,
+        published: Value,
+    ) -> Self {
+        Self {
+            case,
+            record_type,
+            stored,
+            published,
+        }
+    }
+}
+
+/// The descriptor rows: one per entry key `Descriptors` declares, plus rows that vary how
+/// much of a single entry is filled and a row carrying every entry at once.
+fn descriptor_rows() -> Vec<DescriptorRow> {
+    let source = json!({ "fromUrl": { "url": DESCRIPTOR_URL } });
+    vec![
+        DescriptorRow::carried(
+            "mcpServer, with its tool definitions and its source",
+            "MCP",
+            json!({ "mcpServer": {
+                "data": MCP_SERVER_PAYLOAD,
+                "dataSchemaVersion": "2025-09-29",
+                "additionalData": {
+                    "tools": { "data": "{\"tools\":[]}", "dataSchemaVersion": "2025-09-29" },
+                },
+                "source": source,
+            }}),
+        ),
+        DescriptorRow::carried(
+            "a2aAgentCard, with its payload and its source",
+            "AGENT",
+            json!({ "a2aAgentCard": {
+                "data": "{\"name\":\"probe agent\"}",
+                "dataSchemaVersion": "0.2.1",
+                "source": source,
+            }}),
+        ),
+        DescriptorRow::carried(
+            "agentSkillsDefinition, with the skill markdown nested under it",
+            "SKILL",
+            json!({ "agentSkillsDefinition": {
+                "data": "{\"skills\":[]}",
+                "dataSchemaVersion": "1.0",
+                "additionalData": {
+                    "skillMd": {
+                        "data": "{\"md\":\"# probe\"}",
+                        "dataSchemaVersion": "1.0",
+                        "source": source,
+                    },
+                },
+            }}),
+        ),
+        DescriptorRow::carried(
+            "custom, which carries its payload alone",
+            "CUSTOM",
+            json!({ "custom": { "data": "{\"kind\":\"probe\"}" } }),
+        ),
+        DescriptorRow::carried(
+            "http, which is source-only",
+            "CUSTOM",
+            json!({ "http": { "source": source } }),
+        ),
+        DescriptorRow::carried(
+            "agui, which is source-only",
+            "CUSTOM",
+            json!({ "agui": { "source": source } }),
+        ),
+        DescriptorRow::carried(
+            "signatureAgentCard, with its bot category and its source",
+            "WEB_BOT",
+            json!({ "signatureAgentCard": {
+                "data": "{\"jwks\":{\"keys\":[]}}",
+                "dataSchemaVersion": "1.0",
+                "source": source,
+                "additionalData": { "category": BOT_CATEGORY },
+            }}),
+        ),
+        DescriptorRow::carried(
+            "signatureAgentCard carrying its payload alone",
+            "WEB_BOT",
+            json!({ "signatureAgentCard": { "data": "{\"jwks\":{\"keys\":[]}}" } }),
+        ),
+        // The credential providers name the credentials used to FETCH the descriptor, and
+        // `DescriptorSourceFromUrl` of the discovery model declares no member for them, so a
+        // discovery read reports the URL alone.
+        DescriptorRow::narrowed(
+            "signatureAgentCard whose source names a credential provider",
+            "WEB_BOT",
+            json!({ "signatureAgentCard": {
+                "data": "{\"jwks\":{\"keys\":[]}}",
+                "source": { "fromUrl": {
+                    "url": DESCRIPTOR_URL,
+                    "credentialProviderConfigurations": [{
+                        "credentialProviderType": "IAM",
+                        "credentialProvider": { "iamCredentialProvider": {
+                            "service": "agent-registry",
+                            "region": REGION,
+                        }},
+                    }],
+                }},
+            }}),
+            json!({ "signatureAgentCard": {
+                "data": "{\"jwks\":{\"keys\":[]}}",
+                "source": { "fromUrl": { "url": DESCRIPTOR_URL } },
+            }}),
+        ),
+        DescriptorRow::carried(
+            "every descriptor entry at once",
+            "CUSTOM",
+            json!({
+                "mcpServer": { "data": MCP_SERVER_PAYLOAD },
+                "a2aAgentCard": { "data": "{\"name\":\"probe agent\"}" },
+                "agentSkillsDefinition": { "data": "{\"skills\":[]}" },
+                "custom": { "data": "{\"kind\":\"probe\"}" },
+                "http": { "source": source },
+                "agui": { "source": source },
+                "signatureAgentCard": { "data": "{\"jwks\":{\"keys\":[]}}" },
+            }),
+        ),
+    ]
+}
+
+/// The descriptor entry keys a record created with `stored` is owed, in the order
+/// `Descriptors` declares its members (`DESCRIPTOR_TYPE_KEYS`): a projection carries every
+/// entry the owning plane holds, so the keys are the ones the create request named.
+fn expected_descriptor_types(stored: &Value) -> Vec<&'static str> {
+    DESCRIPTOR_TYPE_KEYS
+        .iter()
+        .filter(|key| stored.get(*key).is_some())
+        .copied()
+        .collect()
+}
+
+/// The summary `reply` carries for `record_id`, or `Value::Null` where it carries none.
+fn summary_of(reply: &Reply, record_id: &str) -> Value {
+    reply.body["registryRecords"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|summary| summary["recordId"].as_str() == Some(record_id))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// THE RULE: a discovery read reports the descriptor content the plane that OWNS registry
+/// records holds for the revision it serves — every descriptor entry, and every value of
+/// one, that both models declare — so nothing the owning store holds is dropped on the read
+/// path; the entry keys a list summary carries and the values a `descriptorType` filter
+/// matches are exactly those entries
+/// (`DiscoverableRegistryRecordSummary$descriptorTypes`: "The descriptor types that are
+/// present on this registry record. Each value corresponds to a descriptor entry key on the
+/// approved record"). The only thing a projection drops is a member the discovery model
+/// declares none for, which no read of it could report.
+///
+/// The rows span what that rule generalises over: every entry key of `Descriptors`
+/// (`DESCRIPTOR_TYPE_KEYS`, the member names of `smithy_query(query="shape",
+/// shape="Descriptors")`), how much of one entry is filled (a whole descriptor with its
+/// nested data and source, one carrying its payload alone), an entry whose source carries
+/// the credential providers this model declares no member for, and one record carrying every
+/// entry at once. Each row is driven in through the control plane and read back through all
+/// three discovery reads, so neither plane is asserted against a copy of the other's state.
+#[tokio::test]
+async fn a_discovery_read_reports_every_descriptor_entry_the_owning_plane_holds() {
+    let router = both_planes();
+    let case = "descriptor-entry-projection";
+    let (registry_id, _) = registry_with_records(&router, case, true, &[]).await;
+    let rows = descriptor_rows();
+
+    // Every record is created before any of them is waited on: the transition a creation
+    // owes is due on the clock, so the records settle alongside one another.
+    let mut record_ids: Vec<String> = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let created = call(
+            &router,
+            "POST",
+            &format!("/registries/{}/records", encode_label(&registry_id)),
+            Some(json!({
+                "name": format!("{DESCRIPTOR_RECORD_PREFIX}-{index}"),
+                "description": format!("the {} row", row.case),
+                "recordType": row.record_type,
+                "recordVersion": "1.0.0",
+                "descriptors": row.stored,
+            })),
+        )
+        .await;
+        assert_eq!(
+            created.status,
+            202,
+            "case {:?}: CreateRegistryRecord answers 202, got {} {:?}",
+            row.case,
+            created.status,
+            created.body
+        );
+        record_ids.push(id_of(created.str_field("recordArn")).to_string());
+    }
+    for (row, record_id) in rows.iter().zip(&record_ids) {
+        record_reaching(&router, row.case, &registry_id, record_id, "DRAFT").await;
+        let submitted = submit_record(&router, &registry_id, record_id).await;
+        assert_eq!(
+            submitted.status,
+            202,
+            "case {:?}: SubmitRegistryRecordForApproval answers 202, got {} {:?}",
+            row.case,
+            submitted.status,
+            submitted.body
+        );
+        record_reaching(&router, row.case, &registry_id, record_id, "APPROVED").await;
+    }
+
+    let identifiers: Vec<&str> = record_ids.iter().map(String::as_str).collect();
+    let listed = list_discoverable(&router, &registry_id).await;
+    assert_eq!(
+        listed.status, 200,
+        "the list read answers 200, got {} {:?}",
+        listed.status, listed.body
+    );
+    let fetched = batch_get_discoverable(&router, &registry_id, &identifiers).await;
+    assert_eq!(
+        fetched.status, 200,
+        "the batch-get answers 200, got {} {:?}",
+        fetched.status, fetched.body
+    );
+    // A query with no terms ranks every discoverable record of the registry.
+    let searched = search_discoverable(&router, &registry_id, "").await;
+    assert_eq!(
+        searched.status, 200,
+        "the search answers 200, got {} {:?}",
+        searched.status, searched.body
+    );
+
+    for (row, record_id) in rows.iter().zip(&record_ids) {
+        let case = row.case;
+
+        // The owning plane holds the descriptor set the record was created with, which is
+        // what a discovery read reports it from.
+        let held = get_record(&router, &registry_id, record_id).await;
+        assert_eq!(
+            held.body["descriptors"], row.stored,
+            "case {case:?}: the owning plane holds the descriptors the record was created \
+             with ({}), got {}",
+            row.stored, held.body["descriptors"]
+        );
+
+        // The list answer carries the entry keys of that set, and no descriptor content:
+        // "This summary does not include descriptors".
+        let summary = summary_of(&listed, record_id);
+        let expected_types = expected_descriptor_types(&row.stored);
+        assert_eq!(
+            summary["descriptorTypes"],
+            json!(expected_types),
+            "case {case:?}: expected descriptorTypes {expected_types:?}, got {}",
+            summary["descriptorTypes"]
+        );
+        assert!(
+            summary.get("descriptors").is_none(),
+            "case {case:?}: a list summary carries no descriptors member, got {summary}"
+        );
+
+        for (read, answer) in [("batch-get", &fetched), ("search", &searched)] {
+            let summary = summary_of(answer, record_id);
+            assert_eq!(
+                summary["descriptors"], row.published,
+                "case {case:?}: the {read} reports the descriptor set the owning plane holds \
+                 ({}), got {}",
+                row.published, summary["descriptors"]
+            );
+        }
+    }
+
+    // A `descriptorType` filter narrows the page to the records carrying that entry key —
+    // for every value the filter admits, since the keys a record's set is read out of and
+    // the values the filter names are one and the same list.
+    for key in DESCRIPTOR_TYPE_KEYS {
+        let expected = sorted(
+            rows.iter()
+                .zip(&record_ids)
+                .filter(|(row, _)| row.stored.get(key).is_some())
+                .map(|(_, record_id)| record_id.clone())
+                .collect(),
+        );
+        assert!(
+            !expected.is_empty(),
+            "case {key:?}: the rows must carry this entry key for the filter to be exercised"
+        );
+        let filtered = list_discoverable_with(
+            &router,
+            &registry_id,
+            json!({ "filters": [{ "name": "descriptorType", "values": [key] }] }),
+        )
+        .await;
+        assert_eq!(
+            (filtered.status, filtered.record_ids().map(sorted)),
+            (200, Some(expected.clone())),
+            "case {key:?}: a descriptorType filter serves the records carrying that entry \
+             ({expected:?}), got {} {:?}",
+            filtered.status,
+            filtered.body
+        );
+    }
+}
+
