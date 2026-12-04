@@ -1738,10 +1738,15 @@ async fn the_supported_resource_types_cover_every_type_a_query_can_report() {
 /// service namespace differs from its CloudFormation service (`acm` ->
 /// `AWS::CertificateManager::Certificate`, `airflow` -> `AWS::MWAA::Environment`), one whose
 /// identifier carries a path segment (`amplify:apps/branches`), one whose type name is
-/// camel-cased (`states:stateMachine`), and one type covering SEVERAL CloudFormation types
-/// (`datasync:location`). The invariants are then asserted over EVERY row, and the whole
-/// answer is compared against an emulator holding no index and no resources at all, which is
-/// what says the catalogue is not derived from state.
+/// camel-cased (`states:stateMachine`), one type covering SEVERAL CloudFormation types
+/// (`datasync:location`), the sub-resource types whose identifier is the resource's whole
+/// ARN path (`apigateway:restapis/resources/methods`,
+/// `appconfig:application/configurationprofile`, `appconfig:application/environment`,
+/// `appmesh:mesh/virtualGateway/gatewayRoute`, `appmesh:mesh/virtualRouter/route`) and flat
+/// types of those same services (`apigateway:vpclinks`, `appconfig:extensionassociation`,
+/// both `app-integrations` types). The invariants are then asserted over EVERY row, and the
+/// whole answer is compared against an emulator holding no index and no resources at all,
+/// which is what says the catalogue is not derived from state.
 #[tokio::test]
 async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() {
     let fixture = Fixture::new().await;
@@ -1789,6 +1794,57 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
                 "AWS::DataSync::LocationS3",
                 "AWS::DataSync::LocationSMB",
             ],
+        ),
+        // A type that lives UNDER another resource is published in its own right, under the
+        // whole path its ARN spells, with its own CloudFormation identifiers — the parent is
+        // published too, and the two are different rows. The ordering half of that rule is
+        // `a_supported_child_resource_type_is_published_beside_its_parent` below.
+        (
+            "apigateway:restapis/resources/methods",
+            "apigateway",
+            vec!["AWS::ApiGateway::Method"],
+        ),
+        (
+            "appconfig:application/configurationprofile",
+            "appconfig",
+            vec!["AWS::AppConfig::ConfigurationProfile"],
+        ),
+        (
+            "appconfig:application/environment",
+            "appconfig",
+            vec!["AWS::AppConfig::Environment"],
+        ),
+        (
+            "appmesh:mesh/virtualGateway/gatewayRoute",
+            "appmesh",
+            vec!["AWS::AppMesh::GatewayRoute"],
+        ),
+        (
+            "appmesh:mesh/virtualRouter/route",
+            "appmesh",
+            vec!["AWS::AppMesh::Route"],
+        ),
+        // Flat types of services whose catalogue entries the published reference carries
+        // whether or not any other row of that service does.
+        (
+            "apigateway:vpclinks",
+            "apigateway",
+            vec!["AWS::ApiGateway::VpcLink"],
+        ),
+        (
+            "appconfig:extensionassociation",
+            "appconfig",
+            vec!["AWS::AppConfig::ExtensionAssociation"],
+        ),
+        (
+            "app-integrations:application",
+            "app-integrations",
+            vec!["AWS::AppIntegrations::Application"],
+        ),
+        (
+            "app-integrations:event-integration",
+            "app-integrations",
+            vec!["AWS::AppIntegrations::EventIntegration"],
         ),
     ];
     for (resource_type, service, cfn_resource_types) in rows {
@@ -2396,4 +2452,136 @@ async fn a_failures_detail_text_is_reported_in_the_message_member() {
             );
         }
     }
+}
+
+/// RULE: a supported type's identifier is the resource's WHOLE path as its ARN spells it, so
+/// a type that lives under another is published as its own `<service>:<parent>/<child>` row
+/// BESIDE the parent's — its own row with its own `Service` and its own
+/// `CFNResourceTypes` — and is never represented by the parent alone.
+///
+/// What the rows here check is that pairing and the published order, which
+/// `the_published_catalogue_is_resource_explorers_fixed_service_metadata` above (whose table
+/// carries each new identifier and its CloudFormation mapping) does not: for every
+/// parent/child pair the child is published, the PARENT is still published, and the ascending
+/// order puts the child after it. They span the depths and shapes the rule covers rather than
+/// one service: two children one segment under the same top-level type
+/// (`appconfig:application/configurationprofile`, `appconfig:application/environment`), a
+/// child two segments down (`apigateway:restapis/resources/methods`), two children whose
+/// parents are themselves children (`appmesh:mesh/virtualGateway/gatewayRoute`,
+/// `appmesh:mesh/virtualRouter/route`), a child three segments down of a service no issue
+/// named (`globalaccelerator:accelerator/listener/endpoint-group`), one whose CloudFormation
+/// service name differs from its Resource Explorer namespace (`amplify:apps/branches`), and
+/// one of a family that is mostly children (`guardduty:detector/ipset`). The last assertion
+/// is the client-visible consequence the issue cites: filtering the answer to one `Service`
+/// yields that service's whole published set.
+#[tokio::test]
+async fn a_supported_child_resource_type_is_published_beside_its_parent() {
+    let emulator = Emulator::new();
+    let case = "the whole catalogue";
+    let answer = emulator
+        .explorer(REGION, "ListSupportedResourceTypes", json!({}))
+        .await;
+    let catalogue = answer.ok(case)["ResourceTypes"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a ResourceTypes list, got {}",
+                answer.body
+            )
+        })
+        .clone();
+
+    // (the parent's identifier, the child's identifier)
+    let rows: Vec<(&str, &str)> = vec![
+        (
+            "apigateway:restapis/resources",
+            "apigateway:restapis/resources/methods",
+        ),
+        (
+            "appconfig:application",
+            "appconfig:application/configurationprofile",
+        ),
+        ("appconfig:application", "appconfig:application/environment"),
+        (
+            "appmesh:mesh/virtualGateway",
+            "appmesh:mesh/virtualGateway/gatewayRoute",
+        ),
+        (
+            "appmesh:mesh/virtualRouter",
+            "appmesh:mesh/virtualRouter/route",
+        ),
+        (
+            "globalaccelerator:accelerator/listener",
+            "globalaccelerator:accelerator/listener/endpoint-group",
+        ),
+        ("amplify:apps", "amplify:apps/branches"),
+        ("guardduty:detector", "guardduty:detector/ipset"),
+    ];
+
+    let order: Vec<&str> = catalogue
+        .iter()
+        .map(|entry| {
+            entry["ResourceType"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a catalogue entry carries a ResourceType, got {entry}"))
+        })
+        .collect();
+    for (parent, child) in rows {
+        let case = child;
+        assert!(
+            child.starts_with(&format!("{parent}/")),
+            "case {case:?}: a child's identifier extends its parent's path, got {parent:?}"
+        );
+        let parent_at = order
+            .iter()
+            .position(|identifier| *identifier == parent)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the parent {parent:?} to stay published, got a \
+                     catalogue of {} entries without it",
+                    catalogue.len()
+                )
+            });
+        let child_at = order
+            .iter()
+            .position(|identifier| *identifier == child)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected this supported type to be published in its own \
+                     right, got a catalogue of {} entries that carries only its parent",
+                    catalogue.len()
+                )
+            });
+        assert!(
+            parent_at < child_at,
+            "case {case:?}: the catalogue is ascending by ResourceType, so a child follows its \
+             parent, got the parent at {parent_at} and the child at {child_at}"
+        );
+        let published = order
+            .iter()
+            .filter(|identifier| **identifier == child)
+            .count();
+        assert_eq!(
+            published, 1,
+            "case {case:?}: a supported type is published exactly once, got {published} rows"
+        );
+    }
+
+    // What a client that filters the answer by `Service` sees, for a service whose whole
+    // published set is small enough to state: Resource Explorer supports the AppIntegrations
+    // application and event integration.
+    let case = "app-integrations";
+    let members: Vec<&str> = catalogue
+        .iter()
+        .filter(|entry| entry["Service"] == json!(case))
+        .map(|entry| entry["ResourceType"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        members,
+        vec![
+            "app-integrations:application",
+            "app-integrations:event-integration"
+        ],
+        "case {case:?}: expected this service's published types, got {members:?}"
+    );
 }

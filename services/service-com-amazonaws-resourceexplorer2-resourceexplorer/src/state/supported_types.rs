@@ -22,6 +22,15 @@
 //! (`datasync:location` is one per location flavour) and a type CloudFormation does not
 //! model at all carries none.
 //!
+//! An identifier's type segment is the resource's WHOLE path as its ARN spells it, so a
+//! type that lives under another is published as `<service>:<parent>/<child>` — a row of
+//! its own, beside the parent's row, never folded into it. That is why
+//! `apigateway:restapis/resources` and `apigateway:restapis/resources/methods`,
+//! `appconfig:application` and `appconfig:application/environment`, and
+//! `appmesh:mesh/virtualGateway` and `appmesh:mesh/virtualGateway/gatewayRoute` are each
+//! two entries with their own `CFNResourceTypes`: a client that enumerates the catalogue to
+//! validate a resource-type filter has to find the child there as well as the parent.
+//!
 //! Source: Resource Explorer's published "Supported resource types" reference, which
 //! lists the `<service>:<type>` identifier and the CloudFormation type of every type the
 //! service indexes. [`CATALOGUE`] is held in ascending `ResourceType` order, which is the
@@ -108,18 +117,42 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "apigateway:restapis/resources",
         &["AWS::ApiGateway::Resource"],
     ),
-    entry("apigateway:restapis/stages", &["AWS::ApiGateway::Stage"]),
-    entry("appconfig:application", &["AWS::AppConfig::Application"]),
+    // A method is a resource of its own under the resource it answers on, so it is
+    // published beside its parent rather than folded into it.
     entry(
-        "appconfig:configurationprofile",
+        "apigateway:restapis/resources/methods",
+        &["AWS::ApiGateway::Method"],
+    ),
+    entry("apigateway:restapis/stages", &["AWS::ApiGateway::Stage"]),
+    entry("apigateway:vpclinks", &["AWS::ApiGateway::VpcLink"]),
+    entry(
+        "app-integrations:application",
+        &["AWS::AppIntegrations::Application"],
+    ),
+    entry(
+        "app-integrations:event-integration",
+        &["AWS::AppIntegrations::EventIntegration"],
+    ),
+    entry("appconfig:application", &["AWS::AppConfig::Application"]),
+    // A configuration profile and an environment both live under the application that owns
+    // them, so each identifier carries that whole path.
+    entry(
+        "appconfig:application/configurationprofile",
         &["AWS::AppConfig::ConfigurationProfile"],
+    ),
+    entry(
+        "appconfig:application/environment",
+        &["AWS::AppConfig::Environment"],
     ),
     entry(
         "appconfig:deploymentstrategy",
         &["AWS::AppConfig::DeploymentStrategy"],
     ),
-    entry("appconfig:environment", &["AWS::AppConfig::Environment"]),
     entry("appconfig:extension", &["AWS::AppConfig::Extension"]),
+    entry(
+        "appconfig:extensionassociation",
+        &["AWS::AppConfig::ExtensionAssociation"],
+    ),
     entry("appflow:connectorprofile", &["AWS::AppFlow::ConnectorProfile"]),
     entry("appflow:flow", &["AWS::AppFlow::Flow"]),
     entry("appmesh:mesh", &["AWS::AppMesh::Mesh"]),
@@ -127,8 +160,15 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "appmesh:mesh/virtualGateway",
         &["AWS::AppMesh::VirtualGateway"],
     ),
+    // A gateway route lives under the virtual gateway it routes for, and a route under the
+    // virtual router it belongs to: both are published in their own right.
+    entry(
+        "appmesh:mesh/virtualGateway/gatewayRoute",
+        &["AWS::AppMesh::GatewayRoute"],
+    ),
     entry("appmesh:mesh/virtualNode", &["AWS::AppMesh::VirtualNode"]),
     entry("appmesh:mesh/virtualRouter", &["AWS::AppMesh::VirtualRouter"]),
+    entry("appmesh:mesh/virtualRouter/route", &["AWS::AppMesh::Route"]),
     entry(
         "appmesh:mesh/virtualService",
         &["AWS::AppMesh::VirtualService"],
