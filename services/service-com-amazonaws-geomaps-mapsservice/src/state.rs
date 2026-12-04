@@ -1251,7 +1251,7 @@ fn published_icon_family(name: &str, names: &[String], own: usize) -> usize {
 /// this section carries, which is why the two are one piece of catalog data: it
 /// is the first row's own width, so a footprint corrected in this section moves
 /// it, and the index's row break is what says where it has to land.
-pub const SPRITE_SHEET_WIDTH: u32 = 1973;
+pub const SPRITE_SHEET_WIDTH: u32 = 1977;
 
 /// The box most place (point-of-interest) icons occupy at `pixelRatio` 1: the
 /// published index reports this square for every place icon that does not
@@ -1360,7 +1360,11 @@ fn city_dot_box(name: &str) -> u32 {
 /// the family but narrower — so such a shield is listed here with
 /// [`SHIELD_BASE_WIDTH`] or [`SHIELD_HEIGHT`] in the dimension it shares with
 /// the family rather than being left to the fallback, which would report the
-/// family's box in both.
+/// family's box in both. Two rows carry the family's constant in a dimension
+/// the published index gives a figure of its own (`shield-VE:T`'s width and
+/// `shield-md:national`'s height): this catalog carries the published figure it
+/// has read for each plate, and leaves the other dimension at the family's
+/// until that figure is read too.
 const ROUTE_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     ("shield-AE", 21, 30),
     ("shield-AE:E-route", 21, 30),
@@ -1379,13 +1383,30 @@ const ROUTE_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     ("shield-DE:BAB", 36, 20),
     ("shield-Emirates routes", 21, 30),
     ("shield-HU:national", 21, SHIELD_HEIGHT),
-    ("shield-IN-National", 19, SHIELD_HEIGHT),
+    ("shield-IN-National", 19, 30),
     ("shield-IN-National-wide", 28, 30),
-    ("shield-IN-State", 19, SHIELD_HEIGHT),
-    ("shield-JP:JP", 24, SHIELD_HEIGHT),
+    ("shield-IN-State", 19, 30),
+    ("shield-JP:JP", 24, 23),
     ("shield-JP:national", 24, 23),
     ("shield-JP:prefectural", 25, 22),
+    ("shield-KR:expressway", 24, 28),
     ("shield-KR:expressway-long", 28, 28),
+    ("shield-KR:national", 25, 22),
+    ("shield-MX-Federal-1-2", 19, 28),
+    ("shield-MX-Federal-3-4", 34, 28),
+    ("shield-MY", 40, 27),
+    ("shield-NL-ring", 33, SHIELD_HEIGHT),
+    ("shield-NL:binnenstedelijke_ring", 32, 18),
+    ("shield-PH:E", 18, SHIELD_HEIGHT),
+    ("shield-PK:motorway", 40, 23),
+    ("shield-PK:national", 36, 24),
+    ("shield-Qatar motorways", 30, 34),
+    ("shield-TW:expressway", 25, 23),
+    ("shield-TW:freeway", 23, 25),
+    ("shield-TW:provincial", 25, 23),
+    ("shield-VE:T", SHIELD_BASE_WIDTH, 26),
+    ("shield-cy:national", 19, SHIELD_HEIGHT),
+    ("shield-md:national", 23, SHIELD_HEIGHT),
 ];
 
 /// The box the route shield `name` occupies at `pixelRatio` 1: its own
@@ -1533,8 +1554,12 @@ const MARKER_ICONS: &[&str] = &[
 /// `shield-NL-ring`) — so a style layer that asks for either name resolves.
 /// WHICH networks those are is read from the published index rather than derived
 /// from a shape of name: the country codes of the other networked shields
-/// (`shield-AU`, `shield-CA`, `shield-DE`, `shield-JP`) are no icon's name at
-/// all, so those networks resolve under their own namespaced identifier only.
+/// (`shield-AU`, `shield-CA`, `shield-DE`, `shield-JP`, `shield-NL`) are no
+/// icon's name at all, so those networks resolve under their own namespaced
+/// identifier only. The index is what says so for each of them: its offsets run
+/// straight from one published plate to the next, so the plate that follows
+/// `shield-MY` on the second row is `shield-NL-ring` — the Dutch network's own
+/// short name — and the sheet holds no plate for the bare code between them.
 const ROUTE_SHIELD_ICONS: &[&str] = &[
     "shield-AE",
     "shield-AE:E-route",
@@ -1563,7 +1588,6 @@ const ROUTE_SHIELD_ICONS: &[&str] = &[
     "shield-MX-Federal-1-2",
     "shield-MX-Federal-3-4",
     "shield-MY",
-    "shield-NL",
     "shield-NL-ring",
     "shield-NL:binnenstedelijke_ring",
     "shield-PH:E",

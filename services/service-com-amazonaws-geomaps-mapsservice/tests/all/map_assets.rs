@@ -38,7 +38,8 @@ use service_com_amazonaws_geomaps_mapsservice::state::vector_tile::{Feature, Til
 use service_com_amazonaws_geomaps_mapsservice::state::{
     route_shield_box, route_shield_width, ColorSchemeKind, Hsla, MapStyleKind, TileFormat,
     VariantKind, CITY_DOT_BOX, CITY_DOT_OPEN_BOX, INCIDENT_ICON_BOX, MARKER_BOX, PLACE_ICON_BOX,
-    RESTRICTION_SHIELD_BOX, SHIELD_BASE_WIDTH, SHIELD_DIGIT_WIDTH, SPRITE_SHEET_WIDTH,
+    RESTRICTION_SHIELD_BOX, SHIELD_BASE_WIDTH, SHIELD_DIGIT_WIDTH, SHIELD_HEIGHT,
+    SPRITE_SHEET_WIDTH,
 };
 use service_com_amazonaws_geomaps_mapsservice::{
     ComAmazonawsGeomapsMapsserviceState, EmulatedService,
@@ -2550,7 +2551,11 @@ async fn a_road_shield_is_published_under_its_network_name() {
     let aliases: [&str; 3] = ["shield-AE", "shield-BAB", "shield-NL-ring"];
     // A bare country code is not one of those short names: a style's
     // icon-image lookup resolves the network's own name.
-    let unpublished: [&str; 3] = ["shield-AU", "shield-DE", "shield-JP"];
+    // A bare country code is not one of those short names, not even where the
+    // network's own short name looks like one: the published offsets run
+    // straight from `shield-MY` to `shield-NL-ring`, so the sheet holds no
+    // plate for `shield-NL`.
+    let unpublished: [&str; 4] = ["shield-AU", "shield-DE", "shield-JP", "shield-NL"];
 
     for style in MapStyleKind::ALL {
         for scheme in ColorSchemeKind::ALL {
@@ -2928,22 +2933,30 @@ async fn the_shields_wrap_at_the_published_row_break() {
 #[tokio::test]
 async fn a_published_plate_can_differ_from_its_family_in_one_dimension() {
     let emulator = Emulator::new();
-    // Rows: a plate shorter than the family box at the family's width, three
-    // plates narrower than the base box at the family's height, a plate wider
-    // than it at the family's height, two tall plates, two plates shorter than
-    // the family box at widths of their own, and a square plate wider than the
-    // base box.
-    let plates: [(&str, u32, u32); 10] = [
+    // Rows: a plate shorter than the family box at the family's width; four
+    // plates at the family's height and a width of their own, two of them
+    // narrower than the base box; four plates thirty pixels tall, two of them
+    // narrower than the base box; six plates taller than the family at a width
+    // of their own; a square plate wider than the base box; and a plate
+    // shorter than the base box at a width of its own.
+    let plates: [(&str, u32, u32); 17] = [
         ("shield-AU:S", SHIELD_BASE_WIDTH, 19),
-        ("shield-IN-National", 19, SHIELD_BASE_WIDTH),
-        ("shield-IN-State", 19, SHIELD_BASE_WIDTH),
-        ("shield-HU:national", 21, SHIELD_BASE_WIDTH),
-        ("shield-JP:JP", 24, SHIELD_BASE_WIDTH),
+        ("shield-HU:national", 21, SHIELD_HEIGHT),
+        ("shield-NL-ring", 33, SHIELD_HEIGHT),
+        ("shield-PH:E", 18, SHIELD_HEIGHT),
+        ("shield-cy:national", 19, SHIELD_HEIGHT),
         ("shield-Emirates routes", 21, 30),
+        ("shield-IN-National", 19, 30),
+        ("shield-IN-State", 19, 30),
         ("shield-IN-National-wide", 28, 30),
+        ("shield-JP:JP", 24, 23),
         ("shield-JP:national", 24, 23),
         ("shield-JP:prefectural", 25, 22),
+        ("shield-TW:expressway", 25, 23),
+        ("shield-TW:freeway", 23, 25),
+        ("shield-TW:provincial", 25, 23),
         ("shield-KR:expressway-long", 28, 28),
+        ("shield-NL:binnenstedelijke_ring", 32, 18),
     ];
 
     for style in MapStyleKind::ALL {
@@ -2980,11 +2993,13 @@ async fn the_shield_run_closing_the_first_row_reports_the_published_offsets() {
     // after the Autobahn plate to the plate that closes the row — across
     // plates of five different widths, every later offset of which depends on
     // the footprints before it. Source: the published `sprites.json` index.
-    let offsets: [(&str, u32); 8] = [
+    let offsets: [(&str, u32); 10] = [
         ("shield-Emirates routes", 1744),
         ("shield-HU:national", 1765),
         ("shield-IN-National-wide", 1786),
         ("shield-IN-National", 1814),
+        ("shield-IN-State", 1833),
+        ("shield-JP:JP", 1852),
         ("shield-JP:national", 1876),
         ("shield-JP:prefectural", 1900),
         ("shield-KR:expressway-long", 1925),
@@ -3006,6 +3021,73 @@ async fn the_shield_run_closing_the_first_row_reports_the_published_offsets() {
                         (offset * ratio, 0),
                         "case {case:?}: expected the published offset {},0, got {x},{y}",
                         offset * ratio
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// How tall the published sheet's first row is, in style pixels: the row is as
+/// tall as the tallest icon on it, which the published index reports at 32 (the
+/// traffic-incident plates and the generic place glyph). Source: the
+/// `sprites.json` index the Maps asset endpoint publishes for a sheet.
+const PUBLISHED_FIRST_ROW_HEIGHT: u32 = 32;
+
+/// The published plates and offsets of the row BELOW the break: the run that
+/// opens the second row is reported at each plate's own published rectangle,
+/// each plate's `x` is the running sum of the plates listed before it on that
+/// row, and the whole row sits at the published height of the row above — so a
+/// plate reported at a box of its own moves every plate after it, on the second
+/// row exactly as on the first.
+///
+/// Every row here is a plate the published index reports. Source: the
+/// `sprites.json` index the Maps asset endpoint publishes for a sheet (the icon
+/// catalog `GetSprites`' own model documentation points at).
+#[tokio::test]
+async fn the_second_row_reports_the_published_plates_and_offsets() {
+    let emulator = Emulator::new();
+    // Rows: the run from the plate that opens the second row to the plate after
+    // the widest of the run — eight plate widths and seven plate heights, among
+    // them the two plates narrower than the base box, the two widest plates of
+    // the run, the only plate shorter than the base box and the tallest plate
+    // of the sheet. Columns: the plate's own width and height, then the `x` the
+    // index reports for it.
+    let plates: [(&str, u32, u32, u32); 10] = [
+        ("shield-KR:national", 25, 22, 0),
+        ("shield-MX-Federal-1-2", 19, 28, 25),
+        ("shield-MX-Federal-3-4", 34, 28, 44),
+        ("shield-MY", 40, 27, 78),
+        ("shield-NL-ring", 33, 20, 118),
+        ("shield-NL:binnenstedelijke_ring", 32, 18, 151),
+        ("shield-PH:E", 18, 20, 183),
+        ("shield-PK:motorway", 40, 23, 201),
+        ("shield-PK:national", 36, 24, 241),
+        ("shield-Qatar motorways", 30, 34, 277),
+    ];
+
+    for style in MapStyleKind::ALL {
+        for scheme in ColorSchemeKind::ALL {
+            // Rows: both pixel ratios the modeled file-name pattern admits, so
+            // the whole row scales with the sheet.
+            for (file, ratio) in [("sprites.json", 1_u32), ("sprites@2x.json", 2)] {
+                let case = format!("{}/{}/{file}", style.as_wire(), scheme.as_wire());
+                let index = sprite_index(&emulator, style, scheme, file).await;
+                let row_top = PUBLISHED_FIRST_ROW_HEIGHT * ratio;
+                for (name, width, height, offset) in plates {
+                    let case = format!("{case}/{name}");
+                    let entry = index
+                        .get(name)
+                        .unwrap_or_else(|| panic!("case {case:?}: the index must describe {name}"));
+                    let actual = entry_rectangle(&case, name, entry);
+                    assert_eq!(
+                        actual,
+                        (offset * ratio, row_top, width * ratio, height * ratio),
+                        "case {case:?}: expected the published {}x{} plate at {},{}, got {actual:?}",
+                        width * ratio,
+                        height * ratio,
+                        offset * ratio,
+                        row_top
                     );
                 }
             }
