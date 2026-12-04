@@ -155,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ASSOCIATION_TYPE_ENUM_INSTANCE_ID, ASSOCIATION_TYPE_ENUM_TAG, MAX_FILTERS,
             MAX_FILTER_VALUES, MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS, decode_page_token,
             encode_page_token, invalid_pagination_token_for,
-            require_known_application_status_check, require_service_state,
+            require_known_application_status_check, require_service_state, unknown_filter_name,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it — what a check
@@ -189,14 +189,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "The filters to use to limit the results. association-type – The type of
         // association. Valid values: tag and instance-id" (`$Filters`): the one filter this
-        // operation documents, so any other name is refused rather than read as "no results".
+        // operation documents, so any other name is refused rather than read as "no results"
+        // — and refused as the fault of the NAME it is, which is EC2's own `InvalidFilter`
+        // class ([`crate::state::unknown_filter_name`]), before this operation reads any
+        // filter VALUE or the page position below. A filter's value is a different fault and
+        // keeps its own class.
         let mut wanted_types: Vec<Vec<String>> = Vec::with_capacity(filters.len());
         for filter in filters {
             let name = filter.name.as_deref().unwrap_or_default();
             if name != ASSOCIATION_TYPE_FILTER {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "The filter '{name}' is invalid"
-                )));
+                return Err(unknown_filter_name(name));
             }
             let values = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {

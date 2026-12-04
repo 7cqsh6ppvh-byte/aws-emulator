@@ -8,11 +8,14 @@
 //! one of them by default, or the subset the request's `FpgaImageIds`, `Owners` and
 //! `Filters` select, one `MaxResults`-sized page at a time.
 //!
-//! A reporting operation: it writes NOTHING. The published AFIs it reports beside the
-//! account's own ([`published_fpga_images`]) are computed per report rather than laid down in
-//! the account's store, and an AFI's own clock-owed move is derived from its stored due
-//! instant on every report of it — so two calls answer the same AFI and this read cannot
-//! change what a later caller sees.
+//! Every AFI it reports is one the STORE holds: an AFI exists because an account created it,
+//! and no catalog of AFIs is published to accounts that created none, so a report narrowed to
+//! an owner alias selects the STORED AFIs carrying that alias rather than conjuring rows for
+//! it, and an account holding no AFI is reported none.
+//!
+//! A reporting operation: it writes NOTHING. An AFI's own clock-owed move is derived from its
+//! stored due instant on every report of it — so two calls answer the same AFI and this read
+//! cannot change what a later caller sees.
 //!
 //! An `FpgaImageIds` entry this report cannot resolve to an AFI the caller can see is refused
 //! with ONE answer, whatever made it unresolvable
@@ -166,8 +169,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             CompiledFilter, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES,
             MAX_FILTERS, MAX_PAGE_SIZE, MAX_RESOURCE_IDS, MatchBudget, PageTokenRule,
             decode_page_token, dry_run_operation, fpga_image_id_is_well_formed,
-            invalid_pagination_token_for, invalid_user_id_malformed, page_from_cursor,
-            require_service_state,
+            fpga_image_is_visible, invalid_pagination_token_for, invalid_user_id_malformed,
+            page_from_cursor, require_service_state,
         };
 
         // An AFI carries no Region member of its own, so nothing here depends on the Region
@@ -282,22 +285,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Describes the Amazon FPGA Images (AFIs) available to you. These include public
         // AFIs, private AFIs that you own, and AFIs owned by other Amazon Web Services
         // accounts for which you have load permissions": the stored AFIs this caller may see
-        // ([`account_can_see_fpga_image`]), and the public AFIs AWS publishes
-        // ([`published_fpga_images`]), which no operation of this API creates and every
-        // account can see.
+        // (the crate's one reading of that question,
+        // [`crate::state::fpga_image_is_visible`]), and nothing besides — every AFI an
+        // account can see was created by some account, so a store holding none has none to
+        // report, whatever owner or alias the request narrows to.
         //
-        // Both are projected before any narrowing, bounded by what the store holds
-        // ([`crate::state::MAX_FPGA_IMAGES`]) plus the fixed catalog, and sorted into
-        // `FpgaImageId` order — the order this report pages in, which the cursor below names
-        // a position in.
+        // Projected before any narrowing, bounded by what the store holds
+        // ([`crate::state::MAX_FPGA_IMAGES`]), and sorted into `FpgaImageId` order — the
+        // order this report pages in, which the cursor below names a position in.
         let now = ::std::time::Instant::now();
         let mut available: Vec<FpgaImage> = store
             .fpga_images
             .values()
-            .filter(|record| account_can_see_fpga_image(record, account))
+            .filter(|record| fpga_image_is_visible(record, account))
             .map(|record| reported_fpga_image(record, now))
             .collect();
-        available.extend(published_fpga_images());
         available.sort_by(|left, right| left.fpga_image_id.cmp(&right.fpga_image_id));
 
         // An AFI id this report cannot resolve to an AFI available to the caller is refused,
@@ -421,13 +423,6 @@ fn unresolvable_fpga_image_id(fpga_image_id: &str) -> DescribeFpgaImagesError {
 /// ("possible values include `self`, `amazon`, and `aws-marketplace`").
 const FPGA_IMAGE_OWNER_ALIASES: [&str; 2] = ["amazon", "aws-marketplace"];
 
-/// "The name of the group" a PUBLIC AFI's load permission names (`LoadPermission$Group`):
-/// the `PermissionGroup` enum's only member (the generated catalog
-/// [`PERMISSION_GROUP_VALUES`]). DEFINED as the term this service already selects public
-/// resources with ([`crate::state::EXECUTABLE_BY_ALL`]), so the group a load permission
-/// carries and the term that reads it cannot drift apart.
-const LOAD_PERMISSION_GROUP_ALL: &str = crate::state::EXECUTABLE_BY_ALL;
-
 /// Is `term` something `Owners` may carry — "an Amazon Web Services account ID, self (owner
 /// is the sender of the request), or an Amazon Web Services owner alias"
 /// (`DescribeFpgaImagesRequest$Owners`)?
@@ -449,42 +444,6 @@ fn owner_matches(fpga_image: &FpgaImage, term: &str, account: &str) -> bool {
     fpga_image.owner_id.as_deref() == Some(term)
 }
 
-/// May `account` see this AFI at all?
-///
-/// "Describes the Amazon FPGA Images (AFIs) available to you. These include public AFIs,
-/// private AFIs that you own, and AFIs owned by other Amazon Web Services accounts for which
-/// you have load permissions" (`DescribeFpgaImages`) — the three cases, read off the stored
-/// record: the `all` group in its load permissions makes it public
-/// ([`fpga_image_is_public`]), the owner is the AFI's own `OwnerId`, and a load permission
-/// naming an account is what gives that account access.
-///
-/// This is also what decides whether a `FpgaImageIds` entry resolves at all, so an AFI the
-/// caller may not see is refused by [`unresolvable_fpga_image_id`] — the same one answer every
-/// unresolvable entry gets — rather than reported as a row it could read by naming the id.
-fn account_can_see_fpga_image(record: &crate::state::FpgaImageRecord, account: &str) -> bool {
-    fpga_image_is_public(record)
-        || record.view.owner_id.as_deref() == Some(account)
-        || record
-            .load_permissions
-            .iter()
-            .any(|permission| permission.user_id.as_deref() == Some(account))
-}
-
-/// Is this AFI public — "indicates whether the AFI is public" (`FpgaImage$Public`)?
-///
-/// An AFI is loadable by its owner alone until a load permission says otherwise, and the one
-/// permission that names every account is the `all` group ([`LOAD_PERMISSION_GROUP_ALL`]), so
-/// being public IS carrying that group. DERIVED from the permissions rather than stored
-/// beside them, the way `DescribeImageAttribute` derives an AMI's launch permissions from its
-/// `Public` member: one fact has one writer, so the member a report carries cannot disagree
-/// with the permissions `DescribeFpgaImageAttribute` reports for the same AFI.
-fn fpga_image_is_public(record: &crate::state::FpgaImageRecord) -> bool {
-    record
-        .load_permissions
-        .iter()
-        .any(|permission| permission.group.as_deref() == Some(LOAD_PERMISSION_GROUP_ALL))
-}
-
 /// `record` as this operation reports it at `now`: the stored AFI with the two members that
 /// are facts of something else the store holds, rather than values of their own.
 ///
@@ -492,159 +451,12 @@ fn fpga_image_is_public(record: &crate::state::FpgaImageRecord) -> bool {
 /// ([`crate::state::FpgaImageRecord::view_at`]) — "the view holds no `State`", so a stored
 /// AFI's state is always derived from its due instant and this report can never freeze a move
 /// the clock has made. `Public` is derived from the load permissions
-/// ([`fpga_image_is_public`]). Both are computed per report, so a filter below compares
-/// against exactly what the caller is shown.
+/// ([`crate::state::fpga_image_is_public`]). Both are computed per report, so a filter below
+/// compares against exactly what the caller is shown.
 fn reported_fpga_image(record: &crate::state::FpgaImageRecord, now: ::std::time::Instant) -> FpgaImage {
     let mut reported = record.view_at(now);
-    reported.public = Some(fpga_image_is_public(record));
+    reported.public = Some(crate::state::fpga_image_is_public(record));
     reported
-}
-
-/// `FpgaImageStateCode`'s `available` — "the AFI is available for use"
-/// (`FpgaImageState$Code`), one of the generated catalog
-/// [`FPGA_IMAGE_STATE_CODE_VALUES`].
-const FPGA_IMAGE_STATE_AVAILABLE: &str = "available";
-
-/// The `Owners` term, and the `FpgaImage$OwnerAlias`, of an AFI Amazon itself published:
-/// `amazon`, the first of [`FPGA_IMAGE_OWNER_ALIASES`].
-const FPGA_IMAGE_OWNER_ALIAS_AMAZON: &str = FPGA_IMAGE_OWNER_ALIASES[0];
-
-/// The PCI vendor id an Amazon FPGA device reports on the PCI bus (`PciId$VendorId`): the
-/// vendor id allocated to Amazon, which every AFI of this catalog is attached to the bus
-/// under. The device and subsystem ids beside it are the ones the AWS FPGA Hardware
-/// Development Kit's example custom logic reports for a loaded AFI.
-const AMAZON_PCI_VENDOR_ID: &str = "0x1d0f";
-const FPGA_PCI_DEVICE_ID: &str = "0xf000";
-const FPGA_PCI_SUBSYSTEM_ID: &str = "0x1d51";
-const FPGA_PCI_SUBSYSTEM_VENDOR_ID: &str = "0xfedc";
-
-/// The version of the AWS Shell the published AFIs of this catalog were built against
-/// (`FpgaImage$ShellVersion`): one version string, because a shell version names the
-/// developer-kit release an AFI's bitstream was generated with and a catalog built from one
-/// release carries one of them.
-const PUBLISHED_FPGA_IMAGE_SHELL_VERSION: &str = "0x04261818";
-
-/// How long before the catalog is materialised its AFIs were published.
-///
-/// CHOSEN, and relative rather than a calendar date, for the reason the published AMI
-/// catalog's dates are relative: a published AFI must always read as published in the PAST,
-/// whatever this emulator's clock says, and a fixed date either has not been reached yet or
-/// recedes without bound as the clock advances.
-const PUBLISHED_FPGA_IMAGE_AGE_DAYS: u64 = 365;
-
-/// The seconds in a day, for the age above.
-const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
-
-/// The instant [`PUBLISHED_FPGA_IMAGE_AGE_DAYS`] days before now, truncated to the start of
-/// that UTC day.
-///
-/// TRUNCATED so the catalog is stable: every report within one day of this process's life
-/// carries the same instant to the second, rather than one that moves with the clock a read
-/// happened to be made at. The published AMI catalog truncates its own rolling dates the same
-/// way; that helper is private to `crate::state`, so this reads the age it was given here.
-fn published_fpga_image_date() -> ::std::time::SystemTime {
-    let seconds = ::std::time::SystemTime::now()
-        .duration_since(::std::time::SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .saturating_sub(PUBLISHED_FPGA_IMAGE_AGE_DAYS.saturating_mul(SECONDS_PER_DAY));
-    ::std::time::SystemTime::UNIX_EPOCH
-        + ::std::time::Duration::from_secs(seconds - seconds % SECONDS_PER_DAY)
-}
-
-/// One AFI of the published catalog: what AWS publishes about it, and the two identifiers it
-/// is published UNDER.
-///
-/// A published AFI's ids are FIXED, not minted: the catalog is the same catalog in every
-/// account, so a published AFI is named by the identifier it was published under rather than
-/// by one this store's counter happened to reach. The values are CHOSEN — no recording is
-/// involved — and sit far above the range this store's monotonic counter reaches
-/// ([`crate::state::ComAmazonawsEc2Amazonec2State::next_id`] counts from one), so a published
-/// id can never collide with a minted one.
-struct PublishedFpgaImage {
-    /// "The FPGA image identifier (AFI ID)" (`FpgaImage$FpgaImageId`).
-    fpga_image_id: &'static str,
-    /// "The global FPGA image identifier (AGFI ID)" (`FpgaImage$FpgaImageGlobalId`).
-    fpga_image_global_id: &'static str,
-    /// "The name of the AFI" (`FpgaImage$Name`).
-    name: &'static str,
-    /// "The description of the AFI" (`FpgaImage$Description`).
-    description: &'static str,
-}
-
-/// The public AFIs a fresh account can already see.
-///
-/// Each row is one example custom logic design the AWS FPGA Hardware Development Kit
-/// publishes — the kit `CreateFpgaImage` points at ("for more information, see the Amazon Web
-/// Services FPGA Hardware Development Kit") — published by Amazon itself under the `amazon`
-/// owner alias, loadable by every account and ready for use. Nothing in this API creates
-/// them, so they are part of what a fresh account can see the same way the published AMI
-/// catalog is, and they are the AFIs a report of "public AFIs" has to carry.
-const PUBLISHED_FPGA_IMAGES: [PublishedFpgaImage; 2] = [
-    PublishedFpgaImage {
-        fpga_image_id: "afi-0c2b7c9d4e5f6a8b1",
-        fpga_image_global_id: "agfi-0d4f3a2b1c9e8d7f6",
-        name: "cl_hello_world",
-        description: "AWS FPGA Hardware Development Kit example: hello world custom logic",
-    },
-    PublishedFpgaImage {
-        fpga_image_id: "afi-0f1e2d3c4b5a69788",
-        fpga_image_global_id: "agfi-0a1b2c3d4e5f60718",
-        name: "cl_dram_dma",
-        description: "AWS FPGA Hardware Development Kit example: DRAM DMA custom logic",
-    },
-];
-
-/// The published catalog of [`PUBLISHED_FPGA_IMAGES`] as this operation reports it.
-///
-/// COMPUTED per report and stored NOWHERE, for two reasons that agree: a report does not
-/// write, and a published AFI is NOT an AFI of the account — so an operation that acts on one
-/// AFI of the account (a delete, an attribute read or reset, a copy) resolves none of these
-/// ids, which is what the recorded behaviour of an attribute read against a catalogued AFI
-/// shows. That is the difference from the published AMI catalog
-/// ([`crate::state::ComAmazonawsEc2Amazonec2State::insert_published_images`]), which is laid
-/// down in the store because an account's own operations DO act on a public AMI.
-///
-/// A published AFI is minted by nobody and owned by Amazon, so it carries Amazon's own
-/// publishing account as its `OwnerId` with the `amazon` alias beside it, is `public` (every
-/// account may load it), and is in the terminal `available` state a ready resource stays in.
-fn published_fpga_images() -> Vec<FpgaImage> {
-    let published_at =
-        crate::state::system_time_to_date_time(published_fpga_image_date());
-    PUBLISHED_FPGA_IMAGES
-        .iter()
-        .map(|published| FpgaImage {
-            fpga_image_id: Some(published.fpga_image_id.to_string()),
-            fpga_image_global_id: Some(published.fpga_image_global_id.to_string()),
-            name: Some(published.name.to_string()),
-            description: Some(published.description.to_string()),
-            shell_version: Some(PUBLISHED_FPGA_IMAGE_SHELL_VERSION.to_string()),
-            pci_id: Some(PciId {
-                device_id: Some(FPGA_PCI_DEVICE_ID.to_string()),
-                vendor_id: Some(AMAZON_PCI_VENDOR_ID.to_string()),
-                subsystem_id: Some(FPGA_PCI_SUBSYSTEM_ID.to_string()),
-                subsystem_vendor_id: Some(FPGA_PCI_SUBSYSTEM_VENDOR_ID.to_string()),
-            }),
-            state: Some(FpgaImageState {
-                code: Some(FPGA_IMAGE_STATE_AVAILABLE.to_string()),
-                message: None,
-            }),
-            create_time: Some(published_at),
-            update_time: Some(published_at),
-            owner_id: Some(crate::state::AMAZON_IMAGE_OWNER_ID.to_string()),
-            owner_alias: Some(FPGA_IMAGE_OWNER_ALIAS_AMAZON.to_string()),
-            product_codes: Some(Vec::new()),
-            tags: Some(Vec::new()),
-            public: Some(true),
-            data_retention_support: Some(false),
-            // `FpgaImage$InstanceTypes` is "the instance types supported by the AFI" — a
-            // restriction the AFI's owner records on it, not a fact of the FPGA-accelerated
-            // catalog. A published AFI carries none: it is loadable on whatever accelerated
-            // type the account launches, so this reports no list rather than naming the
-            // families the catalog happens to offer today.
-            instance_types: None,
-        })
-        .collect()
 }
 
 /// The filter names this operation documents, from `DescribeFpgaImagesRequest$Filters`:

@@ -139,7 +139,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             dry_run_operation, fpga_image_attribute_id_malformed, fpga_image_id_is_well_formed,
-            invalid_fpga_image_id_not_found, require_service_state,
+            invalid_fpga_image_id_not_found, require_own_fpga_image, require_service_state,
         };
 
         // An AFI carries no Region member of its own, so nothing here depends on the Region
@@ -183,6 +183,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = store.fpga_images.get_mut(&input.fpga_image_id) else {
             return Err(invalid_fpga_image_id_not_found(&input.fpga_image_id));
         };
+        // An AFI's load permissions are the OWNER's to reset: one this account can see and
+        // does not own exists and is not the caller's to change, so the crate's one owner rule
+        // refuses it for the permission it lacks rather than as a missing resource
+        // ([`crate::state::require_own_fpga_image`]).
+        require_own_fpga_image(
+            record,
+            &input.fpga_image_id,
+            invalid_fpga_image_id_not_found,
+        )?;
         // "Resets the specified attribute ... to its default value": the default load
         // permission of an AFI is none at all, so the reset clears them.
         record.load_permissions.clear();

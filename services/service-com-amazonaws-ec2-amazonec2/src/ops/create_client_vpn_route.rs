@@ -337,10 +337,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // destination through the same target would make a SECOND route of one path: EC2
         // refuses it rather than storing it twice.
         if replayed.is_none() && store.client_vpn_route(&key).is_some() {
-            return Err(state::client_vpn_duplicate_route(
-                &destination_cidr,
-                &input.client_vpn_endpoint_id,
-            ));
+            return Err(state::client_vpn_duplicate_route());
         }
 
         // A count ceiling first, then the byte budget: a record count on its own admits

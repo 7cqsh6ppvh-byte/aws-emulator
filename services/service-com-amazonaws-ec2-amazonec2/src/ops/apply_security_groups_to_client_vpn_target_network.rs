@@ -2,7 +2,7 @@
 
 //! @op ApplySecurityGroupsToClientVpnTargetNetwork
 //! IMPLEMENTED: replaces the security groups applied to a Client VPN endpoint's target
-//! network association in the VPC the request names — "this action REPLACES the existing
+//! network in the VPC the request names — "this action REPLACES the existing
 //! security groups with the specified security groups" — writing them onto both records that
 //! report them: the endpoint's own `SecurityGroupIds`, which `DescribeClientVpnEndpoints`
 //! reports, and every association in that VPC, whose `SecurityGroups`
@@ -10,10 +10,12 @@
 //! operation.
 //!
 //! Each resource the request names is resolved against the store it lives in before anything
-//! is written: the endpoint (`InvalidClientVpnEndpointId.NotFound`), the VPC the association
-//! is in (`InvalidVpcID.NotFound`, and the endpoint has to HAVE an association in it), and
-//! each security group, which has to be a group of that VPC (`InvalidGroup.NotFound`) — so an
-//! association never reports a group the account does not hold.
+//! is written: the endpoint (`InvalidClientVpnEndpointId.NotFound`), the VPC the groups are
+//! applied in (`InvalidVpcID.NotFound`), and each security group, which has to be a group of
+//! that VPC (`InvalidGroup.NotFound`) — so an association never reports a group the account
+//! does not hold. Whether the endpoint already HAS an association in that VPC is NOT one of
+//! those questions: the groups go onto the endpoint, which is what an association created
+//! later inherits.
 //!
 //! ## Shape of an operation
 //!
@@ -199,12 +201,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state::require_client_vpn_endpoint(&store, &endpoint_id)?;
 
         // "The ID of the VPC in which the associated target network is located" (`$VpcId`):
-        // the VPC has to be one the account holds, and the endpoint has to have an
-        // association in it — there is no association for the groups to apply to otherwise.
+        // the VPC has to be one the account holds. Whether the endpoint already has a target
+        // network associated IN it is not asked: the groups this call applies belong on the
+        // endpoint record, and an association created afterwards adopts them
+        // (`crate::ops::associate_client_vpn_target_network`), so the groups may be applied
+        // while the endpoint is still being provisioned — the order a caller that associates
+        // its subnet afterwards follows.
         let vpc_id = input.vpc_id.clone();
         if !store.vpcs.contains_key(&vpc_id) {
             return Err(state::invalid_vpc_id_not_found(&vpc_id));
         }
+        // The associations in that VPC, of which there may be none: each one reports the
+        // groups governing its network, so each is written beside the endpoint below.
         let associations: Vec<String> = store
             .client_vpn_target_networks
             .iter()
@@ -214,12 +222,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .map(|(association_id, _)| association_id.clone())
             .collect();
-        if associations.is_empty() {
-            return Err(state::client_vpn_active_vpc_association_not_found(
-                &vpc_id,
-                &endpoint_id,
-            ));
-        }
 
         // Each group has to be a group of THAT VPC: a security group is a VPC-scoped resource,
         // so one of another VPC could never govern this association's traffic.

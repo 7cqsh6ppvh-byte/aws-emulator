@@ -1147,14 +1147,21 @@ pub const INVALID_CLIENT_VPN_ACTIVE_ASSOCIATION_NOT_FOUND: &str =
 /// name rather than running the two halves together.
 pub const CLIENT_VPN_ROUTE_CURSOR_SEPARATOR: char = ' ';
 
+/// The sentence EC2 answers [`INVALID_CLIENT_VPN_DUPLICATE_ROUTE`] with.
+///
+/// FIXED text: it states the condition and names nothing of the request — not the
+/// destination, not the endpoint — so it is the whole message rather than one run's sample of
+/// a varying one. Named here so the refusal and the suites that assert it cannot drift apart.
+pub const CLIENT_VPN_DUPLICATE_ROUTE_MESSAGE: &str = "Route already exists";
+
 /// Refuse a route an endpoint's route table already holds: HTTP 400
-/// [`INVALID_CLIENT_VPN_DUPLICATE_ROUTE`], naming the destination and the endpoint the
-/// request sent.
-pub fn client_vpn_duplicate_route<E>(destination_cidr: &str, endpoint_id: &str) -> Scaffolded<E> {
+/// [`INVALID_CLIENT_VPN_DUPLICATE_ROUTE`] with EC2's own sentence for that code
+/// ([`CLIENT_VPN_DUPLICATE_ROUTE_MESSAGE`]), which carries no part of the request.
+pub fn client_vpn_duplicate_route<E>() -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_CLIENT_VPN_DUPLICATE_ROUTE,
         400,
-        format!("Route {destination_cidr} already exists in Client VPN endpoint {endpoint_id}"),
+        CLIENT_VPN_DUPLICATE_ROUTE_MESSAGE,
     )
 }
 
@@ -1165,9 +1172,12 @@ pub fn client_vpn_duplicate_route<E>(destination_cidr: &str, endpoint_id: &str) 
 pub const INVALID_CLIENT_VPN_ROUTE_NOT_FOUND: &str = "InvalidClientVpnRouteNotFound";
 
 /// Refuse a request naming a route an endpoint's route table does not hold: HTTP 400
-/// [`INVALID_CLIENT_VPN_ROUTE_NOT_FOUND`], naming the destination and the endpoint in the
-/// sentence shape this surface words a route with — [`client_vpn_duplicate_route`] is that
-/// same sentence for the opposite cause.
+/// [`INVALID_CLIENT_VPN_ROUTE_NOT_FOUND`], naming the destination and the endpoint the
+/// request sent.
+///
+/// The duplicate-route refusal of the same surface is worded with EC2's own fixed sentence
+/// for its own code ([`client_vpn_duplicate_route`]), so WHICH sentence a cause carries is
+/// read off that cause's own recording rather than from the other's.
 pub fn client_vpn_route_not_found<E>(destination_cidr: &str, endpoint_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_CLIENT_VPN_ROUTE_NOT_FOUND,
@@ -1242,28 +1252,6 @@ pub fn client_vpn_active_association_not_found<E>(
         400,
         format!(
             "There is no active association for subnet {subnet_id} in Client VPN endpoint \
-             {endpoint_id}"
-        ),
-    )
-}
-
-/// Refuse a request that acts on a Client VPN endpoint's association in a VPC the endpoint
-/// has no association in: HTTP 400 [`INVALID_CLIENT_VPN_ACTIVE_ASSOCIATION_NOT_FOUND`].
-///
-/// The same code and the same sentence shape as
-/// [`client_vpn_active_association_not_found`], naming the network the request named it by —
-/// the VPC an association is IN, where that one names the subnet an association IS. Both are
-/// "there is no active association for <network> in Client VPN endpoint <endpoint>", so the
-/// two readers cannot word one cause two ways.
-pub fn client_vpn_active_vpc_association_not_found<E>(
-    vpc_id: &str,
-    endpoint_id: &str,
-) -> Scaffolded<E> {
-    Scaffolded::service_error(
-        INVALID_CLIENT_VPN_ACTIVE_ASSOCIATION_NOT_FOUND,
-        400,
-        format!(
-            "There is no active association for vpc {vpc_id} in Client VPN endpoint \
              {endpoint_id}"
         ),
     )

@@ -138,9 +138,10 @@ pub fn transit_gateway_route_limit_exceeded<E>(route_table_id: &str) -> Scaffold
 ///
 /// NOT [`super::route_already_exists`]'s destination-only sentence, which is what the routes of
 /// a VPC route table answer: a route is named by the pair (table, destination) here, so the
-/// refusal names the table the request addressed as well, the way the Client VPN surface's own
-/// duplicate-route sentence does ([`super::client_vpn_duplicate_route`]). Which sentence
-/// an operation answers one code with is a fact of that operation, read off its own refusal.
+/// refusal names the table the request addressed as well. Which sentence an operation answers
+/// one code with is a fact of that operation, read off its own refusal — the Client VPN
+/// surface's duplicate route carries EC2's own fixed sentence for ITS code and names nothing
+/// of the request at all ([`super::client_vpn_duplicate_route`]).
 ///
 /// Both variable parts come from the REQUEST — the destination it named and the table it named
 /// it in — each bounded the way every refusal of this crate bounds a value the caller chose.

@@ -12,8 +12,11 @@
 //!    `DescribeClientVpnEndpoints` reports, and the association in the VPC the request named,
 //!    whose `SecurityGroups` `DescribeClientVpnTargetNetworks` reports.
 //! 2. EVERY RESOURCE THE REQUEST NAMES IS RESOLVED: an endpoint the account does not hold, a
-//!    VPC it does not hold, a VPC the endpoint has no association in, and a security group of
-//!    another VPC are each refused with that resource's own code, and nothing is written.
+//!    VPC it does not hold, and a security group of another VPC are each refused with that
+//!    resource's own code, and nothing is written. Whether the endpoint already HAS a target
+//!    network in that VPC is NOT one of those questions —
+//!    [`super::client_vpn_security_groups_before_any_association`] covers the groups being
+//!    applied before any association exists.
 //! 3. THE DRY RUN IS ABOUT THE CALLER: it is answered before anything the request names is
 //!    read, so a probe naming an endpoint this account holds nothing for still answers
 //!    `DryRunOperation`.
@@ -285,15 +288,6 @@ async fn a_request_naming_a_resource_the_account_does_not_hold_is_refused() {
                 p("SecurityGroupId.1", &group),
             ],
             "InvalidVpcID.NotFound",
-        ),
-        (
-            "a VPC the endpoint has no association in",
-            vec![
-                p("ClientVpnEndpointId", &endpoint_id),
-                p("VpcId", &other_vpc),
-                p("SecurityGroupId.1", &elsewhere),
-            ],
-            "InvalidClientVpnActiveAssociationNotFound",
         ),
         (
             "a security group of another VPC",

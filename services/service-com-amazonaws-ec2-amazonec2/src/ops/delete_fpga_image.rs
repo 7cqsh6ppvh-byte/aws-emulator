@@ -142,7 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             dry_run_operation, fpga_image_id_is_readable, invalid_fpga_image_id_malformed,
-            invalid_fpga_image_id_not_found, require_service_state,
+            invalid_fpga_image_id_not_found, require_own_fpga_image, require_service_state,
         };
 
         // An AFI carries no Region member of its own, so nothing here depends on the Region
@@ -166,6 +166,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lookup whether or not anything is stored under it.
         if !fpga_image_id_is_readable(&store, &input.fpga_image_id) {
             return Err(invalid_fpga_image_id_malformed(&input.fpga_image_id));
+        }
+
+        // An AFI is deleted by its OWNER: one this account can see and does not own exists
+        // and is not the caller's to remove, so the crate's one owner rule refuses it for the
+        // permission it lacks rather than as a missing resource
+        // ([`crate::state::require_own_fpga_image`]), which is asked BEFORE the removal so a
+        // refused delete takes nothing out of the store.
+        if let Some(record) = store.fpga_images.get(&input.fpga_image_id) {
+            require_own_fpga_image(
+                record,
+                &input.fpga_image_id,
+                invalid_fpga_image_id_not_found,
+            )?;
         }
 
         // Screening the value above is what keeps THIS half of the pair reachable: a readable

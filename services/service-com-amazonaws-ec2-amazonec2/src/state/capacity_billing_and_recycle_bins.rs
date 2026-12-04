@@ -766,6 +766,75 @@ pub fn require_fpga_image_by_id_shape<'store, E>(
         .ok_or_else(|| not_found(fpga_image_id))
 }
 
+/// Is this AFI public — "indicates whether the AFI is public" (`FpgaImage$Public`)?
+///
+/// An AFI is loadable by its owner alone until a load permission says otherwise, and the one
+/// permission that names every account is the `all` group ([`EXECUTABLE_BY_ALL`], the term
+/// this service already selects every public resource with), so being public IS carrying that
+/// group. DERIVED from the permissions rather than stored beside them, so the `Public` member
+/// a report carries cannot disagree with the permissions `DescribeFpgaImageAttribute` reports
+/// for the same AFI.
+///
+/// The crate's ONE reading of that question, shared by the report of the AFIs an account can
+/// see and by the owner rule below.
+pub fn fpga_image_is_public(record: &FpgaImageRecord) -> bool {
+    record
+        .load_permissions
+        .iter()
+        .any(|permission| permission.group.as_deref() == Some(EXECUTABLE_BY_ALL))
+}
+
+/// May `account` see this AFI at all?
+///
+/// "Describes the Amazon FPGA Images (AFIs) available to you. These include public AFIs,
+/// private AFIs that you own, and AFIs owned by other Amazon Web Services accounts for which
+/// you have load permissions" (`DescribeFpgaImages`) — the three cases, read off the stored
+/// record: the `all` group in its load permissions makes it public
+/// ([`fpga_image_is_public`]), the owner is the AFI's own `OwnerId`, and a load permission
+/// naming an account is what gives that account access.
+///
+/// The crate's ONE reading of that question, so the report of what an account can see and the
+/// refusals of what it may not act on cannot disagree about one AFI.
+pub fn fpga_image_is_visible(record: &FpgaImageRecord, account: &str) -> bool {
+    fpga_image_is_public(record)
+        || record.view.owner_id.as_deref() == Some(account)
+        || record
+            .load_permissions
+            .iter()
+            .any(|permission| permission.user_id.as_deref() == Some(account))
+}
+
+/// The owner rule an operation that CHANGES an AFI follows, asked of an AFI it has already
+/// resolved by its own reading of the id's form.
+///
+/// An AFI is changed by its OWNER: a caller that holds no permission on one is refused the
+/// change rather than allowed it. The two causes are distinct and EC2 keeps them in distinct
+/// classes, exactly as the AMI rule beside this one does
+/// ([`require_own_image_by`], whose three causes and their order are worded there):
+///
+/// * an AFI this account cannot SEE at all ([`fpga_image_is_visible`]) is one the request
+///   named nothing it can resolve, so it is answered the asking operation's own NOT-FOUND
+///   sentence — which is why that sentence is a parameter here, EC2's per-operation
+///   validators not agreeing on how they word that code;
+/// * an AFI it CAN see and does not OWN exists, and the caller simply has no permission to
+///   change it, so it is an authorization refusal ([`not_authorized_for_image`], the one
+///   wording this service answers for an image a caller is not authorized for) rather than a
+///   report that the resource is missing.
+pub fn require_own_fpga_image<E>(
+    record: &FpgaImageRecord,
+    fpga_image_id: &str,
+    not_found: fn(&str) -> Scaffolded<E>,
+) -> Result<(), Scaffolded<E>> {
+    let account = ::engine::emulator_account_id();
+    if !fpga_image_is_visible(record, account) {
+        return Err(not_found(fpga_image_id));
+    }
+    if record.view.owner_id.as_deref() != Some(account) {
+        return Err(not_authorized_for_image(fpga_image_id));
+    }
+    Ok(())
+}
+
 /// Refuse an AFI id the account holds no FPGA image for, in EC2's COMMON missing-id
 /// sentence: HTTP 400 `InvalidFpgaImageID.NotFound`.
 ///

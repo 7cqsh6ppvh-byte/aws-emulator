@@ -11,8 +11,10 @@
 //! The AFI is resolved the way every FPGA-image operation of this crate resolves one: a value
 //! EC2 could not have issued as an AFI id is `InvalidFpgaImageID.Malformed` before any
 //! lookup, and an id inside that form the account holds no AFI under is
-//! `InvalidFpgaImageID.NotFound`. A request that does not describe exactly one attribute to
-//! modify is refused rather than answered with an attribute nothing changed.
+//! `InvalidFpgaImageID.NotFound`. An AFI this account CAN see and does not OWN exists and is
+//! not the caller's to change, so it is refused `AuthFailure` instead. A request that does not
+//! describe exactly one attribute to modify is refused rather than answered with an attribute
+//! nothing changed.
 //!
 //! ## Shape of an operation
 //!
@@ -158,7 +160,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             FPGA_IMAGE_ID_PREFIX, MAX_STORED_BYTES, dry_run_operation,
             fpga_image_attribute_id_not_found, internal_error, invalid_fpga_image_id_malformed,
-            prefixed_id_is_well_formed, require_fpga_image_by_id_shape, require_service_state,
+            prefixed_id_is_well_formed, require_fpga_image_by_id_shape, require_own_fpga_image,
+            require_service_state,
         };
 
         // An AFI carries no Region member of its own, so nothing here depends on the Region
@@ -197,6 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // outside the shape is malformed.
         let record = require_fpga_image_by_id_shape(
             &store,
+            &input.fpga_image_id,
+            fpga_image_attribute_id_not_found,
+        )?;
+        // An AFI's attributes are the OWNER's to change: an AFI this account can see but does
+        // not own — one published to it, or shared with it — exists, so a request to change it
+        // is refused for the permission it lacks rather than reported as a resource that is
+        // not there, through the crate's one owner rule
+        // ([`crate::state::require_own_fpga_image`], which keeps the not-found class for an id
+        // that resolves to nothing this account can see).
+        require_own_fpga_image(
+            record,
             &input.fpga_image_id,
             fpga_image_attribute_id_not_found,
         )?;

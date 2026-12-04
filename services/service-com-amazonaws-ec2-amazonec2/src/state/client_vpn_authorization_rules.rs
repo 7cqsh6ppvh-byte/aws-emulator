@@ -55,8 +55,12 @@ pub const INVALID_CLIENT_VPN_ENDPOINT_AUTHORIZATION_RULE_NOT_FOUND: &str =
 
 /// Refuse an authorization rule the endpoint already has: HTTP 400
 /// [`INVALID_CLIENT_VPN_DUPLICATE_AUTHORIZATION_RULE`], naming the network and the endpoint
-/// in the sentence shape this surface words a duplicate with
-/// ([`client_vpn_duplicate_route`]).
+/// the request sent.
+///
+/// This surface words a duplicate RULE with the network and the endpoint in it; the duplicate
+/// ROUTE is worded with EC2's own fixed sentence for its own code
+/// ([`client_vpn_duplicate_route`], whose recording carries no part of the request), so
+/// neither is worded from the other's recording.
 pub fn client_vpn_duplicate_authorization_rule<E>(
     destination_cidr: &str,
     endpoint_id: &str,

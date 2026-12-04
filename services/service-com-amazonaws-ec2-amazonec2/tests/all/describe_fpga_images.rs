@@ -361,58 +361,46 @@ const VISIBLE_ROWS: [usize; 4] = [0, 1, 2, 3];
 /// The row of [`SEEDS`] no report may carry.
 const INVISIBLE_ROW: usize = 4;
 
-/// The `FpgaImage$OwnerAlias` the published AFI catalog carries: an AFI Amazon itself
-/// published, which every account can already see.
+/// The `FpgaImage$OwnerAlias` an AFI a publisher owns carries, and the `Owners` term that
+/// names that publisher: no AFI is reported for it unless the STORE holds one carrying it.
 const PUBLISHED_OWNER_ALIAS: &str = "amazon";
 
-/// The `FpgaImageStateCode` a published AFI is in: ready for use, with nothing owed on it.
+/// The `FpgaImageStateCode` of an AFI that is ready for use, with nothing owed on it.
 const FPGA_IMAGE_STATE_AVAILABLE: &str = "available";
 
-/// Read the published AFI catalog out of a report of it, and answer its ids in the order the
-/// report carried them.
+/// Pin that a report carries ONLY the AFIs the store holds: no AFI an account never created
+/// is reported to it, so nothing a report carries is outside the account's own AFI store.
 ///
-/// The catalog is what AWS publishes rather than what this account created: it is reported
-/// beside the account's own AFIs and is NOT in the account's own AFI store, which this also
-/// pins — a report writes nothing.
-async fn published_catalog_ids(
+/// An AFI exists because an account created it, and no AFI catalog is published to an account
+/// that created none — so this is asked of every table below, whatever it seeded.
+async fn only_stored_afis_are_reported(
+    case: &str,
     router: &MultiServiceRouter,
     engine: &engine::InMemoryEngine,
-) -> Vec<String> {
+) {
     let (status, body) = describe(router, &[]).await;
     assert_eq!(
         status, 200,
-        "reading the published catalog: expected HTTP 200, got {status} with body {body}"
+        "case {case:?}: expected HTTP 200, got {status} with body {body}"
     );
-    let catalog: Vec<String> = described_fpga_images("the published catalog", &body)
-        .iter()
-        .filter(|fpga_image| fpga_image.member("ownerAlias") == PUBLISHED_OWNER_ALIAS)
-        .map(|fpga_image| fpga_image.member("fpgaImageId").to_string())
-        .collect();
-    assert!(
-        !catalog.is_empty(),
-        "the account can already see the public AFIs AWS publishes, got {body}"
-    );
+    let reported = described_fpga_images(case, &body);
     let store = engine.state::<Ec2State>();
     let guard = store.lock();
-    for fpga_image_id in &catalog {
+    for fpga_image in &reported {
+        let fpga_image_id = fpga_image.member("fpgaImageId").to_string();
         assert!(
-            !guard.fpga_images.contains_key(fpga_image_id),
-            "a published AFI is not an AFI of the account: {fpga_image_id} must not be in the \
-             account's own store, which holds {:?}",
+            guard.fpga_images.contains_key(&fpga_image_id),
+            "case {case:?}: every AFI reported is one the store holds, and {fpga_image_id} is \
+             not among {:?}",
             guard.fpga_images.keys().collect::<Vec<_>>()
         );
     }
-    catalog
 }
 
 /// Every AFI a report must carry for a store holding [`SEEDS`]: the rows this caller may see,
-/// then the published catalog, which is the `FpgaImageId` order they are reported in (a
-/// published AFI's id is a fixed published identifier, and sorts after the ids this store
-/// mints from its own counter).
-fn visible_then_catalog(seeded: &Seeded, catalog: &[String]) -> Vec<String> {
-    let mut expected = seeded.ids_at(&VISIBLE_ROWS);
-    expected.extend(catalog.iter().cloned());
-    expected
+/// in the `FpgaImageId` order they are reported in.
+fn visible_rows(seeded: &Seeded) -> Vec<String> {
+    seeded.ids_at(&VISIBLE_ROWS)
 }
 
 /// The timestamp the store holds for the AFI `fpga_image_id`, rendered as the wire carries
@@ -443,7 +431,7 @@ async fn every_available_afi_is_reported_as_the_store_holds_it() {
     let (router, engine) = emulator();
     let seeded = seed_all(&engine);
     let account = engine::emulator_account_id();
-    let catalog = published_catalog_ids(&router, &engine).await;
+    only_stored_afis_are_reported("every available AFI", &router, &engine).await;
 
     let (status, body) = describe(&router, &[]).await;
     assert_eq!(
@@ -457,7 +445,7 @@ async fn every_available_afi_is_reported_as_the_store_holds_it() {
         .collect();
     assert_eq!(
         reported_ids,
-        visible_then_catalog(&seeded, &catalog),
+        visible_rows(&seeded),
         "an unfiltered describe reports every AFI available to the caller in id order, got \
          {reported_ids:?}"
     );
@@ -466,41 +454,6 @@ async fn every_available_afi_is_reported_as_the_store_holds_it() {
         "case {:?}: expected it NOT to be reported, got {reported_ids:?}",
         SEEDS[INVISIBLE_ROW].case
     );
-
-    // Every entry of the published catalog is public, ready for use and aliased to its
-    // publisher — the three facts that make it one of the "public AFIs" this report carries.
-    for fpga_image in reported
-        .iter()
-        .filter(|fpga_image| catalog.contains(&fpga_image.member("fpgaImageId").to_string()))
-    {
-        let case = format!("the published AFI {}", fpga_image.member("name"));
-        assert_eq!(
-            fpga_image.member("public"),
-            "true",
-            "case {case:?}: expected a published AFI to be public, got {:?}",
-            fpga_image.members
-        );
-        assert_eq!(
-            fpga_image.state_code.as_deref(),
-            Some(FPGA_IMAGE_STATE_AVAILABLE),
-            "case {case:?}: expected a published AFI to be available, got {:?}",
-            fpga_image.state_code
-        );
-        assert_eq!(
-            fpga_image.member("ownerAlias"),
-            PUBLISHED_OWNER_ALIAS,
-            "case {case:?}: expected the publisher's alias, got {:?}",
-            fpga_image.members
-        );
-        assert!(
-            !fpga_image.member("shellVersion").is_empty()
-                && !fpga_image.member("name").is_empty()
-                && !fpga_image.member("description").is_empty(),
-            "case {case:?}: expected a published AFI to name its shell version, its name and \
-             its description, got {:?}",
-            fpga_image.members
-        );
-    }
 
     for (row, fpga_image) in VISIBLE_ROWS.iter().zip(reported.iter()) {
         let spec = &SEEDS[*row];
@@ -602,14 +555,14 @@ async fn every_available_afi_is_reported_as_the_store_holds_it() {
     }
 }
 
-/// RULE 1: an account that has created no AFI of its own still sees the public AFIs AWS
-/// publishes, and nothing else — reported as a result, never as a refusal, with no
+/// RULE 1: an account that has created no AFI of its own is reported none — there is no AFI
+/// catalog published to it — answered as an empty result rather than as a refusal, with no
 /// `NextToken` while nothing follows the page.
 #[tokio::test]
-async fn an_account_that_created_no_afi_sees_the_published_catalog() {
+async fn an_account_that_created_no_afi_is_reported_none() {
     let (router, engine) = emulator();
 
-    let catalog = published_catalog_ids(&router, &engine).await;
+    only_stored_afis_are_reported("an account with no AFI of its own", &router, &engine).await;
     let (status, body) = describe(&router, &[]).await;
     assert_eq!(
         status, 200,
@@ -620,43 +573,18 @@ async fn an_account_that_created_no_afi_sees_the_published_catalog() {
         .iter()
         .map(|fpga_image| fpga_image.member("fpgaImageId").to_string())
         .collect();
-    assert_eq!(
-        reported_ids, catalog,
-        "an account with no AFI of its own sees exactly the published catalog, got \
-         {reported_ids:?}"
+    assert!(
+        reported_ids.is_empty(),
+        "an account with no AFI of its own has none to report, got {reported_ids:?}"
     );
-    for fpga_image in &reported {
-        let case = format!("the published AFI {}", fpga_image.member("name"));
-        assert_eq!(
-            fpga_image.member("public"),
-            "true",
-            "case {case:?}: expected it to be public, got {:?}",
-            fpga_image.members
-        );
-        assert_eq!(
-            fpga_image.member("ownerAlias"),
-            PUBLISHED_OWNER_ALIAS,
-            "case {case:?}: expected Amazon's owner alias, got {:?}",
-            fpga_image.members
-        );
-        assert_eq!(
-            fpga_image.member("dataRetentionSupport"),
-            "false",
-            "case {case:?}: expected data retention to be unsupported, got {:?}",
-            fpga_image.members
-        );
-        // `FpgaImage$InstanceTypes` is a restriction the AFI's owner records on it, not a fact
-        // of the FPGA-accelerated catalog, so a published AFI carries no such list at all.
+    // The publisher aliases are owner TERMS rather than a catalog of their own: narrowing to
+    // one selects the stored AFIs that carry it, of which this account holds none.
+    for alias in [PUBLISHED_OWNER_ALIAS, "aws-marketplace", "self"] {
+        let narrowed = described_ids(&router, alias, &indexed("Owner", &[alias])).await;
         assert!(
-            !fpga_image.members.contains_key("instanceTypes"),
-            "case {case:?}: expected no supported-instance-type list, got {:?}",
-            fpga_image.members
-        );
-        assert_eq!(
-            fpga_image.state_code.as_deref(),
-            Some(FPGA_IMAGE_STATE_AVAILABLE),
-            "case {case:?}: expected it to be available, got {:?}",
-            fpga_image.state_code
+            narrowed.is_empty(),
+            "case {alias:?}: no AFI is reported for an owner term this store holds none for, \
+             got {narrowed:?}"
         );
     }
     assert_eq!(
@@ -673,7 +601,7 @@ async fn the_id_list_and_the_owners_narrow_the_report() {
     let (router, engine) = emulator();
     let seeded = seed_all(&engine);
     let account = engine::emulator_account_id();
-    let catalog = published_catalog_ids(&router, &engine).await;
+    only_stored_afis_are_reported("the narrowings", &router, &engine).await;
 
     let mut rows: Vec<NarrowingRow> = vec![
         (
@@ -714,9 +642,9 @@ async fn the_id_list_and_the_owners_narrow_the_report() {
             seeded.ids_at(&[2]),
         ),
         (
-            "the publisher's amazon alias, which the published catalog carries".to_string(),
+            "the publisher's amazon alias, which no stored AFI carries".to_string(),
             indexed("Owner", &[PUBLISHED_OWNER_ALIAS]),
-            catalog.clone(),
+            Vec::new(),
         ),
         (
             "two owner terms, joined with an OR".to_string(),
@@ -773,7 +701,7 @@ async fn every_documented_filter_narrows_the_report() {
     let (router, engine) = emulator();
     let seeded = seed_all(&engine);
     let account = engine::emulator_account_id();
-    let catalog = published_catalog_ids(&router, &engine).await;
+    only_stored_afis_are_reported("the documented filters", &router, &engine).await;
     let created_at = stored_timestamp(&engine, &seeded.ids[0], "create-time");
     let updated_at = stored_timestamp(&engine, &seeded.ids[1], "update-time");
 
@@ -815,7 +743,7 @@ async fn every_documented_filter_narrows_the_report() {
             "every global id this service mints, by wildcard",
             "fpga-image-global-id",
             vec!["agfi-*".to_string()],
-            visible_then_catalog(&seeded, &catalog),
+            visible_rows(&seeded),
         ),
         (
             "one AFI id",
@@ -905,10 +833,10 @@ async fn every_documented_filter_narrows_the_report() {
             seeded.ids_at(&[1, 2]),
         ),
         (
-            "the available state the published catalog is in",
+            "the available state, which no stored AFI has reached",
             "state",
             vec![FPGA_IMAGE_STATE_AVAILABLE.to_string()],
-            catalog.clone(),
+            Vec::new(),
         ),
         (
             "two states, joined with an OR",
@@ -1023,9 +951,8 @@ async fn paging_walks_the_selected_set_exactly_once() {
         }
         all_ids.push(fpga_image_id);
     }
-    // The published catalog is part of every report, so it is part of the set a walk must
-    // cover; its ids are minted after the seeded ones, so it sorts after them.
-    all_ids.extend(published_catalog_ids(&router, &engine).await);
+    // Every AFI a walk must cover is one the store holds: nothing is reported beside them.
+    only_stored_afis_are_reported("the paged walk", &router, &engine).await;
 
     // `(case, the page size, the extra narrowing, the set the walk must cover)`.
     let walks: Vec<(&str, i64, Params, Vec<String>)> = vec![
@@ -1099,9 +1026,17 @@ async fn paging_walks_the_selected_set_exactly_once() {
 async fn max_results_is_served_at_its_bounds_and_refused_outside_them() {
     let (router, engine) = emulator();
     let seeded = seed_all(&engine);
-    let catalog = published_catalog_ids(&router, &engine).await;
-    let whole_set = visible_then_catalog(&seeded, &catalog);
+    // More AFIs of the account than the smallest page the model admits, so that bound reports
+    // a page and a token where the largest reports the whole set and none — the seeds alone
+    // are fewer than that page, and an AFI the store holds is the only thing a report carries.
+    let mut whole_set = visible_rows(&seeded);
     let smallest_page = usize::try_from(MIN_MAX_RESULTS).expect("a page size fits a usize");
+    while whole_set.len() <= smallest_page {
+        let (fpga_image_id, _) =
+            seed_fpga_image(&engine, &format!("bound-afi-{:02}", whole_set.len()));
+        whole_set.push(fpga_image_id);
+    }
+    only_stored_afis_are_reported("the page bounds", &router, &engine).await;
 
     // `(case, the page size, the rows it must report, whether a token is due)`. The whole set
     // is larger than the smallest page the model admits, so that bound reports a page and a
@@ -1337,14 +1272,13 @@ async fn a_request_that_cannot_be_served_is_refused_with_ec2s_own_code() {
 }
 
 /// RULE 5: describing twice answers the same report, and the store is as it was — the AFIs
-/// it held, the states they were in and the load permissions they carried. The published
-/// catalog is reported without being stored, so repeated reads report one catalog rather than
-/// a growing one.
+/// it held, the states they were in and the load permissions they carried — with each AFI
+/// reported once per report rather than once per read of it.
 #[tokio::test]
 async fn a_describe_changes_nothing_a_later_caller_sees() {
     let (router, engine) = emulator();
     let seeded = seed_all(&engine);
-    let catalog = published_catalog_ids(&router, &engine).await;
+    only_stored_afis_are_reported("the repeated read", &router, &engine).await;
 
     let before = {
         let store = engine.state::<Ec2State>();
@@ -1389,16 +1323,16 @@ async fn a_describe_changes_nothing_a_later_caller_sees() {
             .collect::<Vec<_>>(),
         "two describes answer the same report, got {first} then {second}"
     );
-    // The catalog is reported ONCE however many times it is read: a report that computed it
-    // twice, or stored it, would carry it twice here.
-    for fpga_image_id in &catalog {
+    // Each AFI is reported ONCE per report, however often the report is read: a report that
+    // projected one AFI twice, or stored what it projected, would carry it twice here.
+    for fpga_image_id in &visible_rows(&seeded) {
         assert_eq!(
             reported_ids
                 .iter()
                 .filter(|reported| *reported == fpga_image_id)
                 .count(),
             1,
-            "the published AFI {fpga_image_id} is reported exactly once, got {reported_ids:?}"
+            "the AFI {fpga_image_id} is reported exactly once, got {reported_ids:?}"
         );
     }
 

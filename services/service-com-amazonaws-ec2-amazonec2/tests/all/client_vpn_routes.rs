@@ -702,6 +702,13 @@ async fn a_route_the_endpoint_already_holds_is_refused_as_a_duplicate() {
         "InvalidClientVpnDuplicateRoute",
         "the repeat: expected the duplicate-route code, got {body}"
     );
+    // The sentence EC2 answers that code with is FIXED text: it states the condition and
+    // names no part of the request — not the destination, not the endpoint.
+    assert_eq!(
+        error_message(&body),
+        "Route already exists",
+        "the repeat: expected EC2's own duplicate-route sentence, got {body}"
+    );
     assert_eq!(
         stored_routes(&engine),
         1,

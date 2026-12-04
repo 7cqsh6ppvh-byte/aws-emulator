@@ -1553,6 +1553,30 @@ pub fn invalid_filter_name<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
     )
 }
 
+/// Refuse a `Filters` entry naming a filter the operation does not document, in the wording
+/// EC2 words that code with when it states the fault about the filter NAME itself: HTTP 400
+/// [`INVALID_FILTER`], `Invalid filter name: '<name>'`.
+///
+/// An unrecognised filter NAME and an unusable filter VALUE are different client faults and
+/// EC2 keeps them in different classes: the name fault is [`INVALID_FILTER`], the value fault
+/// `InvalidParameterValue` ([`invalid_filter_id_value`]). WHICH of EC2's sentences a surface
+/// words the name fault with is a fact of that surface recorded by its caller, the way
+/// [`invalid_id_parameter_value`] states the rule for a malformed id: the reads that
+/// enumerate their catalog answer [`invalid_filter`], the ones recorded quoting the value
+/// they were given answer [`invalid_filter_name`], the ones whose `Filters` member is read at
+/// the PARAMETER layer answer [`invalid_filter_parameter_value`], and this is the sentence
+/// that names the unrecognised name as a name. The echo is held to
+/// [`MAX_ECHOED_PAGE_TOKEN_CHARS`], the crate's one ceiling for repeating a caller-chosen
+/// value of unbounded length back.
+pub fn unknown_filter_name<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
+    let echoed: String = name.chars().take(MAX_ECHOED_PAGE_TOKEN_CHARS).collect();
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_FILTER,
+        400,
+        format!("Invalid filter name: '{echoed}'"),
+    )
+}
+
 /// The most characters of a caller-chosen value a refusal of this crate repeats back.
 ///
 /// The crate's ceiling for echoing a value the caller chose the length of — a filter name, or
