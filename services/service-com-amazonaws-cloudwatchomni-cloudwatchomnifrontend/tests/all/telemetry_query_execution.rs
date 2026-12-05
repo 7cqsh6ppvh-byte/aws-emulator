@@ -11,9 +11,9 @@
 //! The rules each test pins, rather than one recorded exchange:
 //!
 //! * a query is submitted in a session the caller holds OPEN: an id the caller holds no
-//!   session under is a `ValidationException` (400) saying the id is not valid, a session the
-//!   caller stopped is the same status saying the session is over, and neither records
-//!   anything;
+//!   session under is a `ValidationException` (400) naming the id nothing is held under, a
+//!   session the caller stopped is the same status saying the session is over, and neither
+//!   records anything;
 //! * a query reads the account's telemetry, so it names where to read it from, every name it
 //!   names resolves — against the account's datastore or against a view the store holds,
 //!   each view read through its definition AS IT NOW STANDS — and the reading bounds the
@@ -77,9 +77,9 @@ use omni::ops::types::{
 };
 use omni::ops::update_view::{UpdateView, UpdateViewError};
 use omni::state::{
-    table_not_found_message, DEFAULT_DATASTORE, INVALID_SQL, QUERY_MUST_BE_A_SELECT_QUERY,
-    QUERY_MUST_BE_ONE_STATEMENT, QUERY_MUST_BOUND_ITS_TIME_RANGE, QUERY_MUST_NAME_A_DATASTORE,
-    QUERY_STATUS_COMPLETE, SESSION_ID_NOT_VALID_MESSAGE, SESSION_TERMINATED_MESSAGE,
+    session_not_found_message, table_not_found_message, time_range_not_bounded_message,
+    DEFAULT_DATASTORE, INVALID_SQL, QUERY_MUST_BE_A_SELECT_QUERY, QUERY_MUST_BE_ONE_STATEMENT,
+    QUERY_MUST_NAME_A_DATASTORE, QUERY_STATUS_COMPLETE, SESSION_TERMINATED_MESSAGE,
     TELEMETRY_QUERY_NOT_FOUND_MESSAGE,
 };
 
@@ -117,7 +117,7 @@ fn signed_request_parts_for(access_key_id: &str) -> http::request::Parts {
 
 /// One emulator: one shared engine, the service mounted on a router, and the request
 /// metadata a handler reads.
-struct Omni {
+pub(crate) struct Omni {
     engine: Arc<engine::InMemoryEngine>,
     service: omni::EmulatedService<engine::InMemoryEngine>,
     router: MultiServiceRouter,
@@ -125,11 +125,11 @@ struct Omni {
 }
 
 impl Omni {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::for_caller(ACCESS_KEY_ID)
     }
 
-    fn for_caller(access_key_id: &str) -> Self {
+    pub(crate) fn for_caller(access_key_id: &str) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -143,7 +143,7 @@ impl Omni {
     }
 
     /// The same emulator — the same store — reached by another principal.
-    fn as_caller(&self, access_key_id: &str) -> Self {
+    pub(crate) fn as_caller(&self, access_key_id: &str) -> Self {
         Self {
             service: omni::EmulatedService::new(Arc::clone(&self.engine)),
             engine: Arc::clone(&self.engine),
@@ -160,7 +160,7 @@ impl Omni {
         )
     }
 
-    async fn start_session(&self) -> Result<String, StartTelemetryQuerySessionError> {
+    pub(crate) async fn start_session(&self) -> Result<String, StartTelemetryQuerySessionError> {
         StartTelemetryQuerySession::new(Arc::clone(&self.engine))
             .handle(
                 StartTelemetryQuerySessionInput { session_name: None },
@@ -170,7 +170,10 @@ impl Omni {
             .map(|output| output.session_id)
     }
 
-    async fn stop_session(&self, session_id: &str) -> Result<(), StopTelemetryQuerySessionError> {
+    pub(crate) async fn stop_session(
+        &self,
+        session_id: &str,
+    ) -> Result<(), StopTelemetryQuerySessionError> {
         StopTelemetryQuerySession::new(Arc::clone(&self.engine))
             .handle(
                 StopTelemetryQuerySessionInput {
@@ -190,7 +193,7 @@ impl Omni {
             .await
     }
 
-    async fn start_query(
+    pub(crate) async fn start_query(
         &self,
         session_id: &str,
         query_string: &str,
@@ -239,7 +242,7 @@ impl Omni {
             .map(|_| ())
     }
 
-    async fn create_view(
+    pub(crate) async fn create_view(
         &self,
         name: &str,
         definition: &str,
@@ -300,7 +303,7 @@ impl Omni {
     }
 
     /// Dispatch one rpcv2Cbor request over HTTP and return the status and body.
-    async fn over_the_wire<I: SerializableStruct>(
+    pub(crate) async fn over_the_wire<I: SerializableStruct>(
         &self,
         operation: &str,
         input_schema: &Schema,
@@ -331,7 +334,10 @@ impl Omni {
 
 /// Require a modelled failure with the status, the error code and the message the service
 /// words that refusal with.
-fn expect_refusal<O: std::fmt::Debug, E: OperationError + std::fmt::Debug + std::fmt::Display>(
+pub(crate) fn expect_refusal<
+    O: std::fmt::Debug,
+    E: OperationError + std::fmt::Debug + std::fmt::Display,
+>(
     case: &str,
     result: Result<O, E>,
     expected_status: u16,
@@ -546,17 +552,17 @@ async fn a_query_that_cannot_be_read_over_the_accounts_telemetry_is_refused_and_
         (
             "an unbounded scan of the datastore",
             format!("SELECT count(*) AS n FROM {DEFAULT_DATASTORE}"),
-            QUERY_MUST_BOUND_ITS_TIME_RANGE.to_string(),
+            time_range_not_bounded_message(DEFAULT_DATASTORE),
         ),
         (
             "a scan bounded on one side only",
             format!("SELECT count(*) AS n FROM {DEFAULT_DATASTORE} WHERE timestamp > '2026-01-01'"),
-            QUERY_MUST_BOUND_ITS_TIME_RANGE.to_string(),
+            time_range_not_bounded_message(DEFAULT_DATASTORE),
         ),
         (
             "a predicate that selects without bounding a range",
             format!("SELECT count(*) AS n FROM {DEFAULT_DATASTORE} WHERE level = 'ERROR'"),
-            QUERY_MUST_BOUND_ITS_TIME_RANGE.to_string(),
+            time_range_not_bounded_message(DEFAULT_DATASTORE),
         ),
         (
             "a statement that is not a query",
@@ -650,7 +656,7 @@ async fn a_view_is_a_queryable_table_only_while_the_account_defines_it_as_one() 
         (
             "redefined over the datastore with no window",
             format!("SELECT service FROM {DEFAULT_DATASTORE}"),
-            Some(QUERY_MUST_BOUND_ITS_TIME_RANGE.to_string()),
+            Some(time_range_not_bounded_message(DEFAULT_DATASTORE)),
         ),
         (
             "redefined to read no datastore at all",
@@ -791,22 +797,23 @@ async fn a_query_runs_only_in_a_session_the_caller_holds_open() {
     // Rows span what a `sessionId` can name: the caller's open session, an id nobody holds,
     // a session another caller started, and a session this caller has stopped — the last of
     // which is told that the session is over rather than that the id is not valid.
+    let unheld = "00000000-0000-4000-8000-000000000000".to_string();
     for (case, session_id, expected) in [
         ("the caller's open session", open.clone(), None),
         (
             "an id nobody holds",
-            "00000000-0000-4000-8000-000000000000".to_string(),
-            Some(SESSION_ID_NOT_VALID_MESSAGE),
+            unheld.clone(),
+            Some(session_not_found_message(&unheld)),
         ),
         (
             "a session another caller started",
             their_session.clone(),
-            Some(SESSION_ID_NOT_VALID_MESSAGE),
+            Some(session_not_found_message(&their_session)),
         ),
         (
             "a session the caller stopped",
             stopped.clone(),
-            Some(SESSION_TERMINATED_MESSAGE),
+            Some(SESSION_TERMINATED_MESSAGE.to_string()),
         ),
     ] {
         let submitted = omni.start_query(&session_id, &query).await;
@@ -817,7 +824,7 @@ async fn a_query_runs_only_in_a_session_the_caller_holds_open() {
                 });
             }
             Some(message) => {
-                expect_refusal(case, submitted, 400, "ValidationException", message);
+                expect_refusal(case, submitted, 400, "ValidationException", &message);
             }
         }
     }

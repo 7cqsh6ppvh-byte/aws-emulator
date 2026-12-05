@@ -244,7 +244,7 @@ fn a_query_that_scans_the_datastore_itself_bounds_the_window_it_reads() {
         ),
     ] {
         let refused = rejection(&store, &query_string);
-        let expected = (!bounded).then(|| QUERY_MUST_BOUND_ITS_TIME_RANGE.to_string());
+        let expected = (!bounded).then(|| time_range_not_bounded_message(DEFAULT_DATASTORE));
         assert_eq!(
             refused, expected,
             "case {case:?}: expected {expected:?}, got {refused:?}"

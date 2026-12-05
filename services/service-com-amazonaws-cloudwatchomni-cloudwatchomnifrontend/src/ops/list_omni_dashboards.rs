@@ -147,9 +147,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::decode_omni_dashboard_page_token(token).ok_or_else(|| {
                     ListOmniDashboardsError::from(
                         ListOmniDashboardsErrorModeled::ValidationException(ValidationException {
-                            message:
-                                "nextToken is not a valid pagination token for ListOmniDashboards"
-                                    .to_string(),
+                            message: crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
                             error_code: None,
                         }),
                     )

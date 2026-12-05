@@ -149,19 +149,31 @@ pub const QUERY_MUST_BE_ONE_STATEMENT: &str =
 pub const QUERY_MUST_NAME_A_DATASTORE: &str =
     "Invalid SQL: validation error: At least one datastore is required in FROM clause";
 
-/// The whole text a refusal of a scan with no bounded window carries.
+/// The longest window one scan may read, as the refusal of a scan that does not bound its
+/// own window states it ([`time_range_not_bounded_message`]).
 ///
-/// The ONE clause of this validator no recording available here words: the rule is the
-/// recorded refusal's own subject (a query over a datastore is refused when it bounds no
-/// window, which is what the recorded unit asserts the status and code of), while its text
-/// is not in the evidence. It is therefore written to the TEMPLATE of the one recorded
-/// clause of this same validator ([`QUERY_MUST_NAME_A_DATASTORE`]) — what the query has to
-/// carry and the clause it belongs in, in sentence case, with no trailing period and with
-/// nothing of the query that lacked it. It is the one place that text lives: every test of
-/// this crate reads this constant rather than repeating the text, so correcting the wording
-/// is a one-line change here.
-pub const QUERY_MUST_BOUND_ITS_TIME_RANGE: &str =
-    "Invalid SQL: validation error: A bounded time range is required in WHERE clause";
+/// It belongs to the refusal rather than to a check of its own: a reading that bounds no
+/// window reads a range longer than any limit, which is what that refusal says of it. A
+/// reading that DOES bound one is admitted on the bound it carries.
+const MAX_SCAN_RANGE_DAYS: u32 = 365;
+
+/// The whole text a refusal of a scan whose reading bounds no window carries, for the table
+/// that scan would have read.
+///
+/// Recorded behavior: the fixed text names the longest range a scan may read and then what to
+/// add to bound one — the predicate, the datastore's own timestamp field, and the two
+/// instants it is held between, in the units that field carries. `<start_ns>` and `<end_ns>`
+/// are part of that fixed text: they are what the CALLER is told to put in, not values this
+/// service fills in. The one variable part is the table, taken from the reading of the
+/// query's `FROM` clause. Unlike the sibling clause on a query that names no datastore
+/// ([`QUERY_MUST_NAME_A_DATASTORE`]), the recorded text of this one carries no `Invalid SQL:`
+/// opening.
+pub fn time_range_not_bounded_message(table: &str) -> String {
+    format!(
+        "validation error: Time range for table '{table}' exceeds {MAX_SCAN_RANGE_DAYS} days. \
+         Add WHERE `@timestamp` BETWEEN <start_ns> AND <end_ns>."
+    )
+}
 
 /// The whole text a refusal of a start in a session that has been STOPPED carries.
 ///
@@ -173,15 +185,18 @@ pub const SESSION_TERMINATED_MESSAGE: &str =
     "Session has been terminated. Please call StartSession to create a new session.";
 
 /// The whole text a refusal of a start against a session id the caller holds nothing under
-/// carries.
+/// carries, for the `session_id` the request named.
 ///
 /// The operation models no `ResourceNotFoundException`, so an id nothing was ever minted
 /// under — and an id another caller's session was minted under, since a session belongs to
-/// the principal that started it — is a parameter specified incorrectly. Worded as this
-/// service words the sibling refusal on a session name
-/// ([`super::SESSION_NAME_NOT_VALID_MESSAGE`]): one fixed sentence naming the member that
-/// was wrong, withholding the value the request carried.
-pub const SESSION_ID_NOT_VALID_MESSAGE: &str = "The specified session ID is not valid.";
+/// the principal that started it — is a parameter specified incorrectly.
+///
+/// Recorded behavior: the fixed text `session ` and ` not found` around the id the request
+/// addressed the session by, taken verbatim from the request, so the refusal says WHICH
+/// session resolved to nothing when several are in flight.
+pub fn session_not_found_message(session_id: &str) -> String {
+    format!("session {session_id} not found")
+}
 
 /// How deep a query may read through views before the reading is refused.
 ///
@@ -323,15 +338,17 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     /// The two are different answers: a session this caller STOPPED is a session it held, so
     /// the refusal says the session is over and what to call for another
     /// ([`SESSION_TERMINATED_MESSAGE`]), while an id this caller never held a session under
-    /// says only that the id is not a valid one ([`SESSION_ID_NOT_VALID_MESSAGE`]) — a
+    /// says that no session is held under THAT id ([`session_not_found_message`]) — a
     /// session another caller started is that same answer, since a session belongs to the
     /// principal that started it.
-    pub fn query_session_rejection(&self, owner: &str, session_id: &str) -> Option<&'static str> {
+    pub fn query_session_rejection(&self, owner: &str, session_id: &str) -> Option<String> {
         match self.query_sessions.get(session_id) {
-            Some(stored) if stored.owner != owner => Some(SESSION_ID_NOT_VALID_MESSAGE),
-            Some(stored) if stored.stopped_at.is_some() => Some(SESSION_TERMINATED_MESSAGE),
+            Some(stored) if stored.owner != owner => Some(session_not_found_message(session_id)),
+            Some(stored) if stored.stopped_at.is_some() => {
+                Some(SESSION_TERMINATED_MESSAGE.to_string())
+            }
             Some(_) => None,
-            None => Some(SESSION_ID_NOT_VALID_MESSAGE),
+            None => Some(session_not_found_message(session_id)),
         }
     }
 
@@ -417,8 +434,8 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
         }
 
         // ONE reading of the whole statement answers everything the rest of the rules are
-        // about: the name it stopped on, whether it reaches a datastore, and whether
-        // anything it reads through bounds the window it scans.
+        // about: the name it stopped on, which datastore it reaches, and whether anything it
+        // reads through bounds the window it scans.
         let reach = reading
             .reading_of(&statement, 0, &mut HashSet::new())
             // A name that nothing of this account answers to — at any depth, so a name
@@ -428,15 +445,16 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
         // Every name resolved, but a view is the query it is defined by, so one that reads
         // only views whose definitions read no datastore reaches no telemetry. That is the
         // same rule as naming nowhere to read from, so it is the same refusal.
-        if !reach.reaches_a_datastore {
+        let Some(datastore) = reach.datastore else {
             return Err(QUERY_MUST_NAME_A_DATASTORE.to_string());
-        }
+        };
 
         // The window the reading scans, over the statement AND the definitions it reads
         // through: a view carries the window of its own scan, so a query over one needs no
-        // second window of its own.
+        // second window of its own. The refusal names the datastore the scan would have read,
+        // which is the table the reading reached.
         if !reach.bounds_a_window {
-            return Err(QUERY_MUST_BOUND_ITS_TIME_RANGE.to_string());
+            return Err(time_range_not_bounded_message(&datastore));
         }
 
         Ok(self.scan_telemetry(&statement))
@@ -444,10 +462,11 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
 }
 
 /// What reading a statement through the store found.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Reach {
-    /// Whether the reading reaches one of the account's datastores.
-    reaches_a_datastore: bool,
+    /// The first of the account's datastores the reading reaches, which is the table a
+    /// refusal of what that reading would have scanned names; `None` when it reaches none.
+    datastore: Option<String>,
     /// Whether anything the reading passes through bounds the window it scans.
     bounds_a_window: bool,
 }
@@ -505,12 +524,16 @@ impl Reading<'_> {
         on_path: &mut HashSet<String>,
     ) -> Result<Reach, String> {
         let mut reach = Reach {
-            reaches_a_datastore: false,
+            datastore: None,
             bounds_a_window: bounds_a_range(statement),
         };
         for named in read_tables(statement) {
             if is_datastore(&named) {
-                reach.reaches_a_datastore = true;
+                // The first datastore the reading names is the one a refusal reports, so a
+                // reading that reaches several keeps the one it reached first.
+                if reach.datastore.is_none() {
+                    reach.datastore = Some(named);
+                }
                 continue;
             }
             // A name this descent is already inside, or one it cannot afford to read, is
@@ -524,7 +547,9 @@ impl Reading<'_> {
             };
             on_path.remove(&named);
             let inside = read?;
-            reach.reaches_a_datastore |= inside.reaches_a_datastore;
+            if reach.datastore.is_none() {
+                reach.datastore = inside.datastore;
+            }
             reach.bounds_a_window |= inside.bounds_a_window;
         }
         Ok(reach)

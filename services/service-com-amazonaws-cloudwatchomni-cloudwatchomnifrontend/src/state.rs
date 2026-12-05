@@ -1650,12 +1650,12 @@ mod telemetry_query;
 
 pub use telemetry_query::{
     decode_telemetry_query_row_page_token, encode_telemetry_query_row_page_token,
-    mint_telemetry_query_id, table_not_found_message, StoredTelemetryQuery, TelemetryScan,
-    DEFAULT_DATASTORE, DEFAULT_RESULT_ROWS_PER_PAGE, INVALID_SQL, INVALID_SQL_VALIDATION,
-    QUERY_MUST_BE_A_SELECT_QUERY, QUERY_MUST_BE_ONE_STATEMENT, QUERY_MUST_BOUND_ITS_TIME_RANGE,
-    QUERY_MUST_NAME_A_DATASTORE, QUERY_STATUS_COMPLETE, SESSION_ID_NOT_VALID_MESSAGE,
-    SESSION_TERMINATED_MESSAGE, TELEMETRY_DATASTORES, TELEMETRY_QUERY_NOT_FOUND_MESSAGE,
-    TELEMETRY_QUERY_RESOURCE_TYPE, TELEMETRY_QUERY_RETAINED,
+    mint_telemetry_query_id, session_not_found_message, table_not_found_message,
+    time_range_not_bounded_message, StoredTelemetryQuery, TelemetryScan, DEFAULT_DATASTORE,
+    DEFAULT_RESULT_ROWS_PER_PAGE, INVALID_SQL, INVALID_SQL_VALIDATION,
+    QUERY_MUST_BE_A_SELECT_QUERY, QUERY_MUST_BE_ONE_STATEMENT, QUERY_MUST_NAME_A_DATASTORE,
+    QUERY_STATUS_COMPLETE, SESSION_TERMINATED_MESSAGE, TELEMETRY_DATASTORES,
+    TELEMETRY_QUERY_NOT_FOUND_MESSAGE, TELEMETRY_QUERY_RESOURCE_TYPE, TELEMETRY_QUERY_RETAINED,
 };
 
 pub use query_session::{
@@ -1818,6 +1818,15 @@ const DOMAIN_PAGE_TOKEN_PREFIX: &str = "domains:";
 
 /// The prefix a dashboard-list page token carries, for the same reason.
 const OMNI_DASHBOARD_PAGE_TOKEN_PREFIX: &str = "omni-dashboards:";
+
+/// The whole text a refusal of a `nextToken` this service did not mint for the read that
+/// carries it holds.
+///
+/// Recorded behavior, verbatim: wholly FIXED text naming the member that was wrong, and
+/// withholding both the token the request carried and the read it was presented to — so
+/// every paged read of this service words this refusal the same way, which is why the text
+/// lives here beside the cursor codec rather than in one operation's file.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 
 /// Mint the opaque `nextToken` that resumes a listing of `prefix`'s collection after
 /// `seq`.

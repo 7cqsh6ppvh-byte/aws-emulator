@@ -150,9 +150,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ListOmniDashboards`.
         let already_returned = match input.next_token.as_deref() {
             None => 0,
-            Some(token) => crate::state::decode_slo_page_token(token).ok_or_else(|| {
-                refusal("nextToken is not a valid pagination token for ListOmniSlos")
-            })?,
+            Some(token) => crate::state::decode_slo_page_token(token)
+                .ok_or_else(|| refusal(crate::state::INVALID_NEXT_TOKEN_MESSAGE))?,
         } as usize;
 
         // `sortBy` and `sortOrder` are enumerated members, which arrive as text: the

@@ -172,13 +172,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This operation models no `ResourceNotFoundException`, so a session the caller
         // cannot submit a query in is a parameter specified incorrectly: a session it
         // stopped is over and says so, while an id it never held a session under — an id of
-        // another caller's session among them — says only that the id is not valid.
+        // another caller's session among them — says that no session is held under that id,
+        // naming the id the request carried.
         if let Some(reason) = store.query_session_rejection(&owner, &input.session_id) {
             drop(store);
             audit(ctx, &input.session_id, "", "refused_unusable_session");
             return Err(StartTelemetryQueryErrorModeled::ValidationException(
                 ValidationException {
-                    message: reason.to_string(),
+                    message: reason,
                     error_code: None,
                 },
             )

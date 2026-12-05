@@ -139,8 +139,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => crate::state::decode_domain_page_token(token).ok_or_else(|| {
                 ListDomainsError::from(ListDomainsErrorModeled::ValidationException(
                     ValidationException {
-                        message: "nextToken is not a valid pagination token for ListDomains"
-                            .to_string(),
+                        message: crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
                         error_code: None,
                     },
                 ))

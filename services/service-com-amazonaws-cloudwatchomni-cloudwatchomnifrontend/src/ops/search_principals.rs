@@ -181,9 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .ok_or_else(|| {
                     SearchPrincipalsError::from(SearchPrincipalsErrorModeled::ValidationException(
                         ValidationException {
-                            message: "nextToken is not a valid pagination token for \
-                                      SearchPrincipals"
-                                .to_string(),
+                            message: crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
                             error_code: None,
                         },
                     ))
