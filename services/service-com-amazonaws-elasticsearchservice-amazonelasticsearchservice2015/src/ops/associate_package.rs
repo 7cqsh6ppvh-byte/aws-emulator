@@ -79,6 +79,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::service::types_local::package_records_wire::AssociatePackageAnswer;
 use crate::state::{
     DomainPackage, MAX_ASSOCIATIONS_TOTAL, MAX_PACKAGES_PER_DOMAIN,
     NOT_ON_LATEST_SOFTWARE_MESSAGE,
@@ -144,7 +145,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for AssociatePackage<Eng>
 {
     type Input = AssociatePackageInput;
-    type Output = AssociatePackageOutput;
+    // The answer is the generated output shape written through
+    // [`AssociatePackageAnswer`], so the association's `ErrorDetails` is reported
+    // whatever it holds — null for one in no error state.
+    type Output = AssociatePackageAnswer;
     type Error = AssociatePackageError;
 
     const NAME: &'static str = "AssociatePackage";
@@ -227,9 +231,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as it stands: the package is installed, so there is nothing to install
         // again and nothing about the stored association to move.
         if let Some(held) = store.package_associations.get(&key) {
-            return Ok(AssociatePackageOutput {
+            return Ok(AssociatePackageAnswer(AssociatePackageOutput {
                 domain_package_details: Some(held.to_details(&package, now)),
-            });
+            }));
         }
 
         // The documented per-domain quota, and the store's ceiling across every
@@ -271,8 +275,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let association = DomainPackage::associate(&package, input.domain_name, now);
         let details = association.to_details(&package, now);
         store.package_associations.insert(key, association);
-        Ok(AssociatePackageOutput {
+        Ok(AssociatePackageAnswer(AssociatePackageOutput {
             domain_package_details: Some(details),
-        })
+        }))
     }
 }

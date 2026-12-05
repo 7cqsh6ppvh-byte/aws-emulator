@@ -79,6 +79,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::service::types_local::package_records_wire::UpdatePackageAnswer;
 use crate::state::MAX_PACKAGE_VERSIONS;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -141,7 +142,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for UpdatePackage<Eng>
 {
     type Input = UpdatePackageInput;
-    type Output = UpdatePackageOutput;
+    // The answer is the generated output shape written through
+    // [`UpdatePackageAnswer`], so the record's `ErrorDetails` is reported
+    // whatever it holds — null for a package in no error state.
+    type Output = UpdatePackageAnswer;
     type Error = UpdatePackageError;
 
     const NAME: &'static str = "UpdatePackage";
@@ -228,8 +232,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The response is the details of the record just written — the same
         // value the next DescribePackages reads back — so the two cannot
         // disagree.
-        Ok(UpdatePackageOutput {
+        Ok(UpdatePackageAnswer(UpdatePackageOutput {
             package_details: Some(package.to_details(now)),
-        })
+        }))
     }
 }

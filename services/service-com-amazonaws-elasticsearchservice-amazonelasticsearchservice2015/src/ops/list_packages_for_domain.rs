@@ -76,6 +76,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::service::types_local::package_records_wire::ListPackagesForDomainAnswer;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -136,7 +137,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for ListPackagesForDomain<Eng>
 {
     type Input = ListPackagesForDomainInput;
-    type Output = ListPackagesForDomainOutput;
+    // The answer is the generated output shape written through
+    // [`ListPackagesForDomainAnswer`], so each entry's `ErrorDetails` is reported
+    // whatever the association holds — null for one in no error state.
+    type Output = ListPackagesForDomainAnswer;
     type Error = ListPackagesForDomainError;
 
     const NAME: &'static str = "ListPackagesForDomain";
@@ -205,13 +209,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let end = crate::state::page_end(start, input.max_results, associated.len());
 
-        Ok(ListPackagesForDomainOutput {
+        Ok(ListPackagesForDomainAnswer(ListPackagesForDomainOutput {
             domain_package_details_list: Some(associated[start..end].to_vec()),
             // The token is the entry the next page starts at, and there is none
             // once this page ended the set.
             next_token: associated
                 .get(end)
                 .and_then(|entry| entry.package_id.clone()),
-        })
+        }))
     }
 }

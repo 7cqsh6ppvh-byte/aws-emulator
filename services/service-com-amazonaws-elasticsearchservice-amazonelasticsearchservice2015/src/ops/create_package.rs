@@ -81,6 +81,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::service::types_local::package_records_wire::CreatePackageAnswer;
 use crate::state::{Package, MAX_PACKAGES_TOTAL};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -144,7 +145,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for CreatePackage<Eng>
 {
     type Input = CreatePackageInput;
-    type Output = CreatePackageOutput;
+    // The answer is the generated output shape written through
+    // [`CreatePackageAnswer`], so the record's `ErrorDetails` is reported
+    // whatever it holds — null for a package in no error state.
+    type Output = CreatePackageAnswer;
     type Error = CreatePackageError;
 
     const NAME: &'static str = "CreatePackage";
@@ -233,8 +237,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store
             .packages
             .insert(crate::state::package_key(&region, &minted_id), package);
-        Ok(CreatePackageOutput {
+        Ok(CreatePackageAnswer(CreatePackageOutput {
             package_details: Some(details),
-        })
+        }))
     }
 }

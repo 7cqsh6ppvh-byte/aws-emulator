@@ -80,6 +80,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::service::types_local::package_records_wire::DescribePackagesAnswer;
 use crate::state::Package;
 
 use std::collections::BTreeSet;
@@ -170,7 +171,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DescribePackages<Eng>
 {
     type Input = DescribePackagesInput;
-    type Output = DescribePackagesOutput;
+    // The answer is the generated output shape written through
+    // [`DescribePackagesAnswer`], so each entry's `ErrorDetails` is reported
+    // whatever the package holds — null for one in no error state.
+    type Output = DescribePackagesAnswer;
     type Error = DescribePackagesError;
 
     const NAME: &'static str = "DescribePackages";
@@ -228,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let end = crate::state::page_end(start, input.max_results, matching.len());
 
-        Ok(DescribePackagesOutput {
+        Ok(DescribePackagesAnswer(DescribePackagesOutput {
             package_details_list: Some(
                 matching[start..end]
                     .iter()
@@ -239,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // non-null NextToken value": the token is the next package in the
             // set, and there is none once this page ended it.
             next_token: matching.get(end).map(|package| package.package_id.clone()),
-        })
+        }))
     }
 }
 

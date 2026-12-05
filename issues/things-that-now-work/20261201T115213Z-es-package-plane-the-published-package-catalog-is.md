@@ -70,3 +70,50 @@ Smithy grounding (smithy_query, model_path services/service-com-amazonaws-elasti
 3. Cause 1: replay es-catalog-get-package-version-history#task#1 — first POST /2015-01-01/packages/describe to enumerate, take a PackageID the emulator's OWN listing publishes, then GET /2015-01-01/packages/{PackageID}/history (boto3: es.get_package_version_history(PackageID=...)). The emulator answers HTTP 404 with neither PackageID nor PackageVersionHistoryList; it must answer 200, echo the id and return the newest-first PackageVersionHistoryList ('v2' then 'v1', each with CreatedAt and a present-and-null CommitMessage). Repeat for every id the listing publishes — all 91 steps of this cluster are this read.
 4. Still Cause 1, the refusal channel: GET the same route with a well-formed PackageID that resolves to nothing. The answer must be the operation's modeled ResourceNotFoundException (httpError 409 per the model) carrying AWS's fixed text for that error class with the requested PackageID from the path as its only variable part — not a bare HTTP 404, which is not in this operation's modeled error set (403/400/500/409/400) and which an SDK cannot map to its ResourceNotFoundException branch.
 5. Before submitting, re-replay BOTH: es-catalog-get-package-version-history#task#1 and es-catalog-describe-packages#task#1, and confirm each passes. Note that open issue 20261126T221223Z-es-the-published-package-catalog-is-empty-so.md describes an EARLIER state of this surface (an empty PackageDetailsList); the catalog is now populated-but-emulator-authored, so reason about what this replay reports rather than that issue's text.
+
+## Resolution
+
+Fixed: the member whose own documentation defines its unset state as a NULL is now
+serialized present-and-null on every answer that carries a package record, instead of
+being left out. `PackageDetails$ErrorDetails` and `DomainPackageDetails$ErrorDetails`
+are both "Additional information if the package is in an error state. Null otherwise",
+so a client decides whether a package or an association is in an error state by reading
+the member — which it could not do while the member was absent rather than null. The
+`#[smithy_macros::smithy(shape = ...)]` derive writes an optional member only when it
+holds a value, so the two records now carry their own serializer
+(`src/ops/types_local/package_records_wire.rs`), written against the member schemas the
+generated `*_SCHEMA` statics already hold, and the six implemented operations that answer
+such a record answer through it: `CreatePackage`, `UpdatePackage`, `DescribePackages`,
+`AssociatePackage`, `ListPackagesForDomain`, `ListDomainsForPackage`. `DeletePackage` and
+`DissociatePackage` answer the same records but are still scaffolded 501s, so they gain it
+when they are implemented. Held by
+`tests/all/package_error_state_member.rs`.
+
+Already correct, so unchanged: the catalog's `PackageDescription` is the vendor's full
+published paragraph (the one-sentence paraphrase this report quotes is no longer in the
+tree), `PackageType` carries the service's own value rather than being clamped to this
+snapshot's enum, and `GetPackageVersionHistory` answers 200 with the id echoed and the
+whole newest-first history for every `PackageID` the account's own `DescribePackages`
+publishes — the ids the listing hands out and the ids this route resolves are ONE set by
+construction (`state::visible_packages` / `state::visible_package`), held by
+`tests/all/published_package_catalog.rs`.
+
+Divergent by design, and not a defect of the emulator: WHICH rows the published catalog
+holds, in what sequence, and the `PackageID` / `CreatedAt` / `LastUpdatedAt` values of
+those rows — which this report itself states are per-environment and not requirements.
+The rows are reference data no API of the service states; this emulator derives them from
+what a package IS, so they are stable across reads, Regions and processes. Serving the
+recording's 92 rows, or resolving the recorded `pkg-<hex>` on the history route, would mean
+writing one environment's listing and one environment's ids into the catalog rather than
+implementing a rule — the same call the resolved sibling issue
+20261114T093806Z-opensearch-package-catalog-diverges-from-aws-describepackages-serves.md
+made for the 2021-01-01 surface.
+
+Also unchanged: the status a missing-resource refusal carries. This report reads the
+model's `@httpError(409)` as binding, and this corpus contradicts it — every recorded
+not-found refusal on this wire answers HTTP 404 with `x-amzn-errortype:
+ResourceNotFoundException` (the open issue
+20261030T090206Z-es-describedryrunprogress-unknown-dryrunid-refusal-diverges-http-409.md
+is filed to keep it there) — so the status stays where this crate states it once
+(`src/scaffolded.rs::RESOURCE_NOT_FOUND_STATUS`), under the rule suite
+`tests/all/missing_resource_not_found_status.rs`.

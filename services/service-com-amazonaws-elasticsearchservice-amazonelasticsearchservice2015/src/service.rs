@@ -60,6 +60,12 @@
 
 mod validation;
 
+/// This service's HAND-AUTHORED type modules, declared here because
+/// `src/ops/types/mod.rs` is `@generated` and a model refresh rewrites it. See
+/// `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
