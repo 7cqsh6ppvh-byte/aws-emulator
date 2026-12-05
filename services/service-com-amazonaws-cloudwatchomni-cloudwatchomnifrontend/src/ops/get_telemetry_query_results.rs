@@ -3,7 +3,7 @@
 //! @op GetTelemetryQueryResults
 //!
 //! Reports the query the request addresses as the store holds it: the status its run
-//! reached, the rows its scan matched, paged at the `maxResults` the request asks for, and
+//! reached, the rows its run projected, paged at the `maxResults` the request asks for, and
 //! the statistics of that run.
 //!
 //! A READ, and only a read: the run finished when the query was submitted, so there is no
@@ -214,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let bytes_scanned = stored.bytes_scanned;
         let records_scanned = stored.records_scanned;
         let records_matched = stored.records_matched;
-        // The rows the scan matched, from the row the cursor resumes at.
+        // The rows the run projected, from the row the cursor resumes at.
         let skipped = usize::try_from(after_rows).unwrap_or(usize::MAX);
         let remaining = stored.rows.get(skipped..).unwrap_or_default();
         let rows: Vec<::std::collections::HashMap<String, String>> =

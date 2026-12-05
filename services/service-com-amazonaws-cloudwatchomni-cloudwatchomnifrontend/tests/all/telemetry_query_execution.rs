@@ -209,7 +209,7 @@ impl Omni {
             .await
     }
 
-    async fn results(
+    pub(crate) async fn results(
         &self,
         input: GetTelemetryQueryResultsInput,
     ) -> Result<GetTelemetryQueryResultsOutput, GetTelemetryQueryResultsError> {
@@ -218,7 +218,7 @@ impl Omni {
             .await
     }
 
-    async fn results_of(
+    pub(crate) async fn results_of(
         &self,
         query_id: &str,
     ) -> Result<GetTelemetryQueryResultsOutput, GetTelemetryQueryResultsError> {
@@ -412,7 +412,8 @@ async fn a_submitted_query_is_recorded_and_its_results_are_read_back() {
         "the run is over when the submission answered, got {read:?}"
     );
     // The account's datastore holds no telemetry record, so the aggregation folds an empty
-    // input into its one row and the statistics report the nothing it read.
+    // input into its one row, the scan reports the nothing it read, and what the run MATCHED
+    // is the one result record it answered.
     assert_eq!(
         read.rows.as_deref(),
         Some([row(&[("n", "0")])].as_slice()),
@@ -431,8 +432,8 @@ async fn a_submitted_query_is_recorded_and_its_results_are_read_back() {
                 .as_ref()
                 .and_then(|partial| partial.partial_results_detected),
         ),
-        (Some(100), Some(0), Some(0), Some(0.0), Some(false)),
-        "expected the statistics of a finished scan of no records, got {statistics:?}"
+        (Some(100), Some(0), Some(1), Some(0.0), Some(false)),
+        "expected the statistics of a finished run over no records, got {statistics:?}"
     );
     assert!(
         read.next_token.is_none(),

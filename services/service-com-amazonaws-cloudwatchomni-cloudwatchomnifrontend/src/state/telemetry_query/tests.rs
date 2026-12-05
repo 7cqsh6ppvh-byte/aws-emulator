@@ -363,9 +363,9 @@ fn a_scan_of_an_empty_datastore_answers_what_the_statement_folds_it_into() {
             vec![],
         ),
         (
-            "an aggregate inside a larger expression, which this does not compute",
+            "arithmetic over an aggregate, which is evaluated like any other projection",
             format!("SELECT count(*) + 1 AS n FROM {DEFAULT_DATASTORE} {WINDOW}"),
-            vec![],
+            vec![vec![("n", "1")]],
         ),
         (
             "a grouped count, which answers one row per group",
@@ -377,7 +377,8 @@ fn a_scan_of_an_empty_datastore_answers_what_the_statement_folds_it_into() {
     ] {
         let scan = store
             .admit_telemetry_query(&query_string)
-            .unwrap_or_else(|reason| panic!("case {case:?}: the query is admitted: {reason}"));
+            .unwrap_or_else(|reason| panic!("case {case:?}: the query is admitted: {reason}"))
+            .run();
         let expected_rows: Vec<HashMap<String, String>> = expected
             .iter()
             .map(|row| {
@@ -391,10 +392,11 @@ fn a_scan_of_an_empty_datastore_answers_what_the_statement_folds_it_into() {
             "case {case:?}: expected {expected_rows:?}, got {:?}",
             scan.rows
         );
-        // Nothing in this API ingests a telemetry record, so no scan reads one.
+        // Nothing in this API ingests a telemetry record, so no scan reads one — and what the
+        // run MATCHED is the records it answered as its result.
         assert_eq!(
             (scan.records_scanned, scan.records_matched),
-            (0, 0),
+            (0, i64::try_from(scan.rows.len()).unwrap_or(i64::MAX)),
             "case {case:?}: expected the empty scan's counts, got {scan:?}"
         );
     }
@@ -476,7 +478,8 @@ fn submitted_query(store: &State, seq: u64, owner: &str) -> StoredTelemetryQuery
     let query_string = format!("SELECT * FROM {DEFAULT_DATASTORE} {WINDOW}");
     let scan = store
         .admit_telemetry_query(&query_string)
-        .expect("a bounded query over the account's datastore is admitted");
+        .expect("a bounded query over the account's datastore is admitted")
+        .run();
     StoredTelemetryQuery {
         seq,
         query_id: format!("00000000-0000-4000-8000-{seq:012}"),

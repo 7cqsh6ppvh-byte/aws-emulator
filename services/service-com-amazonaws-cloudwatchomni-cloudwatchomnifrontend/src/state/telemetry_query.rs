@@ -47,19 +47,25 @@
 //! run still going and `Cancelled` the status a stop that reached one would record; neither
 //! is a status this store leaves a record in, because no run of it outlives its submission.
 //!
-//! The rows a run reports are the telemetry records its scan matched. Nothing in this API
-//! ingests a telemetry record — no operation of this service writes one, and this emulator
-//! forwards none from another service — so the datastores this store holds are EMPTY, every
-//! scan matches no records, and a run reports no rows and the zero records it scanned. The
-//! rows come from the scan rather than from the request, so a datastore that does hold
-//! records reports them without changing anything here.
+//! The rows a run reports are what EVALUATING the submitted statement over the telemetry its
+//! scan reads projects ([`evaluation`]) — not the records the scan matched: a projection that
+//! folds its input, or computes a value without reading a record, answers rows of its own
+//! over however many records the input held. Nothing in this API ingests a telemetry record —
+//! no operation of this service writes one, and this emulator forwards none from another
+//! service — so the datastores this store holds are EMPTY and every scan reads and matches no
+//! record; the evaluation over that empty input is what the rows come from, so a datastore
+//! that does hold records is projected by the same run without changing anything here. A run
+//! the engine could not complete is recorded `Failed` rather than as an empty success.
+
+mod evaluation;
+
+pub use evaluation::{RunCancellation, RunPermit, MAX_RUN_WAIT, TELEMETRY_INSTANT_FIELD};
 
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use ::sqlparser::ast::{
-    BinaryOperator, Expr, GroupByExpr, ObjectName, ObjectNamePart, Query, SelectItem, SetExpr,
-    Statement, Visit, Visitor,
+    BinaryOperator, Expr, ObjectName, ObjectNamePart, Query, Statement, Visit, Visitor,
 };
 
 /// How many query records the store keeps.
@@ -77,6 +83,14 @@ pub const TELEMETRY_QUERY_RETAINED: usize = 1_000;
 /// `QueryStatus`'s value for a query whose run finished, which every run of this store has
 /// by the time the start that submitted it answers.
 pub const QUERY_STATUS_COMPLETE: &str = "Complete";
+
+/// `QueryStatus`'s value for a run that did not produce a result.
+///
+/// `StartTelemetryQuery` models no error for a query that only fails once it RUNS — the
+/// submission is accepted and the status is what reports the outcome — so a run the engine
+/// could not complete is recorded under this status, with no rows, rather than as a complete
+/// run that answered none.
+pub const QUERY_STATUS_FAILED: &str = "Failed";
 
 /// The datastores this account's telemetry is held in, which are what a query may read
 /// besides the views the store holds.
@@ -138,6 +152,14 @@ pub const QUERY_MUST_BE_A_SELECT_QUERY: &str =
 /// The whole text a refusal of anything but one statement carries.
 pub const QUERY_MUST_BE_ONE_STATEMENT: &str =
     "Invalid SQL: validation error: Exactly one SELECT statement is required";
+
+/// The whole text a refusal of a request this service THROTTLED carries.
+///
+/// `ThrottlingException` is documented "The request was throttled due to exceeding the allowed
+/// request rate", and that answer is worded the same way across the services that model it:
+/// the fixed sentence below, carrying nothing of the request. It is what a start that finds no
+/// place among the runs this process evaluates at once is answered with.
+pub const REQUEST_THROTTLED_MESSAGE: &str = "Rate exceeded";
 
 /// The whole text a refusal of a query that reads no datastore carries.
 ///
@@ -250,7 +272,7 @@ pub struct StoredTelemetryQuery {
     pub submitted_at: ::aws_smithy_types::DateTime,
     /// The status its run reached, a `QueryStatus` value.
     pub status: String,
-    /// The rows the scan matched.
+    /// The rows its run projected.
     pub rows: Vec<HashMap<String, String>>,
     /// How many bytes of telemetry the scan read.
     pub bytes_scanned: f64,
@@ -272,50 +294,105 @@ impl StoredTelemetryQuery {
     }
 }
 
-/// What scanning the telemetry a query reads produced.
+/// What running a query produced.
 ///
-/// The counts are part of the answer rather than decoration: `QueryStatistics` reports them,
-/// and they are read off the same scan the rows are.
-#[derive(Debug, Default, Clone)]
+/// The status and the counts are part of the answer rather than decoration: `QueryStatus` and
+/// `QueryStatistics` report them, and they are read off the same run the rows are.
+#[derive(Debug, Clone)]
 pub struct TelemetryScan {
-    /// One row per telemetry record the query matched.
+    /// The status the run reached: complete, or failed where it produced no result at all.
+    pub status: String,
+    /// One row per result row the run projected.
     pub rows: Vec<HashMap<String, String>>,
     /// How many bytes of telemetry the scan read.
     pub bytes_scanned: f64,
     /// How many records the scan read.
     pub records_scanned: i64,
-    /// How many of them matched.
+    /// How many records the run matched.
     pub records_matched: i64,
 }
 
-impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
-    /// Run the scan an admitted query asks for, over the telemetry this account holds.
+/// A query string the store ADMITTED: the statement it is, and the definition of each view
+/// its reading resolved through, which is what the run then evaluates.
+///
+/// The two halves are separate because the admission READS THE STORE and the run does not: the
+/// store's lock is held for the reading, and the engine does its work outside that lock, so
+/// what one caller's query string asks the engine for cannot hold up another caller's request.
+/// The run reads the definitions THIS reading resolved, so it reads a view exactly as that
+/// view stood when the query was submitted, whatever happens to it afterwards.
+#[derive(Debug, Clone)]
+pub struct AdmittedQuery {
+    /// The one query the submitted string is.
+    statement: Statement,
+    /// Each view the reading went through, as the one query its definition is.
+    views: Vec<(String, Statement)>,
+}
+
+impl AdmittedQuery {
+    /// Run it, over the telemetry this account's datastores hold.
     ///
-    /// Reached through [`Self::admit_telemetry_query`], which parses the statement and
-    /// admits it; called under the store's own lock, because the telemetry is in this
-    /// process and a scan is bounded by what the store holds — so the run is over before the
-    /// submission answers.
+    /// For a caller with nothing to stop the run with; [`Self::run_cancelled_by`] is the same
+    /// run under a signal that stops it.
+    #[must_use]
+    pub fn run(&self) -> TelemetryScan {
+        self.run_cancelled_by(&evaluation::RunCancellation::default())
+    }
+
+    /// Run it, stopping when `cancellation` says to.
     ///
-    /// The datastores of this store hold NO telemetry record — nothing in this API ingests
-    /// one, and this emulator forwards none from another service — so a scan reads no
-    /// records and matches none, whichever datastore the query reads. Its INPUT is therefore
-    /// the empty relation, and the rows are what the submitted statement answers over that
-    /// input: none for a statement that reports its matching records, and the one row SQL
-    /// folds an empty input into for a statement that aggregates it ([`aggregated_rows`]).
-    fn scan_telemetry(&self, statement: &Statement) -> TelemetryScan {
-        let Statement::Query(parsed) = statement else {
-            // Only a query is ever admitted, so only a query is ever scanned.
-            return TelemetryScan::default();
+    /// The statement is EVALUATED ([`evaluation`]) and the rows are what its projection
+    /// answers over that input. The datastores hold NO telemetry record — nothing in this API
+    /// ingests one, and this emulator forwards none from another service — so the scan reads
+    /// and matches no record, whatever the projection then answers over the empty input it is
+    /// given.
+    ///
+    /// `recordsMatched` is "the number of records that matched the query criteria": the
+    /// records the run produced as its result, which is the whole result set rather than the
+    /// page a read of it reports. Over the EMPTY input these datastores are, the records a run
+    /// matched and the rows it answered are the same thing — which is what the recorded runs
+    /// report — so this identity is a consequence of that input, to be read again the day a
+    /// datastore holds records and a fold of many of them answers one row.
+    #[must_use]
+    pub fn run_cancelled_by(&self, cancellation: &evaluation::RunCancellation) -> TelemetryScan {
+        let run = evaluation::evaluate(
+            &self.statement,
+            TELEMETRY_DATASTORES,
+            &self.views,
+            cancellation,
+        );
+        let rows = match run {
+            Ok(rows) => rows,
+            Err(_) => {
+                // That the run failed is recorded; the engine's own account of the failure is
+                // not, because it quotes the statement — and the caller's query text belongs
+                // in the store rather than in a log (see `ops::start_telemetry_query`). The
+                // caller is told the same thing the record holds: the run produced no result.
+                ::tracing::info!(
+                    operation = "StartTelemetryQuery",
+                    outcome = "run_failed",
+                    "cloudwatchomni telemetry query run"
+                );
+                return TelemetryScan {
+                    status: QUERY_STATUS_FAILED.to_string(),
+                    rows: Vec::new(),
+                    bytes_scanned: 0.0,
+                    records_scanned: 0,
+                    records_matched: 0,
+                };
+            }
         };
         TelemetryScan {
-            rows: aggregated_rows(parsed),
+            status: QUERY_STATUS_COMPLETE.to_string(),
+            records_matched: i64::try_from(rows.len()).unwrap_or(i64::MAX),
+            rows,
             // Read off the records the scan read, of which there were none.
             bytes_scanned: 0.0,
             records_scanned: 0,
-            records_matched: 0,
         }
     }
+}
 
+impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     /// The OPEN session `owner` holds under `session_id`, or `None` when that caller holds
     /// none open under it.
     ///
@@ -381,8 +458,7 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
             .filter(|stored| stored.owner == owner)
     }
 
-    /// Admit `query_string` and run the scan it asks for, or answer why it is not a query
-    /// this account can run.
+    /// Admit `query_string` as a query this account can run, or answer why it is not one.
     ///
     /// Decided against the STORE, because what a query may read is what the ACCOUNT holds:
     /// the datastores its telemetry is in and the views it has defined, each view read
@@ -394,10 +470,11 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     /// the caller's own — the session a query runs in, and the query record itself, with the
     /// rows it produced — is scoped to the principal by the operations that address it
     /// ([`Self::query_session_rejection`], [`Self::telemetry_query`]), so no caller reads a
-    /// record another caller submitted. One call does the admission and the run so the
-    /// statement is parsed ONCE: the refusal and the run are two answers about the same
-    /// reading.
-    pub fn admit_telemetry_query(&self, query_string: &str) -> Result<TelemetryScan, String> {
+    /// record another caller submitted.
+    ///
+    /// One call does the reading the refusal and the RUN both need, so the statement is parsed
+    /// once and the run evaluates exactly what was admitted ([`AdmittedQuery`]).
+    pub fn admit_telemetry_query(&self, query_string: &str) -> Result<AdmittedQuery, String> {
         let statement = match super::read_one_query(query_string) {
             // One query: a query of telemetry reads it.
             super::OneQuery::Query(statement) => statement,
@@ -421,6 +498,7 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
         let mut reading = Reading {
             store: self,
             definitions_left: MAX_VIEW_DEFINITIONS_READ,
+            read_views: Vec::new(),
         };
 
         // What the query READS: every name its `FROM` clauses carry.
@@ -457,7 +535,10 @@ impl super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
             return Err(time_range_not_bounded_message(&datastore));
         }
 
-        Ok(self.scan_telemetry(&statement))
+        Ok(AdmittedQuery {
+            statement: *statement,
+            views: reading.read_views,
+        })
     }
 }
 
@@ -490,6 +571,10 @@ struct Reading<'store> {
     store: &'store super::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState,
     /// How many view definitions this request may still read.
     definitions_left: usize,
+    /// Each view the reading went through, as the one query its definition is — which is what
+    /// the RUN then reads that view through, so the evaluation reads exactly what the
+    /// admission read.
+    read_views: Vec<(String, Statement)>,
 }
 
 impl Reading<'_> {
@@ -542,7 +627,15 @@ impl Reading<'_> {
                 return Err(named);
             }
             let read = match self.definition_of(&named) {
-                Some(inside) => self.reading_of(&inside, depth + 1, on_path),
+                Some(inside) => {
+                    let read = self.reading_of(&inside, depth + 1, on_path);
+                    // One entry per view, however many of the statement's names read it: the
+                    // run reads each view once, through the definition this reading read.
+                    if !self.read_views.iter().any(|(held, _)| *held == named) {
+                        self.read_views.push((named.clone(), inside));
+                    }
+                    read
+                }
                 None => Err(named.clone()),
             };
             on_path.remove(&named);
@@ -561,114 +654,6 @@ impl Reading<'_> {
 fn is_datastore(named: &str) -> bool {
     TELEMETRY_DATASTORES.contains(&named)
 }
-
-/// The rows `parsed` answers over an EMPTY input: the one row an aggregation folds no
-/// records into, and no rows at all for a statement that reports the records it matched.
-///
-/// Standard SQL: a statement whose select list aggregates and that groups by nothing has the
-/// whole input as its one group, so it answers exactly one row however many records the
-/// input held — `count` over no records is 0 — while a statement that reports records, or
-/// one that groups, answers one row per record or per group and so answers none. `Row` is a
-/// map of strings, so a column whose value is null carries no entry in it: `count` is the
-/// aggregate with a value over no records, and the others have none.
-///
-/// Each column is named as the statement names it — its alias when it carries one, and
-/// otherwise the expression as the statement wrote it.
-fn aggregated_rows(parsed: &Query) -> Vec<HashMap<String, String>> {
-    let SetExpr::Select(select) = parsed.body.as_ref() else {
-        // A set operation over empty inputs is the union of what each side answers; this
-        // one is reached only through [`scan_telemetry`], where the sides answer nothing.
-        return Vec::new();
-    };
-    // A grouped statement answers one row per group, and an empty input has no groups.
-    let grouped = match &select.group_by {
-        GroupByExpr::All(_) => true,
-        GroupByExpr::Expressions(expressions, _) => !expressions.is_empty(),
-    };
-    if grouped || !select.projection.iter().any(is_aggregated_item) {
-        return Vec::new();
-    }
-    let mut row: HashMap<String, String> = HashMap::new();
-    for item in &select.projection {
-        let (expression, column) = match item {
-            SelectItem::UnnamedExpr(expression) => (expression, expression.to_string()),
-            SelectItem::ExprWithAlias { expr, alias } => (expr, alias.value.clone()),
-            // A wildcard reports the records of its input, which an aggregation has folded.
-            _ => continue,
-        };
-        if let Some(value) = aggregate_over_no_records(expression) {
-            row.insert(column, value);
-        }
-    }
-    vec![row]
-}
-
-/// Whether one select item AGGREGATES its input rather than reporting a record of it.
-///
-/// An aggregate is a call to one of the functions SQL aggregates with
-/// ([`SQL_AGGREGATES`]); any other call — a scalar function over a record's own fields, like
-/// `lower(service)` — reports a record, so a statement carrying only those answers one row
-/// per record and none at all over an empty input.
-fn is_aggregated_item(item: &SelectItem) -> bool {
-    let expression = match item {
-        SelectItem::UnnamedExpr(expression) => expression,
-        SelectItem::ExprWithAlias { expr, .. } => expr,
-        _ => return false,
-    };
-    aggregate_name(expression).is_some()
-}
-
-/// The value an aggregate expression folds NO records into, or `None` when it has none —
-/// which is also the answer for an expression that is not a bare aggregate call.
-///
-/// `count` counts the records it was given, so over none it is zero. Every other aggregate
-/// — a sum, an average, a least or a greatest — is OF the records it was given, and there is
-/// no such value over none, which SQL answers as null. An aggregate inside a larger
-/// expression (`count(*) + 1`, `coalesce(sum(x), 0)`) is a computation over that null and is
-/// answered as one too: no entry rather than a value this does not compute.
-fn aggregate_over_no_records(expression: &Expr) -> Option<String> {
-    let named = aggregate_name(expression)?;
-    (named == COUNT_AGGREGATE).then(|| "0".to_string())
-}
-
-/// The aggregate `expression` calls, when it is a call to one.
-fn aggregate_name(expression: &Expr) -> Option<String> {
-    let Expr::Function(function) = expression else {
-        return None;
-    };
-    let named = function
-        .name
-        .0
-        .last()
-        .and_then(ObjectNamePart::as_ident)
-        .map(|ident| ident.value.to_ascii_lowercase())?;
-    SQL_AGGREGATES
-        .contains(&named.as_str())
-        .then_some(named)
-}
-
-/// The aggregate functions a statement of this query language folds its input with.
-///
-/// SOURCE: the set-function specification of SQL itself — `COUNT`, `SUM`, `AVG`, `MIN`,
-/// `MAX`, the two standard deviations and the two variances — rather than any member of this
-/// service's model, which names no function at all. A call to anything else is a computation
-/// over one record rather than over the set of them.
-const SQL_AGGREGATES: &[&str] = &[
-    COUNT_AGGREGATE,
-    "sum",
-    "avg",
-    "min",
-    "max",
-    "stddev",
-    "stddev_pop",
-    "stddev_samp",
-    "var_pop",
-    "var_samp",
-    "variance",
-];
-
-/// The one aggregate with a value over no records at all.
-const COUNT_AGGREGATE: &str = "count";
 
 /// The tables `statement` reads: every relation it names, at any depth, less the names it
 /// defined for itself in a `WITH` clause.
@@ -857,3 +842,9 @@ pub fn decode_telemetry_query_row_page_token(query_id: &str, token: &str) -> Opt
 
 #[cfg(test)]
 mod tests;
+
+/// The rows an aggregation of an EMPTY input answers, which this store used to fold by
+/// reading the statement's select list instead of running it. Its own cover, kept beside the
+/// rest so the supersession is pinned: the engine has to answer every one of those folds.
+#[cfg(test)]
+mod superseded_aggregation;

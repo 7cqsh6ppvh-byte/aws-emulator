@@ -167,38 +167,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let owner = crate::state::caller_principal(ctx);
         let submitted_at = crate::state::now();
 
-        let mut store = state.lock();
+        // The READING of the store — which sessions this caller holds, and what its query
+        // string may read — happens under the store's lock; the RUN below does not, so the
+        // lock's whole span is this block.
+        let admitted = {
+            let store = state.lock();
 
-        // This operation models no `ResourceNotFoundException`, so a session the caller
-        // cannot submit a query in is a parameter specified incorrectly: a session it
-        // stopped is over and says so, while an id it never held a session under — an id of
-        // another caller's session among them — says that no session is held under that id,
-        // naming the id the request carried.
-        if let Some(reason) = store.query_session_rejection(&owner, &input.session_id) {
-            drop(store);
-            audit(ctx, &input.session_id, "", "refused_unusable_session");
-            return Err(StartTelemetryQueryErrorModeled::ValidationException(
-                ValidationException {
-                    message: reason,
-                    error_code: None,
-                },
-            )
-            .into());
-        }
-
-        // What a query may read is what this ACCOUNT holds — its datastore and the views it
-        // has defined, which are account-scoped resources ("View names must be unique within
-        // the account and region"), not the calling principal's own — so the query string is
-        // read against the store: a name that resolves to nothing, and a scan with no
-        // bounded window, are refused rather than recorded as a run that could never have
-        // produced anything. What IS the caller's own is checked above (the session) and
-        // below (the record this run is stored under), so no caller reads another caller's
-        // query or its rows.
-        let scan = match store.admit_telemetry_query(&input.query_string) {
-            Ok(scan) => scan,
-            Err(reason) => {
+            // This operation models no `ResourceNotFoundException`, so a session the caller
+            // cannot submit a query in is a parameter specified incorrectly: a session it
+            // stopped is over and says so, while an id it never held a session under — an id of
+            // another caller's session among them — says that no session is held under that id,
+            // naming the id the request carried.
+            if let Some(reason) = store.query_session_rejection(&owner, &input.session_id) {
                 drop(store);
-                audit(ctx, &input.session_id, "", "refused_unbindable_query");
+                audit(ctx, &input.session_id, "", "refused_unusable_session");
                 return Err(StartTelemetryQueryErrorModeled::ValidationException(
                     ValidationException {
                         message: reason,
@@ -207,8 +189,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+
+            // What a query may read is what this ACCOUNT holds — its datastore and the views it
+            // has defined, which are account-scoped resources ("View names must be unique within
+            // the account and region"), not the calling principal's own — so the query string is
+            // read against the store: a name that resolves to nothing, and a scan with no
+            // bounded window, are refused rather than recorded as a run that could never have
+            // produced anything. What IS the caller's own is checked above (the session) and
+            // below (the record this run is stored under), so no caller reads another caller's
+            // query or its rows.
+            match store.admit_telemetry_query(&input.query_string) {
+                Ok(admitted) => admitted,
+                Err(reason) => {
+                    drop(store);
+                    audit(ctx, &input.session_id, "", "refused_unbindable_query");
+                    return Err(StartTelemetryQueryErrorModeled::ValidationException(
+                        ValidationException {
+                            message: reason,
+                            error_code: None,
+                        },
+                    )
+                    .into());
+                }
+            }
+        };
+        // The RUN is the engine's work over what the reading resolved, and it needs nothing of
+        // the store — so the store's lock is released for it, and one caller's query string
+        // cannot hold up another caller's request for as long as its own run takes.
+        //
+        // It is a caller-written statement evaluated by a real SQL engine: work that BLOCKS,
+        // and that a thread cannot be taken off from outside. So it happens on the blocking
+        // pool rather than on the async worker this request is served on, and it is bounded
+        // three ways: a place among the runs in flight (this process evaluates only so many at
+        // once, and the place is held by the RUN, so it is free again when the engine stops),
+        // the engine's own deadline, and the wait this request holds itself to — past which
+        // the run is told to stop, which is what releases its thread, since dropping the
+        // handle below would not.
+        let Some(permit) = crate::state::RunPermit::take() else {
+            audit(ctx, &input.session_id, "", "refused_at_the_run_limit");
+            return Err(StartTelemetryQueryErrorModeled::ThrottlingException(
+                ThrottlingException {
+                    message: crate::state::REQUEST_THROTTLED_MESSAGE.to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+            .into());
+        };
+        let cancellation = crate::state::RunCancellation::default();
+        let stop = ::std::sync::Arc::clone(&cancellation);
+        let run = ::tokio::task::spawn_blocking(move || {
+            // The place among the runs in flight is released when the ENGINE stops, which is
+            // why the permit is held here rather than by the request.
+            let _permit = permit;
+            admitted.run_cancelled_by(&stop)
+        });
+        let scan = match ::tokio::time::timeout(crate::state::MAX_RUN_WAIT, run).await {
+            Ok(Ok(scan)) => scan,
+            // The run did not answer inside the wait, or did not answer at all. Tell it to
+            // stop, and answer the one thing that is true: this request has no result.
+            Ok(Err(_)) | Err(_) => {
+                cancellation.store(true, ::std::sync::atomic::Ordering::SeqCst);
+                audit(ctx, &input.session_id, "", "run_did_not_answer");
+                return Err(StartTelemetryQueryErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the telemetry query run did not complete".to_string(),
+                        error_code: None,
+                    },
+                )
+                .into());
+            }
         };
 
+        let mut store = state.lock();
+        // The record is written under the lock again, so what this run produced is in the
+        // store before the submission answers and the reader that runs next sees it.
+        //
+        // The session was checked where it is checked — before the query was admitted. A
+        // session stopped while the run was in flight does not un-submit a query the service
+        // already accepted, and the record stays the caller's to read: a stop "cannot be
+        // reused" for a NEW query, which is the start that checks it.
         let seq = store.next_seq();
         let query_id = crate::state::mint_telemetry_query_id();
         store.insert_telemetry_query(crate::state::StoredTelemetryQuery {
@@ -218,8 +277,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             owner,
             query_string: input.query_string,
             submitted_at,
-            // The scan finished, so the run this record holds is complete.
-            status: crate::state::QUERY_STATUS_COMPLETE.to_string(),
+            // The run is over when the submission answers, and its status is what that run
+            // reached: complete, or failed where the run produced no result at all.
+            status: scan.status,
             rows: scan.rows,
             bytes_scanned: scan.bytes_scanned,
             records_scanned: scan.records_scanned,

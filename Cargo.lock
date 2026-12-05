@@ -13597,6 +13597,7 @@ dependencies = [
  "html-escape",
  "http",
  "regex",
+ "rusqlite",
  "serde_json",
  "service-com-amazonaws-identitystore-awsidentitystore",
  "service-common",
