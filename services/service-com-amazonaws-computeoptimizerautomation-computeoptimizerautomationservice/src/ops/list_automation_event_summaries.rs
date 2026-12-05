@@ -12,6 +12,12 @@
 //! `@paginated(inputToken: nextToken, outputToken: nextToken,
 //! items: automationEventSummaries)`.
 //!
+//! The rows are ordered by the `eventStatus` each one holds, so the sequence a
+//! page is a window onto is the same sequence on every call even though the
+//! clock keeps moving events from one status to another, and a resumed page
+//! starts at the first group whose status sorts after the one the previous page
+//! stopped at.
+//!
 //! One summary per group the matched events hold: its `key` is the group's
 //! `eventStatus`, its `dimensions` names that dimension and the group's value
 //! for it, its `timePeriod` is the window the summary was computed over, and
@@ -240,11 +246,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::EventSelection::page_fingerprint`.
         let query_fingerprint = selection.page_fingerprint(Self::NAME);
         // Where this call resumes, by the one rule every paginated operation of
-        // this service enters its walk under: `crate::state::page_entry_offset`.
+        // this service enters its walk under: `crate::state::page_entry_cursor`.
         // Only the WORDING of each refusal is this operation's own, because it
         // names what the token had to have been taken for.
-        let offset =
-            crate::state::page_entry_offset(input.next_token.as_deref(), &query_fingerprint)
+        let cursor =
+            crate::state::page_entry_cursor(input.next_token.as_deref(), &query_fingerprint)
                 .map_err(|refusal| match refusal {
                     crate::state::PageEntryRefusal::Unissued => unissued_token(),
                     crate::state::PageEntryRefusal::OtherQuery => {
@@ -299,8 +305,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which materialises the status transitions the clock has already made
         // due before grouping by status). The matched events are what gets
         // grouped, so a status nothing matched is no group, and the groups come
-        // back in the order the store first holds an event in each status — the
-        // same order `ListAutomationEvents` walks.
+        // back ordered by the status each one holds, the order
+        // `crate::state::group_events_by_event_status` imposes so that this
+        // sequence of rows is the same sequence on every call even though the
+        // clock keeps moving events between the groups.
         let grouped = crate::state::group_events_by_event_status(selection.events(
             &mut guard,
             &hierarchy,
@@ -319,14 +327,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The groups are what gets paged, and the page walk is the one every
-        // paginated listing of this service performs, entered the way a cursor
-        // enters it: `crate::state::resume_page` answers nothing for a cursor
-        // naming a position this sequence of groups does not reach, which is a
-        // token this listing never minted. Each group is projected into the
-        // modelled summary afterwards, so the projection runs only for the page
-        // served.
+        // paginated listing of this service performs, entered the way a sequence
+        // ORDERED BY A KEY ITS ROWS CARRY has to be entered:
+        // `crate::state::resume_keyed_page` resumes at the first group whose
+        // status sorts after the one the previous page stopped at, rather than
+        // counting positions off the front of a sequence this call re-derives.
+        // The clock moves events between statuses while a walk is in flight — a
+        // group can lose its last event and vanish, and the window this call
+        // selects over moves with the retrieval floor — so a position would stop
+        // denoting the group the previous page stopped before, serving one group
+        // twice or (as `resume_page` would, on a sequence that no longer reaches
+        // the position) reporting an empty page and no `nextToken` for a result
+        // set that still holds rows, which a client reads as the authoritative
+        // end of the walk. A status does not move: the groups after it are the
+        // walk's own remainder even once the group itself is gone. Each group is
+        // projected into the modelled summary afterwards, so the projection runs
+        // only for the page served.
         let served: Option<(Vec<crate::state::ActionGroup>, Option<String>)> =
-            crate::state::resume_page(grouped, offset, page_size, query_fingerprint);
+            crate::state::resume_keyed_page(
+                grouped,
+                cursor.as_ref(),
+                page_size,
+                query_fingerprint,
+                |group| group.key.clone(),
+            );
         let Some((groups, next_token)) = served else {
             return Err(unissued_token());
         };

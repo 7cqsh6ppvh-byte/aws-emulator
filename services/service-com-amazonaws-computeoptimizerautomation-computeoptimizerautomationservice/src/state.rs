@@ -1816,9 +1816,9 @@ pub struct ActionGroup {
 }
 
 /// The items of `items`, grouped by the key `key` reads off each of them: one
-/// group per distinct key the set holds, in the order the set first holds an
-/// item carrying it, each group tallying how many items it holds and the
-/// estimates `estimate` reads off them.
+/// group per distinct key the set holds, ordered by that KEY ascending, each
+/// group tallying how many items it holds and the estimates `estimate` reads off
+/// them.
 ///
 /// The ONE grouping every summaries list of this service that reports a row per
 /// DIMENSION VALUE uses — the automation-event summaries, whose dimension the
@@ -1828,6 +1828,16 @@ pub struct ActionGroup {
 /// grouped by. The summarised items are what gets grouped, so a value nothing
 /// matched is no group and an item the store records no value for belongs to no
 /// group.
+///
+/// The ORDER is imposed here, on the group's own key, rather than taken from
+/// where the items carrying it happen to sit: a grouped sequence is re-derived
+/// on every call, and which group an item belongs to is a VALUE of the item that
+/// a write — the clock materialising a transition included — can change between
+/// two pages of one walk, which would move every later group to another position
+/// and so into no page of the walk at all. Ascending key is the same sequence on
+/// every call whatever the items did in between, which is what paging over it
+/// requires, and it is the key the walk's token names the row it stopped after
+/// by ([`resume_keyed_page`]).
 ///
 /// The groups are kept as a SEQUENCE, so a group's key and its tally are one
 /// value: there is no second lookup that could miss and report a plausible zero
@@ -1860,18 +1870,24 @@ fn group_summary_rows<'a, T: 'a>(
             }
         }
     }
+    grouped.sort_by(|left, right| left.key.cmp(&right.key));
     grouped
 }
 
 /// The automation events of `events`, grouped by `eventStatus`: one group per
-/// status the set holds, in the order the set first holds an event in it.
+/// status the set holds, ordered by that status ascending — which is the order
+/// the dimension's own value set lists its values in (generated as
+/// `EVENT_STATUS_VALUES`).
 ///
 /// `EventStatus` is the one dimension an automation-event summary is grouped by,
 /// because it is the one value the model's `SummaryDimensionKey` declares
 /// (`smithy_query(query="shape",shape="SummaryDimensionKey")`, generated as
 /// `SUMMARY_DIMENSION_KEY_VALUES`). Every stored event carries a status, so no
-/// event is left out of the grouping; the rule itself is
-/// [`group_summary_rows`]'s.
+/// event is left out of the grouping; the rule itself, the imposed order
+/// included, is [`group_summary_rows`]'s — and a status is exactly the kind of
+/// value that order is imposed against, since the clock moves an event from one
+/// status to another ([`EventStore::settle_due`]) while a walk over the groups
+/// is in flight.
 pub fn group_events_by_event_status<'a>(
     events: impl Iterator<Item = &'a StoredEvent>,
 ) -> Vec<ActionGroup> {

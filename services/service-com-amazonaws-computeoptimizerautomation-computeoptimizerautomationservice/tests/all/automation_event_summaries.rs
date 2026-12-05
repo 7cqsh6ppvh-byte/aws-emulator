@@ -10,8 +10,8 @@
 //! the dimension it groups by — `eventStatus` for an automation event, the one
 //! value the model's `SummaryDimensionKey` declares — over the events that pass
 //! the request's filters and fall inside the half-open
-//! `[startDateInclusive, endDateExclusive)` window, in the order the store first
-//! holds an event in that status, each row keyed by that value, naming the
+//! `[startDateInclusive, endDateExclusive)` window, ordered by that status
+//! value, each row keyed by it, naming the
 //! dimension it is grouped by, covering the queried period and totalling only
 //! its own events. A status nothing matched is no row, so a request nothing
 //! matched reports no rows.
@@ -154,6 +154,19 @@ fn keyed(body: &Value) -> Vec<Group> {
         .into_iter()
         .map(|row| (row.key, row.count))
         .collect()
+}
+
+/// The groups a case expects, in the order the rows come back in: ascending
+/// `eventStatus`, which is the order the summaries list imposes on its rows so
+/// that the sequence a page is a window onto is the same sequence on every call
+/// (the walk over that sequence is pinned in `event_summary_group_cursor`). A
+/// case names the groups its selection leaves; which order they are written in
+/// is not what it is about, so the one order the response may report them in is
+/// derived here.
+fn in_key_order(groups: &[Group]) -> Vec<Group> {
+    let mut ordered = groups.to_vec();
+    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+    ordered
 }
 
 /// Call the operation, requiring the modelled `InvalidParameterValueException`
@@ -380,7 +393,7 @@ fn one_per_status(base: i64) -> Vec<StoredEvent> {
 // ---------------------------------------------------------------------------
 
 /// An unfiltered summary reports one row per `eventStatus` the stored events
-/// hold, in the order the store first holds an event in it, each row naming the
+/// hold, ordered by that status, each row naming the
 /// dimension, counting only its own events and totalling only their estimates.
 #[tokio::test]
 async fn summaries_group_the_stored_events_by_event_status() {
@@ -612,8 +625,8 @@ async fn filters_narrow_what_is_summarised() {
     for (case, filters, expected) in &cases {
         let body = call_ok(&router, OPERATION, &json!({"filters": filters}), case).await;
         assert_eq!(
-            &keyed(&body),
-            expected,
+            keyed(&body),
+            in_key_order(expected),
             "case {case:?}: the filter must leave exactly those groups, got {body}"
         );
     }
@@ -719,8 +732,8 @@ async fn the_queried_date_window_is_half_open() {
         )
         .await;
         assert_eq!(
-            &keyed(&body),
-            expected,
+            keyed(&body),
+            in_key_order(expected),
             "case {case:?}: the window must leave exactly those groups, got {body}"
         );
     }
@@ -757,8 +770,8 @@ async fn equivalent_bound_forms_select_the_same_events() {
     for (case, start) in &forms {
         let body = call_ok(&router, OPERATION, &window(Some(start), None), case).await;
         assert_eq!(
-            &keyed(&body),
-            &expected,
+            keyed(&body),
+            in_key_order(&expected),
             "case {case:?}: {start:?} names the same instant, so it must select the same \
              events, got {body}"
         );
@@ -1039,7 +1052,8 @@ async fn paging_walks_every_group_exactly_once() {
         }
         assert_eq!(
             walked, all,
-            "case {case:?}: the walk must report every group exactly once, in store order"
+            "case {case:?}: the walk must report every group exactly once, in ascending status \
+             order"
         );
         assert_eq!(
             pages,
