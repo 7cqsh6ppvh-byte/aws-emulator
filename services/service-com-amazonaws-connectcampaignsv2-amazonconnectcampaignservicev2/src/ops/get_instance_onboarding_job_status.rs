@@ -8,6 +8,12 @@
 //! call was made in beside the instance it asked about — an onboarding record belongs
 //! to one account's instance.
 //!
+//! An onboarding record is a record OF an Amazon Connect instance, and Amazon Connect
+//! owns whether that instance exists (`crate::state::connect_instance_registry_refusal`
+//! reads its registry through the shared engine), so the id is resolved there before
+//! this service's own store is read: an id the account's registry does not hold has no
+//! onboarding job to report on, however this service's own record still reads.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -160,6 +166,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An onboarding job belongs to the region it was started in, so it is
         // resolved in the region this request was signed for.
         let region = crate::state::request_region(ctx);
+
+        // The job this reports on is a job of an Amazon Connect instance the account
+        // HOLDS, and Connect owns that half: its `CreateInstance` mints every instance
+        // id and its `DeleteInstance` drops it, so the registry is read first, with no
+        // guard of this service's store held (the lock order that read requires). An id
+        // the account's registry does not hold has no onboarding job to report on,
+        // however this service's own record still reads — and the refusal is this
+        // operation's own sentence about that record, the one its sibling on the same
+        // resource states. A registry that cannot be read answers the existence question
+        // not at all, which is a server fault and not an absent instance.
+        match crate::state::connect_instance_registry_refusal(
+            &*self.engine,
+            &input.connect_instance_id,
+        ) {
+            None => {}
+            Some(crate::state::ConnectInstanceRefusal::NoSuchInstance) => {
+                return Err(
+                    GetInstanceOnboardingJobStatusErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::onboarding_job_not_found_message(
+                                &input.connect_instance_id,
+                            ),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            Some(crate::state::ConnectInstanceRefusal::RegistryUnavailable) => {
+                return Err(
+                    GetInstanceOnboardingJobStatusErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: crate::state::INSTANCE_REGISTRY_UNAVAILABLE_MESSAGE
+                                .to_string(),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         let store = state.lock();
         let Some(stored) = store.instance_onboarding(&region, &input.connect_instance_id) else {
             return Err(GetInstanceOnboardingJobStatusErrorModeled::ResourceNotFoundException(

@@ -260,10 +260,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Onboarding configures an EXISTING Amazon Connect instance for Campaigns, so
         // an id the caller's Connect account does not hold names nothing to onboard:
         // the call is refused with the error the model declares for a resource that was
-        // not found, and no onboarding record is written — which is what keeps every
-        // reader of that record (`GetInstanceOnboardingJobStatus`,
-        // `GetConnectInstanceConfig`, `CreateCampaign`'s gate) reporting only on
-        // instances the account really has. The registry is Amazon Connect's own, read
+        // not found, and no onboarding record is written. Refusing it HERE keeps no
+        // later reader honest — Connect can drop an id after the record is written, so
+        // every reader of that record (`GetInstanceOnboardingJobStatus`,
+        // `GetConnectInstanceConfig`, `CreateCampaign`'s gate) asks the registry itself,
+        // through this same helper. The registry is Amazon Connect's own, read
         // through the shared engine by the one helper every operation of this refusal
         // class asks; unreachable means this emulator cannot answer the existence
         // question at all, which is a server error and not an absent instance.

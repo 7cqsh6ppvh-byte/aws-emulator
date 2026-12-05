@@ -21,11 +21,11 @@
 //!   refuse.
 //!
 //! The rows differ along what the rule generalises over: which operation of the class
-//! is called (all eight, spanning a write that mints a resource, the writes that
-//! configure the instance, a delete and the pure reads — the read of the instance's own
-//! configuration among them), how the instance came to be missing from the registry
-//! (removed after onboarding, or never held at all), the form of the instance id, and
-//! the region the request is signed for.
+//! is called (all nine, spanning a write that mints a resource, the writes that
+//! configure the instance, a delete and the pure reads — the reads of the instance's own
+//! configuration and of its own onboarding job among them), how the instance came to be
+//! missing from the registry (removed after onboarding, or never held at all), the form
+//! of the instance id, and the region the request is signed for.
 
 use std::time::{Duration, SystemTime};
 
@@ -35,8 +35,11 @@ use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops
 };
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
     instance_config_not_found_message, instance_id_not_found_message,
+    onboarding_job_not_found_message,
     ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State, StoredInstanceOnboarding,
-    INSTANCE_NOT_FOUND_MESSAGE, INSTANCE_NOT_ONBOARDED_MESSAGE, ONBOARDING_JOB_DURATION,
+    INSTANCE_NOT_FOUND_MESSAGE, INSTANCE_NOT_ONBOARDED_MESSAGE,
+    ONBOARDING_FAILURE_KMS_KEY_NOT_FOUND, ONBOARDING_JOB_DURATION, ONBOARDING_STATUS_FAILED,
+    ONBOARDING_STATUS_IN_PROGRESS, ONBOARDING_STATUS_SUCCEEDED,
 };
 
 use super::common::{call, error_code, onboard_instance, router_with_engine, Harness};
@@ -127,7 +130,8 @@ fn campaign_body(instance: &str, name: &str) -> Value {
 ///
 /// The class is every operation that needs a USABLE instance: starting an onboarding
 /// job, creating a campaign, the instance-integration operations, the two on the
-/// instance's communication limits, and the read of the instance's configuration. The
+/// instance's communication limits, and the two reads of the instance's own records —
+/// its Campaigns configuration and the onboarding job that wrote it. The
 /// status and the
 /// code are the class's; which sentence each one states is a fact of its own wire, and
 /// `instance_refusal_messages.rs` tables all of them.
@@ -141,8 +145,14 @@ fn class_operations(instance: &str) -> Vec<ClassRow> {
         (
             "StartInstanceOnboardingJob",
             ("PUT", onboarding.clone(), onboarding_body.clone()),
-            ("PUT", onboarding, onboarding_body),
+            ("PUT", onboarding.clone(), onboarding_body),
             instance_id_not_found_message,
+        ),
+        (
+            "GetInstanceOnboardingJobStatus",
+            ("GET", onboarding.clone(), Value::Null),
+            ("GET", onboarding, Value::Null),
+            onboarding_job_not_found_message,
         ),
         (
             "CreateCampaign",
@@ -894,6 +904,174 @@ async fn the_config_read_follows_the_registry_and_agrees_with_the_writers_off_it
             (200, &projected),
             "case {case:?}: expected the re-registered instance to project {projected} \
              again, got {status} {body}"
+        );
+    }
+}
+
+/// What the stored onboarding record of a row below says, so the rows span every status
+/// such a record can report: the status is read off the record's stored due instant and
+/// its failure code, so a job due before the row runs reports its outcome and one due
+/// after it is still in progress.
+#[derive(Clone, Copy, Debug)]
+enum Job {
+    /// Due before the row runs, on no failure code: `SUCCEEDED`.
+    Succeeded,
+    /// Due before the row runs, on the `InstanceOnboardingJobFailureCode` of an
+    /// encryption key that resolves to nothing: `FAILED`.
+    Failed,
+    /// Due well after the row runs, so it reports `IN_PROGRESS` however long the row
+    /// takes on however loaded a host.
+    InProgress,
+}
+
+impl Job {
+    /// The instant the job started and the failure code it settles on, as
+    /// `start_instance_onboarding` takes them.
+    fn record(self) -> (SystemTime, Option<String>) {
+        // One job duration and a second past it, so the job is due by the time the row
+        // drives its first request without the row waiting for anything.
+        let settled = SystemTime::now() - (ONBOARDING_JOB_DURATION + Duration::from_secs(1));
+        match self {
+            Job::Succeeded => (settled, None),
+            Job::Failed => (
+                settled,
+                Some(ONBOARDING_FAILURE_KMS_KEY_NOT_FOUND.to_string()),
+            ),
+            // An hour out: no row runs that long, so the reported status is the one the
+            // row asserts whatever the host's pace.
+            Job::InProgress => (SystemTime::now() + Duration::from_secs(3600), None),
+        }
+    }
+
+    /// The `InstanceOnboardingJobStatus$status` a record built from [`Self::record`]
+    /// reports.
+    fn status(self) -> &'static str {
+        match self {
+            Job::Succeeded => ONBOARDING_STATUS_SUCCEEDED,
+            Job::Failed => ONBOARDING_STATUS_FAILED,
+            Job::InProgress => ONBOARDING_STATUS_IN_PROGRESS,
+        }
+    }
+}
+
+/// The READ of an instance's onboarding job follows the registry exactly as every other
+/// operation of the class does, whatever this service's own record says: the job is a job
+/// OF an Amazon Connect instance, so once the account no longer holds that instance there
+/// is no job to report on — the 404 `ResourceNotFoundException` carrying the sentence this
+/// operation's wire states for that record — and reporting it is not the reader's to
+/// decide from a record the registry's own answer contradicts.
+///
+/// The read writes nothing, so the refusal leaves the record where it was: the same status
+/// is reported again as soon as the account holds the instance once more.
+///
+/// The rows differ along what the rule generalises over: what the stored record says (a
+/// job that succeeded, one that failed, one still in progress), the form of the instance
+/// id (`InstanceId`, len 1..256, pattern `^[-_.a-zA-Z0-9]+$`, from
+/// `smithy_query(query="operation", operation="GetInstanceOnboardingJobStatus")`) and the
+/// region the request is signed for.
+#[tokio::test]
+async fn the_onboarding_status_read_follows_the_registry_whatever_the_record_says() {
+    let rows: Vec<(&str, String, &str, Job)> = vec![
+        (
+            "a succeeded job, one character (length minimum)",
+            "a".to_string(),
+            REGION,
+            Job::Succeeded,
+        ),
+        (
+            "a job still in progress, uuid form",
+            "44444444-5555-6666-7777-888888888888".to_string(),
+            OTHER_REGION,
+            Job::InProgress,
+        ),
+        (
+            "a failed job, every admitted punctuation",
+            "A-z_0.9".to_string(),
+            REGION,
+            Job::Failed,
+        ),
+        (
+            "a succeeded job, 256 characters (length maximum)",
+            "e".repeat(256),
+            OTHER_REGION,
+            Job::Succeeded,
+        ),
+    ];
+
+    for (case, instance, region, job) in rows {
+        let (router, engine) = router_with_engine();
+        let path = format!("/v2/connect-instance/{instance}/onboarding");
+        router.register_connect_instance(region, &instance);
+        let state =
+            engine.state::<ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State>();
+        let (started, failure_code) = job.record();
+        state
+            .lock()
+            .start_instance_onboarding(
+                region,
+                &instance,
+                EncryptionConfig::default(),
+                failure_code,
+                started,
+            )
+            .unwrap_or_else(|refused| {
+                panic!("case {case:?}: room for one onboarding record, got {refused:?}")
+            });
+
+        // Reported while the account holds the instance, so whatever the next phase
+        // answers is about the registry and nothing else.
+        let (status, body) = call(&router, region, "GET", &path, &Value::Null).await;
+        assert_eq!(
+            (
+                status,
+                body.pointer("/connectInstanceOnboardingJobStatus/status")
+                    .and_then(Value::as_str)
+            ),
+            (200, Some(job.status())),
+            "case {case:?}: expected the stored job to be reported, got {status} {body}"
+        );
+
+        assert!(
+            router.deregister_connect_instance(&instance),
+            "case {case:?}: the registered instance has a registry record to remove"
+        );
+
+        let (status, body) = call(&router, region, "GET", &path, &Value::Null).await;
+        assert_instance_not_found(
+            case,
+            status,
+            &body,
+            &onboarding_job_not_found_message(&instance),
+        );
+
+        // The refusal reported nothing and removed nothing: this service still holds
+        // the record, which is why the read is the registry's answer and not a record
+        // the refusal went and deleted.
+        let held = state
+            .lock()
+            .instance_onboarding(region, &instance)
+            .map(|record| record.status_at(SystemTime::now()));
+        assert_eq!(
+            held,
+            Some(job.status()),
+            "case {case:?}: expected the refused read to leave the stored record at \
+             {:?}, got {held:?}",
+            job.status()
+        );
+
+        // Put the instance back, and the same status is reported again.
+        router.register_connect_instance(region, &instance);
+        let (status, body) = call(&router, region, "GET", &path, &Value::Null).await;
+        assert_eq!(
+            (
+                status,
+                body.pointer("/connectInstanceOnboardingJobStatus/status")
+                    .and_then(Value::as_str)
+            ),
+            (200, Some(job.status())),
+            "case {case:?}: expected the re-registered instance's job to report {:?} \
+             again, got {status} {body}",
+            job.status()
         );
     }
 }

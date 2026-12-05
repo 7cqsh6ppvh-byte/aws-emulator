@@ -2040,7 +2040,10 @@ pub const ONBOARDING_JOB_NOT_FAILED_MESSAGE: &str =
 
 /// What this service answers when a Connect instance has no onboarding job to report
 /// on or to delete: the region holds no record of one, because the instance was never
-/// onboarded there or its job has since been deleted.
+/// onboarded there or its job has since been deleted — or because the account's Amazon
+/// Connect registry no longer holds the instance such a record would be OF
+/// ([`connect_instance_registry_refusal`]), which is the half this service's own store
+/// cannot answer.
 ///
 /// Composed from the request AND from who is asking: an onboarding record belongs to
 /// one AWS account's instance, so the refusal names the account the call was made in
