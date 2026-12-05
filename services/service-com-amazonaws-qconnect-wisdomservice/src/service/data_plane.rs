@@ -2,9 +2,10 @@
 
 //! The data planes this service publishes URLs into, and the operation that serves them.
 //!
-//! Three paths bind no modelled operation — the content-upload slot a
-//! `StartContentUpload` URL names, a content's stored asset, and a message-template
-//! attachment's file — so the generated routing table resolves none of them. They are
+//! Four paths bind no modelled operation — the content-upload slot a
+//! `StartContentUpload` URL names, a content's stored asset, a message-template
+//! attachment's file and an import job's own files — so the generated routing table
+//! resolves none of them. They are
 //! served HERE, by one author-written [`ErasedOperation`] the service names from
 //! [`Service::override_operation`](smithy_server_runtime::Service::override_operation).
 //!
@@ -39,12 +40,13 @@ impl<Eng: Send + Sync + 'static> ContentDataPlane<Eng> {
     }
 }
 
-/// Whether `path` is one of the three data-plane paths, and so a request this operation
-/// serves rather than one the routing table resolves.
+/// Whether `path` is one of the data-plane paths, and so a request this operation serves
+/// rather than one the routing table resolves.
 pub fn serves(path: &str) -> bool {
     crate::state::parse_content_upload_path(path).is_some()
         || crate::state::parse_content_asset_path(path).is_some()
         || crate::state::parse_message_template_attachment_path(path).is_some()
+        || crate::state::parse_import_job_asset_path(path).is_some()
 }
 
 impl<Eng: Send + Sync + 'static> ::smithy_server_runtime::ErasedOperation
@@ -75,6 +77,9 @@ impl<Eng: Send + Sync + 'static> ::smithy_server_runtime::ErasedOperation
             }
             if let Some(target) = crate::state::parse_content_asset_path(path) {
                 return self.serve_content_asset(req, &target);
+            }
+            if let Some(target) = crate::state::parse_import_job_asset_path(path) {
+                return self.serve_import_job_asset(req, &target);
             }
             match crate::state::parse_message_template_attachment_path(path) {
                 Some(target) => self.serve_message_template_attachment(req, &target),
@@ -423,6 +428,84 @@ impl<Eng: Send + Sync + 'static> ContentDataPlane<Eng> {
         }
         resp.headers_mut()
             .insert("content-length", content.body.len().to_string());
+        resp
+    }
+
+    /// Serve one request to a published import-job URL.
+    ///
+    /// A `GET` answers one of the two files `StartImportJob` persisted on the job the URL
+    /// names — the import file the job read, or the report of the records it could not
+    /// import — which is the only thing the plane can touch, and it changes nothing. It is
+    /// refused when the job's `urlExpiry` has passed. The job, the knowledge base it was
+    /// started against and the id in the path must all agree: a path that crosses one
+    /// knowledge base with another's job names nothing. A report path on a job every record
+    /// of which was imported names no file either, which is what reporting no
+    /// `failedRecordReport` means.
+    pub(super) fn serve_import_job_asset(
+        &self,
+        req: &RtRequest,
+        target: &crate::state::ImportJobAssetTarget,
+    ) -> RtResponse {
+        if req.method() != "GET" {
+            return upload_error(
+                405,
+                "MethodNotAllowed",
+                "This import job URL is read by a single GET",
+            );
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return upload_error(
+                500,
+                "InternalServerException",
+                "the import-job store is unavailable",
+            );
+        };
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+        let knowledge_base_id = crate::state::resolve_id(&target.knowledge_base_label);
+        let Some(import_job) = store.import_job(knowledge_base_id, &target.import_job_id) else {
+            return upload_error(404, "NoSuchKey", IMPORT_JOB_FILE_NOT_FOUND_MESSAGE);
+        };
+        // The URL stops being usable at the `urlExpiry` every read of the job reports, so a
+        // late GET is refused rather than served: what the plane honours and what a read
+        // publishes are the one stored instant.
+        if import_job.has_expired_url(now) {
+            return upload_error(403, "AccessDenied", UPLOAD_EXPIRED_MESSAGE);
+        }
+        let file = match target.asset {
+            crate::state::ImportJobAsset::File => Some(&import_job.file),
+            crate::state::ImportJobAsset::FailedRecordReport => import_job
+                .failed_record_report
+                .as_ref()
+                .map(|report| &report.file),
+        };
+        let Some(file) = file else {
+            return upload_error(404, "NoSuchKey", IMPORT_JOB_FILE_NOT_FOUND_MESSAGE);
+        };
+        let mut resp = RtResponse::new(
+            StatusCode::try_from(200u16).expect("200 is a valid status"),
+            SdkBody::from(file.clone()),
+        );
+        // The import file's media type is a STORED value that came from a request, so it is
+        // written with the fallible insert, exactly as the content plane writes a content's
+        // (a stored string no header may carry falls back to the generic binary type). The
+        // report is a file this emulator wrote, in the one media type the import flow uses.
+        let content_type = match target.asset {
+            crate::state::ImportJobAsset::File => import_job.content_type.clone(),
+            crate::state::ImportJobAsset::FailedRecordReport => {
+                crate::state::CONTENT_TYPE_CSV.to_string()
+            }
+        };
+        if resp
+            .headers_mut()
+            .try_insert("content-type", content_type)
+            .is_err()
+        {
+            resp.headers_mut()
+                .insert("content-type", GENERIC_ASSET_CONTENT_TYPE);
+        }
+        resp.headers_mut()
+            .insert("content-length", file.len().to_string());
         resp
     }
 }

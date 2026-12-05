@@ -29,6 +29,11 @@ pub use ai_prompt_versions::*;
 mod message_templates;
 pub use message_templates::*;
 
+/// The import-job family: the record, its projection, the import file it reads and the
+/// locators the download plane serves that file under.
+mod import_jobs;
+pub use import_jobs::*;
+
 /// The published versions of a message template: the snapshot record, its projections and
 /// its lookups.
 mod message_template_versions;
@@ -1340,10 +1345,11 @@ pub const MESSAGE_CONTENT_NOT_FOUND: &str = "Content does not exist.";
 /// cannot read a different sentence depending on which model it addressed.
 pub const MESSAGE_RECOMMENDATION_NOT_PROCESSED: &str = "Could not process recommendation";
 
-/// The fixed text of the modelled `ValidationException` a `CreateContent` or
-/// `UpdateContent` naming an `uploadId` that is not an upload of the addressed knowledge
-/// base (one this service never issued, or one whose URL has expired and was reclaimed) is
-/// refused with — the sentence the recorded answer of this endpoint carries for that class.
+/// The fixed text of the modelled `ValidationException` a `CreateContent`, an
+/// `UpdateContent` or a `StartImportJob` naming an `uploadId` that is not an upload of the
+/// addressed knowledge base (one this service never issued, one of another knowledge base,
+/// or one whose URL has expired and was reclaimed) is refused with — the sentence the
+/// recorded answer of this endpoint carries for that class.
 ///
 /// Entirely FIXED text: it carries nothing from the request and nothing from the store. The
 /// Wisdom view of this same endpoint words the class from its own copy of this constant
@@ -3447,6 +3453,12 @@ pub struct ComAmazonawsQconnectWisdomserviceState {
     /// template. A template that has published none holds no entry, which is the correct
     /// "no versions" answer for it.
     pub message_template_versions: MessageTemplateVersions,
+    /// Every import job `StartImportJob` started, keyed by its `importJobId`. Each record
+    /// names the knowledge base it was started against, so a lookup is always scoped to
+    /// the parent the route named, and at most [`MAX_IMPORT_JOBS_PER_KNOWLEDGE_BASE`] of
+    /// them belong to any one knowledge base. A record holds the import FILE as well, so
+    /// the download URL every read reports leads to the bytes the job imported from.
+    pub import_jobs: HashMap<String, ImportJob>,
 }
 
 impl ComAmazonawsQconnectWisdomserviceState {
@@ -4049,6 +4061,10 @@ impl ComAmazonawsQconnectWisdomserviceState {
         // URL afterwards names nothing, and the bytes it held are reclaimed.
         self.content_uploads
             .retain(|_, upload| upload.knowledge_base_id != knowledge_base.knowledge_base_id);
+        // An import job was started against that knowledge base and holds the file it
+        // imported from, so it goes the same way: a later read of one names nothing, and
+        // the bytes it held are released.
+        self.forget_import_jobs_of(&knowledge_base.knowledge_base_id);
         Some(knowledge_base)
     }
 

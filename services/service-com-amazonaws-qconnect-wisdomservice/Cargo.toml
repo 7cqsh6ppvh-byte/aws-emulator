@@ -30,6 +30,9 @@ service-common = { path = "../common" }
 # number over, and the hex codec that renders it (and the opaque list cursor).
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The comma-separated-file parser `StartImportJob` reads a quick-response import file with,
+# and writes the report of the records it could not import with.
+csv = "1.4"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

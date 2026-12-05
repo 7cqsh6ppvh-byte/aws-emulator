@@ -65,6 +65,14 @@
 //! itself, and is claimed and served by the same two seams as the content-asset URL. A
 //! `GET` answers the file the upload carried and changes nothing.
 //!
+//! ## The import-job plane
+//!
+//! `StartImportJob` answers with "the download link to the resource file that is uploaded
+//! to the import job", and with the link to "the information of resource data that failed
+//! to be imported" when some record could not be: the same promise again, minted,
+//! claimed and served exactly as the attachment's file is, one segment deeper than the
+//! modelled read of the job. A `GET` answers the file the job holds and changes nothing.
+//!
 //! The plane writes ONLY the upload the URL names — the bytes, bounded both per body
 //! (`crate::state::MAX_CONTENT_UPLOAD_BYTES`) and across every written body this store
 //! holds (`crate::state::MAX_PENDING_UPLOAD_BYTES`) — and refuses a `PUT` that is late
@@ -252,11 +260,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// `override_operation` hands back a borrowed operation, so the one it may name has
     /// to live as long as the service.
     create_session_authorization: crate::ops::create_session::CreateSessionAuthorization<Eng>,
-    /// The three data planes this service publishes URLs into — the content-upload slot,
-    /// a content's asset and a message-template attachment's file — as the one
-    /// author-written operation that serves them. Held here for the same reason
-    /// `create_session_authorization` is: [`Service::override_operation`] hands back a
-    /// borrowed operation, so the one it may name has to live as long as the service.
+    /// The data planes this service publishes URLs into — the content-upload slot, a
+    /// content's asset, a message-template attachment's file and an import job's own files
+    /// — as the one author-written operation that serves them. Held here for the same
+    /// reason `create_session_authorization` is: [`Service::override_operation`] hands back
+    /// a borrowed operation, so the one it may name has to live as long as the service.
     content_data_plane: data_plane::ContentDataPlane<Eng>,
     /// This service's wire protocol: `restJson1`, with the timestamp members this model
     /// declares `@timestampFormat("date-time")` on ([`DATE_TIME_MEMBERS`]) carried in that
@@ -374,6 +382,24 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         store.content(knowledge_base_id, &target.content_id).is_some()
     }
 
+    /// Whether this request FOLLOWS an import job's download URL this service handed out:
+    /// its path is one the import plane publishes and it names an import job THIS store
+    /// holds.
+    ///
+    /// The same rule as [`Self::holds_content_upload`], and for the same reason: the id in
+    /// the path was minted by THIS store, so exactly the view that handed the URL out
+    /// claims a request following it.
+    fn holds_import_job(&self, target: &crate::state::ImportJobAssetTarget) -> bool {
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return false;
+        };
+        let store = state.lock();
+        let knowledge_base_id = crate::state::resolve_id(&target.knowledge_base_label);
+        store
+            .import_job(knowledge_base_id, &target.import_job_id)
+            .is_some()
+    }
+
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -430,6 +456,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             crate::state::parse_message_template_attachment_path(parts.uri.path())
         {
             return self.holds_message_template_attachment(&target);
+        }
+        // And so is one that follows an import job's download URL, by the store that minted
+        // the import job id in its path. That path is one segment deeper than the modelled
+        // read of the job, so nothing modelled is diverted here.
+        if let Some(target) = crate::state::parse_import_job_asset_path(parts.uri.path()) {
+            return self.holds_import_job(&target);
         }
         claims_endpoint_traffic(parts)
     }
@@ -590,6 +622,11 @@ const ASSET_NOT_FOUND_MESSAGE: &str = "The requested content does not exist";
 /// The body of an attachment-plane refusal that found no attachment: the same rule as
 /// [`UPLOAD_NOT_FOUND_MESSAGE`].
 const ATTACHMENT_NOT_FOUND_MESSAGE: &str = "The requested attachment does not exist";
+
+/// The body of an import-plane refusal that found no file of an import job — no such job,
+/// or a job every record of which was imported, so it holds no failed-record report: the
+/// same rule as [`UPLOAD_NOT_FOUND_MESSAGE`].
+const IMPORT_JOB_FILE_NOT_FOUND_MESSAGE: &str = "The requested import job file does not exist";
 
 /// The presentation the attachment plane serves a file under when the stored
 /// `contentDisposition` is not text a header may carry: the lowercase form of the one

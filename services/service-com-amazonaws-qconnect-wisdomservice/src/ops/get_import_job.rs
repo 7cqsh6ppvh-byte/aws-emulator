@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetImportJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetImportJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetImportJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: REPORTS one import job of one knowledge base out of the record
+//! `StartImportJob` persisted — including the download URL that start minted, which the
+//! download plane serves until the `urlExpiry` the same record carries, and the `status`
+//! the clock has moved the job to. The operation is `@readonly`, so it writes nothing:
+//! two reads of a job at the same instant answer alike.
 //!
 //! ## Shape of an operation
 //!
@@ -99,6 +95,16 @@ pub enum GetImportJobErrorModeled {
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
 pub type GetImportJobError = crate::scaffolded::Scaffolded<GetImportJobErrorModeled>;
 
+/// The modelled `ResourceNotFoundException` (HTTP 404), naming the resource the request
+/// addressed — the member the model provides for exactly that.
+fn not_found(message: &str, resource_name: &str) -> GetImportJobError {
+    GetImportJobErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_name: Some(resource_name.to_string()),
+    })
+    .into()
+}
+
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
@@ -147,16 +153,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetImportJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetImportJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetImportJob"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service.
+            return Err(crate::scaffolded::Scaffolded::not_implemented("GetImportJob"));
+        };
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+
+        // The knowledge base the route names is resolved first: an import job is reachable
+        // only through the knowledge base it was started against, so a label this account
+        // holds none under is the modelled not-found.
+        let Some(knowledge_base_id) = store
+            .knowledge_base(&input.knowledge_base_id)
+            .map(|knowledge_base| knowledge_base.knowledge_base_id.clone())
+        else {
+            return Err(not_found(
+                crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
+                &input.knowledge_base_id,
+            ));
+        };
+        // An import job of ANOTHER knowledge base is one this knowledge base does not
+        // hold, which is the same not-found as an id nothing was ever started under.
+        let Some(import_job) = store.import_job(&knowledge_base_id, &input.import_job_id) else {
+            return Err(not_found(
+                crate::state::MESSAGE_IMPORT_JOB_NOT_FOUND,
+                &input.import_job_id,
+            ));
+        };
+        Ok(GetImportJobOutput {
+            import_job: Some(import_job.to_import_job_data(now)),
+        })
     }
 }

@@ -363,7 +363,11 @@ async fn start_import_job_states_the_member_the_value_and_the_set_for_an_out_of_
         );
     }
 
-    // The control: a value the set admits is not refused that way at all.
+    // The control: a value the set admits is not refused that way at all. The operation's
+    // own refusal of the rest of that request — the `uploadId` above names no upload this
+    // endpoint issued — carries the same modelled code, so what the control reads is the
+    // SENTENCE: whatever `StartImportJob` answers a value the set admits with, it is not
+    // the out-of-set constraint sentence.
     let reply = emulator
         .send(
             "POST",
@@ -371,9 +375,8 @@ async fn start_import_job_states_the_member_the_value_and_the_set_for_an_out_of_
             Some(json!({ "importJobType": "QUICK_RESPONSES", "uploadId": "an-upload-id" })),
         )
         .await;
-    assert_ne!(
-        reply.code(),
-        VALIDATION,
+    assert!(
+        !reply.message().contains("enum value set"),
         "case \"the value set's own first value\": it must not be refused as outside the set, \
          got {} with {}",
         reply.status,

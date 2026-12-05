@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartImportJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartImportJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartImportJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: READS the uploaded import file the `uploadId` points at, refuses a file
+//! that does not carry every column a quick-response import requires, and otherwise
+//! PERSISTS an import job — with the file it imported from — and creates one quick
+//! response per record the file names, reporting the records it could not import.
 //!
 //! ## Shape of an operation
 //!
@@ -133,6 +128,57 @@ impl From<StartImportJobErrorModeled> for StartImportJobError {
     }
 }
 
+/// The modelled `ResourceNotFoundException` (HTTP 404), naming the resource the request
+/// addressed — the member the model provides for exactly that.
+fn not_found(message: &str, resource_name: &str) -> StartImportJobError {
+    StartImportJobErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_name: Some(resource_name.to_string()),
+    })
+    .into()
+}
+
+/// The modelled `ValidationException` (HTTP 400): the request's own input failure.
+fn validation(message: String) -> StartImportJobError {
+    StartImportJobErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The modelled `ConflictException` (HTTP 409): the state of the resource the request
+/// addressed cannot take this call.
+fn conflict(message: &str) -> StartImportJobError {
+    StartImportJobErrorModeled::ConflictException(ConflictException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// Sign the URL one of the job's files is downloaded from, for this emulator's own
+/// download plane ([`crate::state::import_job_asset_path`]).
+///
+/// A `GET`, because the file is READ through it, and for this service's documented default
+/// time to live — the model puts no time to live on `StartImportJob`, so the URL lives as
+/// long as every other locator this service hands out without one.
+fn sign_asset(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    knowledge_base_id: &str,
+    import_job_id: &str,
+    asset: crate::state::ImportJobAsset,
+) -> Option<crate::state::SignedDataPlaneUrl> {
+    crate::state::sign_data_plane_url(
+        &ctx.url_signer(),
+        ::http::Method::GET,
+        region,
+        &crate::state::import_job_asset_path(knowledge_base_id, import_job_id, asset),
+        ::std::time::Duration::from_secs(
+            crate::state::DEFAULT_PRESIGNED_URL_TIME_TO_LIVE_MINUTES * 60,
+        ),
+    )
+}
+
 /// The `StartImportJob` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -169,18 +215,235 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartImportJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartImportJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartImportJob"))
+        // Every modelled constraint — `knowledgeBaseId`'s `UuidOrArn` pattern,
+        // `uploadId`'s `len 1..1200`, `metadata`'s `len 0..10`, `importJobType`'s
+        // enumerated set — is refused BEFORE this handler runs, so what is left here is
+        // the store's own rules and the FILE the request points at.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service.
+            return Err(crate::scaffolded::Scaffolded::not_implemented("StartImportJob"));
+        };
+        let region = crate::state::request_region(&ctx.parts().headers);
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The metadata the start persists, read once from the request: the same map goes
+        // into the fingerprint below and onto the stored record. The model bounds it
+        // (`len 0..10`), so the store needs no bound of its own.
+        let metadata = input.metadata.clone().unwrap_or_default();
+
+        // What this start's `@idempotencyToken` identifies: every member the record below
+        // is built from, with the map fingerprinted in key order
+        // (`crate::state::tags_fingerprint`) so the same map written in another order is
+        // one request. The `knowledgeBaseId` label is NOT part of it — it is part of the
+        // token's scope instead, so the same token under another knowledge base is another
+        // start rather than a conflict.
+        let fingerprint = crate::state::request_fingerprint(&[
+            input.import_job_type.clone(),
+            input.upload_id.clone(),
+            crate::state::tags_fingerprint(&metadata),
+            format!("{:?}", input.external_source_configuration),
+        ]);
+
+        // A job is started INSIDE a knowledge base this account holds, in either label
+        // form the model's `UuidOrArn` admits. A label that names none is the modelled
+        // not-found.
+        let Some(knowledge_base) = store.knowledge_base(&input.knowledge_base_id) else {
+            return Err(not_found(
+                crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
+                &input.knowledge_base_id,
+            ));
+        };
+        // What a job may import follows from what the knowledge base HOLDS: the only
+        // modelled `importJobType` is the quick-response one, and `knowledgeBaseId`'s own
+        // documentation states the pairing — "For importing Amazon Q in Connect quick
+        // responses, this should be a QUICK_RESPONSES type knowledge base" — so a start
+        // against a knowledge base of any other type is refused in the sentence every
+        // operation of the quick-response plane refuses one with, naming the type read
+        // from the STORED knowledge base.
+        if knowledge_base.knowledge_base_type != crate::state::KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES {
+            return Err(validation(
+                crate::state::message_quick_response_plane_unsupported(
+                    &knowledge_base.knowledge_base_type,
+                ),
+            ));
+        }
+        let knowledge_base_id = knowledge_base.knowledge_base_id.clone();
+        let knowledge_base_arn = knowledge_base.knowledge_base_arn.clone();
+
+        // A replayed `@idempotencyToken` answers with the job it already started under THIS
+        // knowledge base rather than starting a second one — which would import the file
+        // twice — while the same token carrying a DIFFERENT request is the modelled
+        // idempotency conflict.
+        let token_scope = format!("{}/{knowledge_base_id}", Self::NAME);
+        match store.replayed_create(&token_scope, input.client_token.as_deref(), &fingerprint) {
+            crate::state::Replay::Conflict => {
+                return Err(conflict(crate::state::MESSAGE_IDEMPOTENCY_CONFLICT))
+            }
+            crate::state::Replay::Retry(started) => {
+                if let Some(import_job) = store.import_job(&knowledge_base_id, &started) {
+                    return Ok(StartImportJobOutput {
+                        import_job: Some(import_job.to_import_job_data(now)),
+                    });
+                }
+                // The token names a job this knowledge base no longer holds, so there is
+                // nothing to replay: the start runs as a fresh one.
+            }
+            crate::state::Replay::Fresh => {}
+        }
+
+        // The `uploadId` is a receipt THIS service issued (`StartContentUpload`) for an
+        // upload of the knowledge base the job is started against: the model calls it "a
+        // pointer to the uploaded asset. This value is returned by StartContentUpload". An
+        // id no live upload of it holds — one never issued, one of another knowledge base,
+        // or one whose URL expired and was reclaimed — points at no file, so the start is
+        // refused with the modelled input failure instead of a job importing from nothing.
+        let upload = store
+            .content_upload(&input.upload_id)
+            .filter(|upload| upload.knowledge_base_id == knowledge_base_id)
+            .filter(|upload| !upload.has_expired(now))
+            .cloned();
+        let Some(upload) = upload else {
+            return Err(validation(
+                crate::state::MESSAGE_INVALID_UPLOAD_ID.to_string(),
+            ));
+        };
+        // The file the upload plane received. An upload nothing was written to carries no
+        // bytes, which is a file naming no column at all — refused below like any other
+        // file that does not carry the required ones.
+        let file = upload.body.clone().unwrap_or_default();
+        let import_file = crate::state::read_import_file(&file);
+        // THE refusal this operation is built around: a quick-response import file must
+        // carry every column the resources are read out of, and a file missing one is
+        // refused with HTTP 400 `ValidationException` stating the required set and the
+        // columns the file carries — see
+        // [`crate::state::message_missing_import_headers`]. The columns are read off the
+        // file's own header row, so what the sentence states is what was uploaded.
+        if !import_file.missing_required_headers().is_empty() {
+            return Err(validation(crate::state::message_missing_import_headers(
+                &import_file.headers,
+            )));
+        }
+        // What one file may ask the endpoint to do is bounded, and the bound is stated
+        // rather than silently truncating the file: a record this endpoint does not read
+        // would otherwise be neither imported nor reported.
+        if import_file.records.len() > crate::state::MAX_IMPORT_FILE_RECORDS {
+            return Err(validation(crate::state::message_too_many_import_records()));
+        }
+
+        let Some(import_job_id) = store.mint_import_job_id() else {
+            return Err(validation(
+                "could not mint a unique importJobId; retry the request".to_string(),
+            ));
+        };
+        // Where the import file — and, if any record could not be imported, the report of
+        // those records — is downloaded from. Both URLs are SIGNED, so the read each
+        // admits is one this emulator issued a credential for (see
+        // `crate::state::sign_data_plane_url`), and the signature's own expiry is what the
+        // record reports as `urlExpiry`.
+        let Some(signed_file) = sign_asset(
+            ctx,
+            &region,
+            &knowledge_base_id,
+            &import_job_id,
+            crate::state::ImportJobAsset::File,
+        ) else {
+            // Nothing the caller sent can make the signer refuse — the path is this
+            // service's own and the time to live is its documented default — so this is an
+            // emulator-side failure, reported the way the id mint above is rather than a
+            // locator nothing could verify.
+            return Err(validation(
+                "could not sign the import file's URL; retry the request".to_string(),
+            ));
+        };
+        let Some(signed_report) = sign_asset(
+            ctx,
+            &region,
+            &knowledge_base_id,
+            &import_job_id,
+            crate::state::ImportJobAsset::FailedRecordReport,
+        ) else {
+            return Err(validation(
+                "could not sign the failed-record report's URL; retry the request".to_string(),
+            ));
+        };
+        // The instant this job reports for itself, read off the signature its URL carries
+        // ([`crate::state::SignedDataPlaneUrl::instant_of`]).
+        let created_at = signed_file.instant_of(now);
+        let stored = store.insert_import_job(crate::state::ImportJob {
+            import_job_id: import_job_id.clone(),
+            knowledge_base_id: knowledge_base_id.clone(),
+            knowledge_base_arn: knowledge_base_arn.clone(),
+            upload_id: input.upload_id.clone(),
+            import_job_type: input.import_job_type.clone(),
+            url: signed_file.url,
+            url_expiry: signed_file.expires_at,
+            file,
+            // The media type is the one the upload was STARTED for, so the download serves
+            // the file as the type it was uploaded as.
+            content_type: upload.content_type.clone(),
+            // Nothing has failed yet: the records are read below, and the report is
+            // attached only if some of them could not be imported.
+            failed_record_report: None,
+            metadata: metadata.clone(),
+            external_source_configuration: input.external_source_configuration.clone(),
+            created_at,
+            // The start answers `START_IN_PROGRESS`, so the move to `COMPLETE` is a
+            // transition the CLOCK owes: the instant it falls due is stored and nothing
+            // sleeps for it.
+            complete_at: created_at + crate::state::IMPORT_JOB_COMPLETION_DELAY,
+        });
+        if !stored {
+            // The knowledge base holds as many import jobs as this emulator keeps, or the
+            // store holds as many import-file bytes
+            // (`state::MAX_IMPORT_JOBS_PER_KNOWLEDGE_BASE`,
+            // `state::MAX_STORED_IMPORT_FILE_BYTES`); the model declares this refusal for
+            // exactly that.
+            return Err(StartImportJobErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(crate::state::message_import_job_quota()),
+                },
+            )
+            .into());
+        }
+
+        // The job's own work: one quick response per record the file names, written into
+        // the same store `CreateQuickResponse` writes, so what this job imported is what
+        // the quick-response operations answer with. A record the knowledge base cannot
+        // take is reported in the job's `failedRecordReport` rather than refusing the whole
+        // file.
+        let failed = store.import_quick_responses(
+            &knowledge_base_id,
+            &knowledge_base_arn,
+            &region,
+            &import_file.quick_response_rows(),
+            created_at,
+        );
+        if !failed.is_empty() {
+            let report = crate::state::FailedRecordReport {
+                file: crate::state::failed_record_report_file(&failed),
+                url: signed_report.url,
+            };
+            if let Some(import_job) = store.import_job_mut(&knowledge_base_id, &import_job_id) {
+                import_job.failed_record_report = Some(report);
+            }
+        }
+        store.remember_create(
+            &token_scope,
+            input.client_token.as_deref(),
+            &fingerprint,
+            &import_job_id,
+        );
+
+        // Answer out of the record that was just persisted, so this response and a later
+        // `GetImportJob` cannot disagree about the job.
+        let Some(import_job) = store.import_job(&knowledge_base_id, &import_job_id) else {
+            // Unreachable: the insert above put this id in the map while the lock is held.
+            return Err(crate::scaffolded::Scaffolded::not_implemented("StartImportJob"));
+        };
+        Ok(StartImportJobOutput {
+            import_job: Some(import_job.to_import_job_data(now)),
+        })
     }
 }
