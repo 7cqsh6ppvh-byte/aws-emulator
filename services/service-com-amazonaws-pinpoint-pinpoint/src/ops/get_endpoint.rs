@@ -160,22 +160,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let store = state.lock();
-        // An unknown application is refused as an unknown APPLICATION: it is the
-        // application that is missing, so the refusal classifies that resource rather
-        // than reporting an endpoint of an application that does not exist.
+        // An endpoint is reached as a resource OF an application, so the whole path is
+        // what has to resolve: an application this service does not hold resolves no
+        // endpoint either, and the refusal is the generic resource text rather than the
+        // application-level one, which is reserved for a request addressed at the
+        // application resource itself.
         let Some(app) = store.apps.get(&input.application_id) else {
             return Err(GetEndpointErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::APPLICATION_NOT_FOUND_MESSAGE.to_string()),
+                message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 request_id: None,
             })
             .into());
         };
 
-        // An endpoint is reached as a resource OF an application, so an id the
-        // application does not hold resolves no resource: the refusal is the service's
-        // generic resource text, which classifies neither the application (the caller
-        // addressed an endpoint of one that IS stored) nor anything out of the request
-        // — the identifiers the caller named are not part of the text.
+        // An id the application does not hold resolves no resource either, so it is the
+        // same class and the same text: it classifies nothing out of the request — the
+        // identifiers the caller named are not part of it.
         let Some(endpoint) = app.endpoints.get(&input.endpoint_id) else {
             return Err(GetEndpointErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),

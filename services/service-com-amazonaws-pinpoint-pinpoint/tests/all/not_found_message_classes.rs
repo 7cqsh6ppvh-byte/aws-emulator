@@ -11,9 +11,10 @@
 //! * a `NotFoundException` message is the FIXED text of the class of resource the
 //!   request addressed and interpolates no value out of the request — not the
 //!   identifier the caller named, nor any other request value — so one class reads the
-//!   same whichever operation was asked and whichever identifier it was asked for: an
-//!   application the service does not hold, and a resource OF an application that
-//!   resolves to nothing, are two such classes;
+//!   same whichever operation was asked and whichever identifier it was asked for: the
+//!   application resource itself is one such class, and a resource NESTED under an
+//!   application (its endpoints, its channels, its message sends) is another, which
+//!   reads the same whether the application or the nested resource is what is missing;
 //! * the one refusal that does name values states them as the service's template: a
 //!   direct send over a channel the application has not enabled reports, per
 //!   destination, the channel type that destination named and the application the
@@ -29,8 +30,8 @@ use smithy_server_runtime::MultiServiceRouter;
 /// ARNs.
 const REGION: &str = "us-east-1";
 
-/// The service's text for a request addressed at an application it does not hold,
-/// written out here independently of the code under test.
+/// The service's text for a request addressed at the application resource itself when
+/// it holds no such application, written out here independently of the code under test.
 const APPLICATION_NOT_FOUND: &str = "Application not found";
 
 /// The service's generic text for a resource it does not hold, written out here
@@ -173,7 +174,7 @@ fn message_of(body: &Value) -> String {
 }
 
 #[tokio::test]
-async fn an_application_level_refusal_is_fixed_text_that_echoes_no_request_value() {
+async fn a_refusal_for_an_application_the_service_does_not_hold_is_its_target_s_fixed_text() {
     let emulator = Emulator::new();
 
     // An id the service itself minted and a delete removed: that id was real, so no row
@@ -201,14 +202,25 @@ async fn an_application_level_refusal_is_fixed_text_that_echoes_no_request_value
     ];
 
     for (case, id) in identifiers {
-        // And rows along the operation asked: a read, a delete, a read of a resource of
-        // the application, and a send to it.
-        let answers: Vec<(&str, (u16, Value))> = vec![
-            ("GetApp", emulator.get_app(&id).await),
-            ("DeleteApp", emulator.delete_app(&id).await),
-            ("GetEndpoint", emulator.get_endpoint(&id, "any").await),
+        // And rows along the operation asked: a read and a delete of the application
+        // resource itself, which name the application; and a read of a resource nested
+        // under it and a send to it, which name no resource at all, because the path a
+        // nested resource is reached through resolves to nothing.
+        let answers: Vec<(&str, &str, (u16, Value))> = vec![
+            ("GetApp", APPLICATION_NOT_FOUND, emulator.get_app(&id).await),
+            (
+                "DeleteApp",
+                APPLICATION_NOT_FOUND,
+                emulator.delete_app(&id).await,
+            ),
+            (
+                "GetEndpoint",
+                RESOURCE_NOT_FOUND,
+                emulator.get_endpoint(&id, "any").await,
+            ),
             (
                 "SendMessages",
+                RESOURCE_NOT_FOUND,
                 emulator
                     .send_messages(
                         &id,
@@ -221,7 +233,7 @@ async fn an_application_level_refusal_is_fixed_text_that_echoes_no_request_value
             ),
         ];
 
-        for (operation, (status, body)) in answers {
+        for (operation, expected, (status, body)) in answers {
             assert_eq!(
                 (status, error_code(&body).as_str()),
                 (404, "NotFoundException"),
@@ -229,8 +241,8 @@ async fn an_application_level_refusal_is_fixed_text_that_echoes_no_request_value
             );
             let message = message_of(&body);
             assert_eq!(
-                message, APPLICATION_NOT_FOUND,
-                "case {case:?}/{operation}: expected Message {APPLICATION_NOT_FOUND:?}, got {message:?}"
+                message, expected,
+                "case {case:?}/{operation}: expected Message {expected:?}, got {message:?}"
             );
             assert!(
                 !message.contains(&id),

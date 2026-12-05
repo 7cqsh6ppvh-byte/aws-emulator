@@ -220,7 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let Some(app) = store.apps.get(&application_id) else {
             return Err(SendMessagesErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::APPLICATION_NOT_FOUND_MESSAGE.to_string()),
+                // A send is addressed at the application's messages resource, reached
+                // through its path, so an application the service does not hold leaves
+                // the whole path resolving to nothing: the refusal is the service's
+                // generic resource text, not the application-level one.
+                message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 request_id: None,
             })
             .into());

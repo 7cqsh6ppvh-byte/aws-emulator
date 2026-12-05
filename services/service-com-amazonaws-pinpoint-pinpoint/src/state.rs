@@ -202,25 +202,29 @@ pub fn push_provider_rejection_message(channel_type: &str) -> String {
 }
 
 /// The service's text for a request that names an application this service does not
-/// hold — the `NotFoundException` message of an operation addressed at the APPLICATION
-/// itself.
+/// hold, reserved for an operation whose TARGET resource is the application itself —
+/// the ones bound to `/v1/apps/{ApplicationId}` with no further path segment, i.e.
+/// GetApp and DeleteApp.
 ///
 /// It classifies the missing resource as an application and carries nothing out of the
 /// request: the identifier the caller asked for is not part of the text, so the
-/// application-level refusal reads the same whichever operation was asked and whichever
-/// identifier it was asked for.
+/// application-level refusal reads the same whichever of those operations was asked and
+/// whichever identifier it was asked for.
 pub const APPLICATION_NOT_FOUND_MESSAGE: &str = "Application not found";
 
 /// The service's generic text for a resource it does not hold — the
-/// `NotFoundException` message a request addressed at a resource OF an application
-/// answers with when that resource resolves to nothing: a channel of an application
-/// that is not stored, or an endpoint an application does not hold.
+/// `NotFoundException` message of every operation addressed at a resource NESTED under
+/// an application, i.e. bound to a path below `/v1/apps/{ApplicationId}`: its channels,
+/// its endpoints, its message sends and its one-time passcodes.
 ///
-/// Such a resource is reached through the application, so a request for one that does
-/// not resolve is refused as a resource rather than as the application: the refusal
-/// classifies neither the channel (there is no application to enable it on) nor the
-/// application (the caller addressed a resource of one), and carries nothing out of the
-/// request.
+/// Such a resource is reached THROUGH the application, so the path as a whole is what
+/// has to resolve: whether the application is the part that is missing or the nested
+/// resource is, the request resolved no resource and is refused as a resource rather
+/// than as the application. The refusal classifies neither the application (the caller
+/// addressed a resource of one) nor the nested resource, and carries nothing out of the
+/// request. The one case that reads differently is a channel of an application that IS
+/// stored, which the service answers with [`channel_not_found_message`]: there the
+/// application resolved, so the refusal can name it and the channel to enable on it.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found";
 
 /// A stored Pinpoint application (a "project").

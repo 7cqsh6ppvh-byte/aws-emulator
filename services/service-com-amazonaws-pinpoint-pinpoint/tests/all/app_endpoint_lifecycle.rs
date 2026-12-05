@@ -1200,10 +1200,17 @@ async fn state_is_shared_across_requests_not_per_request() {
     );
 }
 
-/// The text the service answers for a request that names an application it does not
-/// hold, written out here independently of the code under test: it classifies the
-/// missing resource as an application and carries nothing out of the request.
+/// The text the service answers for a request addressed at the application resource
+/// itself when it holds no such application, written out here independently of the code
+/// under test: it classifies the missing resource as an application and carries nothing
+/// out of the request.
 const APPLICATION_NOT_FOUND: &str = "Application not found";
+
+/// The service's generic text for a resource it does not hold, which is what an
+/// operation addressed at a resource NESTED under an application answers with when the
+/// path it is reached through resolves to nothing. Written out here independently of the
+/// code under test.
+const RESOURCE_NOT_FOUND: &str = "Resource not found";
 
 #[tokio::test]
 async fn an_application_the_service_does_not_hold_reads_the_same_refusal_everywhere() {
@@ -1264,17 +1271,29 @@ async fn an_application_the_service_does_not_hold_reads_the_same_refusal_everywh
     ];
 
     for (case, id) in identifiers {
-        // And rows along the operation asked: every operation addressed at an
-        // application refuses an unknown one the same way.
-        let answers: Vec<(&str, (u16, Value))> = vec![
-            ("GetApp", emulator.get_app("us-east-1", &id).await),
-            ("DeleteApp", emulator.delete_app("us-east-1", &id).await),
+        // And rows along the operation asked: an operation addressed at the application
+        // resource itself names the application, and one addressed at a resource nested
+        // under it names no resource at all — the path it is reached through resolved to
+        // nothing. Either text is fixed, whichever identifier was asked for.
+        let answers: Vec<(&str, &str, (u16, Value))> = vec![
+            (
+                "GetApp",
+                APPLICATION_NOT_FOUND,
+                emulator.get_app("us-east-1", &id).await,
+            ),
+            (
+                "DeleteApp",
+                APPLICATION_NOT_FOUND,
+                emulator.delete_app("us-east-1", &id).await,
+            ),
             (
                 "GetEndpoint",
+                RESOURCE_NOT_FOUND,
                 emulator.get_endpoint("us-east-1", &id, "known").await,
             ),
             (
                 "UpdateEndpoint",
+                RESOURCE_NOT_FOUND,
                 emulator
                     .update_endpoint(
                         "us-east-1",
@@ -1286,7 +1305,7 @@ async fn an_application_the_service_does_not_hold_reads_the_same_refusal_everywh
             ),
         ];
 
-        for (operation, (status, body)) in answers {
+        for (operation, expected, (status, body)) in answers {
             assert_eq!(
                 (status, error_code(&body).as_str()),
                 (404, "NotFoundException"),
@@ -1294,8 +1313,8 @@ async fn an_application_the_service_does_not_hold_reads_the_same_refusal_everywh
             );
             let message = body["Message"].as_str().unwrap_or_default();
             assert_eq!(
-                message, APPLICATION_NOT_FOUND,
-                "case {case:?}/{operation}: expected Message {APPLICATION_NOT_FOUND:?}, got {body:?}"
+                message, expected,
+                "case {case:?}/{operation}: expected Message {expected:?}, got {body:?}"
             );
             assert!(
                 !message.contains(&id),
@@ -1304,20 +1323,16 @@ async fn an_application_the_service_does_not_hold_reads_the_same_refusal_everywh
         }
     }
 
-    // The application-level text is reserved for a missing APPLICATION: an endpoint
-    // missing from a live application classifies the endpoint instead.
+    // The application-level text is reserved for a request addressed at the application
+    // resource itself: an endpoint missing from a live application is the nested-resource
+    // class, the same one an endpoint of an application the service does not hold is.
     let (status, body) = emulator
         .get_endpoint("us-east-1", &live_id, "no-such-endpoint")
         .await;
     assert_eq!(
-        (status, error_code(&body).as_str()),
-        (404, "NotFoundException"),
-        "case \"an endpoint missing from a live application\": expected a 404 NotFoundException, got {body:?}"
-    );
-    assert_ne!(
-        body["Message"].as_str(),
-        Some(APPLICATION_NOT_FOUND),
-        "case \"an endpoint missing from a live application\": the application-level text names the wrong resource, got {body:?}"
+        (status, error_code(&body).as_str(), body["Message"].as_str()),
+        (404, "NotFoundException", Some(RESOURCE_NOT_FOUND)),
+        "case \"an endpoint missing from a live application\": expected {RESOURCE_NOT_FOUND:?}, got {body:?}"
     );
 
     // None of the refusals above disturbed the application that IS stored.

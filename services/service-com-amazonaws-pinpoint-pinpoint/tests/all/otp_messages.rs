@@ -987,7 +987,7 @@ async fn an_unknown_application_is_a_404_for_both_otp_operations() {
         );
         assert_eq!(
             body["Message"].as_str().or_else(|| body["message"].as_str()),
-            Some("Application not found"),
+            Some("Resource not found"),
             "case {case:?}: the refusal names the class of resource, got {body:?}"
         );
 

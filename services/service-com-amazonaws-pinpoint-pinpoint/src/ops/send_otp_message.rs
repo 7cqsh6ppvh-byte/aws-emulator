@@ -257,7 +257,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         if !store.apps.contains_key(&application_id) {
             return Err(SendOTPMessageErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::APPLICATION_NOT_FOUND_MESSAGE.to_string()),
+                // The passcode is a resource OF the application, reached through its
+                // path, so an application the service does not hold leaves the whole
+                // path resolving to nothing: the refusal is the service's generic
+                // resource text, not the application-level one.
+                message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 request_id: None,
             })
             .into());
