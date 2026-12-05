@@ -113,10 +113,11 @@ async fn reported_group(router: &MultiServiceRouter, case: &str, id: &str) -> Va
 /// What the session read must answer for a row, and how it is addressed.
 enum Expected {
     /// The group is held: 200, with the lifecycle status its own reader reports and whether
-    /// a schedule stands to be reported.
+    /// the group holds a session SLOT for a schedule to be reported from — one an accepted
+    /// start created, whether the session in it still stands or a cancel has cleared it.
     Reported {
         status: &'static str,
-        schedule_stands: bool,
+        schedule_reported: bool,
     },
     /// A minted-form id the account does not hold: the modelled 404.
     NotFound,
@@ -155,7 +156,7 @@ fn read_cases() -> Vec<ReadCase> {
             addressed: None,
             expected: Expected::Reported {
                 status: MULTICAST_GROUP_STATUS_PENDING,
-                schedule_stands: false,
+                schedule_reported: false,
             },
         },
         ReadCase {
@@ -168,7 +169,7 @@ fn read_cases() -> Vec<ReadCase> {
             addressed: None,
             expected: Expected::Reported {
                 status: MULTICAST_GROUP_STATUS_SESSION_WAITING,
-                schedule_stands: true,
+                schedule_reported: true,
             },
         },
         ReadCase {
@@ -186,7 +187,7 @@ fn read_cases() -> Vec<ReadCase> {
             addressed: None,
             expected: Expected::Reported {
                 status: MULTICAST_GROUP_STATUS_IN_SESSION,
-                schedule_stands: true,
+                schedule_reported: true,
             },
         },
         ReadCase {
@@ -199,7 +200,7 @@ fn read_cases() -> Vec<ReadCase> {
             addressed: None,
             expected: Expected::Reported {
                 status: MULTICAST_GROUP_STATUS_PENDING,
-                schedule_stands: true,
+                schedule_reported: true,
             },
         },
         ReadCase {
@@ -216,7 +217,7 @@ fn read_cases() -> Vec<ReadCase> {
             addressed: None,
             expected: Expected::Reported {
                 status: MULTICAST_GROUP_STATUS_PENDING,
-                schedule_stands: false,
+                schedule_reported: true,
             },
         },
         ReadCase {
@@ -312,7 +313,7 @@ async fn reading_a_multicast_group_session_reports_without_changing_anything() {
             match row.expected {
                 Expected::Reported {
                     status: lifecycle,
-                    schedule_stands,
+                    schedule_reported,
                 } => {
                     assert_eq!(
                         status,
@@ -330,14 +331,15 @@ async fn reading_a_multicast_group_session_reports_without_changing_anything() {
                     for member in SCHEDULE_MEMBERS {
                         assert_eq!(
                             session.get(member).is_some(),
-                            schedule_stands,
+                            schedule_reported,
                             "case {case:?} attempt {attempt}: expected {member} reported = \
-                             {schedule_stands}, got {session}"
+                             {schedule_reported}, got {session}"
                         );
                     }
-                    // The class-B member is reported exactly where a standing schedule
-                    // carries one.
-                    let expects_ping_slot = schedule_stands
+                    // The class-B member is reported exactly where a STANDING schedule
+                    // carries one: a slot a cancel cleared holds no ping slot either.
+                    let expects_ping_slot = schedule_reported
+                        && !row.cancel
                         && row
                             .session
                             .as_ref()

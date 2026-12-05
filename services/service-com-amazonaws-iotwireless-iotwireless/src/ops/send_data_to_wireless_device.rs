@@ -154,6 +154,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // A downlink needs the METADATA that says how to transmit it, so a send that
+        // carries no `WirelessMetadata` block at all is bad input — refused before the
+        // addressed device is resolved and before anything is queued, so a request the
+        // service never accepted leaves no frame behind and mints no `MessageId`. The
+        // model leaves the member optional, so the refusal is the service's own, worded
+        // by the one helper every operation of this service that requires an omitted
+        // metadata block refuses through.
+        if input.wireless_metadata.is_none() {
+            return Err(SendDataToWirelessDeviceErrorModeled::ValidationException(
+                crate::state::wireless_metadata_required(),
+            )
+            .into());
+        }
+
         let mut store = state.lock();
         // The device the frame is addressed to is resolved against real state before
         // anything is queued, so a queued message never names a device the account does not

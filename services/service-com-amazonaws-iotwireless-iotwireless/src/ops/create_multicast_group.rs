@@ -241,6 +241,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // written only by `StartMulticastGroupSession`, which is what moves the
             // status above too.
             session: None,
+            // Nor is there a session SLOT to clear: a group this call is minting has never
+            // run a session, so its session reader reports no schedule at all until a start
+            // is accepted for it.
+            cleared_session: false,
             // A group this call is minting has carried no multicast downlink yet; the log
             // is grown only by `SendDataToMulticastGroup`, and only while a session is open.
             sent_downlinks: ::std::collections::VecDeque::new(),

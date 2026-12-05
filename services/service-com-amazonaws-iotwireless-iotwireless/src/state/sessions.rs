@@ -29,14 +29,18 @@ impl MulticastGroup {
         self.session = Some(session);
     }
 
-    /// Drop the session scheduled on this group, with the status that went with it.
+    /// End the session scheduled on this group, with the status that went with it.
     ///
-    /// The group returns to the state it was in before the session was scheduled: no
-    /// session, [`MULTICAST_GROUP_STATUS_PENDING`], and its own `DefaultSessionParameters`
-    /// reported again — which is why the schedule never overwrote them. Idempotent, so a
-    /// group with nothing to cancel is left in that same state rather than refused.
+    /// The group stops running a session: [`MULTICAST_GROUP_STATUS_PENDING`] again, and its
+    /// own `DefaultSessionParameters` reported again — which is why the schedule never
+    /// overwrote them. What the cancel does NOT do is take the session SLOT away: a group a
+    /// start has been accepted for keeps one, CLEARED, which is what its session reader
+    /// answers from afterwards ([`Self::reported_session`]). Idempotent, so a group with
+    /// nothing to cancel is left in the state it was in rather than refused — and a group
+    /// no start was ever accepted for still has no slot to clear.
     pub fn cancel_session(&mut self) {
         self.status = MULTICAST_GROUP_STATUS_PENDING.to_string();
+        self.cleared_session = self.cleared_session || self.session.is_some();
         self.session = None;
     }
 
@@ -96,28 +100,66 @@ impl MulticastGroup {
     /// [`Self::reported_session_parameters`], so the two reads of one group cannot
     /// disagree: the scheduled session's channel while one stands, and the group's own
     /// stored plan when none does. The SCHEDULE (`SessionStartTime`, `SessionTimeout` and
-    /// the class-B `PingSlotPeriod`) exists only while a session is scheduled, so a group
-    /// holding none reports none of those rather than an instant no start ever asked for.
+    /// the class-B `PingSlotPeriod`) belongs to the session SLOT, which only an accepted
+    /// start creates, so a group no start was ever accepted for reports none of those rather
+    /// than an instant no start ever asked for.
     ///
     /// Every scheduled member is the one the accepted `StartMulticastGroupSession` carried,
     /// so the read answers from the schedule rather than restating a request: the instant
     /// the session opens goes back out in the `@timestampFormat("date-time")` form its
     /// member declares, and `PingSlotPeriod` is reported only where the session carries one,
     /// because only a class-B session does.
+    ///
+    /// A slot a cancel CLEARED is the third state, between the two: the group holds no
+    /// session to report a schedule of, but the slot the accepted start created is still
+    /// there, so the schedule goes out CLEARED —
+    /// [`MULTICAST_SESSION_CLEARED_START_TIME_SECS`] and
+    /// [`MULTICAST_SESSION_CLEARED_TIMEOUT`] — rather than absent.
     #[must_use]
     pub fn reported_session(&self) -> LoRaWANMulticastSession {
         let channel = self.reported_session_parameters().unwrap_or_default();
         let session = self.session.as_ref();
+        let schedule_slot = session.is_some() || self.cleared_session;
         LoRaWANMulticastSession {
             dl_dr: channel.dl_dr,
             dl_freq: channel.dl_freq,
-            session_start_time: session
-                .map(|session| ::aws_smithy_types::DateTime::from(session.start_time)),
-            session_timeout: session.map(|session| session.session_timeout),
+            session_start_time: schedule_slot.then(|| {
+                session.map_or_else(
+                    || {
+                        ::aws_smithy_types::DateTime::from_secs(
+                            MULTICAST_SESSION_CLEARED_START_TIME_SECS,
+                        )
+                    },
+                    |session| ::aws_smithy_types::DateTime::from(session.start_time),
+                )
+            }),
+            session_timeout: schedule_slot.then(|| {
+                session.map_or(MULTICAST_SESSION_CLEARED_TIMEOUT, |session| {
+                    session.session_timeout
+                })
+            }),
             ping_slot_period: session.and_then(|session| session.ping_slot_period),
         }
     }
 }
+
+/// The `SessionStartTime` a CLEARED session slot reports: the zero instant (zero seconds
+/// from the epoch), which is what a cleared start time is — no instant at all, rendered in
+/// the `@timestampFormat("date-time")` form `LoRaWANMulticastSession$SessionStartTime`
+/// declares.
+///
+/// RECORDED: the session read of a group whose session has been cancelled answers the zero
+/// instant here and [`MULTICAST_SESSION_CLEARED_TIMEOUT`] beside it, with the channel back
+/// on the group's own plan — the slot the accepted start created, with the schedule taken
+/// out of it.
+pub const MULTICAST_SESSION_CLEARED_START_TIME_SECS: i64 = 0;
+
+/// The `SessionTimeout` a CLEARED session slot reports: the shortest session the model
+/// admits, which is as close to no session length as that member can carry —
+/// `SessionTimeout` is an integer in 60..172800 (`smithy_query(query="shape",
+/// shape="LoRaWANMulticastSession")`), so its floor is the cleared value and zero is not a
+/// value it may hold.
+pub const MULTICAST_SESSION_CLEARED_TIMEOUT: i32 = 60;
 
 /// The multicast session one group has scheduled: when the downlink session opens, how
 /// long it stays open, and the channel it transmits on.

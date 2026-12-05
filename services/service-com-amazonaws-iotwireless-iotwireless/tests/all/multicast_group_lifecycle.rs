@@ -830,6 +830,7 @@ async fn the_multicast_group_store_is_bounded() {
 /// cases assert what the implementation declares rather than tokens copied by hand.
 use service_com_amazonaws_iotwireless_iotwireless::state::{
     MULTICAST_GROUP_STATUS_PENDING, MULTICAST_GROUP_STATUS_SESSION_WAITING,
+    MULTICAST_SESSION_CLEARED_START_TIME_SECS, MULTICAST_SESSION_CLEARED_TIMEOUT,
     MULTICAST_SESSION_MAX_LEAD, MULTICAST_SESSION_MIN_LEAD, MULTICAST_SESSION_WINDOW_MESSAGE,
 };
 
@@ -1485,8 +1486,9 @@ async fn a_cancelled_session_hands_the_group_back_its_own_plan() {
 // * the reader reports the session the accepted start wrote — every member of the plan,
 //   with the start instant in the RFC-3339 form `SessionStartTime`'s
 //   `@timestampFormat("date-time")` declares, never an epoch number;
-// * a group holding no session reports its own downlink channel and none of the
-//   schedule's members, before a start and after a cancel;
+// * a group holding no session reports its own downlink channel, with the schedule's own
+//   members absent before any start has been accepted and CLEARED once a cancel has taken
+//   the session out of the slot a start created;
 // * a group the store does not hold is a 404 carrying the resource kind and the id.
 // ---------------------------------------------------------------------------------------
 
@@ -1623,8 +1625,9 @@ async fn the_session_reader_reports_the_session_the_group_holds() {
              {requested_start:?}, got {reported_start:?}"
         );
 
-        // A cancelled session is no longer the group's, so the reader has no schedule to
-        // report and the channel it reports is the group's own again.
+        // A cancelled session is no longer the group's, so the reader reports the group's
+        // own channel again with the schedule CLEARED: the slot the accepted start created
+        // stays, holding no instant and the shortest session the model admits.
         let (status, body) = cancel_session(&router, &id).await;
         assert_eq!(
             status,
@@ -1637,11 +1640,26 @@ async fn the_session_reader_reports_the_session_the_group_holds() {
             StatusCode::OK,
             "case {case:?}: reading a cancelled session must answer 200, got {status} {body}"
         );
+        let cleared = body["LoRaWAN"].clone();
         assert_eq!(
-            body["LoRaWAN"],
-            json!({ "DlDr": 9, "DlFreq": 925_100_000_i64 }),
+            (cleared["DlDr"].clone(), cleared["DlFreq"].clone()),
+            (json!(9), json!(925_100_000_i64)),
             "case {case:?}: a cancelled session must leave the group's own channel to \
-             report and none of the schedule's members, got {body}"
+             report, got {body}"
+        );
+        assert_eq!(
+            cleared["SessionTimeout"],
+            json!(MULTICAST_SESSION_CLEARED_TIMEOUT),
+            "case {case:?}: a cleared slot reports the cleared session length, got {body}"
+        );
+        assert_eq!(
+            date_time_instant(case, "SessionStartTime", &cleared["SessionStartTime"]),
+            aws_smithy_types::DateTime::from_secs(MULTICAST_SESSION_CLEARED_START_TIME_SECS),
+            "case {case:?}: a cleared slot reports the cleared start instant, got {body}"
+        );
+        assert!(
+            cleared.get("PingSlotPeriod").is_none(),
+            "case {case:?}: a cleared slot has no ping slot to report, got {body}"
         );
     }
 }

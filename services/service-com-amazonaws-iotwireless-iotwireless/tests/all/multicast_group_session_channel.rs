@@ -13,8 +13,10 @@
 //! `GetMulticastGroup` reports under `LoRaWAN.DefaultSessionParameters` for the same group
 //! — the group's own plan while no session is scheduled (freshly created, and again after
 //! a cancel) and the accepted session's channel while one stands. The SCHEDULE's own
-//! members (`SessionStartTime`, `SessionTimeout`, `PingSlotPeriod`) are reported only
-//! while a session is scheduled.
+//! members (`SessionStartTime`, `SessionTimeout`, `PingSlotPeriod`) belong to the session
+//! SLOT an accepted start creates: absent while no start has ever been accepted, the
+//! scheduled plan's while a session stands, and CLEARED once a cancel has taken the session
+//! out of the slot.
 //!
 //! The cases span every modelled `SupportedRfRegion` (so the channel each regional plan
 //! derives is exercised, not one region's), both ends of the published `DlDr`/`DlFreq`
@@ -42,10 +44,16 @@ const DL_DR_MAX: i64 = 15;
 const DL_FREQ_MIN: i64 = 100_000_000;
 const DL_FREQ_MAX: i64 = 1_000_000_000;
 
-/// The members of the session block that belong to the SCHEDULE rather than to the
-/// channel: reported only while a session is scheduled.
+/// The members of the session block that belong to the SCHEDULE rather than to the channel:
+/// reported only where the group holds a session slot to report one from.
 /// Source: `smithy_query(query="shape", shape="LoRaWANMulticastSession")`.
 const SCHEDULE_MEMBERS: &[&str] = &["SessionStartTime", "SessionTimeout", "PingSlotPeriod"];
+
+/// What a CLEARED session slot reports in place of a schedule — the values the service
+/// publishes, so the suite asserts what it declares rather than numbers copied by hand.
+use service_com_amazonaws_iotwireless_iotwireless::state::{
+    MULTICAST_SESSION_CLEARED_START_TIME_SECS, MULTICAST_SESSION_CLEARED_TIMEOUT,
+};
 
 fn router() -> MultiServiceRouter {
     router_with_engine().0
@@ -174,8 +182,8 @@ async fn the_session_read_reports_the_group_channel_when_no_session_is_scheduled
         }
 
         // A cancel on a group that holds no session is accepted and leaves it in that same
-        // state, which is the state the recorded cancel-then-verify flow reads the channel
-        // in.
+        // state — no session was ever accepted for it, so there is no slot to clear — which
+        // is the state the recorded cancel-then-verify flow reads the channel in.
         let (status, body) = call(
             &router,
             Method::DELETE,
@@ -306,12 +314,24 @@ async fn the_two_reads_agree_through_a_session_being_scheduled_and_cancelled() {
             "case {case:?}: a cancelled session must hand the group's own channel back, \
              expected ({own_dl_dr}, {own_dl_freq}), got {session}"
         );
-        for member in SCHEDULE_MEMBERS {
-            assert!(
-                session.get(member).is_none(),
-                "case {case:?}: a cancelled session must leave no {member} to report, got \
-                 {session}"
-            );
-        }
+        // The slot the accepted start created stays, CLEARED: no instant, the shortest
+        // session the model admits, and no ping slot.
+        assert_eq!(
+            session["SessionTimeout"],
+            json!(MULTICAST_SESSION_CLEARED_TIMEOUT),
+            "case {case:?}: a cleared slot reports the cleared session length, got {session}"
+        );
+        assert_eq!(
+            session["SessionStartTime"].as_str(),
+            aws_smithy_types::DateTime::from_secs(MULTICAST_SESSION_CLEARED_START_TIME_SECS)
+                .fmt(aws_smithy_types::date_time::Format::DateTime)
+                .ok()
+                .as_deref(),
+            "case {case:?}: a cleared slot reports the cleared start instant, got {session}"
+        );
+        assert!(
+            session.get("PingSlotPeriod").is_none(),
+            "case {case:?}: a cleared slot has no ping slot to report, got {session}"
+        );
     }
 }

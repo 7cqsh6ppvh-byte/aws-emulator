@@ -62,6 +62,25 @@ pub fn downlink_send_not_found() -> ResourceNotFoundException {
     }
 }
 
+/// The sentence this service refuses a downlink send that carries NO `WirelessMetadata`
+/// block with: one wholly fixed text, interpolating neither the member name, the addressed
+/// device nor the payload.
+///
+/// RECORDED: a `SendDataToWirelessDevice` whose body omits `WirelessMetadata` — a member the
+/// model leaves optional (`smithy_query(query="operation",
+/// operation="SendDataToWirelessDevice")` marks only `Id`, `TransmitMode` and `PayloadData`
+/// required) — is answered 400 `ValidationException` with exactly this sentence, and nothing
+/// is queued. The multicast send needs no such sentence: its own `WirelessMetadata` IS
+/// `@required`, so the request boundary refuses an absent one before any handler runs.
+pub const WIRELESS_METADATA_REQUIRED_MESSAGE: &str = "Please input Wireless Metadata";
+
+/// The `ValidationException` body a send refuses a request with no `WirelessMetadata` with.
+pub fn wireless_metadata_required() -> ValidationException {
+    ValidationException {
+        message: Some(WIRELESS_METADATA_REQUIRED_MESSAGE.to_string()),
+    }
+}
+
 /// The `ResourceNotFoundException` body a downlink-queue read or delete refuses with.
 ///
 /// One function, so the read and the delete word this error class alike, with the two optional

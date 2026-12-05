@@ -16,8 +16,8 @@
 //! nothing.
 //!
 //! The cases vary the device type, the transmit mode across its published range, the payload
-//! across its published length bound, whether the send carries wireless metadata and which
-//! technology record it carries, how many messages a queue holds (none, one, several), the
+//! across its published length bound, which technology record the send's wireless metadata
+//! carries, how many messages a queue holds (none, one, several), the
 //! page size the queue is walked at, and which message a delete names.
 //!
 //! The wire harness is the one the destination/device suite already has: `tests/all/*.rs` are
@@ -61,6 +61,15 @@ const MAX_RESULTS_MAX: i64 = 250;
 /// The `MessageId` that addresses a device's whole queue, as `DeleteQueuedMessages`' own model
 /// doc states it ("If message ID is `"*"`, it cleares the entire downlink queue").
 const CLEAR_ALL: &str = "*";
+
+/// A `WirelessMetadata` block carrying no technology record.
+///
+/// A send must carry the block — the service refuses one that omits it, which
+/// `downlink_send_metadata_required.rs` is about — so a case that is not about the metadata's
+/// CONTENT carries the emptiest block there is and varies what it does test.
+fn bare_metadata() -> Value {
+    json!({})
+}
 
 /// `SendDataToWirelessDevice` over the wire.
 async fn send(router: &MultiServiceRouter, device_id: &str, body: Value) -> (StatusCode, Value) {
@@ -166,13 +175,17 @@ struct SendCase {
 
 /// The sends every device in the plan is driven with: both ends of the published
 /// `TransmitMode` range, a payload at the empty end and at the published length bound, a send
-/// with no wireless metadata, one with a bare `FPort` at each end of its published range, and
-/// one carrying the whole `ParticipatingGateways` block.
+/// whose metadata block carries no technology record, one with a bare `FPort` at each end of
+/// its published range, and one carrying the whole `ParticipatingGateways` block.
 fn send_cases() -> Vec<SendCase> {
     vec![
         SendCase {
-            case: "unacknowledged, no metadata",
-            body: json!({ "TransmitMode": TRANSMIT_MODE_MIN, "PayloadData": "QUJD" }),
+            case: "unacknowledged, a metadata block with no technology record",
+            body: json!({
+                "TransmitMode": TRANSMIT_MODE_MIN,
+                "PayloadData": "QUJD",
+                "WirelessMetadata": bare_metadata(),
+            }),
             transmit_mode: TRANSMIT_MODE_MIN,
             lorawan: Value::Null,
         },
@@ -201,6 +214,7 @@ fn send_cases() -> Vec<SendCase> {
             body: json!({
                 "TransmitMode": TRANSMIT_MODE_MAX,
                 "PayloadData": "A".repeat(PAYLOAD_DATA_MAX_LEN),
+                "WirelessMetadata": bare_metadata(),
             }),
             transmit_mode: TRANSMIT_MODE_MAX,
             lorawan: Value::Null,
@@ -502,7 +516,11 @@ async fn a_delete_removes_the_named_message_and_the_wildcard_clears_the_queue() 
         let (status, answered) = send(
             &router,
             device_id,
-            json!({ "TransmitMode": TRANSMIT_MODE_MIN, "PayloadData": "QUJD" }),
+            json!({
+                "TransmitMode": TRANSMIT_MODE_MIN,
+                "PayloadData": "QUJD",
+                "WirelessMetadata": bare_metadata(),
+            }),
         )
         .await;
         assert_eq!(
@@ -545,7 +563,11 @@ async fn an_unknown_wireless_device_is_refused_by_every_queue_operation() {
                 send(
                     &router,
                     missing,
-                    json!({ "TransmitMode": TRANSMIT_MODE_MIN, "PayloadData": "QUJD" }),
+                    json!({
+                        "TransmitMode": TRANSMIT_MODE_MIN,
+                        "PayloadData": "QUJD",
+                        "WirelessMetadata": bare_metadata(),
+                    }),
                 )
                 .await,
             ),
@@ -599,7 +621,11 @@ async fn an_unknown_wireless_device_is_refused_by_every_queue_operation() {
     let (status, answered) = send(
         &router,
         &device_id,
-        json!({ "TransmitMode": TRANSMIT_MODE_MAX, "PayloadData": "QUJD" }),
+        json!({
+            "TransmitMode": TRANSMIT_MODE_MAX,
+            "PayloadData": "QUJD",
+            "WirelessMetadata": bare_metadata(),
+        }),
     )
     .await;
     assert_eq!(
@@ -627,26 +653,40 @@ async fn a_value_outside_a_published_bound_is_refused() {
     .await;
 
     // One case per published bound crossed: each end of `TransmitMode`'s range and one past
-    // `PayloadData`'s length bound.
+    // `PayloadData`'s length bound. Every body carries the wireless metadata the service
+    // requires, so each case is refused for the bound it crosses and nothing else.
     let refused = [
         (
             "transmit mode one above the range",
-            json!({ "TransmitMode": TRANSMIT_MODE_MAX + 1, "PayloadData": "QUJD" }),
+            json!({
+                "TransmitMode": TRANSMIT_MODE_MAX + 1,
+                "PayloadData": "QUJD",
+                "WirelessMetadata": bare_metadata(),
+            }),
         ),
         (
             "transmit mode one below the range",
-            json!({ "TransmitMode": TRANSMIT_MODE_MIN - 1, "PayloadData": "QUJD" }),
+            json!({
+                "TransmitMode": TRANSMIT_MODE_MIN - 1,
+                "PayloadData": "QUJD",
+                "WirelessMetadata": bare_metadata(),
+            }),
         ),
         (
             "payload one past the length bound",
             json!({
                 "TransmitMode": TRANSMIT_MODE_MIN,
                 "PayloadData": "A".repeat(PAYLOAD_DATA_MAX_LEN + 1),
+                "WirelessMetadata": bare_metadata(),
             }),
         ),
         (
             "payload that is not base64",
-            json!({ "TransmitMode": TRANSMIT_MODE_MIN, "PayloadData": "not base64!" }),
+            json!({
+                "TransmitMode": TRANSMIT_MODE_MIN,
+                "PayloadData": "not base64!",
+                "WirelessMetadata": bare_metadata(),
+            }),
         ),
     ];
     for (case, body) in refused {
@@ -693,7 +733,11 @@ async fn a_full_queue_refuses_the_next_send() {
     )
     .await;
 
-    let body = json!({ "TransmitMode": TRANSMIT_MODE_MIN, "PayloadData": "QUJD" });
+    let body = json!({
+        "TransmitMode": TRANSMIT_MODE_MIN,
+        "PayloadData": "QUJD",
+        "WirelessMetadata": bare_metadata(),
+    });
     let mut ids = Vec::new();
     for index in 0..MAX_QUEUED_DOWNLINK_MESSAGES {
         let (status, answered) = send(&router, &device_id, body.clone()).await;

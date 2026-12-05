@@ -51,7 +51,8 @@ use super::multicast_group_lifecycle::{
 /// what the implementation publishes rather than values copied by hand.
 use service_com_amazonaws_iotwireless_iotwireless::state::{
     service_state, MULTICAST_GROUP_STATUS_IN_SESSION, MULTICAST_GROUP_STATUS_PENDING,
-    MULTICAST_GROUP_STATUS_SESSION_WAITING, MULTICAST_SESSION_MIN_LEAD,
+    MULTICAST_GROUP_STATUS_SESSION_WAITING, MULTICAST_SESSION_CLEARED_START_TIME_SECS,
+    MULTICAST_SESSION_CLEARED_TIMEOUT, MULTICAST_SESSION_MIN_LEAD,
 };
 
 /// `LoRaWANMulticastSession$SessionTimeout`'s published range, in seconds.
@@ -67,8 +68,9 @@ const DL_DR_MAX: i64 = 15;
 const DL_FREQ_MIN: i64 = 100_000_000;
 const DL_FREQ_MAX: i64 = 1_000_000_000;
 
-/// The schedule's own members: the ones a group reports only while it holds a session, so a
-/// group the cancel has emptied must report none of them.
+/// The schedule's own members: the ones the session read answers from the group's session
+/// SLOT, so a group no start was ever accepted for reports none of them while one a cancel
+/// emptied reports them CLEARED.
 /// Source: `smithy_query(query="shape", shape="LoRaWANMulticastSession")`.
 const SCHEDULE_MEMBERS: &[&str] = &["SessionStartTime", "SessionTimeout", "PingSlotPeriod"];
 
@@ -288,16 +290,46 @@ async fn a_cancel_drops_whatever_session_the_group_holds() {
 
             let session = read_session(&router, name, &group).await;
             assert_eq!(
-                session,
-                json!({ "DlDr": dl_dr, "DlFreq": dl_freq }),
+                (session["DlDr"].clone(), session["DlFreq"].clone()),
+                (json!(dl_dr), json!(dl_freq)),
                 "case {name:?} ({attempt}): expected the session reader to report the \
-                 group's own channel and none of the schedule's members, got {session}"
+                 group's own channel, got {session}"
             );
-            for member in SCHEDULE_MEMBERS {
-                assert!(
-                    session.get(member).is_none(),
-                    "case {name:?} ({attempt}): expected no {member} to report, got {session}"
+            if case.holds_session {
+                // The slot the accepted start created outlives the session in it: the read
+                // answers from it CLEARED rather than reporting no schedule at all.
+                assert_eq!(
+                    session["SessionTimeout"],
+                    json!(MULTICAST_SESSION_CLEARED_TIMEOUT),
+                    "case {name:?} ({attempt}): expected the cleared session length, got \
+                     {session}"
                 );
+                assert_eq!(
+                    session["SessionStartTime"].as_str(),
+                    aws_smithy_types::DateTime::from_secs(
+                        MULTICAST_SESSION_CLEARED_START_TIME_SECS
+                    )
+                    .fmt(aws_smithy_types::date_time::Format::DateTime)
+                    .ok()
+                    .as_deref(),
+                    "case {name:?} ({attempt}): expected the cleared start instant, got \
+                     {session}"
+                );
+                assert!(
+                    session.get("PingSlotPeriod").is_none(),
+                    "case {name:?} ({attempt}): a cleared slot has no ping slot to report, \
+                     got {session}"
+                );
+            } else {
+                // No start was ever accepted for this group, so it has no slot to clear and
+                // the read reports the channel alone.
+                for member in SCHEDULE_MEMBERS {
+                    assert!(
+                        session.get(member).is_none(),
+                        "case {name:?} ({attempt}): expected no {member} to report, got \
+                         {session}"
+                    );
+                }
             }
         }
     }

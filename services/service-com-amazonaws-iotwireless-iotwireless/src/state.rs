@@ -1242,6 +1242,16 @@ pub struct MulticastGroup {
     /// `StartMulticastGroupSession` and reported by `GetMulticastGroupSession`. `None`
     /// until a session is accepted, which is also what [`Self::status`] reports.
     pub session: Option<MulticastSession>,
+    /// Whether this group holds a session SLOT a cancel has CLEARED: an accepted
+    /// `StartMulticastGroupSession` created the slot, and `CancelMulticastGroupSession`
+    /// took the session out of it.
+    ///
+    /// It is what tells the two `session: None` states apart for the group's session
+    /// reader: a group no start was ever accepted for has no slot at all and reports no
+    /// schedule, while one whose session was cancelled reports a CLEARED schedule
+    /// ([`MulticastGroup::reported_session`]). Never unset once set — a slot the group has
+    /// had cannot un-exist — and a later accepted start simply fills it again.
+    pub cleared_session: bool,
     /// The multicast downlinks this group's sessions have carried, oldest first, bounded by
     /// [`MAX_MULTICAST_DOWNLINK_LOG`].
     ///

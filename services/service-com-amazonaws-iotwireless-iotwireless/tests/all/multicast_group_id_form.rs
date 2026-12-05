@@ -407,10 +407,11 @@ async fn only_the_cancel_on_the_held_id_drops_the_session() {
                 StatusCode::OK,
                 "case {case:?}: reading the session must answer 200, got {status} {session}"
             );
-            assert!(
-                session["LoRaWAN"].get("SessionStartTime").is_none(),
-                "case {case:?}: the accepted cancel must leave no schedule to report, got \
-                 {session}"
+            assert_ne!(
+                session["LoRaWAN"]["SessionStartTime"].as_str(),
+                Some(scheduled_start.as_str()),
+                "case {case:?}: the accepted cancel must leave no scheduled start instant \
+                 to report, got {session}"
             );
             let group = reported_group(&router, &id).await;
             assert_eq!(
