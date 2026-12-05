@@ -121,12 +121,12 @@ const POLL: Duration = Duration::from_millis(50);
 const ROUTER_REFUSALS: &[&str] = &["AmbiguousService", "UnknownService"];
 
 /// One form field of an Amazon SES query call.
-fn field(name: impl Into<String>, value: impl Into<String>) -> (String, String) {
+pub(crate) fn field(name: impl Into<String>, value: impl Into<String>) -> (String, String) {
     (name.into(), value.into())
 }
 
 /// One Amazon SES classic (`awsQuery`) call, which must be served with 200, as its XML body.
-async fn ses(
+pub(crate) async fn ses(
     router: &MultiServiceRouter,
     case: &str,
     action: &str,
@@ -165,14 +165,19 @@ async fn ses(
     text
 }
 
-/// The account's domain identity, waited for until the verification the clock owes it is due —
-/// which is what makes the account both a sender from that domain and a receiver of mail for it.
-async fn given_verified_identity(router: &MultiServiceRouter, case: &str) {
+/// The account's domain identity for `domain`, waited for until the verification the clock owes
+/// it is due — which is what makes the account both a sender from that domain and a receiver of
+/// mail for it.
+pub(crate) async fn given_verified_identity(
+    router: &MultiServiceRouter,
+    case: &str,
+    domain: &str,
+) {
     ses(
         router,
         case,
         "VerifyDomainIdentity",
-        &[field("Domain", DOMAIN)],
+        &[field("Domain", domain)],
     )
     .await;
     let deadline = Instant::now() + DEADLINE;
@@ -181,7 +186,7 @@ async fn given_verified_identity(router: &MultiServiceRouter, case: &str) {
             router,
             case,
             "GetIdentityVerificationAttributes",
-            &[field("Identities.member.1", DOMAIN)],
+            &[field("Identities.member.1", domain)],
         )
         .await;
         if element(&read, "VerificationStatus") == "Success" {
@@ -189,7 +194,7 @@ async fn given_verified_identity(router: &MultiServiceRouter, case: &str) {
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: the identity for {DOMAIN} must reach VerificationStatus Success, last \
+            "case {case:?}: the identity for {domain} must reach VerificationStatus Success, last \
              read {read}"
         );
         tokio::time::sleep(POLL).await;
@@ -391,7 +396,7 @@ const ROWS: &[Row] = &[
 #[tokio::test]
 async fn a_receipt_rules_sns_action_puts_the_received_message_on_the_subscribed_queue() {
     let (router, _engine) = router();
-    given_verified_identity(&router, "the receiving account").await;
+    given_verified_identity(&router, "the receiving account", DOMAIN).await;
 
     for row in ROWS {
         let case = row.case;
