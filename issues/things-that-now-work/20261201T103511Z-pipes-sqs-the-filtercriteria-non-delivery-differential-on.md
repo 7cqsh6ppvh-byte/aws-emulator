@@ -53,3 +53,40 @@ No Smithy error or shape is implicated on the control plane: CreateQueue/GetQueu
    d. SendMessage to Qsrc twice, each with MessageAttributes {probe:{DataType:"String",StringValue:...}}: body {"kind":"unwanted","marker":"suppressed"} and body {"kind":"wanted","marker":"control"}; keep both MessageId/MD5OfMessageBody/MD5OfMessageAttributes.
    e. Long-poll ReceiveMessage on Qdst (MaxNumberOfMessages=10, WaitTimeSeconds=5, MessageAttributeNames=[All]) expecting, promptly, exactly one message whose parsed body is the SQS record envelope described in Evidence. Observed: nothing arrives before the replay is killed at the 60 s cap.
 3. Once a delivery exists, assert the differential: the envelope's key set, body verbatim, messageId/md5OfBody/md5OfMessageAttributes equal to the source SendMessage's values, eventSource "aws:sqs", eventSourceARN == Qsrc's ARN (never Qdst's), awsRegion, lowercase-keyed messageAttributes, the four system attributes with ApproximateReceiveCount "1", and no MessageAttributes on the target message; then drain Qdst over a bounded window and assert the suppressed body and the suppressed MessageId never appear; then poll GetQueueAttributes on Qsrc until ApproximateNumberOfMessages and ApproximateNumberOfMessagesNotVisible are both "0".
+
+## Resolution note
+
+One divergence from the recorded envelope was found and fixed: a record envelope reported each of
+the polled message's message attributes with two members AWS does not put there —
+`stringListValues` and `binaryListValues`, both empty — so the attribute read
+`{"binaryListValues": [], "dataType": "String", "stringListValues": [], "stringValue": "attr-good"}`
+where this report's recording has `{"dataType": "String", "stringValue": "attr-good"}`. A pipe now
+reports an attribute with exactly the members that attribute carries: its `dataType` and the value
+member its type names. `core/router/tests/all/pipes_record_attribute_members.rs` pins that over the
+attribute forms a send can take, with the filter differential asserted around it.
+
+The other three states this report waits for are produced, and promptly. Driven exactly as "Steps
+to Reproduce" asks — source queue with `VisibilityTimeout` 60, a role trusting
+`pipes.amazonaws.com` carrying receive/delete/get-attributes on the source and send on the target,
+`CreatePipe` with that `FilterCriteria` and `SqsQueueParameters` `BatchSize` 10 and no
+`DesiredState`, polled to `RUNNING`, then the suppressed body sent before the admitted one — the
+admitted record reaches the target about a tenth of a second after its send as the ten-member
+envelope (identity, digests, `eventSource`, the SOURCE queue's ARN, the Region, the four system
+attributes with `ApproximateReceiveCount` `"1"`, no message attribute on the delivery itself), the
+suppressed record reaches no target over the quiet window, and both are consumed, so the source
+reports `ApproximateNumberOfMessages` and `ApproximateNumberOfMessagesNotVisible` at 0. That holds
+in process (`services/service-com-amazonaws-pipes-pipes/tests/all/pipe_filtered_batch_envelope.rs`,
+`core/router/tests/all/pipes_filtered_sqs_delivery.rs`) and on the emulator a client STARTS — the
+built binary, request authentication on, SigV4 over TLS, every service mounted
+(`core/router/tests/all/pipes_filtered_sqs_source_is_drained.rs`).
+
+What is NOT green is this report's own replay key (`_collect#31|Timeout`): replaying the recorded
+unit still ends in the harness's "Check timed out after 60.0s" inside the check's collect step, with
+no call answering an error. The narrative above ("none of the three states is reached") is the
+report's own hypothesis from that cap — it says so ("which stage stalls is not distinguishable from
+the report") — and the runs above refute it. The sibling reports
+`20261103T175414Z-pipes-updatepipe-re-installing-filtercriteria-on-a-running.md` and
+`20261201T210032Z-pipes-3-net-new-causes-the-tagresource-and.md` record the same cap for the same
+check family, the first noting that such a check's own protocol carries unconditional idle-drain
+windows sized from AWS's own latency; no emulator change shortens an unconditional idle window. A
+later reader should not take the key as verified.

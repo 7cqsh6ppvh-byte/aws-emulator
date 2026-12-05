@@ -736,7 +736,11 @@ pub(crate) async fn given_queue(
 /// A role trusting EventBridge Pipes and allowing exactly the calls a queue-to-queue pipe's
 /// stages make — the source's receive, delete and attribute reads, and the target's send, each on
 /// the queue the stage makes it on. Answered with the ARN IAM persisted.
-async fn given_role(
+///
+/// `pub(crate)` with the rest of this harness: [`crate::pipes_record_attribute_members`] asks
+/// what a delivered envelope reports for the attributes of the record it was built from, and
+/// drives the same filtered path through this one harness rather than a second copy of it.
+pub(crate) async fn given_role(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,

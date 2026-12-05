@@ -3159,26 +3159,18 @@ fn path_view(event: &Value) -> Cow<'_, Value> {
 /// the record it was built from has one.
 const RECORD_MD5_OF_MESSAGE_ATTRIBUTES: &str = "md5OfMessageAttributes";
 
-/// The two LIST members of a message attribute, which every attribute of a record envelope
-/// carries and no message ever populates.
-///
-/// `MessageAttributeValue` declares four value members — `StringValue`, `BinaryValue`,
-/// `StringListValues` and `BinaryListValues` — and documents each of the last two as "Not
-/// implemented. Reserved for future use."
-/// (`smithy_query(query = "shape", shape = "MessageAttributeValue")`), so no send can put a
-/// value in either one. The envelope renders the whole attribute shape all the same, both
-/// lists EMPTY rather than absent, so a consumer deserializing the documented record shape
-/// — or reading those members directly — finds them on every attribute of every record.
-const ENVELOPE_ATTRIBUTE_LIST_MEMBERS: [&str; 2] = ["stringListValues", "binaryListValues"];
-
 /// One polled message attribute as the record envelope reports it: the attribute's own
-/// `dataType`, its value under the member its type names, and the two list members
-/// ([`ENVELOPE_ATTRIBUTE_LIST_MEMBERS`]), each an empty list.
+/// `dataType` and its value under the member its type names — `stringValue` for an
+/// attribute whose value travels as text and `binaryValue` for one whose value travels as
+/// bytes — and nothing else.
+///
+/// A member for a value the attribute does NOT carry is no part of it: the envelope reports
+/// the attribute the source message carries rather than the whole of
+/// `MessageAttributeValue`, so an attribute sent with a string value is reported with that
+/// value and its type, and the value members the send left unset are absent rather than
+/// present and empty.
 fn envelope_message_attribute(attribute: &::aws_sdk_sqs::types::MessageAttributeValue) -> Value {
     let mut rendered = json!({ "dataType": attribute.data_type.clone() });
-    for member in ENVELOPE_ATTRIBUTE_LIST_MEMBERS {
-        rendered[member] = Value::Array(Vec::new());
-    }
     if let Some(text) = attribute.string_value.clone() {
         rendered["stringValue"] = Value::String(text);
     }

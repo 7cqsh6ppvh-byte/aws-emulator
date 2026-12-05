@@ -8,8 +8,9 @@
 //!
 //! The rule asserted over a TABLE: the envelope a pipe hands its target for a polled
 //! Amazon SQS message reports that message as the queue reports it — the message's id,
-//! receipt handle, body, system attributes, message attributes (each as the whole
-//! `MessageAttributeValue` shape, both list members included) and the DIGESTS Amazon SQS
+//! receipt handle, body, system attributes, message attributes (each with the members that
+//! attribute carries — its type and the value member its type names — and no other) and the
+//! DIGESTS Amazon SQS
 //! publishes for it, beside which source the record came from. A digest the queue
 //! publishes for a message is on the envelope with the value the queue published, and a
 //! digest the queue publishes for no message (the attribute digest of a message carrying
@@ -232,10 +233,9 @@ fn assert_envelope(case: &str, payload: &str, published: &Published, row: &Row) 
     );
 
     // The digest is a digest OF the attributes, so the attributes it covers are on the
-    // envelope too, each as the type and value it was sent with — and each as the WHOLE
-    // `MessageAttributeValue` shape: both list members are there, empty, because the model
-    // documents `StringListValues` and `BinaryListValues` as "Not implemented. Reserved for
-    // future use." and no send can put a value in either one.
+    // envelope too, each with the type and the value it was sent with — and with no member
+    // for a value it was not sent with: the envelope reports the attribute the message
+    // carries, not the whole of `MessageAttributeValue`.
     for attribute in row.attributes {
         let reported = &envelope["messageAttributes"][attribute.name];
         assert_eq!(
@@ -245,15 +245,24 @@ fn assert_envelope(case: &str, payload: &str, published: &Published, row: &Row) 
             attribute.name,
             attribute.data_type
         );
-        for member in ["stringListValues", "binaryListValues"] {
-            assert_eq!(
-                reported.get(member),
-                Some(&json!([])),
-                "case {case:?}: expected attribute {:?} to carry {member} as an empty list, \
-                 got {envelope}",
-                attribute.name
-            );
+        let mut expected: Vec<&str> = vec!["dataType"];
+        if attribute.string.is_some() {
+            expected.push("stringValue");
         }
+        if attribute.binary.is_some() {
+            expected.push("binaryValue");
+        }
+        expected.sort_unstable();
+        let mut present: Vec<&str> = reported
+            .as_object()
+            .map(|members| members.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        present.sort_unstable();
+        assert_eq!(
+            present, expected,
+            "case {case:?}: expected attribute {:?} to carry {expected:?}, got {envelope}",
+            attribute.name
+        );
         if let Some(text) = attribute.string {
             assert_eq!(
                 reported["stringValue"].as_str(),
