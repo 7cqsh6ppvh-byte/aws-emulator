@@ -25,7 +25,7 @@
 //!   whichever form every identifier takes.
 //!
 //! The tables span what those rules generalise over: the shape of the flow the run went
-//! through (a single hop, a fan-out, a path into a node kind nothing here runs), which side of
+//! through (a single hop, a fan-out, a path into an inline-code node whose code raises), which side of
 //! the run is listed, whether the run has finished, how many events there are against the page
 //! bound, and the form the identifiers take.
 
@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use crate::agent_and_flow_invocations::{
     execution_arn, execution_not_found, fan_out_definition, flow_execution_instant, label,
     passthrough_definition, projecting_definition, prompt_node_definition,
-    unperformed_node_definition,
+    raising_code_node_definition,
 };
 use crate::agent_memory::{form_encoded, Emulator, Reply, ACCOUNT_KEY};
 
@@ -227,8 +227,8 @@ async fn the_events_of_a_run_are_the_steps_it_took_on_the_side_the_request_asks_
             node_nodes: vec!["FlowInput", "LeftOutput", "RightOutput"],
         },
         Row {
-            case: "a path into a node kind nothing here runs",
-            definition: unperformed_node_definition(),
+            case: "a path into an inline-code node whose code raises",
+            definition: raising_code_node_definition(),
             flow_running: vec!["flowInputEvent"],
             flow_finished: vec!["flowInputEvent", "flowFailureEvent"],
             node_running: vec!["nodeOutputEvent"],

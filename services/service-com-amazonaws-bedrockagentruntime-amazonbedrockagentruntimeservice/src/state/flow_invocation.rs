@@ -34,9 +34,10 @@
 //! not exist.
 //!
 //! An input that addresses a node which is not the flow's own input node is one of those
-//! refusals ([`FlowRefusal::NotTheInputNode`]): the flow is invocable and the request is well
-//! formed, but the node the input names is not where this flow is entered, so the request is
-//! at fault rather than anything the run depended on.
+//! refusals ([`FlowRefusal::NotTheInputNode`]): the flow is invocable, but the node the input
+//! names is not where this flow is entered, so the flow's OWN input node is left without the
+//! input the run depends on — which is the class both paths of this surface refuse it in, the
+//! streaming one inside its stream and the synchronous one as the HTTP error of that class.
 //!
 //! READ-ONLY for everything a later caller can observe: the one write on its path is the
 //! build-time plane materialising the status transitions its own clock had already made
@@ -624,22 +625,9 @@ pub fn alias_not_prepared_message() -> String {
         .to_string()
 }
 
-/// The message a call whose `inputs[].nodeName` is not the flow's own input node is refused
-/// with.
-///
-/// Fixed text for this class, as AWS words it, with the two names that tell the caller what to
-/// change: the node the request submitted, and the input node of the flow version being
-/// executed, read from that version's own definition.
-pub fn not_the_input_node_message(submitted: &str, input_node: &str) -> String {
-    format!(
-        "Node '{submitted}' is not the flow input node of the flow version being executed. \
-         Provide '{input_node}'."
-    )
-}
-
-/// The message a flow invocation delivers when the input it carries addresses no input node
-/// of the flow AT ALL — a definition that declares none, so there is no node to name in the
-/// refusal above and nothing the run could depend on.
+/// The message a flow invocation delivers when the input it carries does not address the
+/// flow's own input node: that node is then left without the input the run depends on, so the
+/// failure is the DEPENDENCY's and the node it is about travels in `resourceName`.
 ///
 /// Fixed text for this error class, as the model words `DependencyFailedException`
 /// (`smithy_query(query="shape",shape="DependencyFailedException")`).

@@ -42,8 +42,10 @@ emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
 # `time` is for the retrieval test's wait over the ingestion spans the Bedrock Agent
-# plane's clock owes; `macros`/`rt` come from the workspace entry.
-tokio = { workspace = true, features = ["time"] }
+# plane's clock owes and for the ceilings an inline-code node's run is waited under; `sync`
+# is the slot pool and the answer channel that run is driven through; `macros`/`rt` come from
+# the workspace entry.
+tokio = { workspace = true, features = ["sync", "time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 # Renders the authenticator a content address carries (`state::document_content`) as the
@@ -61,6 +63,18 @@ rust-stemmers = "1.2"
 # run, so it is invoked through the Lambda this emulator serves, over the framework's
 # in-process callback transport (`state::flow_graph`). No connection leaves the host.
 aws-sdk-lambda = { version = "1", default-features = false }
+# A flow's `InlineCode` node carries the program itself, so this crate RUNS caller-supplied
+# Python — and adds NO execution substrate of its own for it. The run drives the ONE contained
+# interpreter this workspace already holds (`state::execution::python` of the crate below),
+# exactly as the Amazon Bedrock AgentCore code interpreter and the Amazon EMR notebook plane
+# do: one interpreter per run, built with its host-reaching surface compiled out, its native
+# modules narrowed to an allow-list, its `posix` that crate's own with every host-reaching call
+# refused, and the deadline, step, memory, recursion and output bounds enforced in host code
+# the node's code cannot reach. What this crate supplies on a run's import path is ordinary
+# Python of its own: the kernel that binds the values which arrived at the node and evaluates
+# the node's last expression (`state::inline_code`). Such a run is given no filesystem and no
+# seam to dispatch an AWS call on.
+service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

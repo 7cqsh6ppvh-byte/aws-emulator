@@ -73,6 +73,9 @@ pub mod flow_execution_event;
 /// See the module docs: the flow an alias routes to, and the path a request's input
 /// travels through that flow's own definition.
 pub mod flow_invocation;
+/// See the module docs: the code an `InlineCode` flow node carries, run in the one contained
+/// interpreter this workspace holds, and the value its last expression came to.
+pub mod inline_code;
 /// See the module docs: the flow metadata and definition an execution was started against,
 /// which a later edit of the flow does not move.
 pub mod flow_snapshot;

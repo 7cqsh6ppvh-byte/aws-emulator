@@ -126,6 +126,16 @@ const TRACE_EVENT: &str = "flowTraceEvent";
 /// invocation has begun.
 const VALIDATION_EVENT: &str = "validationException";
 
+/// See [`COMPLETION_EVENT`]: the member a failure of something the run DEPENDED on travels
+/// under — an input that does not address the flow's own input node leaves that node without
+/// the input the run depends on.
+const DEPENDENCY_FAILED_EVENT: &str = "dependencyFailedException";
+
+/// The fixed sentence the model words `DependencyFailedException` with, which is what this
+/// surface answers for that class. Spelled here, so the suite pins the wire text.
+const DEPENDENCY_FAILED: &str = "There was an issue with a dependency. Check the resource \
+                                configurations and retry the request.";
+
 /// One frame of an event-stream body, read the way an SDK's decoder reads it.
 pub(crate) struct Frame {
     /// `:message-type`: `event` for a data event, `exception` for an in-band modelled
@@ -1375,7 +1385,7 @@ async fn a_flow_invocation_this_service_cannot_run_is_refused_inside_the_stream(
             &unprepared,
             &unprepared_alias,
             flow_request("FlowInput", json!({ "data": "hello" })),
-            "validationException",
+            VALIDATION_EVENT,
             "message",
             "The flow alias is not in prepared state.",
         ),
@@ -1384,18 +1394,18 @@ async fn a_flow_invocation_this_service_cannot_run_is_refused_inside_the_stream(
             &ready,
             &ready_alias,
             flow_request("NoSuchNode", json!({ "data": "hello" })),
-            "validationException",
-            "message",
-            "Node 'NoSuchNode' is not the flow input node",
+            DEPENDENCY_FAILED_EVENT,
+            "resourceName",
+            "FlowInput",
         ),
         (
             "a node of the flow that is not its input node",
             &ready,
             &ready_alias,
             flow_request("FlowOutput", json!({ "data": "hello" })),
-            "validationException",
-            "message",
-            "Node 'FlowOutput' is not the flow input node",
+            DEPENDENCY_FAILED_EVENT,
+            "resourceName",
+            "FlowInput",
         ),
     ];
 
@@ -2207,9 +2217,8 @@ async fn a_flow_execution_name_is_unique_inside_its_alias() {
 }
 
 /// The run finishes on the clock, at the status that run came to: a path that reaches the
-/// flow's output nodes `Succeeded`, and one that reaches a node kind nothing here performs
-/// the work of `Failed`, carrying the error of that run. Reading an execution changes
-/// nothing a later reader sees.
+/// flow's output nodes `Succeeded`, and one through a node whose own code raises `Failed`,
+/// carrying the error of that run. Reading an execution changes nothing a later reader sees.
 #[tokio::test]
 async fn a_flow_execution_reaches_the_status_its_run_came_to() {
     /// One flow, and the status a run of it comes to once its span is up.
@@ -2230,8 +2239,8 @@ async fn a_flow_execution_reaches_the_status_its_run_came_to() {
             errors: false,
         },
         Row {
-            case: "a path through a node whose work nothing here performs",
-            definition: unperformed_node_definition(),
+            case: "a path through an inline-code node whose code raises",
+            definition: raising_code_node_definition(),
             then: "Failed",
             errors: true,
         },
@@ -2304,8 +2313,8 @@ async fn a_flow_execution_reaches_the_status_its_run_came_to() {
             finished["startedAt"], running["startedAt"],
             "case {case:?}: expected the start instant to be unchanged, got {finished}"
         );
-        // A failed run says which of the flow's own nodes nothing here computed a value
-        // for; a delivered one has no error to report at all.
+        // A failed run says which of the flow's own nodes came to no value, and what about
+        // that node failed; a delivered one has no error to report at all.
         let errors = finished["errors"]
             .as_array()
             .map(Vec::as_slice)
@@ -2317,13 +2326,11 @@ async fn a_flow_execution_reaches_the_status_its_run_came_to() {
             row.errors
         );
         if row.errors {
-            assert!(
-                errors[0]["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("Transform"),
-                "case {case:?}: expected the error to name the node whose work nothing here \
-                 performs, got {finished}"
+            assert_eq!(
+                errors[0]["nodeName"].as_str(),
+                Some("Transform"),
+                "case {case:?}: expected the error to name the node that came to no value, \
+                 got {finished}"
             );
         }
 
@@ -2542,9 +2549,9 @@ async fn an_alias_on_a_published_version_runs_the_version_it_packages() {
             }
         }
 
-        // An input addressed at a node the PACKAGED definition does not hold is a fault in the
-        // REQUEST, named against the flow version being invoked, which is still a served
-        // execution: the refusal travels inside the stream.
+        // An input addressed at a node the PACKAGED definition does not hold leaves the
+        // flow's OWN input node without the input the run depends on, which is still a served
+        // execution: the refusal travels inside the stream, in the class of that dependency.
         let case =
             format!("an alias routing to {routed_case}, an input node the flow does not hold");
         let case = case.as_str();
@@ -2565,8 +2572,8 @@ async fn an_alias_on_a_published_version_runs_the_version_it_packages() {
         let frames = decode_frames(case, &reply.body);
         assert_eq!(
             frame_names(&frames),
-            vec![VALIDATION_EVENT],
-            "case {case:?}: expected the in-stream {VALIDATION_EVENT}"
+            vec![DEPENDENCY_FAILED_EVENT],
+            "case {case:?}: expected the in-stream {DEPENDENCY_FAILED_EVENT}"
         );
         assert_eq!(
             frames[0].message_type, "exception",
@@ -2574,13 +2581,13 @@ async fn an_alias_on_a_published_version_runs_the_version_it_packages() {
             frames[0].message_type
         );
         assert_eq!(
-            frames[0].payload["message"].as_str(),
-            Some(
-                "Node 'NoSuchInputNode' is not the flow input node of the flow version being \
-                 executed. Provide 'FlowInput'."
+            (
+                frames[0].payload["message"].as_str(),
+                frames[0].payload["resourceName"].as_str(),
             ),
-            "case {case:?}: the refusal names the node submitted and the flow's own input \
-             node, got {:?}",
+            (Some(DEPENDENCY_FAILED), Some("FlowInput")),
+            "case {case:?}: the refusal states the fixed text of its class and names the \
+             flow's own input node as the dependency, got {:?}",
             frames[0].payload
         );
         executions.push(reply.header(EXECUTION_ID_HEADER));
@@ -2865,13 +2872,9 @@ async fn a_start_of_a_flow_that_cannot_run_persists_nothing() {
             prepared: true,
             unheld: None,
             node: "NotTheInputNode",
-            status: 400,
-            code: "ValidationException",
-            message: Some(
-                "Node 'NotTheInputNode' is not the flow input node of the flow version being \
-                 executed. Provide 'FlowInput'."
-                    .to_string(),
-            ),
+            status: 424,
+            code: "DependencyFailedException",
+            message: Some(DEPENDENCY_FAILED.to_string()),
         },
         Row {
             case: "a flow the build-time plane holds nothing for",
@@ -3156,10 +3159,10 @@ pub(crate) fn prompt_node_definition() -> Value {
     })
 }
 
-/// A flow whose input node leads to a node kind nothing in this emulator performs the work of
-/// — an `InlineCode` node, whose work is running the code it carries — so no value can be
-/// computed for the run that reaches it. The build-time plane PREPARES it like any other flow.
-pub(crate) fn unperformed_node_definition() -> Value {
+/// A flow whose input node leads to an `InlineCode` node whose code RAISES, so the run that
+/// reaches it comes to no value and fails at that node. The build-time plane PREPARES it like
+/// any other flow.
+pub(crate) fn raising_code_node_definition() -> Value {
     json!({
         "nodes": [
             {
@@ -3173,7 +3176,7 @@ pub(crate) fn unperformed_node_definition() -> Value {
                 "type": "InlineCode",
                 "configuration": {
                     "inlineCode": {
-                        "code": "def handler(event):\n    return event\n",
+                        "code": "raise ValueError('this node computes no value')\n",
                         "language": "Python_3",
                     },
                 },

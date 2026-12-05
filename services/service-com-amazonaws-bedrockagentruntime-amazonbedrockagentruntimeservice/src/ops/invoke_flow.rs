@@ -420,19 +420,15 @@ fn in_stream(refusal: flows::FlowRefusal) -> InStream {
         flows::FlowRefusal::NotFound(resource) => {
             InStream::NotFound(flows::not_found_message(resource))
         }
-        // An input addressed to a node that is not the flow's input node is a fault in
-        // the REQUEST, named against the flow version being invoked; a flow whose
-        // definition declares no input node at all names none to provide, which leaves
-        // the run depending on something that is not there.
+        // An input addressed to a node that is not the flow's input node leaves the flow's
+        // OWN input node with no input, so what the run depended on is not there: the refusal
+        // belongs to the dependency-failed class, and the dependency it names is that input
+        // node — the submitted name for a definition that declares none, there being no other
+        // node to name.
         flows::FlowRefusal::NotTheInputNode {
             submitted,
             input_node,
-        } => match input_node {
-            Some(input_node) => {
-                InStream::Invalid(flows::not_the_input_node_message(&submitted, &input_node))
-            }
-            None => InStream::DependencyFailed(submitted),
-        },
+        } => InStream::DependencyFailed(input_node.unwrap_or(submitted)),
         flows::FlowRefusal::Unservable(message) => InStream::Invalid(message),
     }
 }

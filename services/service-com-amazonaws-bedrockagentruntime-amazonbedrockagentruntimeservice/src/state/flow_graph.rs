@@ -33,15 +33,21 @@
 //! * `LambdaFunction` INVOKES the function its configuration names, through the Lambda this
 //!   same emulator serves, and the function's own response is the node's output. Nothing is
 //!   synthesised for it: a function that answers with an error fails the node.
+//! * `InlineCode` RUNS the program its configuration carries — the one kind of work a node
+//!   delegates to nothing outside the flow service — with the values that arrived at it bound
+//!   under its own input names, and the value of that program's LAST EXPRESSION is what
+//!   travels on ([`super::inline_code`]), type-checked against the output it leaves by exactly
+//!   as the flow's input is. Code that raises, or that runs past one of the bounds its run is
+//!   held to, produces no value and FAILS the node.
 //! * `Prompt` runs its prompt against the model its configuration names. NO LANGUAGE MODEL
 //!   RUNS IN THIS EMULATOR, so the completion it produces is the one sentence the Bedrock
 //!   Runtime plane of this emulator answers every inference surface with
 //!   ([`runtime_state::generation::EMULATED_COMPLETION_FLOOR`], the one place that sentence is
 //!   worded), extended with the facts of the call that was really made — never prose
 //!   synthesised to look like inference.
-//! * every other kind — `InlineCode`, `KnowledgeBase`, `Lex`, `Agent`, `Retrieval`,
-//!   `Storage`, `Loop` — has no worker in this process, so a run that reaches one FAILS at
-//!   that node ([`unperformed_node`]) rather than carrying a value nothing computed.
+//! * every other kind — `KnowledgeBase`, `Lex`, `Agent`, `Retrieval`, `Storage`, `Loop` —
+//!   has no worker in this process, so a run that reaches one FAILS at that node
+//!   ([`unperformed_node`]) rather than carrying a value nothing computed.
 //!
 //! ## What a run records
 //!
@@ -62,6 +68,7 @@ use ::service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::ops:
 use ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state as runtime_state;
 
 use super::flow_condition;
+use super::inline_code;
 
 /// The `FlowNodeType` values of the build-time model, as it spells them
 /// (`smithy_query(query="shape",shape="FlowNodeType")` -> Input, Output, KnowledgeBase,
@@ -86,6 +93,10 @@ const LAMBDA_NODE: &str = "LambdaFunction";
 
 /// See [`INPUT_NODE`].
 const PROMPT_NODE: &str = "Prompt";
+
+/// See [`INPUT_NODE`]: the type of a node whose work is the program its own configuration
+/// carries.
+const INLINE_CODE_NODE: &str = "InlineCode";
 
 /// The `FlowConnectionType` of a connection that carries a VALUE from one node to the next
 /// (`smithy_query(query="shape",shape="FlowConnectionType")` -> Data, Conditional).
@@ -215,6 +226,12 @@ pub struct FlowRunTrace {
     /// or whose own run failed. `None` when the failure is about the flow's own wiring or the
     /// document it was entered with, so no node of it failed.
     pub failed_node: Option<String>,
+    /// Whether the walk failed RESOLVING the flow's own input: the document it was entered
+    /// with is not of the type the input node declares for the output it entered on, which is
+    /// decided before any node of the flow runs — so such a run reports no node at all, and
+    /// its flow-level failure is the one AWS states for input parameters that did not resolve
+    /// (`super::flow_execution_event`).
+    pub unresolved_input: bool,
 }
 
 impl FlowRunTrace {
@@ -335,6 +352,7 @@ pub async fn walk(
         document: document.clone(),
         steps: Vec::new(),
         failed_node: None,
+        unresolved_input: false,
     };
 
     // "If the output doesn't match this type at runtime, a validation error will be thrown":
@@ -343,6 +361,7 @@ pub async fn walk(
     // the flow runs.
     if let Some(output) = entry_output {
         if let Some(actual) = mismatched_type(&output.r#type, document) {
+            trace.unresolved_input = true;
             return Ok(Walked {
                 outcome: Err(mistyped_node_output_message(
                     &output.name,
@@ -708,6 +727,7 @@ async fn perform(
             .await
             .map(Performed::Values),
         PROMPT_NODE => prompt(node, values).map(Performed::Values),
+        INLINE_CODE_NODE => run_inline_code(node, values).await.map(Performed::Values),
         INPUT_NODE => Ok(Performed::Values(Vec::new())),
         _ => Err(unperformed_node(&node.name, &node.r#type)),
     }
@@ -910,6 +930,91 @@ fn prompt(node: &FlowNode, values: &[(String, NodeValue)]) -> Result<Vec<(String
         .into_iter()
         .map(|(name, _)| (name, NodeValue::One(completion.clone())))
         .collect())
+}
+
+/// Run the program an `InlineCode` node carries and take the value its LAST EXPRESSION came to
+/// as the node's output.
+///
+/// The program is really executed, in the one contained interpreter this workspace holds
+/// ([`inline_code`]), with the values that arrived at the node bound under the names its own
+/// inputs carry. What it computed is type-checked against each output it leaves by, the same
+/// check the document entering the flow is held to, so a node declaring a type its code did
+/// not compute fails rather than carrying a value of another type on. Code that raises, or
+/// that runs past one of the bounds its run is held to, produces nothing and FAILS the node.
+async fn run_inline_code(
+    node: &FlowNode,
+    values: &[(String, NodeValue)],
+) -> Result<Vec<(String, NodeValue)>, String> {
+    let Some(FlowNodeConfiguration::inlineCode(configuration)) = node.configuration.as_ref() else {
+        return Err(format!(
+            "the inline code node {} carries no code to run",
+            node.name
+        ));
+    };
+    if configuration.language != inline_code::PYTHON_3 {
+        return Err(format!(
+            "the inline code node {} is configured for {}, which no interpreter of this \
+             process runs",
+            node.name, configuration.language
+        ));
+    }
+    let outputs = declared_outputs(node);
+    if outputs.is_empty() {
+        return Err(format!(
+            "the inline code node {} declares no output for the value its code computes to \
+             leave on",
+            node.name
+        ));
+    }
+    // The values that arrived, under the node's own input names: that is what the code reads
+    // them by, so a node whose definition names an input `ticket` has `ticket` bound.
+    let bound: Vec<(String, Value)> = values
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                runtime_state::document_to_json(&value.as_document()),
+            )
+        })
+        .collect();
+    let computed = inline_code::evaluate(&configuration.code, &bound)
+        .await
+        .map_err(|failure| match failure {
+            inline_code::InlineCodeFailure::Ran => code_execution_failed_message(),
+            inline_code::InlineCodeFailure::NotRun(detail) => format!(
+                "the code of the inline code node {} was not run: {detail}",
+                node.name
+            ),
+        })?;
+    let document = runtime_state::json_to_document(&computed);
+    for (name, data_type) in &outputs {
+        let Some(declared) = data_type.as_deref() else {
+            continue;
+        };
+        if let Some(actual) = mismatched_type(declared, &document) {
+            return Err(mistyped_node_output_message(
+                name, &node.name, declared, actual,
+            ));
+        }
+    }
+    // Every declared output of the node carries the value its code computed. A node whose
+    // input was iterated is RUN once per item ([`perform_iterated`]), so it computes one value
+    // per item without this having to know about the iteration.
+    Ok(outputs
+        .into_iter()
+        .map(|(name, _)| (name, NodeValue::One(document.clone())))
+        .collect())
+}
+
+/// The message a run whose node's own CODE came to no value states.
+///
+/// Fixed text for this class, as AWS words it: the whole sentence is the message and nothing
+/// of the code, the node or the exception is interpolated into it. The node the failure is
+/// about is named by the FLOW-level failure of the same run
+/// ([`super::flow_execution_event::node_execution_failed_message`]), which is where that one
+/// variable part belongs.
+pub fn code_execution_failed_message() -> String {
+    "Code execution failed due to runtime failure.".to_string()
 }
 
 /// Invoke the Lambda function a `LambdaFunction` node names, and take its response as the
@@ -1268,8 +1373,9 @@ pub fn mistyped_node_input_message(
 /// it is, and what kind of node it is.
 ///
 /// Such a node delegates to a worker outside the flow — a knowledge base, a Lex bot, an agent,
-/// an Amazon S3 location, an inline interpreter — and this emulator runs none of them, so the
-/// run FAILS at that node rather than carrying a value nothing computed.
+/// an Amazon S3 location — and this emulator runs none of them, so the run FAILS at that node
+/// rather than carrying a value nothing computed. A node whose work is its OWN program is not
+/// one of them: inline code is run here ([`run_inline_code`]).
 fn unperformed_node(name: &str, node_type: &str) -> String {
     format!("The node {name} of type {node_type} could not be run.")
 }

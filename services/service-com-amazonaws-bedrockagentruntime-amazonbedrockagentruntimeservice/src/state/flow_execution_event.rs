@@ -93,16 +93,17 @@ impl EventPlane {
 /// It is the class `StartFlowExecution` refuses an unreachable input node with, too.
 const NODE_DEPENDENCY_FAILED: &str = "DEPENDENCY_FAILED";
 
-/// The code a flow whose run failed AT A NODE reports for the FLOW: the failure is the one
-/// its dependency — the node that did not produce a value — came to, and AWS states it in
-/// this same class on both sides of the run, so the flow-level and the node-level failure of
-/// one run carry the same code ([`NODE_DEPENDENCY_FAILED`]).
+/// The code a run whose failure is one of its DEPENDENCIES' reports for the FLOW: the node
+/// that did not produce a value, or the input parameters the run was to start from that did
+/// not resolve. AWS states it in this same class on both sides of the run, so the flow-level
+/// and the node-level failure of one run carry the same code ([`NODE_DEPENDENCY_FAILED`]).
 const FLOW_DEPENDENCY_FAILED: &str = NODE_DEPENDENCY_FAILED;
 
-/// The code a run that failed on the flow's own wiring, or on the document it was entered
-/// with, earns: no node of it ran at all, so what is invalid is the flow or the request
-/// rather than any node of it (`smithy_query(query="shape",shape="FlowErrorCode")` ->
-/// VALIDATION, INTERNAL_SERVER, NODE_EXECUTION_FAILED).
+/// The code a run that failed on the flow's own wiring earns: no node of it ran at all and the
+/// input it was entered with resolved, so what is invalid is the flow itself rather than any
+/// node of it or anything the run depended on
+/// (`smithy_query(query="shape",shape="FlowErrorCode")` -> VALIDATION, INTERNAL_SERVER,
+/// NODE_EXECUTION_FAILED).
 const FLOW_VALIDATION: &str = "VALIDATION";
 
 /// The message the FLOW-level failure of a run that failed at a node states.
@@ -112,6 +113,18 @@ const FLOW_VALIDATION: &str = "VALIDATION";
 /// value, and what went wrong inside that node is the node-level failure's to state.
 pub fn node_execution_failed_message(node_name: &str) -> String {
     format!("Node {node_name} execution failed")
+}
+
+/// The message the FLOW-level failure of a run that never got past the flow's own INPUT
+/// states: the document it was entered with is not of the type the input node declares for the
+/// output it entered on, so the parameters the run was to start from did not resolve and no
+/// node of the flow ran.
+///
+/// Fixed text for this class, as AWS words it: the whole sentence is the message, with nothing
+/// of the document, the node or the types interpolated into it — which of them did not match
+/// is what the error of the RUN states (`super::flow_graph::mistyped_node_output_message`).
+pub fn input_resolution_failed_message() -> String {
+    "Error resolving flow input parameters".to_string()
 }
 
 /// The events of `execution` on `plane`, in the order they occurred.
@@ -296,10 +309,11 @@ fn next_of(next: &[(String, String)]) -> Option<Vec<NodeOutputNext>> {
     (!next.is_empty()).then_some(next)
 }
 
-/// The code a failed run earns at the FLOW level: the one a failure at a node carries, else
-/// the one a run that ran no node at all carries.
+/// The code a failed run earns at the FLOW level: the one a failure of something the run
+/// DEPENDED on carries — a node that did not produce a value, or input parameters that did not
+/// resolve — else the one a run that failed on the flow's own wiring carries.
 fn flow_error_code(trace: &FlowRunTrace) -> &'static str {
-    if trace.failed_node.is_some() {
+    if trace.failed_node.is_some() || trace.unresolved_input {
         FLOW_DEPENDENCY_FAILED
     } else {
         FLOW_VALIDATION
@@ -307,12 +321,17 @@ fn flow_error_code(trace: &FlowRunTrace) -> &'static str {
 }
 
 /// What the FLOW-level failure of a failed run states: for a run that failed at a node, that
-/// the node's execution failed ([`node_execution_failed_message`]); for one that ran no node,
+/// the node's execution failed ([`node_execution_failed_message`]); for one that never got
+/// past the flow's own input, that those parameters did not resolve
+/// ([`input_resolution_failed_message`]); and for one that failed on the flow's own wiring,
 /// the sentence the run itself came to — which is what the read of the execution reports as
-/// the error of its run either way.
+/// the error of its run in every case.
 fn flow_failure_message(execution: &FlowExecution) -> Option<String> {
-    match execution.trace.failed_node.as_deref() {
-        Some(node_name) => Some(node_execution_failed_message(node_name)),
-        None => execution.failure.clone(),
+    if let Some(node_name) = execution.trace.failed_node.as_deref() {
+        return Some(node_execution_failed_message(node_name));
     }
+    if execution.trace.unresolved_input {
+        return Some(input_resolution_failed_message());
+    }
+    execution.failure.clone()
 }

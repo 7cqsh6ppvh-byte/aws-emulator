@@ -208,29 +208,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into()
             }
-            // An input addressed to a node that is not the flow's input node is a fault in
-            // the REQUEST, named against the flow version being executed, so it is refused
-            // before anything is started; a flow whose definition declares no input node at
-            // all names none to provide, which leaves the run depending on something that is
-            // not there.
+            // An input addressed to a node that is not the flow's input node leaves the
+            // flow's OWN input node with no input, so what the run would have depended on is
+            // not there: the same class the streaming sibling delivers in its stream, as the
+            // HTTP error this non-streaming path carries it as. The dependency named is that
+            // input node — the submitted name for a definition that declares none, there
+            // being no other node to name.
             flows::FlowRefusal::NotTheInputNode {
                 submitted,
                 input_node,
-            } => match input_node {
-                Some(input_node) => StartFlowExecutionErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(flows::not_the_input_node_message(&submitted, &input_node)),
-                    },
-                )
-                .into(),
-                None => StartFlowExecutionErrorModeled::DependencyFailedException(
-                    DependencyFailedException {
-                        message: Some(flows::dependency_failed_message()),
-                        resource_name: Some(submitted),
-                    },
-                )
-                .into(),
-            },
+            } => StartFlowExecutionErrorModeled::DependencyFailedException(
+                DependencyFailedException {
+                    message: Some(flows::dependency_failed_message()),
+                    resource_name: Some(input_node.unwrap_or(submitted)),
+                },
+            )
+            .into(),
             flows::FlowRefusal::Unservable(message) => {
                 crate::scaffolded::Scaffolded::validation(message)
             }

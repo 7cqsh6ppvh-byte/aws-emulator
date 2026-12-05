@@ -41,6 +41,11 @@ const NOT_FOUND_EVENT: &str = "resourceNotFoundException";
 /// See [`NOT_FOUND_EVENT`]: the member a fault in the request travels under.
 const VALIDATION_EVENT: &str = "validationException";
 
+/// See [`NOT_FOUND_EVENT`]: the member a failure of something the run DEPENDED on travels
+/// under — an input that does not address the flow's own input node leaves that node without
+/// the input the run depends on.
+const DEPENDENCY_FAILED_EVENT: &str = "dependencyFailedException";
+
 /// See [`NOT_FOUND_EVENT`]: the members a served run travels under.
 const OUTPUT_EVENT: &str = "flowOutputEvent";
 
@@ -271,12 +276,19 @@ async fn a_resolved_call_is_still_judged_on_what_the_request_carries() {
             continue;
         }
         if addresses_no_node {
-            // The input names no node of this flow, which is a fault in the request judged
-            // against the flow's own definition: one refusal event, and no output.
+            // The input names no node of this flow, so the flow's own input node is left
+            // without the input the run depends on: one refusal event of that class, and no
+            // output.
             assert_eq!(
                 names,
-                vec![VALIDATION_EVENT],
+                vec![DEPENDENCY_FAILED_EVENT],
                 "case {case:?}: expected the input-node refusal alone, got {names:?}"
+            );
+            assert_eq!(
+                frames[0].payload["resourceName"].as_str(),
+                Some(INPUT_NODE),
+                "case {case:?}: expected the refusal to name the dependency, got {:?}",
+                frames[0].payload
             );
             assert_eq!(
                 frames[0].message_type, "exception",
