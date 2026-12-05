@@ -520,18 +520,18 @@ async fn a_change_waits_while_the_cluster_is_provisioned_and_then_applies() {
     )
     .await;
 
-    // The call that STARTS the provisioning is taking the change up as it answers, so its
-    // own answer reports the change being initialized...
+    // The call that ACCEPTED the change has not begun applying it, so its own answer reports
+    // the change accepted and waiting...
     assert_eq!(
         status["ChangeProgressDetails"]["ConfigChangeStatus"].as_str(),
-        Some("Initializing"),
-        "case CreateDomain({name:?}): the call that starts the provisioning is taking the \
-         change up, got {:?}",
+        Some("Pending"),
+        "case CreateDomain({name:?}): the call that accepted the change reports it accepted and \
+         not begun, got {:?}",
         status["ChangeProgressDetails"]
     );
 
-    // ... while a configuration cannot be applied to a cluster that does not exist yet, so
-    // every read taken afterwards finds the change accepted and WAITING for that cluster.
+    // ... and a configuration cannot be applied to a cluster that does not exist yet, so
+    // every read taken afterwards finds the change accepted and WAITING for that cluster too.
     let config = configured(&emulator, name).await;
     assert_eq!(
         config["ChangeProgressDetails"]["ConfigChangeStatus"].as_str(),

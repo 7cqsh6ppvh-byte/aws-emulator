@@ -18,10 +18,12 @@
 //!   and `DescribeDomainChangeProgress` cannot report one stored domain differently.
 //!
 //! The ONE member whose value depends on which call is reporting is the status of a
-//! configuration change that is waiting for the cluster it will be applied to: `CreateDomain`
-//! is the call that takes that change up as it answers ([`reported_status_on_create`]), and a
-//! read taken afterwards finds it accepted and waiting ([`reported_status`]). Both are
-//! derived here, from the one record.
+//! configuration change that is waiting for the cluster it will be applied to: the call that
+//! ACCEPTS that change — and every read of the domain it is establishing — reports it
+//! accepted and waiting ([`reported_status`]), while a `CreateDomain` that resolves to a
+//! domain record the service already holds reports the change in flight on that record as one
+//! the service has since taken up ([`reported_status_on_repeat_create`]). Both are derived
+//! here, from the one record.
 //!
 //! A DERIVED member is one no stored value can express, because it says where the
 //! domain is at the instant of the read: whether the configuration change in flight
@@ -55,9 +57,9 @@ pub const CONFIG_CHANGE_PENDING: &str = "Pending";
 /// — the work that applies it is being initialized — which is a different statement from
 /// [`CONFIG_CHANGE_PENDING`], where the change is accepted and nothing has begun.
 ///
-/// The change that establishes a domain is taken up by the very call that starts it: the
-/// service begins initializing the cluster it is provisioning as part of answering, so
-/// that answer reports this status ([`reported_status_on_create`]).
+/// A change in flight on a domain record the service ALREADY holds has been taken up since
+/// it was accepted, which is the status a `CreateDomain` resolving to such a record reports
+/// for it ([`reported_status_on_repeat_create`]).
 pub const CONFIG_CHANGE_INITIALIZING: &str = "Initializing";
 
 /// `OverallChangeStatus`'s `PENDING` (one of
@@ -480,23 +482,25 @@ pub fn ebs_performance_refusal(ebs: Option<&EBSOptions>) -> Option<ValidationExc
 ///
 /// A read of a domain whose cluster is not provisioned yet reports the change establishing
 /// it as accepted and waiting for that cluster ([`CONFIG_CHANGE_PENDING`], the status
-/// [`reported_change_progress_details`] derives for a change that [`awaits_provisioning`]);
-/// `CreateDomain`'s own answer is the one report the service makes while it is TAKING that
-/// change up, and is derived by [`reported_status_on_create`].
+/// [`reported_change_progress_details`] derives for a change that [`awaits_provisioning`]) —
+/// and so does the `CreateDomain` that accepted that change, which is this same projection.
+/// The one report that differs is a `CreateDomain` resolving to a domain the service already
+/// holds, derived by [`reported_status_on_repeat_create`].
 pub fn reported_status(domain: &Domain) -> DomainStatus {
     projected_status(domain, reported_change_progress_details(domain))
 }
 
-/// This domain as the `DomainStatus` `CreateDomain` answers with: the same projection every
-/// read is answered from, with the change establishing the domain reported as the service has
-/// it in the call that creates the domain.
+/// This domain as the `DomainStatus` a `CreateDomain` of a domain name the service ALREADY
+/// holds a record for answers with: the same projection every read is answered from, with the
+/// change in flight on that record reported as one the service has taken up.
 ///
-/// The service takes that change up there — initializing the cluster it is provisioning
-/// begins with the create — so what the create reports is [`CONFIG_CHANGE_INITIALIZING`],
-/// while a read taken afterwards of a domain whose cluster is still not up reports the change
-/// waiting for that cluster. Every other member, and the status of a change that is not
-/// waiting for a cluster at all, is what a read reports.
-pub fn reported_status_on_create(domain: &Domain) -> DomainStatus {
+/// Such a create accepts nothing — the domain it names exists, so the call resolves to it —
+/// and the change it reports was accepted by an earlier call and has been taken up since, so
+/// a change still waiting for the cluster it will be applied to is reported
+/// [`CONFIG_CHANGE_INITIALIZING`] rather than as the create that accepted it and every read
+/// of the domain report it ([`CONFIG_CHANGE_PENDING`]). Every other member, and the status of
+/// a change that is not waiting for a cluster at all, is what a read reports.
+pub fn reported_status_on_repeat_create(domain: &Domain) -> DomainStatus {
     projected_status(domain, taken_up_change_progress_details(domain))
 }
 
@@ -596,9 +600,8 @@ fn setting_in_force(value: &Value) -> bool {
 ///
 /// A surface's own exceptions ([`PropertyEnumeration::always_reported`]) are reported
 /// whether or not the domain holds anything in them: the tag set is the tags the request
-/// carried rather than an option container the service fills in, and a CHANGE states the
-/// placement of the domain it provisions whether that is a VPC or the public endpoint
-/// (recorded behaviour).
+/// carried rather than an option container the service fills in, so it is stated even for a
+/// domain created with no tag (recorded behaviour).
 fn reported_option_value(
     domain: &Domain,
     option: &str,
@@ -678,10 +681,11 @@ fn reported_change_progress_details(domain: &Domain) -> Option<ChangeProgressDet
     Some(details)
 }
 
-/// The same `ChangeProgressDetails` as `CreateDomain`'s answer carries: a change waiting for
-/// the cluster it will be applied to is being TAKEN UP by the create that provisions that
-/// cluster ([`CONFIG_CHANGE_INITIALIZING`]) rather than merely accepted, and a change applied
-/// to a cluster that is already running reports what it reports to every reader.
+/// The same `ChangeProgressDetails` as the answer of a `CreateDomain` that resolved to a
+/// domain the service already holds carries: a change waiting for the cluster it will be
+/// applied to has been TAKEN UP since it was accepted ([`CONFIG_CHANGE_INITIALIZING`]) rather
+/// than merely accepted, and a change applied to a cluster that is already running reports
+/// what it reports to every reader.
 fn taken_up_change_progress_details(domain: &Domain) -> Option<ChangeProgressDetails> {
     let change = domain.latest_change()?;
     let mut details = change.to_details();
@@ -995,10 +999,16 @@ static DESCRIPTOR_PROPERTIES: PropertyEnumeration = PropertyEnumeration {
 
 /// The enumeration the CHANGE itself reports its properties by:
 /// `ChangeProgressStatusDetails$PendingProperties` and `$CompletedProperties`.
+///
+/// Only the tag set is reported whether or not the domain holds anything in it — those are
+/// the tags the request carried rather than an option container the service fills in. Every
+/// other property, the domain's PLACEMENT among them, is reported only while the domain holds
+/// a value for it, so a domain reached on a public endpoint has no entry for the VPC block it
+/// holds nothing in (recorded behaviour).
 static CHANGE_PROPERTIES: PropertyEnumeration = PropertyEnumeration {
     properties: &CHANGE_ENUMERATED_PROPERTIES,
     blocks: &CHANGE_LEAF_PROPERTY_BLOCKS,
-    always_reported: &[OPT_TAGS, OPT_VPC_OPTIONS],
+    always_reported: &[OPT_TAGS],
     empty_container_is_a_document: true,
 };
 
@@ -1010,26 +1020,29 @@ static CHANGE_PROPERTIES: PropertyEnumeration = PropertyEnumeration {
 /// ([`ENUMERATED_PROPERTIES`]): recorded behaviour is that the service enumerates a
 /// different set of properties here, in its own order. The differences:
 ///
-/// * a change reports no property for the advanced options map, for the snapshot schedule,
-///   for the automated-snapshot pause or for the deployment strategy, each of which a
-///   descriptor of the domain does report as a property being modified;
+/// * a change reports no property for the snapshot schedule, for the automated-snapshot
+///   pause or for the deployment strategy, each of which a descriptor of the domain does
+///   report as a property being modified;
 /// * it DOES report the domain's use case, its engine mode and its placement — the three a
-///   descriptor reports no property for; and
+///   descriptor reports no property for;
 /// * it walks the properties in their own order, which puts the cluster's topology and the
 ///   engine version behind the endpoint options and the EBS volume: the two carry the
 ///   Elasticsearch-era names of those properties (`ElasticsearchClusterConfig` and
 ///   `ElasticsearchVersion`), which is where they sort in an otherwise alphabetical walk —
-///   behind `EBSOptions` and ahead of `EncryptionAtRestOptions`.
+///   behind `EBSOptions` and ahead of `EncryptionAtRestOptions`; and
+/// * it enumerates the ADVANCED OPTIONS map LAST, behind every other property it reports,
+///   rather than where that map's name would sort (recorded behaviour).
 ///
-/// Every position of the walk up to the use case is one the recorded response for a change
-/// of a domain carrying these properties discloses, so a reordering of them is a change in
-/// what a client reads at an index. The placement is NOT one of them: the recording holds a
-/// further entry behind the use case whose text no recording available here states, and the
-/// placement is enumerated there because that is where it sorts — a recording that states
-/// that entry should be followed over this row.
+/// Every position of the walk, the advanced options at the end of it included, is one the
+/// recorded response for a change of a domain carrying these properties discloses, so a
+/// reordering of them is a change in what a client reads at an index. The PLACEMENT is not
+/// one of them: the recorded domain is reached on a public endpoint, so it holds nothing in
+/// that block and the recording enumerates no entry for it ([`CHANGE_PROPERTIES`]) — where it
+/// sits for a domain reached inside a VPC is where its name sorts, and a recording that
+/// states that entry should be followed over this row.
 ///
 /// The security block's properties differ too ([`CHANGE_LEAF_PROPERTY_BLOCKS`]).
-const CHANGE_ENUMERATED_PROPERTIES: [&str; 18] = [
+const CHANGE_ENUMERATED_PROPERTIES: [&str; 19] = [
     OPT_AIML_OPTIONS,
     OPT_ACCESS_POLICIES,
     OPT_ADVANCED_SECURITY_OPTIONS,
@@ -1048,6 +1061,7 @@ const CHANGE_ENUMERATED_PROPERTIES: [&str; 18] = [
     OPT_TAGS,
     OPT_USE_CASE,
     OPT_VPC_OPTIONS,
+    OPT_ADVANCED_OPTIONS,
 ];
 
 /// The option blocks a CHANGE reports property by property, each with the properties it

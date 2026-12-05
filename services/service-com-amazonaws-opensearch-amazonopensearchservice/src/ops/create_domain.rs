@@ -682,12 +682,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let held = store
                 .settled_mut(&name, now)
                 .ok_or_else(crate::state::state_unavailable)?;
-            // The create's own projection, the one every `CreateDomain` answers: the domain
-            // this call resolved to, with the change establishing it reported as this call
-            // has it ([`crate::service::domain_configuration::reported_status_on_create`]).
+            // The create's own projection for a name the service already holds: the domain
+            // this call resolved to, with the change in flight on that held record reported
+            // as one the service has taken up since it was accepted
+            // ([`crate::service::domain_configuration::reported_status_on_repeat_create`]).
             return Ok(CreateDomainOutput {
                 domain_status: Some(
-                    crate::service::domain_configuration::reported_status_on_create(held),
+                    crate::service::domain_configuration::reported_status_on_repeat_create(held),
                 ),
             });
         }
@@ -1049,13 +1050,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .domains
             .get(&name)
             .ok_or_else(crate::state::state_unavailable)?;
-        // This call is the one the service takes the change establishing the domain up in, so
-        // the create reports that change as it has it at this instant — being taken up —
-        // rather than as a later read of a cluster that is still not up finds it
-        // ([`crate::service::domain_configuration::reported_status_on_create`]). Every other
-        // member is the projection every read is answered from.
-        let domain_status =
-            crate::service::domain_configuration::reported_status_on_create(stored);
+        // This call ACCEPTED the change establishing the domain, and a change the service has
+        // only just accepted has not begun: the create reports it exactly as every read of a
+        // domain whose cluster is not up yet does, from the one projection
+        // ([`crate::service::domain_configuration::reported_status`]). The report that differs
+        // is a create resolving to a record the service ALREADY held, above.
+        let domain_status = crate::service::domain_configuration::reported_status(stored);
         // A domain encrypted at rest uses its key through the create's whole life and long
         // after it: its storage is encrypted under a data key the service asks the key for,
         // so the service takes the permission it needs on that key — the grant KMS reports

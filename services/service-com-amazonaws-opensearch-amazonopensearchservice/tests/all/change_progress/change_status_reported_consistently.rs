@@ -224,9 +224,9 @@ async fn every_path_reports_one_change_in_one_status() {
         //
         // The walk is over the READS, and the initiating call's own status is held only to
         // being a state of that progression: the state the service has a change in as it
-        // ACCEPTS it is the accepting call's to report — the call that starts a domain's
-        // provisioning takes the change up there, while a read of a cluster that is not up
-        // yet finds the change waiting for it — whereas the reads' own order is the one the
+        // ACCEPTS it is the accepting call's to report — a change accepted on a cluster that
+        // is not up yet is accepted and waiting, while one accepted on a running cluster is
+        // already being applied — whereas the reads' own order is the one the
         // clock walks. Stated as "never behind" rather than "equal to" because the instant the
         // clock makes the change due belongs to the clock: a sequence of reads may cross it,
         // and a change that has landed between two of them has moved FORWARD, which is the

@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What the `ConfigChangeStatus` of a configuration change is when the call that ACCEPTED
-//! that change reports it, driven over the real wire path: a `restJson1` request through the
-//! multi-service router into the mounted service, so what is asserted is what a client sees.
+//! that change reports it, and when a later `CreateDomain` of the same name reports it,
+//! driven over the real wire path: a `restJson1` request through the multi-service router
+//! into the mounted service, so what is asserted is what a client sees.
 //!
 //! ONE rule:
 //!
 //! > the status a configuration change is reported in is the status the service has it in at
-//! > the instant of the report, so `CreateDomain` reports the change establishing a domain as
-//! > the one it is taking up (`Initializing`), while every read taken afterwards of a domain
-//! > whose cluster is not up yet finds that change accepted and waiting for the cluster
-//! > (`Pending`) — and a change accepted on a cluster that is already running, which nothing
-//! > has to wait for, is reported as being applied (`ApplyingChanges`) by the call that
-//! > accepts it and by every read alike, until the clock lands it (`Completed`).
+//! > the instant of the report, so the `CreateDomain` that ACCEPTS the change establishing a
+//! > domain reports it accepted and not yet begun (`Pending`) — which is what every read
+//! > taken afterwards of a domain whose cluster is not up yet reports too — while a
+//! > `CreateDomain` that resolves to a domain record the service ALREADY holds reports the
+//! > change in flight on that record as one the service has since taken up
+//! > (`Initializing`); and a change accepted on a cluster that is already running, which
+//! > nothing has to wait for, is reported as being applied (`ApplyingChanges`) by the call
+//! > that accepts it and by every read alike, until the clock lands it (`Completed`).
 //!
 //! The rows span what the rule generalises over and what it must not depend on: what the
 //! create CARRIES, which decides which options the change is applying — nothing but the
@@ -175,11 +178,13 @@ async fn change_as_every_read_reports_it(
     ]
 }
 
-/// RULE: `CreateDomain` reports the change establishing the domain as the one it is taking
-/// up, while every read taken afterwards finds that change waiting for the cluster that is
-/// not up yet — one change, reported by whoever is reporting.
+/// RULE: the `CreateDomain` that accepts the change establishing a domain reports it
+/// accepted and not yet begun, every read taken afterwards finds that same change waiting
+/// for the cluster that is not up yet, and a repeat of the create — which accepts nothing,
+/// because the service already holds the record — reports that change as one it has since
+/// taken up: one change, reported by whoever is reporting.
 #[tokio::test]
-async fn the_create_reports_the_change_it_is_taking_up() {
+async fn the_create_reports_the_change_it_accepted() {
     let emulator = Emulator::new();
 
     // The two statuses the rows expect are `ConfigChangeStatus`'s own members, pinned here
@@ -196,11 +201,11 @@ async fn the_create_reports_the_change_it_is_taking_up() {
     for row in rows() {
         let case = row.case;
 
-        // The create: the change it reports is the one it is taking up.
+        // The create: the change it accepted has been accepted and not begun.
         let accepted = named_change(&created(&emulator, &row).await["ChangeProgressDetails"], case);
         assert_eq!(
-            accepted.1, CONFIG_CHANGE_INITIALIZING,
-            "case {case} (CreateDomain): the create reports the change it is taking up, got \
+            accepted.1, CONFIG_CHANGE_PENDING,
+            "case {case} (CreateDomain): the create reports the change it accepted, got \
              {accepted:?}"
         );
 
@@ -218,17 +223,18 @@ async fn the_create_reports_the_change_it_is_taking_up() {
             );
         }
 
-        // A repeat of the create mints no second domain and moves nothing, and it is still a
-        // `CreateDomain`: it answers the one change the first create named, in the status that
-        // operation reports it in. The in-flight state is re-armed first, so what the repeat
-        // reports is the change still waiting for its cluster rather than a race with the
-        // clock.
+        // A repeat of the create mints no second domain and moves nothing: it resolves to the
+        // record the service already holds, and reports the one change the first create named
+        // as a change the service has taken up since it accepted it. The in-flight state is
+        // re-armed first, so what the repeat reports is the change still waiting for its
+        // cluster rather than a race with the clock.
         hold_work(&emulator, row.domain, DOMAIN_WORK);
         let repeated = named_change(&created(&emulator, &row).await["ChangeProgressDetails"], case);
         assert_eq!(
-            repeated, accepted,
+            repeated,
+            (accepted.0.clone(), CONFIG_CHANGE_INITIALIZING.to_string()),
             "case {case} (CreateDomain, repeated): expected the change the first create named, \
-             reported as the create reports it, got {repeated:?}"
+             taken up, got {repeated:?}"
         );
 
         // And once the span the clock owes the provisioning has passed, the change the create

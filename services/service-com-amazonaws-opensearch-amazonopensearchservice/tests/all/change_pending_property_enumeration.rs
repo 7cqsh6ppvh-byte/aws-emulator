@@ -13,7 +13,7 @@
 //! uses for a CHANGE, which is a DIFFERENT set from the one a descriptor of the domain uses
 //! for `ModifyingProperties` and in its own order (recorded behaviour) —
 //!
-//! * a change reports no property for the advanced options map, the snapshot schedule, the
+//! * a change reports no property for the snapshot schedule, the
 //!   automated-snapshot pause, the deployment strategy, nor for the security
 //!   block's anonymous-auth date, IAM-federation and JWT settings, each of which a
 //!   descriptor of the domain does report as a property being modified;
@@ -39,11 +39,10 @@ use super::domain_lifecycle::{
 };
 
 /// The properties a DESCRIPTOR of the domain reports as being modified but a CHANGE
-/// reports no property for at all (recorded behaviour): the advanced options map, the
-/// snapshot schedule, the automated-snapshot pause, the deployment strategy and three of
-/// the security block's settings.
-const REPORTED_ONLY_BY_A_DESCRIPTOR: [&str; 7] = [
-    "AdvancedOptions",
+/// reports no property for at all (recorded behaviour): the snapshot schedule, the
+/// automated-snapshot pause, the deployment strategy and three of the security block's
+/// settings.
+const REPORTED_ONLY_BY_A_DESCRIPTOR: [&str; 6] = [
     "AdvancedSecurityOptions.AnonymousAuthDisableDate",
     "AdvancedSecurityOptions.IAMFederationOptions",
     "AdvancedSecurityOptions.JWTOptions",

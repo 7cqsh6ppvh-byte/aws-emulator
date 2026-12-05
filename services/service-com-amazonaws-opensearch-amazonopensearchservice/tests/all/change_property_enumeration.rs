@@ -121,17 +121,19 @@ fn rows() -> Vec<(&'static str, Value)> {
 ///
 /// Recorded behaviour is that this is NOT the list a descriptor of the domain reports as
 /// being modified ([`enumerated_properties`]): a change reports no property for the
-/// advanced options map, the snapshot schedule, the automated-snapshot pause or the
+/// snapshot schedule, the automated-snapshot pause or the
 /// deployment strategy, names the security block by four of its properties rather than
 /// seven, reports the domain's engine mode and use case (which a descriptor reports none
-/// for), and enumerates the cluster's own topology and the engine version after the endpoint
-/// options and the EBS volume rather than before them.
+/// for), enumerates the cluster's own topology and the engine version after the endpoint
+/// options and the EBS volume rather than before them, and enumerates the advanced options
+/// map LAST rather than where that name sorts.
 ///
-/// Every position up to and including the use case is one the recorded response discloses
-/// for a change of a domain carrying these properties. The placement behind it is NOT: the
-/// recording holds a further entry there whose text no recording available here states, and
-/// the placement is enumerated there because that is where it sorts — a recording that
-/// states that entry should be followed over this row.
+/// Every position of the walk, the advanced options at the end of it included, is one the
+/// recorded response discloses for a change of a domain carrying these properties. The
+/// PLACEMENT is not: the recorded domain is reached on a public endpoint and the recording
+/// enumerates no entry for the block it holds nothing in, so where that entry sits for a
+/// domain reached inside a VPC is where its name sorts — a recording that states it should
+/// be followed over this row.
 fn change_enumerated_properties(body: &Value) -> Vec<String> {
     let mut names: Vec<&str> = vec![
         "AIMLOptions.NaturalLanguageQueryGenerationOptions",
@@ -184,8 +186,15 @@ fn change_enumerated_properties(body: &Value) -> Vec<String> {
         "SoftwareUpdateOptions",
         "TAGS",
         "UseCase",
-        "VPCOptions",
     ]);
+    // The placement is enumerated only for a domain that HOLDS one; none of these rows is
+    // created inside a VPC.
+    if body.get("VPCOptions").is_some() {
+        names.push("VPCOptions");
+    }
+    // The advanced options map comes last: every domain has one, since the service sets two
+    // of its options itself.
+    names.push("AdvancedOptions");
     names.into_iter().map(str::to_owned).collect()
 }
 

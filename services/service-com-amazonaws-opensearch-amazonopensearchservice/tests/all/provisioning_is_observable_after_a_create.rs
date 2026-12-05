@@ -11,8 +11,8 @@
 //! > service answers out of the in-progress projection says so — the domain is `Processing`
 //! > under the `Creating` status with no address published, the change is reported in the
 //! > pre-terminal `ConfigChangeStatus` of a change waiting for the cluster it will be applied
-//! > to (`Pending`, which is what a READ of the domain reports, the call that started the
-//! > provisioning reporting that change as the one it is taking up, `Initializing`) with its
+//! > to (`Pending`, which is what the call that ACCEPTED the change reports and what every
+//! > read of the domain reports too) with its
 //! > properties PENDING and nothing completed,
 //! > the properties being modified are enumerated, the per-option status of each option being
 //! > applied is `Processing`, a cluster that is not up yet has no health or node census to
@@ -41,7 +41,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::service::domain_configuration::{
-    CHANGE_STATUS_PENDING, CONFIG_CHANGE_INITIALIZING, CONFIG_CHANGE_PENDING,
+    CHANGE_STATUS_PENDING, CONFIG_CHANGE_PENDING,
 };
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     change_already_in_progress, CHANGE_STATUS_COMPLETED, CONFIG_CHANGE_COMPLETED,
@@ -187,16 +187,6 @@ fn being_created() -> Reported {
     }
 }
 
-/// What the call that STARTED that provisioning reports for itself: the same domain in the
-/// same state, with the change establishing it reported as the one being taken up — that call
-/// is where the service takes it up.
-fn being_initialized() -> Reported {
-    Reported {
-        config_change_status: Some(CONFIG_CHANGE_INITIALIZING.to_string()),
-        ..being_created()
-    }
-}
-
 /// What the same domain reports once the span has passed: nothing in flight, the change
 /// landed, an address published and nothing being modified any more.
 fn provisioned() -> Reported {
@@ -253,9 +243,8 @@ async fn measured(emulator: &Emulator, domain: &str, case: &str) -> Value {
 /// RULE (the span): the look a client's first poll takes — one round trip after the create —
 /// still reports the domain being created, because the change the create started is applied
 /// over the span the clock owes it rather than inside the call that accepted it. The create's
-/// own answer reports that same state, bar the one member only the reporting call decides: the
-/// change establishing the domain is being taken up in that call and is accepted and waiting
-/// for the cluster to every read afterwards.
+/// own answer reports that same state: the change establishing the domain has been accepted
+/// and not begun, which is what every read afterwards reports for it too.
 ///
 /// ONE row and ONE look, deliberately: this is the only case whose look is not held in place,
 /// so it is kept to the fewest round trips that can state the rule — the create's own answer
@@ -271,7 +260,7 @@ async fn the_look_after_a_create_reports_the_domain_still_being_created() {
     let answered = reported(&created(&emulator, row).await);
     assert_eq!(
         answered,
-        being_initialized(),
+        being_created(),
         "case {case}: the create answers the state its provisioning rests in, got {answered:?}"
     );
 
