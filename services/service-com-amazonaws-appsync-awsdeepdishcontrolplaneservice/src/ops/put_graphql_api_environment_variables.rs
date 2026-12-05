@@ -201,19 +201,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The entry COUNT and every VALUE are refused by the request boundary against
         // the modelled `@length` bounds before this handler runs; a map KEY is not
-        // covered there, so a key's own bounds and alphabet are enforced here. Checked
-        // before anything is written, so a refused call leaves the stored list exactly
-        // as it was.
-        for key in input.environment_variables.keys() {
-            if !crate::state::is_environment_variable_key(key) {
-                return Err(PutGraphqlApiEnvironmentVariablesErrorModeled::BadRequestException(
-                    BadRequestException {
-                        message: Some(crate::state::invalid_environment_variable_key_message(key)),
-                        ..Default::default()
-                    },
-                )
-                .into());
-            }
+        // covered there, so the key shape's own bounds and alphabet are enforced here —
+        // in the SAME report the boundary states for the same member, about the whole map
+        // (`crate::state::environment_variable_keys_refusal`). Checked before anything is
+        // written, so a refused call leaves the stored list exactly as it was.
+        if let Some(message) =
+            crate::state::environment_variable_keys_refusal(&input.environment_variables)
+        {
+            return Err(PutGraphqlApiEnvironmentVariablesErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(message),
+                    ..Default::default()
+                },
+            )
+            .into());
         }
 
         let mut guard = state.lock();

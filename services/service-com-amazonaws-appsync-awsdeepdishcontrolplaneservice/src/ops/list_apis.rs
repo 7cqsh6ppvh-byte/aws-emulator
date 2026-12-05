@@ -193,7 +193,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(ListApisOutput {
-            apis: Some(page.items.iter().map(|record| record.to_api()).collect()),
+            // "ListApis returns only the high level API details. For more detailed
+            // information about an API, use GetApi" — so an entry is the summary
+            // projection, which holds back the API's `eventConfig` and the `dns` records
+            // of its data plane for that per-API read
+            // (`crate::state::EventApiRecord::to_api_summary`). Every other member is the
+            // one `GetApi` answers, because both project the same stored record.
+            apis: Some(page.items.iter().map(|record| record.to_api_summary()).collect()),
             next_token: page.next_token,
         })
     }

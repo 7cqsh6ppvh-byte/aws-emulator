@@ -75,6 +75,10 @@ const TAGS_MIN: usize = 1;
 /// `smithy_query(query="shape", shape="EnvironmentVariableValue")` — `@length` 0..512.
 const ENVIRONMENT_VARIABLE_VALUE_MAX: usize = 512;
 
+/// The modelled minimum length of `EnvironmentVariableValue` ([`ENVIRONMENT_VARIABLE_VALUE_MAX`]),
+/// which the constraint set stated at the map member lists beside the maximum.
+const ENVIRONMENT_VARIABLE_VALUE_MIN: usize = 0;
+
 /// Create one GraphQL API and answer its id and ARN.
 async fn api(router: &MultiServiceRouter) -> (String, String) {
     let answer = call(
@@ -196,9 +200,13 @@ fn rows(api_id: &str, api_arn: &str) -> Vec<Row> {
                     "LONG_VALUE": "v".repeat(ENVIRONMENT_VARIABLE_VALUE_MAX + 1),
                 },
             })),
-            member: "environmentVariables.LONG_VALUE".to_string(),
+            // A constraint one of a MAP's VALUES broke is stated at the map MEMBER, with
+            // the value shape's whole declared set — not at the entry that broke it.
+            member: "environmentVariables".to_string(),
             requirement: format!(
-                "Member must have length less than or equal to {ENVIRONMENT_VARIABLE_VALUE_MAX}"
+                "Map value must satisfy constraint: [Member must have length less than or \
+                 equal to {ENVIRONMENT_VARIABLE_VALUE_MAX}, Member must have length greater \
+                 than or equal to {ENVIRONMENT_VARIABLE_VALUE_MIN}]"
             ),
         },
         Row {

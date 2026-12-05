@@ -125,6 +125,17 @@ pub use batching::*;
 mod added_tags;
 pub use added_tags::*;
 
+/// The environmental-variable map a write carries, judged as the MAP the request sent: the
+/// key shape's declared bounds and alphabet, and the report a key outside them is refused
+/// with.
+mod environment_variables;
+pub use environment_variables::*;
+
+/// WHY a `context` an evaluating operation was handed is not JSON, as that operation
+/// reports it in the answer rather than refusing the call.
+mod evaluated_context;
+pub use evaluated_context::*;
+
 /// The members whose modelled `@pattern` admits any text at all — mapping templates and
 /// descriptions — and the `@length` that is the only bound left on them.
 mod free_text;
@@ -1264,6 +1275,22 @@ impl EventApiRecord {
             event_config: Some(self.event_config.clone()),
         }
     }
+
+    /// This record as a LISTING reports it: the projection above without the two members a
+    /// listing leaves to the per-API read — `ListApis` "returns only the high level API
+    /// details. For more detailed information about an API, use `GetApi`".
+    ///
+    /// The members held back are the API's own CONFIGURATION (`eventConfig`) and the
+    /// addresses its data plane answers on (`dns`): a client that found the API in the
+    /// listing reads those from `GetApi`, which answers the whole projection above. Every
+    /// other member agrees between the two calls, because both project this one record.
+    pub fn to_api_summary(&self) -> Api {
+        Api {
+            dns: None,
+            event_config: None,
+            ..self.to_api()
+        }
+    }
 }
 
 /// One stored channel namespace of an [`EventApiRecord`]: "Describes a channel
@@ -1299,8 +1326,13 @@ pub struct ChannelNamespaceRecord {
 impl ChannelNamespaceRecord {
     /// This record as the modelled `ChannelNamespace` shape, code handlers included.
     ///
-    /// The single projection the create, the update and `GetChannelNamespace` answer
-    /// with, so none of the three can disagree about one namespace.
+    /// The single projection the create, the update, `GetChannelNamespace` and
+    /// `ListChannelNamespaces` answer with, so none of the four can disagree about one
+    /// namespace: a listing entry carries every member the per-namespace read carries,
+    /// `codeHandlers` among them, which is what the recorded listing answers (the
+    /// operation's own documentation says a listing "returns only high level details for
+    /// the channel namespace", and the recorded behaviour of the service is what this
+    /// follows).
     ///
     /// The namespace's COLLECTION members — its two authorization overrides and its
     /// handler configuration — are reported whether or not the namespace configures
@@ -1329,16 +1361,6 @@ impl ChannelNamespaceRecord {
             // `onSubscribe` handler, which is what a namespace that configures no
             // handler has.
             handler_configs: Some(self.handler_configs.clone().unwrap_or_default()),
-        }
-    }
-
-    /// This record as a listing reports it: the projection above WITHOUT the code
-    /// handlers, because `ListChannelNamespaces` "returns only high level details for
-    /// the channel namespace. To retrieve code handlers, use `GetChannelNamespace`".
-    pub fn to_channel_namespace_summary(&self) -> ChannelNamespace {
-        ChannelNamespace {
-            code_handlers: None,
-            ..self.to_channel_namespace()
         }
     }
 
@@ -3185,6 +3207,10 @@ pub const ENVIRONMENT_VARIABLE_KEY_MAX_LEN: usize = 64;
 /// [`ENVIRONMENT_VARIABLE_KEY_MIN_LEN`] and [`ENVIRONMENT_VARIABLE_KEY_MAX_LEN`]
 /// characters, beginning with a letter and otherwise holding only letters, digits and
 /// the underscore.
+///
+/// The report a map holding a key this answers `false` for is refused with is
+/// [`environment_variable_keys_refusal`]'s: it is stated about the MAP, so it is worded
+/// there rather than per key.
 pub fn is_environment_variable_key(candidate: &str) -> bool {
     let length = candidate.chars().count();
     if !(ENVIRONMENT_VARIABLE_KEY_MIN_LEN..=ENVIRONMENT_VARIABLE_KEY_MAX_LEN).contains(&length) {
@@ -3193,18 +3219,6 @@ pub fn is_environment_variable_key(candidate: &str) -> bool {
     let mut characters = candidate.chars();
     characters.next().is_some_and(|first| first.is_ascii_alphabetic())
         && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
-/// AppSync's refusal text for an `environmentVariables` key that is not an
-/// `EnvironmentVariableKey` ([`is_environment_variable_key`]): the rejected key and the
-/// constraint it broke, so the caller can fix the request from the message alone.
-pub fn invalid_environment_variable_key_message(key: &str) -> String {
-    format!(
-        "Invalid environment variable key {key}: a key must be between \
-         {ENVIRONMENT_VARIABLE_KEY_MIN_LEN} and {ENVIRONMENT_VARIABLE_KEY_MAX_LEN} characters \
-         long, must begin with a letter, and can only contain letters, numbers, and the \
-         underscore character (_)."
-    )
 }
 
 /// The minimum length of a `TagKey`. Modelled: `TagKey` carries `@length` 1..128.

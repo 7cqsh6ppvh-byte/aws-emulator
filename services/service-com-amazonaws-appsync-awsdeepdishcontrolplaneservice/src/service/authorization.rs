@@ -653,10 +653,57 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             // accept.
             let refused = submitted_violations::<Op>(svc.definition().protocol(), req);
             if !refused.is_empty() {
-                if let Some(stated) = crate::service::stated_refusal(Some(Op::NAME), &refused) {
+                // The clause a constraint one of a MAP's VALUES broke is stated at the map
+                // MEMBER, quoting the map the REQUEST carried and listing the value shape's
+                // whole declared set — which only a layer holding the request can build, so
+                // it is built here and the wording below is handed it by violation path
+                // (`crate::service::map_value_refusal`). A map no clause can be stated at
+                // keeps the framework's own per-entry clause.
+                let grouped = ::service_common::submitted_collections::stated_map_value_clauses(
+                    &refused,
+                    req,
+                    &[Op::INPUT_SCHEMA],
+                    // The expression a requirement sentence of this service renders is the
+                    // model's own, as every other clause of this service renders one.
+                    str::to_string,
+                    ::service_common::submitted_collections::in_submitted_order,
+                );
+                if let Some(stated) = crate::service::stated_refusal(
+                    Some(Op::NAME),
+                    &refused,
+                    &|path| grouped.get(path).cloned(),
+                ) {
                     return svc.definition().refusal_response(
                         ProtocolError::Invalid(refused),
                         Some(stated),
+                        req,
+                    );
+                }
+            }
+            // A map KEY the key shape rules out is refused by the operation's own handler
+            // (`crate::state::environment_variable_keys_refusal`, the enforcement), but the
+            // clause states the map in the order the REQUEST wrote its entries — an order the
+            // built input no longer carries — so it is WORDED here, where the body is still
+            // in hand, for the one operation whose input declares that member. Taken after
+            // the constraint pass above, so a request that breaks a bound the boundary checks
+            // is still refused for that first.
+            if ::service_common::validation_message::element_constraint_set(
+                &[Op::INPUT_SCHEMA],
+                crate::state::ENVIRONMENT_VARIABLES_MEMBER,
+            )
+            .is_some()
+            {
+                if let Some(message) =
+                    crate::state::submitted_environment_variable_keys_refusal(
+                        req.body().bytes().unwrap_or_default(),
+                    )
+                {
+                    return svc.definition().refusal_response(
+                        ProtocolError::Invalid(Vec::new()),
+                        Some(Refused {
+                            code: super::BAD_REQUEST_CODE.to_string(),
+                            message,
+                        }),
                         req,
                     );
                 }

@@ -202,8 +202,7 @@ async fn a_change_stamps_one_record_and_every_reader_reports_it() {
             "case {case:?}: expected the read to answer the updated namespace, got {read:?}"
         );
 
-        // So does the listing, which reports the same record without the code handlers
-        // only the reader serves.
+        // So does the listing, which reports the same record the reader serves.
         let listing = list_namespaces(&router, &api_id).await;
         assert_eq!(
             listing.status, 200,
@@ -216,13 +215,8 @@ async fn a_change_stamps_one_record_and_every_reader_reports_it() {
             "case {case:?}: expected the listing to report the stamps the update wrote, got \
              {listed_target:?}"
         );
-        let mut without_handlers = namespace.clone();
-        without_handlers
-            .as_object_mut()
-            .unwrap_or_else(|| panic!("case {case:?}: the namespace is an object"))
-            .remove("codeHandlers");
         assert_eq!(
-            listed_target, without_handlers,
+            listed_target, namespace,
             "case {case:?}: expected the listing to report the updated namespace, got \
              {listed_target:?}"
         );

@@ -198,14 +198,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // "ListChannelNamespaces returns only high level details for the channel
-        // namespace. To retrieve code handlers, use GetChannelNamespace" — so the page
-        // reports the summary projection, which withholds them.
+        // Every entry is the SAME projection `GetChannelNamespace` answers with
+        // (`crate::state::ChannelNamespaceRecord::to_channel_namespace`), `codeHandlers`
+        // included: a client enumerating an API's namespaces reads each one's handler code
+        // from the listing rather than re-fetching it namespace by namespace, which is what
+        // the recorded listing carries. (The operation's documentation says it "returns
+        // only high level details for the channel namespace"; the recorded entries carry
+        // the same member set the per-namespace read does, so the listing projects the one
+        // record whole.)
         Ok(ListChannelNamespacesOutput {
             channel_namespaces: Some(
                 page.items
                     .iter()
-                    .map(|namespace| namespace.to_channel_namespace_summary())
+                    .map(|namespace| namespace.to_channel_namespace())
                     .collect(),
             ),
             next_token: page.next_token,

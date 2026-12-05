@@ -268,7 +268,9 @@ async fn an_update_replaces_the_configuration_and_keeps_the_minted_identity() {
             "case {case:?}: expected GetApi to answer the updated API {api:?}, got {read:?}"
         );
 
-        // So does the listing, which projects the same stored record.
+        // So does the listing, which projects the same stored record apart from the two
+        // members it leaves to the read above ("ListApis returns only the high level API
+        // details. For more detailed information about an API, use GetApi").
         let listed = call(&router, "GET", "/v2/apis", None).await;
         assert_eq!(
             listed.status, 200,
@@ -279,9 +281,19 @@ async fn an_update_replaces_the_configuration_and_keeps_the_minted_identity() {
             .and_then(|apis| apis.iter().find(|entry| entry["apiId"] == api["apiId"]))
             .cloned()
             .unwrap_or(Value::Null);
+        let mut summary = api.clone();
+        if let Some(members) = summary.as_object_mut() {
+            for held_back in ["dns", "eventConfig"] {
+                assert!(
+                    members.remove(held_back).is_some(),
+                    "case {case:?}: expected the update to answer {held_back:?}, got {api:?}"
+                );
+            }
+        }
         assert_eq!(
-            entry, api,
-            "case {case:?}: expected ListApis to report the updated API {api:?}, got {listed:?}"
+            entry, summary,
+            "case {case:?}: expected ListApis to report the updated API as {summary:?}, got \
+             {listed:?}"
         );
     }
 }

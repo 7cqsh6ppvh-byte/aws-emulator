@@ -729,10 +729,33 @@ async fn a_member_the_operation_cannot_run_with_is_named_by_the_refusal() {
         );
     }
 
-    // A context that is not a map carries no member the code could read. Every row is at
-    // least the two characters `Context`'s `@length` requires, so the boundary validator
-    // passes it through to the handler.
-    for context in ["not json", "[]", "[1]", r#""text""#, "12", "null", "true"] {
+    // A context that does not PARSE is an ANSWER rather than a refusal: the call is served
+    // and the parser's own diagnosis of the document is the `error` payload.
+    for (case, context, token) in [
+        ("a bare word", "not json", "not"),
+        ("a word a literal starts like", "nope", "nope"),
+        ("a context that opens with a member name", "arguments: {}", "arguments"),
+    ] {
+        let answer = evaluate(&router, code, context, Some("request")).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected the call to be served, got {answer:?}"
+        );
+        let expected = format!(
+            "Unrecognized token '{token}': was expecting (JSON String, Number, Array, Object \
+             or token 'null', 'true' or 'false')"
+        );
+        let reported = answer.body["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            reported.starts_with(&expected),
+            "case {case:?}: expected the parse diagnosis {expected:?}, got {answer:?}"
+        );
+    }
+
+    // A context that IS JSON but is not a map carries no member the code could read. Every
+    // row is at least the two characters `Context`'s `@length` requires, so the boundary
+    // validator passes it through to the handler.
+    for context in ["[]", "[1]", r#""text""#, "12", "null", "true"] {
         let case = format!("context {context:?}");
         let answer = evaluate(&router, code, context, Some("request")).await;
         assert_eq!(

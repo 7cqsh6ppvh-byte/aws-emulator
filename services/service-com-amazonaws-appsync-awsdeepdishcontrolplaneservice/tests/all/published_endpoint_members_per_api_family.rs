@@ -23,7 +23,8 @@
 //!
 //! The rows span what the rule generalises over: both families, every endpoint each of them
 //! publishes, and the projections a client finds an API through (the create, the read and the
-//! listing).
+//! listing — which for an `Api` carries the high level details alone and leaves the records
+//! to `GetApi`).
 
 use std::time::Duration;
 
@@ -148,8 +149,9 @@ async fn a_graphql_api_publishes_the_port_in_its_uri_and_a_bare_host_in_its_dns_
 }
 
 /// RULE (see the module docs): an Event API publishes no URIs, so each of its `dns` records
-/// carries the authority a client dials — host and port — over every projection, and that
-/// authority is one this emulator answers.
+/// carries the authority a client dials — host and port — over every projection that carries
+/// them, and that authority is one this emulator answers. A LISTING carries the high level
+/// details alone, so it publishes no `dns` records at all and leaves them to `GetApi`.
 #[tokio::test]
 async fn an_event_api_publishes_the_port_in_its_dns_record_because_it_publishes_no_uris() {
     let router = emulator();
@@ -163,6 +165,16 @@ async fn an_event_api_publishes_the_port_in_its_dns_record_because_it_publishes_
             "case {label:?}: an Api publishes no uris member beside its dns records, got \
              {projection}"
         );
+        // The listing names the API and leaves its records to the per-API read — "ListApis
+        // returns only the high level API details. For more detailed information about an
+        // API, use GetApi".
+        if label == "the listing" {
+            assert!(
+                projection["dns"].is_null(),
+                "case {label:?}: a listing entry publishes no dns records, got {projection}"
+            );
+            continue;
+        }
         let mut authorities: Vec<String> = Vec::new();
         for endpoint in EVENT_ENDPOINTS {
             let case = format!("{label} ({endpoint})");
@@ -194,9 +206,9 @@ async fn an_event_api_publishes_the_port_in_its_dns_record_because_it_publishes_
         });
     }
 
-    // And the records the LISTING published — the last projection read above, which is where a
-    // client holding no id finds the API — serve that API's own data plane.
-    let case = "the addresses an event api's listed dns records carry";
+    // And the records the READ published — the projection a client holding only the
+    // listing's id goes on to ask for — serve that API's own data plane.
+    let case = "the addresses an event api's dns records carry";
     let discovered = discovered.unwrap_or_else(|| panic!("case {case:?}: a projection must be read"));
     let (status, accepted) = publish(
         case,

@@ -9,7 +9,8 @@
 //! not depend on how the caller pages, cut into a page of at most `maxResults` entries
 //! (the modelled maximum when the request names none) and resumed by the `nextToken`
 //! the previous page handed back, which is reported exactly while entries remain; each
-//! entry is the record `GetApi` answers for that id; and the call is a pure read, so
+//! entry is the record `GetApi` answers for that id, apart from the two members a listing
+//! leaves to that read (`dns` and `eventConfig`); and the call is a pure read, so
 //! paging leaves every later reader seeing the same set.
 //!
 //! The rows span:
@@ -35,6 +36,15 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::error_contract::{call, create_api, router, Answer};
 use crate::event_api::{create_event_api, event_config, AUTHENTICATION_TYPES};
+
+/// The members `GetApi` serves and a listing leaves to it. Source: the `Api` shape's `dns`
+/// and `eventConfig` members (`smithy_query(query="shape", shape="Api")`), against
+/// `ListApis`'s own documentation (`smithy_query(query="doc", shape="ListApis")`).
+///
+/// Shared with the suite that asserts the same rule over an API carrying every optional
+/// member (`crate::listing_entry_projections`), so the two cannot disagree about which
+/// members a listing holds back.
+pub(crate) const READ_ONLY_MEMBERS: &[&str] = &["dns", "eventConfig"];
 
 /// The counts of `Api` resources an account is listed at: none, one, several, a count
 /// that pages several times over at the smaller page sizes, and the whole of what an
@@ -224,10 +234,12 @@ async fn every_page_size_walks_the_whole_account_in_one_order() {
     }
 }
 
-/// Each listed entry is the record `GetApi` answers for that id, member for member — so
-/// a listing projects the stored API rather than a summary of it.
+/// Each listed entry is the record `GetApi` answers for that id, member for member, apart
+/// from the two members a listing leaves to that read — "`ListApis` returns only the high
+/// level API details. For more detailed information about an API, use `GetApi`" — so a
+/// listing projects the stored API rather than a record of its own.
 #[tokio::test]
-async fn a_listed_entry_is_the_record_get_answers() {
+async fn a_listed_entry_is_the_record_get_answers_without_the_members_the_read_serves() {
     let router = router();
     // One API per `AuthenticationType`, so the projection is asserted on every kind of
     // authorization configuration the model declares.
@@ -244,11 +256,25 @@ async fn a_listed_entry_is_the_record_get_answers() {
                 "case listed {api_id:?} at maxResults {max_results:?}: expected GetApi 200, got \
                  {read:?}"
             );
+            let mut expected = read.body["api"].clone();
+            if let Some(members) = expected.as_object_mut() {
+                for held_back in READ_ONLY_MEMBERS {
+                    assert!(
+                        members.remove(*held_back).is_some(),
+                        "case listed {api_id:?} at maxResults {max_results:?}: expected GetApi to \
+                         serve {held_back:?}, got {read:?}"
+                    );
+                    assert!(
+                        entry[held_back].is_null(),
+                        "case listed {api_id:?} at maxResults {max_results:?}: expected the \
+                         listing to leave {held_back:?} to GetApi, got {entry:?}"
+                    );
+                }
+            }
             assert_eq!(
-                &read.body["api"], entry,
+                &expected, entry,
                 "case listed {api_id:?} at maxResults {max_results:?}: expected the listing to \
-                 answer the stored record {:?}, got {entry:?}",
-                read.body["api"]
+                 answer the stored record {expected:?}, got {entry:?}"
             );
         }
     }

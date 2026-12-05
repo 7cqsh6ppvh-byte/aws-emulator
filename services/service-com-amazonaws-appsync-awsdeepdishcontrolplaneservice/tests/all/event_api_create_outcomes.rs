@@ -234,7 +234,9 @@ async fn an_admitted_create_is_answered_from_the_record_both_readers_report() {
             "case {case:?}: expected the requested tags back, got {api:?}"
         );
 
-        // The two readers of the stored record answer the body the create answered.
+        // The read answers the body the create answered, and the listing answers it apart
+        // from the two members it leaves to that read ("ListApis returns only the high level
+        // API details. For more detailed information about an API, use GetApi").
         let read = call(&router, "GET", &format!("/v2/apis/{api_id}"), None).await;
         assert_eq!(
             read.status, 200,
@@ -244,10 +246,19 @@ async fn an_admitted_create_is_answered_from_the_record_both_readers_report() {
             read.body["api"], api,
             "case {case:?}: expected GetApi to answer the created API {api:?}, got {read:?}"
         );
+        let mut summary = api.clone();
+        if let Some(members) = summary.as_object_mut() {
+            for held_back in ["dns", "eventConfig"] {
+                assert!(
+                    members.remove(held_back).is_some(),
+                    "case {case:?}: expected the create to answer {held_back:?}, got {api:?}"
+                );
+            }
+        }
         assert_eq!(
             listed_api(&router, &api_id).await,
-            api,
-            "case {case:?}: expected ListApis to report the created API {api:?}"
+            summary,
+            "case {case:?}: expected ListApis to report the created API as {summary:?}"
         );
     }
 

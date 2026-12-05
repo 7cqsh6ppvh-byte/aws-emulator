@@ -226,7 +226,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The map that holds all of the contextual information for your resolver
-        // invocation": a context that is not a map carries no member the code could read,
+        // invocation": a context that does not PARSE is not a refusal of the call —
+        // "evaluates the given code and returns the response", whose `error` member is
+        // "the payload of the response error" — so the parser's own diagnosis of the
+        // document is this call's ANSWER, the way a diagnostic of the submitted code is
+        // ([`crate::state::unreadable_context`]).
+        if let Some(message) = crate::state::unreadable_context(&input.context) {
+            return Ok(EvaluateCodeOutput {
+                error: Some(EvaluateCodeErrorDetail {
+                    message: Some(message),
+                    code_errors: None,
+                }),
+                ..Default::default()
+            });
+        }
+        // A document that parses but is not a map carries no member the code could read,
         // so it is refused before anything runs.
         let context = match ::serde_json::from_str::<::serde_json::Value>(&input.context) {
             Ok(context) if context.is_object() => context,

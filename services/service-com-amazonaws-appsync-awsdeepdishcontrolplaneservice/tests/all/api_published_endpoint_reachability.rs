@@ -10,12 +10,13 @@
 //! > Every endpoint address an AppSync API publishes is an address of the server that
 //! > published it: `Api$dns` carries, per endpoint, the `host:port` of the socket that
 //! > endpoint is SERVED on — never a host belonging to another server. The create, every
-//! > read, the reply to an update and every listing of one API publish the same records,
-//! > each endpoint has a socket of its own, and no two APIs that exist at once publish the
-//! > same socket. So a client that takes those addresses out of the INVENTORY and dials
-//! > them reaches that API's data plane, and what it did there is counted in CloudWatch's
-//! > `AWS/AppSync` namespace under the dimensions of the API and the channel namespace that
-//! > served it.
+//! > read and the reply to an update publish the same records, each endpoint has a socket
+//! > of its own, and no two APIs that exist at once publish the same socket. A LISTING
+//! > carries the high level details alone — it names the API and leaves its records to
+//! > `GetApi` — so a client that finds the API in the INVENTORY, reads it and dials the
+//! > addresses that read published reaches that API's data plane, and what it did there is
+//! > counted in CloudWatch's `AWS/AppSync` namespace under the dimensions of the API and
+//! > the channel namespace that served it.
 //!
 //! The rows span what the rule generalises over: the authorization the API is configured
 //! for, how many providers it sets up, whether the projection carries `ownerContact` and
@@ -177,12 +178,14 @@ async fn every_projection_of_an_event_api_publishes_endpoints_this_emulator_answ
             );
         }
 
-        // And the listing, which is where a client that holds no id finds the API.
+        // And the listing, which is where a client that holds no id finds the API: it
+        // names the API and leaves the records to the read above — "ListApis returns only
+        // the high level API details. For more detailed information about an API, use
+        // GetApi".
         let entry = inventory(&router, &api_id).await;
-        assert_eq!(
-            addresses(case, "the listing", &entry),
-            published,
-            "case {case:?}: the listing must publish the records the create minted, got {entry}"
+        assert!(
+            entry["dns"].is_null(),
+            "case {case:?}: the listing must leave the records to GetApi, got {entry}"
         );
 
         // Each published address is a socket this emulator answers on: a client that dials
@@ -206,23 +209,39 @@ async fn every_projection_of_an_event_api_publishes_endpoints_this_emulator_answ
 }
 
 #[tokio::test]
-async fn traffic_dialled_at_the_addresses_the_inventory_published_is_counted_under_that_api() {
+async fn traffic_dialled_at_the_addresses_the_inventory_leads_to_is_counted_under_that_api() {
     let router = emulator();
-    let case = "an event api dialled at the records its listing published";
+    let case = "an event api dialled at the records the read its listing led to published";
     let namespace = "lifecycle";
     let created = create_event_api(&router, "Published Lifecycle").await;
     create_namespace(&router, &created.api_id, namespace, Some(FILTER_HANDLER)).await;
 
-    // The API as a client that found it in the inventory holds it: the two addresses below
-    // are the LISTING's, and nothing of the create's reply is dialed.
+    // The API as a client that found it in the inventory holds it: the listing names the
+    // API, the per-API read publishes its records, and nothing of the create's reply is
+    // dialled.
     let listing = inventory(&router, &created.api_id).await;
+    assert!(
+        listing["dns"].is_null(),
+        "case {case:?}: the listing must leave the records to GetApi, got {listing}"
+    );
+    let (status, read) = appsync(
+        &router,
+        "GET",
+        &format!("{COLLECTION}/{}", created.api_id),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetApi must answer 200, got {status} and {read}"
+    );
     let discovered = EventApi {
         api_id: created.api_id.clone(),
-        http: listing["dns"]["HTTP"]
+        http: read["api"]["dns"]["HTTP"]
             .as_str()
             .unwrap_or_default()
             .to_string(),
-        realtime: listing["dns"]["REALTIME"]
+        realtime: read["api"]["dns"]["REALTIME"]
             .as_str()
             .unwrap_or_default()
             .to_string(),

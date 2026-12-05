@@ -726,6 +726,57 @@ fn function_id_refusal(violations: &[Violation]) -> Option<Refused> {
         })
 }
 
+/// AppSync's own refusal for a constraint one of a MAP's VALUES broke, stated at the MAP
+/// MEMBER: the service's `BadRequestException` carrying one clause for that member, which
+/// quotes the map the request carried and lists the value shape's whole declared constraint
+/// set.
+///
+/// The framework's own walk checks a map's value shape on each ENTRY and reports it at that
+/// entry (`<map member>.<key>`) with the one constraint that failed, which addresses a
+/// member path no caller sent and names one bound where the service names the set. The
+/// CLAUSE is built by the layer that holds the request — the map a clause quotes is the
+/// value the member held, which no violation carries
+/// (`::service_common::submitted_collections::stated_map_value_clauses`, which owns that
+/// sentence, the set read off the operation's own input schema and every bound on what one
+/// clause may quote) — and is asked for here BY THE VIOLATION'S PATH, so a map that layer
+/// states no clause for keeps the framework's per-entry clause exactly as before.
+///
+/// Two entries of one map, and two constraints of one value, yield the SAME clause: it names
+/// the member, the whole map and the whole set, so one offending map is ONE validation error
+/// and the clause is stated once. The clauses are recited in the order this service recites
+/// them ([`recited`]) and the envelope is the framework's
+/// (`::service_common::validation_message::envelope_over`), as every other report of this
+/// file is.
+///
+/// `None` when no violation earns such a clause, which leaves every other refusal to the
+/// wordings the rest of this file states.
+fn map_value_refusal(
+    violations: &[Violation],
+    grouped: &dyn Fn(&str) -> Option<String>,
+) -> Option<Refused> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut states_a_map = false;
+    for violation in &recited(violations) {
+        let clause = match grouped(&violation.path) {
+            Some(clause) => {
+                states_a_map = true;
+                clause
+            }
+            None => violation.message(),
+        };
+        if !clauses.contains(&clause) {
+            clauses.push(clause);
+        }
+    }
+    if !states_a_map {
+        return None;
+    }
+    Some(Refused {
+        code: BAD_REQUEST_CODE.to_string(),
+        message: ::service_common::validation_message::envelope_over(&clauses)?,
+    })
+}
+
 /// AppSync's own refusal for a member whose value breaks the FORM its target shape
 /// declares — a `@length` bound or a `@pattern` — in the service's modelled
 /// `BadRequestException` (HTTP 400), carrying the framework's own constraint report as the
@@ -803,13 +854,25 @@ fn declared_form_refusal(violations: &[Violation]) -> Option<Refused> {
 /// * a `functionId` outside the form its target shape declares is its own
 ///   `BadRequestException` stating that identifier as invalid
 ///   ([`function_id_refusal`]), echoing neither the submitted id nor the expression;
+/// * a constraint one of a MAP's VALUES broke is its own `BadRequestException` stating ONE
+///   clause at the map MEMBER, quoting the map the request carried and listing the value
+///   shape's whole declared set ([`map_value_refusal`]), rather than the framework's clause
+///   about one entry;
 /// * a value that breaks the FORM its target shape declares — a `@length` bound or
 ///   a `@pattern` — is its own `BadRequestException` carrying the framework's own
 ///   constraint report ([`declared_form_refusal`]), because the sentence is right and
 ///   only the code was a shape no operation of this service models.
 ///
 /// Every other refusal keeps the framework's wording and code (`None`).
-pub(crate) fn stated_refusal(operation: Option<&str>, violations: &[Violation]) -> Option<Refused> {
+///
+/// `grouped_map_values` answers the clause a MAP member's own layer states for a violation
+/// of one of its VALUES, by that violation's path — `None` for every violation it states
+/// none for, and for the seam that holds no request to read one from.
+pub(crate) fn stated_refusal(
+    operation: Option<&str>,
+    violations: &[Violation],
+    grouped_map_values: &dyn Fn(&str) -> Option<String>,
+) -> Option<Refused> {
     resource_arn_refusal(violations)
         .or_else(|| authorizer_ttl_refusal(violations))
         .or_else(|| member_refusal(violations))
@@ -820,6 +883,7 @@ pub(crate) fn stated_refusal(operation: Option<&str>, violations: &[Violation]) 
         .or_else(|| tag_value_refusal(violations))
         .or_else(|| code_length_refusal(violations))
         .or_else(|| function_id_refusal(violations))
+        .or_else(|| map_value_refusal(violations, grouped_map_values))
         .or_else(|| declared_form_refusal(violations))
 }
 
@@ -1009,7 +1073,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // behind asks `stated_refusal` with the operation the request named, which is
         // what the few members worded differently by two operations need.
         match refusal {
-            Refusal::Invalid(violations) => stated_refusal(None, violations),
+            // The clause a MAP member's own layer states is built from the REQUEST, which
+            // this seam is not handed, so a violation of a map's values keeps the
+            // framework's per-entry clause here; the layer every operation of this service
+            // is served behind states it where the request is still in hand.
+            Refusal::Invalid(violations) => stated_refusal(None, violations, &|_| None),
             // Authentication refusals, and any refusal kind added later, keep the
             // framework's wording.
             _ => None,

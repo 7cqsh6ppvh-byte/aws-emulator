@@ -14,7 +14,8 @@
 //! 3. a namespace's authorization override is valid only where the API's own
 //!    authorization providers set its type up, on either override member;
 //! 4. a listing reports the stored namespaces in one stable order, cut into pages a
-//!    `nextToken` resumes, and withholds the code handlers the reader serves;
+//!    `nextToken` resumes, and carries the same members the reader serves — their code
+//!    handlers among them;
 //! 5. an update REPLACES the namespace's configuration and leaves its identity and
 //!    creation instant alone;
 //! 6. a namespace is addressed by name under its own `Api`, so a name no namespace of
@@ -639,10 +640,10 @@ async fn an_override_outside_the_configured_providers_is_refused() {
 }
 
 /// Rule 4: the listing reports the stored namespaces in one stable order, pages on
-/// `maxResults` with a `nextToken` that resumes, and withholds the code handlers the
-/// reader serves.
+/// `maxResults` with a `nextToken` that resumes, and carries every member the reader
+/// serves — the code handlers among them.
 #[tokio::test]
-async fn the_listing_pages_the_stored_namespaces_without_their_code_handlers() {
+async fn the_listing_pages_the_stored_namespaces_with_their_code_handlers() {
     let router = router();
     let api_id = create_event_api(&router, "Events_listing", &["API_KEY"]).await;
     let other_api = create_event_api(&router, "Events_listing_other", &["API_KEY"]).await;
@@ -693,24 +694,25 @@ async fn the_listing_pages_the_stored_namespaces_without_their_code_handlers() {
         .as_array()
         .unwrap_or(&Vec::new())
     {
-        assert!(
-            namespace["codeHandlers"].is_null(),
-            "case the whole listing: expected high-level details without the code \
-             handlers, got {namespace:?}"
+        let name = namespace["name"].as_str().unwrap_or_default();
+        assert_eq!(
+            namespace["codeHandlers"].as_str(),
+            Some(seed_handlers(name).as_str()),
+            "case the whole listing: expected the entry to carry the stored code handlers, \
+             got {namespace:?}"
         );
         assert!(
             namespace["channelNamespaceArn"].as_str().is_some()
                 && namespace["created"].as_f64().is_some(),
-            "case the whole listing: expected the namespace's identity in the summary, \
+            "case the whole listing: expected the namespace's identity in the entry, \
              got {namespace:?}"
         );
-        // The reader is where the code handlers live.
-        let name = namespace["name"].as_str().unwrap_or_default();
+        // And the entry is the body the reader answers, member for member.
         let read = get_namespace(&router, &api_id, name).await;
         assert_eq!(
-            read.body["channelNamespace"]["codeHandlers"].as_str(),
-            Some(seed_handlers(name).as_str()),
-            "case the reader for {name:?}: expected the stored code handlers, got {read:?}"
+            &read.body["channelNamespace"],
+            namespace,
+            "case the reader for {name:?}: expected the entry the listing carried, got {read:?}"
         );
     }
 
