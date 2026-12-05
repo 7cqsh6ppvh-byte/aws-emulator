@@ -234,18 +234,30 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
             };
             let key = cluster.primary_node_key(region);
             // The programs the node's own applications installed: the Hadoop distribution,
-            // beside the Python interpreter every Amazon EMR release ships on a node
+            // the MapReduce examples and the S3DistCp tool an Amazon EMR release installs
+            // beside it, and the Python interpreter every Amazon EMR release ships on a node
             // ([`super::node_interpreter`]).
             let interpreter = node_python_interpreter();
+            let tools = ::service_common::posix_shell_session::layered(
+                Box::new(MapReduceExamples) as Box<dyn EnvironmentPrograms>,
+                Box::new(step_dist_cp(cli.clone())) as Box<dyn EnvironmentPrograms>,
+            );
+            let node_programs = ::service_common::posix_shell_session::layered(tools, interpreter);
+            // The cluster's own filesystem over Amazon S3 writes under the encryption its
+            // security configuration selected, so the program EMRFS reaches the store through
+            // is the command's own CLI applying it ([`super::emrfs_encryption`]).
+            let emrfs = cli
+                .clone()
+                .map(|objects| objects.applying(store.cluster_emrfs_encryption(cluster_id)));
             StepNode {
                 disk: cluster.node_disk(&key),
                 key,
-                programs: Some(match cluster_hadoop_cli(cluster, cli.clone()) {
+                programs: Some(match cluster_hadoop_cli(cluster, emrfs) {
                     Some(hadoop) => ::service_common::posix_shell_session::layered(
                         Box::new(hadoop) as Box<dyn EnvironmentPrograms>,
-                        interpreter,
+                        node_programs,
                     ),
-                    None => interpreter,
+                    None => node_programs,
                 }),
             }
         };

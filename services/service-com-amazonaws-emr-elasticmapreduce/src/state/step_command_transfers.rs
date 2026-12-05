@@ -71,6 +71,16 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 
 use super::*;
 
+/// How many keys ONE listing reports.
+///
+/// CHOSEN: the ceiling on what one command of a step's command line costs, far above the keys a
+/// place a command lists holds.
+const MAX_LISTED_KEYS: usize = 1024;
+
+/// How a listing writes the instant an object was last written: the format the CLI's own
+/// listing prints it in.
+const LISTED_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+
 /// The name a command line invokes the AWS CLI by.
 pub const OBJECT_CLI_PROGRAM: &str = "aws";
 
@@ -79,10 +89,12 @@ const S3_COMMAND_GROUP: &str = "s3";
 
 /// The commands of that group this program performs, as the CLI spells them: `cp` ("copies a
 /// local file or S3 object to another location locally or in S3"), `mv` ("moves a local file
-/// or S3 object to another location locally or in S3") and `rm` ("deletes an S3 object").
+/// or S3 object to another location locally or in S3"), `rm` ("deletes an S3 object") and `ls`
+/// ("list S3 objects and common prefixes under a prefix"), the one of them that reports rather
+/// than carries.
 /// SOURCE: the `aws s3` command reference. Every other command of the group — and every
 /// other group — is one this program performs nothing of.
-pub const PERFORMED_S3_COMMANDS: [&str; 3] = ["cp", "mv", "rm"];
+pub const PERFORMED_S3_COMMANDS: [&str; 4] = ["cp", "mv", "rm", "ls"];
 
 /// How a command line addresses an object in Amazon S3: `s3://<bucket>/<key>`, the form the
 /// CLI's S3 commands take. The other schemes this crate reads an object under
@@ -167,6 +179,10 @@ pub struct StepObjectCli {
     credential: HeldCredential,
     /// The instant this command's transfers have spent [`TRANSFER_BUDGET`].
     deadline: ::std::time::Instant,
+    /// The server-side encryption a write through this program APPLIES, where it is the
+    /// cluster's own filesystem over Amazon S3 that writes ([`Self::applying`]): the CLI's own
+    /// `aws s3` commands are the Amazon S3 API rather than that filesystem, so they carry none.
+    encryption: Option<EmrfsEncryption>,
 }
 
 /// What a step's calls PRESENT, as the environment that makes them holds it.
@@ -217,6 +233,9 @@ pub fn step_object_cli<Eng: Send + Sync + 'static>(
         region: region.to_string(),
         credential,
         deadline: ::std::time::Instant::now() + TRANSFER_BUDGET,
+        // The CLI's own commands apply no encryption of the cluster's: what they ask for is
+        // what the request itself carries.
+        encryption: None,
     })
 }
 
@@ -286,6 +305,22 @@ fn object_shown(object: &S3Object) -> String {
     format!("{S3_SCHEME}{}/{}", object.bucket, object.key)
 }
 
+/// The PLACE `written` addresses: the bucket, and the key prefix under it, which is what the
+/// CLI's listing takes as its one end.
+///
+/// `None` when `written` is no Amazon S3 address at all. A prefix is taken as the command
+/// writes it — the CLI lists "objects and common prefixes under a prefix", and a prefix the
+/// command line ended with the separator covers what lies under that place while one it did not
+/// covers every key that starts with those characters.
+fn addressed_place(written: &str) -> Option<(String, String)> {
+    let rest = written.strip_prefix(S3_SCHEME)?;
+    let (bucket, prefix) = match rest.split_once('/') {
+        Some((bucket, prefix)) => (bucket, prefix),
+        None => (rest, ""),
+    };
+    (!bucket.is_empty()).then(|| (bucket.to_string(), prefix.to_string()))
+}
+
 /// What one `aws s3` command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Requested {
@@ -299,6 +334,12 @@ enum Requested {
     },
     /// `rm`: the object deleted.
     Remove { target: S3Object },
+    /// `ls`: the objects and the common prefixes under a prefix, reported.
+    Listed {
+        bucket: String,
+        /// The prefix, empty for the bucket's own root.
+        prefix: String,
+    },
 }
 
 /// One invocation of the CLI: the transfer it asks for, and the Region its calls are made in
@@ -362,6 +403,15 @@ fn requested(arguments: &[String]) -> Option<Invocation> {
             Requested::Remove {
                 target: addressed_object(target)?,
             }
+        }
+        // `ls` takes ONE end, which is a place of the store rather than an object: the bucket
+        // and the prefix under it whose objects and common prefixes it reports.
+        "ls" => {
+            let [place] = operands[..] else {
+                return None;
+            };
+            let (bucket, prefix) = addressed_place(place)?;
+            Requested::Listed { bucket, prefix }
         }
         // `cp` and `mv` take the two ends, at least one of which is in the object store: a
         // transfer between two local paths reaches no store, so it is not a transfer this
@@ -452,6 +502,19 @@ impl StepObjectCli {
         }
     }
 
+    /// The same program whose WRITES apply `encryption`, which is what the cluster's own
+    /// filesystem over Amazon S3 writes under ([`super::emrfs_encryption`]).
+    ///
+    /// Everything else about it is unchanged — the same credential, the same budget, the same
+    /// Region — because it is the same program making the call.
+    #[must_use]
+    pub(super) fn applying(&self, encryption: Option<EmrfsEncryption>) -> Self {
+        Self {
+            encryption,
+            ..self.clone()
+        }
+    }
+
     /// Perform one asked-for transfer and answer what the command exits with and the line it
     /// wrote, the way the CLI reports one.
     ///
@@ -474,6 +537,7 @@ impl StepObjectCli {
                     format!("delete failed: {} {detail}", object_shown(target)),
                 ),
             },
+            Requested::Listed { bucket, prefix } => self.listing(bucket, prefix),
             Requested::Carry {
                 from,
                 to,
@@ -524,6 +588,58 @@ impl StepObjectCli {
                     None => reported(TRANSFER_SUCCEEDED, format!("{did}: {shown}")),
                 }
             }
+        }
+    }
+
+    /// What `aws s3 ls` reports for one place of the store: the common prefixes under it and
+    /// then its objects, in the order the store lists their keys.
+    ///
+    /// The CLI prints a prefix as the `PRE` entry it is, and an object as the instant of its
+    /// last write, the bytes it holds and its name under the place — the two lines the command
+    /// reference shows. The status is the CLI's own: zero for a listing the store answered,
+    /// [`TRANSFER_FAILED`] for a place it refused — a bucket it holds nothing under, or one this
+    /// credential may not list — which is what the command reports rather than an empty listing
+    /// for a place nothing answered about.
+    ///
+    /// A place the store holds nothing under is an EMPTY listing and a success: a prefix names
+    /// no resource of its own, so there is nothing for the store to refuse.
+    fn listing(&self, bucket: &str, prefix: &str) -> ProgramOutcome {
+        let listed = match self.listed_objects(bucket, prefix, MAX_LISTED_KEYS) {
+            Ok(listed) => listed,
+            Err(detail) => return reported(TRANSFER_FAILED, detail),
+        };
+        let mut places: Vec<String> = Vec::new();
+        let mut objects: Vec<String> = Vec::new();
+        for object in listed {
+            let Some(under) = object.key.strip_prefix(prefix) else {
+                continue;
+            };
+            // A key with the separator still in it lies under a common PREFIX of this place,
+            // which the listing reports once however many objects it holds.
+            if let Some((place, _rest)) = under.split_once('/') {
+                let shown = format!("{place}/");
+                if !places.contains(&shown) {
+                    places.push(shown);
+                }
+                continue;
+            }
+            if under.is_empty() {
+                continue;
+            }
+            let written_at = object
+                .modified
+                .map(|at| super::hadoop_cli::rendered_time(at, LISTED_TIME_FORMAT))
+                .unwrap_or_default();
+            objects.push(format!("{written_at} {:>10} {under}", object.size));
+        }
+        let mut output: Vec<String> = places
+            .into_iter()
+            .map(|place| format!("{:>10} {place}", "PRE"))
+            .collect();
+        output.extend(objects);
+        ProgramOutcome {
+            status: TRANSFER_SUCCEEDED,
+            output,
         }
     }
 
@@ -810,6 +926,17 @@ impl StepObjectCli {
                 .put_object()
                 .bucket(&address.bucket)
                 .key(&address.key)
+                // The server-side encryption this program's writes apply, where it is the
+                // cluster's filesystem writing: the mode its security configuration selected,
+                // which is then what a read of the object reports.
+                .set_server_side_encryption(self.encryption.as_ref().map(|encryption| {
+                    ::aws_sdk_s3::types::ServerSideEncryption::from(encryption.algorithm.as_str())
+                }))
+                .set_ssekms_key_id(
+                    self.encryption
+                        .as_ref()
+                        .and_then(|encryption| encryption.kms_key.clone()),
+                )
                 .body(::aws_sdk_s3::primitives::ByteStream::from(
                     contents.as_bytes().to_vec(),
                 ))

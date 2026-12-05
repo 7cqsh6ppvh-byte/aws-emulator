@@ -687,9 +687,13 @@ impl HadoopCli {
                 }
             };
             for (under, entry) in &entries {
-                // A filesystem that keeps no instant for an entry has no listing in this
-                // format to print for it.
-                let written_at = rendered_time(entry.modified?, LISTING_TIME_FORMAT);
+                // A filesystem that keeps no instant for an entry — a place of the object
+                // store, which is a directory no write of its own ever made — lists the epoch
+                // for it, which is the instant such a synthetic directory carries.
+                let written_at = rendered_time(
+                    entry.modified.unwrap_or(::std::time::SystemTime::UNIX_EPOCH),
+                    LISTING_TIME_FORMAT,
+                );
                 let (permissions, copies) = match entry.kind {
                     EntryKind::Directory => (DIRECTORY_PERMISSIONS, "-".to_string()),
                     _ => (
@@ -776,7 +780,10 @@ fn resolved_paths(written: &[&str], local: bool) -> Option<Vec<HadoopPath>> {
 }
 
 /// `at` as a command of the distribution prints an instant, in UTC.
-fn rendered_time(at: ::std::time::SystemTime, format: &str) -> String {
+///
+/// `pub(super)` because the AWS CLI's own listing prints an instant the same way, in its own
+/// format ([`super::step_command_transfers`]), rather than keeping a second rendering.
+pub(super) fn rendered_time(at: ::std::time::SystemTime, format: &str) -> String {
     ::chrono::DateTime::<::chrono::Utc>::from(at)
         .format(format)
         .to_string()

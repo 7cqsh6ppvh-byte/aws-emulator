@@ -74,7 +74,18 @@ CAST_TYPES = {
 }
 
 # The aggregate functions an expression may name.
-AGGREGATES = ("sum", "count", "min", "max", "avg", "mean", "first", "last")
+AGGREGATES = (
+    "sum",
+    "count",
+    "min",
+    "max",
+    "avg",
+    "mean",
+    "first",
+    "last",
+    "collect_list",
+    "collect_set",
+)
 
 
 def type_of(value):
@@ -180,6 +191,16 @@ def values_aggregate(function, values, ignore_nulls=False):
     if function == "count":
         return len([value for value in values if value is not None]), BIGINT
     held = [value for value in values if value is not None]
+    if function in ("collect_list", "collect_set"):
+        # "Collects the values ... into a list": the values the group holds, which a set
+        # collects once each. A null is no value of a column, so neither collects one.
+        if function == "collect_set":
+            unique = []
+            for value in held:
+                if value not in unique:
+                    unique.append(value)
+            held = unique
+        return held, "array<%s>" % (type_of(held[0]) if held else VOID,)
     if function in ("first", "last"):
         taken = held if ignore_nulls else list(values)
         if not taken:
@@ -540,6 +561,28 @@ class Column(object):
     def endswith(self, other):
         return self._binary(
             other, "endswith", lambda left, right: str(left).endswith(str(right))
+        )
+
+    def like(self, other):
+        """`LIKE`: whether this expression's text matches the pattern, where `%` stands for
+        any run of characters and `_` for any one of them.
+
+        The matching is the one the SQL expression grammar performs for the operator
+        ([`pyspark.sql.expression`]), so a pattern means the same thing written in either
+        form.
+        """
+        from pyspark.sql.expression import like_matching
+
+        return self._binary(other, "LIKE", like_matching)
+
+    def rlike(self, other):
+        """`RLIKE`: whether this expression's text matches the regular expression."""
+        import re
+
+        return self._binary(
+            other,
+            "RLIKE",
+            lambda left, right: re.search(str(right), str(left)) is not None,
         )
 
     def substr(self, startPos, length):

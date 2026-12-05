@@ -463,12 +463,16 @@ impl HadoopFileSystems {
                         }));
                     }
                 }
-                // A place exists as long as something lies under it.
+                // A place exists as long as something lies under it — and a bucket's own ROOT
+                // exists as long as the BUCKET does, whatever it holds: the root is the
+                // filesystem itself, so an empty bucket is an empty directory rather than a
+                // path that is not there. A listing the store ANSWERED is that bucket
+                // answering; one it refused is the refusal above.
                 let prefix = place_prefix(key);
                 let listed = objects
                     .listed_objects(bucket, &prefix, 1)
                     .map_err(HadoopRefusal::Detail)?;
-                Ok((!listed.is_empty()).then_some(HadoopEntry {
+                Ok((!listed.is_empty() || prefix.is_empty()).then_some(HadoopEntry {
                     kind: EntryKind::Directory,
                     size: 0,
                     modified: None,

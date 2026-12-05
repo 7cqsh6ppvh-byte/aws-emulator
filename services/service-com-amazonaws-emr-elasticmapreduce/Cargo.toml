@@ -103,6 +103,10 @@ flate2 = "1"
 # produced) is escaped with the maintained escaper other crates of this workspace already
 # render HTML with (`state::notebook_output`).
 html-escape = "0.2"
+# `regex`: the `--groupBy`/`--srcPattern` expressions of a step's S3DistCp command line are
+# matched with the maintained regular-expression engine other crates of this workspace already
+# match caller-supplied expressions with, rather than by hand (`state::s3_dist_cp`).
+regex = "1.13"
 # `sha2` and `hex`: the USERNAME of a cluster's session credentials is a digest of the cluster
 # and the identity the session belongs to, so one pair always identifies one session and two
 # pairs never share it (`state::session_credentials`).
@@ -128,6 +132,11 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # service mounted beside Amazon EMR on ONE engine: the code that runs is the code a client
 # put in the bucket, and the output is a real object.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# A security configuration selecting SSE-KMS names an AWS KMS key, and the EMRFS writes of a
+# cluster using it are made under that key: the suite that asserts what such a write reports
+# creates the key through AWS KMS itself, mounted on the same engine, so the key the write names
+# is a key that service really holds.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # A cluster's Availability Zone is the zone of the subnet its launch placed it in, which is
 # Amazon EC2's resource: the suite that asserts the resolved placement creates the VPC and
 # the subnet through Amazon EC2 itself, mounted on the same engine.

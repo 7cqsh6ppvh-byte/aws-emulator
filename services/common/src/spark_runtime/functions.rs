@@ -355,6 +355,86 @@ def countDistinct(col, *cols):
     return aggregate("count", tupled, True)
 
 
+def collect_list(col):
+    """Every value the group holds for the column, in the order the rows hold them."""
+    return aggregate("collect_list", _as_column(col))
+
+
+def collect_set(col):
+    """The DISTINCT values the group holds for the column."""
+    return aggregate("collect_set", _as_column(col))
+
+
+def array(*cols):
+    """One column holding the values of the columns named, as a list per row."""
+    held = [_as_column(each) for each in _flat(cols)]
+
+    def read(row):
+        return [each.of(row) for each in held]
+
+    return Column(
+        "array(%s)" % (", ".join(each._name for each in held),),
+        read,
+    )
+
+
+def input_file_name():
+    """The name of the file the row being read came from.
+
+    "Creates a string column for the file name of the current Spark task" — a row read from a
+    source carries the file it was read from ([`pyspark.sql.DataFrameReader`]), so a
+    projection of this answers that file; a row no read produced — one the program named by
+    its own values — carries none, which is the empty string this answers for it, exactly as
+    Spark answers for a row outside a file scan.
+    """
+
+    def read(row):
+        return getattr(row, "_input_file", "") or ""
+
+    return Column("input_file_name()", read)
+
+
+def broadcast(df):
+    """The dataset itself, marked for a broadcast join.
+
+    "Marks a DataFrame as small enough for use in broadcast joins" — which is a hint for the
+    planner about how a join is run, and what a join computes does not change with it.
+    """
+    return df
+
+
+def udf(f=None, returnType=None, **named):
+    """A function of this program made into a column expression.
+
+    "Creates a user defined function (UDF)": the expression answers what `f` makes of the
+    values the columns it is given hold for each row, which is what a UDF computes. Used as a
+    decorator (`@udf`) or as a call (`udf(f, StringType())`), the two forms PySpark takes it
+    in; the declared return type names what the values are read back as and changes nothing
+    about what `f` answered.
+    """
+    if f is None or not callable(f):
+        # The decorator form: `@udf(returnType=…)` answers the decorator itself.
+        held_type = returnType if returnType is not None else f
+
+        def decorate(function):
+            return udf(function, held_type)
+
+        return decorate
+
+    def called(*cols):
+        held = [_as_column(each) for each in _flat(cols)]
+
+        def read(row):
+            return f(*[each.of(row) for each in held])
+
+        return Column(
+            "%s(%s)" % (getattr(f, "__name__", "udf"), ", ".join(each._name for each in held)),
+            read,
+        )
+
+    return called
+
+
 def count_distinct(col, *cols):
     return countDistinct(col, *cols)
 
@@ -376,11 +456,15 @@ def _flat(cols):
 
 __all__ = [
     "abs",
+    "array",
     "asc",
     "avg",
+    "broadcast",
     "ceil",
     "coalesce",
     "col",
+    "collect_list",
+    "collect_set",
     "column",
     "concat",
     "concat_ws",
@@ -391,6 +475,7 @@ __all__ = [
     "expr",
     "first",
     "floor",
+    "input_file_name",
     "isnotnull",
     "isnull",
     "last",
@@ -409,6 +494,7 @@ __all__ = [
     "sum",
     "sum_distinct",
     "trim",
+    "udf",
     "upper",
     "when",
 ]

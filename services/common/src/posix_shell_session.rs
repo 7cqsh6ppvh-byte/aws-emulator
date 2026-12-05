@@ -823,6 +823,103 @@ impl ArithmeticVariables for NoVariables {
     }
 }
 
+/// What expanding ONE word of a command line came to: the text of it, and where the expansion
+/// of the program's own operands put a FIELD BOUNDARY inside it.
+///
+/// Every expansion but one contributes TEXT to the field being built, so a word carrying them
+/// comes to the one field it is written as. The exception is the expansion of the operands
+/// (`$@`), which "initially produc[es] one field for each" of them (POSIX, Special Parameters):
+/// the first operand continues the field being built, each one after it starts a field of its
+/// own, and the last is left open so that text written after the expansion continues it. A word
+/// nothing was written into at all is NO field — which is what that expansion of a program given
+/// no operands comes to.
+#[derive(Debug, Default, Clone)]
+struct ExpandedWord {
+    /// The fields written so far, in order; empty until something is written.
+    fields: Vec<String>,
+}
+
+impl ExpandedWord {
+    /// Write `text` into the field being built, starting one where nothing has been written
+    /// yet: a quoted empty string is a field, which is what the empty argument is written as.
+    fn written_text(&mut self, text: &str) {
+        if self.fields.is_empty() {
+            self.fields.push(String::new());
+        }
+        if let Some(field) = self.fields.last_mut() {
+            field.push_str(text);
+        }
+    }
+
+    /// Write the program's OPERANDS: one field each, the first continuing the field being built
+    /// and the last left open for whatever the word writes after them. No operand at all writes
+    /// nothing, so a word that is nothing but this expansion comes to no field.
+    fn written_operands(&mut self, operands: &[String]) {
+        let Some((first, rest)) = operands.split_first() else {
+            return;
+        };
+        self.written_text(first);
+        for operand in rest {
+            self.fields.push(operand.clone());
+        }
+    }
+
+    /// Write what one piece of the word came to.
+    fn take(&mut self, addition: Addition) {
+        match addition {
+            Addition::Text(text) => self.written_text(&text),
+            Addition::Operands(operands) => self.written_operands(&operands),
+            Addition::Fields(word) => {
+                let mut fields = word.fields.into_iter();
+                if let Some(first) = fields.next() {
+                    self.written_text(&first);
+                }
+                for field in fields {
+                    self.fields.push(field);
+                }
+            }
+        }
+    }
+
+    /// How many bytes of text this word holds, which is what an expansion bound is spent on.
+    fn bytes(&self) -> usize {
+        self.fields.iter().map(String::len).sum()
+    }
+
+    /// This word as ONE value: its fields joined by one space, which is what a context that
+    /// takes no field — an assignment, a redirection target, a pattern — reads.
+    fn joined(&self) -> String {
+        self.fields.join(" ")
+    }
+
+    /// The fields this word came to.
+    fn fields(self) -> Vec<String> {
+        self.fields
+    }
+}
+
+/// What ONE piece of a word contributes to it ([`ExpandedWord::take`]).
+#[derive(Debug, Clone)]
+enum Addition {
+    /// Text, which continues the field being built.
+    Text(String),
+    /// The program's own operands, one field each.
+    Operands(Vec<String>),
+    /// What a quoted sequence inside the word came to, which carries its own boundaries.
+    Fields(ExpandedWord),
+}
+
+impl Addition {
+    /// How many bytes of text this piece adds.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Operands(operands) => operands.iter().map(String::len).sum(),
+            Self::Fields(word) => word.bytes(),
+        }
+    }
+}
+
 /// Whether the result of expanding `text` is SPLIT into fields: a word is split when it carries
 /// an expansion and none of that expansion is quoted.
 ///
@@ -1573,6 +1670,11 @@ pub struct ShellSession {
     /// The command substitutions being captured, innermost last: while one is open, what a
     /// command writes to standard output is ITS value rather than the session's output.
     captures: Vec<Capture>,
+    /// How many captures are open at the one a COMPOUND command's `2>&1` applies to, where
+    /// such a command is running ([`Self::run_redirected_compound`]): while that is the
+    /// innermost capture, the diagnostics of the commands inside that compound command reach
+    /// it beside their output. `None` while no such command is running.
+    errors_into_capture: Option<usize>,
     /// For each command substitution being performed, innermost last, what the session's
     /// variable store has to be put back to when it ends: the value it held for each name the
     /// substituted commands touched, before they did. A substitution is a SUBSHELL, and this
@@ -1863,6 +1965,7 @@ impl ShellSession {
             programs: None,
             volume: None,
             captures: Vec::new(),
+            errors_into_capture: None,
             substitution_undo: Vec::new(),
             last_substitution_status: None,
             substitutions_left: config.bounds.substitutions,
@@ -1981,9 +2084,11 @@ impl ShellSession {
     /// on — what a caller that runs a SCRIPT with operands hands it.
     ///
     /// A session given none holds none, and then every positional parameter expands to
-    /// nothing, which is what an unset parameter expands to. Field splitting is a form no
-    /// session performs, so `$@` and `$*` are both the operands joined by one space
-    /// ([`Self::expand_parameter`]).
+    /// nothing, which is what an unset parameter expands to. `$@` expands to ONE FIELD PER
+    /// operand, so a program given its caller's operands through it receives exactly those
+    /// operands however many blanks, quotes or metacharacters they carry
+    /// ([`Self::expand_parameter_addition`]); `$*` is the operands joined by one space, which
+    /// is what that form is for.
     #[must_use]
     pub fn with_arguments(mut self, arguments: Vec<String>) -> Self {
         self.positional = arguments;
@@ -2476,7 +2581,9 @@ impl ShellSession {
     }
 
     /// Perform a compound command whose STANDARD OUTPUT is redirected: `{ …; } > PATH`,
-    /// and the `>> PATH` form that adds to what the file holds.
+    /// and the `>> PATH` form that adds to what the file holds — with the DUPLICATION of
+    /// standard error onto it (`2>&1`) beside them, which is how a script writes a transcript
+    /// of several commands into one file.
     ///
     /// "The redirection applies to the compound command as a whole", so what every command
     /// inside it wrote is ONE write of that file — which is how a script that builds a file
@@ -2485,12 +2592,14 @@ impl ShellSession {
     /// does ([`Self::run_simple_command`]), and a write the tree will not take leaves the
     /// tree as it was and answers as a command that could not be run.
     ///
-    /// Only standard output is redirected here: a compound command redirecting another
-    /// descriptor is a form this session does not perform, since the commands INSIDE it are
-    /// what redirect their own input and diagnostics. NOTHING of such a command is performed,
-    /// so none of its redirections takes effect either: the diagnostic goes where this
-    /// session's diagnostics go rather than into a file a redirection this command never
-    /// performed named.
+    /// With `2>&1` the DIAGNOSTICS of the commands inside it reach that same file, in the order
+    /// they were written beside the output: the duplication applies to the whole compound
+    /// command, so a command inside it that wrote nothing but a diagnostic is still part of the
+    /// transcript — unless that command redirected its own standard error, which is its own
+    /// redirection and takes precedence. A compound command redirecting ANOTHER descriptor is a
+    /// form this session does not perform; NOTHING of such a command is performed, so none of
+    /// its redirections takes effect either and the diagnostic goes where this session's
+    /// diagnostics go rather than into a file a redirection this command never performed named.
     fn run_redirected_compound(
         &mut self,
         compound: &::brush_parser::ast::CompoundCommand,
@@ -2505,6 +2614,8 @@ impl ShellSession {
         let Some((path, append)) = redirections.out.take() else {
             return self.not_performed(REDIRECTION_NOT_PERFORMED, &Redirections::default());
         };
+        // `2>&1`: the diagnostics of the commands inside go to the same file as their output.
+        let errors_too = ::std::mem::take(&mut redirections.error_to_out);
         if redirections != Redirections::default() {
             // Another descriptor was redirected beside standard output, which is not a
             // form performed here.
@@ -2517,7 +2628,15 @@ impl ShellSession {
             limit: self.config.bounds.file_bytes,
             ..Capture::default()
         });
+        // The duplication is remembered against THIS capture, so a command substitution opened
+        // inside the compound command captures its own command's output alone and the
+        // diagnostics written while it is open are not swept into it.
+        let held_errors = ::std::mem::replace(
+            &mut self.errors_into_capture,
+            errors_too.then_some(self.captures.len()),
+        );
         let status = self.run_compound(compound);
+        self.errors_into_capture = held_errors;
         let captured = self.captures.pop().unwrap_or_default();
         if captured.overflowed || !self.write_path(&path, &captured.text, append) {
             self.redirect_failed = true;
@@ -2872,23 +2991,33 @@ impl ShellSession {
     /// none: a run of them is one separator and leading or trailing ones leave no field, which
     /// is how a shell splits on blanks — so an expansion that came to nothing, or to blanks
     /// alone, contributes no field.
+    ///
+    /// The one expansion that comes to SEVERAL fields of its own is the program's own operands
+    /// ([`ExpandedWord`]): `"$@"` is one field per operand whatever each carries, which is how
+    /// a command line hands a program exactly the operands its caller was given.
     fn expanded_fields(&mut self, text: &str) -> Option<Vec<String>> {
-        let expanded = self.expand_word(text)?;
+        let expanded = self.expanded_word(text)?;
         if !splits_into_fields(text) {
-            return Some(vec![expanded]);
+            return Some(expanded.fields());
         }
         let separators = self
             .variable(FIELD_SEPARATOR_VARIABLE)
             .map_or_else(|| DEFAULT_FIELD_SEPARATORS.to_string(), str::to_string);
         // "If the value of IFS is null, no field splitting shall be performed."
         if separators.is_empty() {
-            return Some(vec![expanded]);
+            return Some(expanded.fields());
         }
         Some(
             expanded
-                .split(|character| separators.contains(character))
-                .filter(|field| !field.is_empty())
-                .map(str::to_string)
+                .fields()
+                .iter()
+                .flat_map(|field| {
+                    field
+                        .split(|character| separators.contains(character))
+                        .filter(|part| !part.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<String>>()
+                })
                 .collect(),
         )
     }
@@ -4033,6 +4162,12 @@ impl ShellSession {
             }
             return true;
         }
+        // A COMPOUND command that duplicated standard error onto its own redirected output
+        // takes the diagnostics of the commands inside it ([`Self::run_redirected_compound`]),
+        // so they reach the file that redirection names beside their output.
+        if self.errors_into_capture == Some(self.captures.len()) {
+            return self.write_stream(None, text);
+        }
         // Kept for the caller that reports the two streams separately ([`Self::errors`]),
         // and ALSO on the console of a session given a machine's tree, which is where a
         // guest's diagnostics are read — unless the caller reports the two as members of its
@@ -4280,13 +4415,20 @@ impl ShellSession {
     /// guard those paths apply is what keeps its recursion in range — which matters for text an
     /// earlier expansion MATERIALISED, since that text was never read when the line was.
     fn expand_word(&mut self, word: &str) -> Option<String> {
+        Some(self.expanded_word(word)?.joined())
+    }
+
+    /// [`Self::expand_word`] with the FIELD BOUNDARIES the expansion of the program's own
+    /// operands put inside the word kept ([`ExpandedWord`]), which is what the words of a
+    /// command line are read through ([`Self::expanded_fields`]).
+    fn expanded_word(&mut self, word: &str) -> Option<ExpandedWord> {
         if !within_parse_bounds(word, &self.config.bounds) {
             return None;
         }
         let options = ::brush_parser::ParserOptions::default();
         let pieces = ::brush_parser::word::parse(word, &options).ok()?;
         let expanded = self.expand_pieces(&pieces, self.config.bounds.word_depth, false)?;
-        self.expansion_left = self.expansion_left.checked_sub(expanded.len())?;
+        self.expansion_left = self.expansion_left.checked_sub(expanded.bytes())?;
         Some(expanded)
     }
 
@@ -4303,38 +4445,52 @@ impl ShellSession {
         pieces: &[::brush_parser::word::WordPieceWithSource],
         depth: usize,
         quoted: bool,
-    ) -> Option<String> {
+    ) -> Option<ExpandedWord> {
         let depth = depth.checked_sub(1)?;
-        let mut expanded = String::new();
+        let mut expanded = ExpandedWord::default();
         for piece in pieces {
             let addition = match &piece.piece {
                 ::brush_parser::word::WordPiece::Text(text)
-                | ::brush_parser::word::WordPiece::SingleQuotedText(text) => text.clone(),
+                | ::brush_parser::word::WordPiece::SingleQuotedText(text) => {
+                    Addition::Text(text.clone())
+                }
                 ::brush_parser::word::WordPiece::DoubleQuotedSequence(inner) => {
                     let inner = inner.clone();
-                    self.expand_pieces(&inner, depth, true)?
+                    // A double-quoted sequence carrying NOTHING is a field of its own — the
+                    // empty argument `""` is written for — while one whose pieces came to no
+                    // field at all contributes none, which is what `"$@"` of a program given
+                    // no operands expands to.
+                    if inner.is_empty() {
+                        Addition::Text(String::new())
+                    } else {
+                        Addition::Fields(self.expand_pieces(&inner, depth, true)?)
+                    }
                 }
-                ::brush_parser::word::WordPiece::EscapeSequence(text) => escaped(text, quoted),
+                ::brush_parser::word::WordPiece::EscapeSequence(text) => {
+                    Addition::Text(escaped(text, quoted))
+                }
                 ::brush_parser::word::WordPiece::ParameterExpansion(parameter) => {
-                    self.expand_parameter(parameter)?
+                    self.expand_parameter_addition(parameter)?
                 }
                 ::brush_parser::word::WordPiece::CommandSubstitution(program)
                 | ::brush_parser::word::WordPiece::BackquotedCommandSubstitution(program) => {
                     let program = program.clone();
-                    self.expand_substitution(&program)?
+                    Addition::Text(self.expand_substitution(&program)?)
                 }
                 ::brush_parser::word::WordPiece::ArithmeticExpression(expression) => {
                     let text = expression.value.clone();
-                    self.expand_arithmetic(&text)?
+                    Addition::Text(self.expand_arithmetic(&text)?)
                 }
                 ::brush_parser::word::WordPiece::AnsiCQuotedText(_)
                 | ::brush_parser::word::WordPiece::GettextDoubleQuotedSequence(_)
                 | ::brush_parser::word::WordPiece::TildeExpansion(_) => return None,
             };
-            if expanded.len().saturating_add(addition.len()) > self.config.bounds.expansion_bytes {
+            if expanded.bytes().saturating_add(addition.bytes())
+                > self.config.bounds.expansion_bytes
+            {
                 return None;
             }
-            expanded.push_str(&addition);
+            expanded.take(addition);
         }
         Some(expanded)
     }
@@ -4452,6 +4608,39 @@ impl ShellSession {
         Some(value.to_string())
     }
 
+    /// What ONE parameter expansion contributes to the word carrying it: the fields of it, for
+    /// the expansion that is about the program's own OPERANDS, and the value of it for every
+    /// other form ([`Self::expand_parameter`]).
+    ///
+    /// `$@` is "the positional parameters, starting from one, initially producing one field for
+    /// each" (POSIX, Special Parameters), so each operand is a field of its own whatever blanks,
+    /// quotes or metacharacters it carries — which is how a program a command line starts
+    /// receives exactly the operands its caller was given, and how `"$@"` of a program given
+    /// none expands to no field at all. `$*` is the operands joined, which is the other form and
+    /// is resolved as a value.
+    fn expand_parameter_addition(
+        &mut self,
+        parameter: &::brush_parser::word::ParameterExpr,
+    ) -> Option<Addition> {
+        if let ::brush_parser::word::ParameterExpr::Parameter {
+            parameter:
+                ::brush_parser::word::Parameter::Special(
+                    ::brush_parser::word::SpecialParameter::AllPositionalParameters {
+                        concatenate: false,
+                    },
+                ),
+            indirect: false,
+        } = parameter
+        {
+            // The operands, which are the positional parameters after the name the program
+            // was invoked under.
+            return Some(Addition::Operands(
+                self.positional.iter().skip(1).cloned().collect(),
+            ));
+        }
+        Some(Addition::Text(self.expand_parameter(parameter)?))
+    }
+
     /// The value a parameter expansion resolves to in this session.
     ///
     /// The plain form (`$NAME`, `${NAME}`) is the variable's value, empty when the session
@@ -4459,8 +4648,10 @@ impl ShellSession {
     /// the expansion names. A POSITIONAL parameter (`$1`, `${11}`) is the operand the program
     /// was given at that position ([`Self::with_arguments`]), and the special parameters a
     /// program reads its own operands through are the three that are about them: `$#` is how
-    /// many it was given, and `$@` and `$*` are those operands joined by one space, because
-    /// field splitting is a form no session performs. `$?` is resolved beside them — "the
+    /// many it was given, `$*` is those operands joined by one space, and `$@` is resolved
+    /// before this as the fields it is ([`Self::expand_parameter_addition`]) — the value read
+    /// here for it is the same joining, which is what a context that takes no field reads.
+    /// `$?` is resolved beside them — "the
     /// decimal exit status of the most recent pipeline", which is how a script reads whether
     /// the command before it succeeded. Every other form — a substring, a replacement, a
     /// length, an indirection, another special parameter — is one this session does not
@@ -4529,8 +4720,9 @@ impl ShellSession {
     /// session does not resolve, so the command carrying it is not run.
     ///
     /// `$#` is "the number of positional parameters", which is the operands and not the name
-    /// the program was invoked under; `$@` and `$*` are those operands, joined by one space,
-    /// because this session performs no field splitting; and `$?` is "the decimal exit status
+    /// the program was invoked under; `$*` is those operands joined by one space, and so is the
+    /// value read here for `$@`, whose own expansion into FIELDS happens before this
+    /// ([`Self::expand_parameter_addition`]); and `$?` is "the decimal exit status
     /// of the most recent pipeline" this session performed.
     fn special_parameter(
         &self,

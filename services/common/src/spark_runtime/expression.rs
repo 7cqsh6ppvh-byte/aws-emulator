@@ -317,6 +317,16 @@ def _like_matches(text, units):
     return at_unit == held
 
 
+def like_matching(text, spelled):
+    """Whether `text` matches the `LIKE` pattern `spelled`.
+
+    The one matching this grammar's own `LIKE` performs ([`_like`]), reached by the column
+    method that spells the same operator ([`pyspark.sql.column.Column.like`]) so the two forms
+    mean the same thing.
+    """
+    return _like_matches(str(text), _like_pattern(str(spelled)))
+
+
 def _like(held, pattern):
     """`LIKE`: whether the expression's text matches the pattern the other names.
 

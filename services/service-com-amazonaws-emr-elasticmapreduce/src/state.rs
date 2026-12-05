@@ -317,6 +317,21 @@ pub use hadoop_paths::*;
 mod hadoop_cli;
 pub use hadoop_cli::*;
 
+/// The AT-REST ENCRYPTION the EMRFS writes of a cluster apply, as its security configuration
+/// selects it — split out and re-exported the same way.
+mod emrfs_encryption;
+pub use emrfs_encryption::*;
+
+/// The MapReduce EXAMPLES driver a cluster's Hadoop distribution installs, which a step's
+/// command line runs an example with — split out and re-exported the same way.
+mod mapreduce_examples;
+pub use mapreduce_examples::*;
+
+/// The S3DistCp tool an Amazon EMR release installs, which a step's command line copies and
+/// aggregates objects with — split out and re-exported the same way.
+mod s3_dist_cp;
+pub use s3_dist_cp::*;
+
 /// WHEN that answer is given, and what one call may spend giving it: the queue side of the
 /// same concern, split out and re-exported the same way.
 mod command_step_run;

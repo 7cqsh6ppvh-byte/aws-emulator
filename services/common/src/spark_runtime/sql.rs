@@ -307,6 +307,27 @@ def _partition_of(within, column):
     return ""
 
 
+def _read_files(read):
+    """The files ONE read covers, in the order it took them in.
+
+    What a dataset is COMPOSED of, which is what `DataFrame.inputFiles` reports: the path of
+    every object the read resolved ([`pyspark.filesystem.source_objects`]).
+    """
+    return [held for held, _body in read]
+
+
+def _read_from(row, held):
+    """`row`, carrying the FILE it was read from.
+
+    A row a read produced came from one object, and `input_file_name()` is what a projection
+    answers that file with ([`pyspark.sql.functions.input_file_name`]) — so the file travels
+    with the row rather than as a column of the dataset, exactly as Spark keeps it out of the
+    schema. A row the program named by its own values carries none.
+    """
+    row._input_file = held
+    return row
+
+
 class DataFrameReader(object):
     """Where a dataset of rows is READ from: the objects its source path names.
 
@@ -414,7 +435,7 @@ class DataFrameReader(object):
         mode = self._parse_mode()
         columns = list(self._columns) if self._columns else None
         rows = []
-        for _held, body in read:
+        for held_file, body in read:
             fields = csv.reader(
                 io.StringIO(body.decode("utf-8")), delimiter=separator or ","
             )
@@ -453,8 +474,15 @@ class DataFrameReader(object):
                         )
                     if mode == PARSE_DROPMALFORMED:
                         continue
-                rows.append(Row(**record))
-        return DataFrame(rows, columns or [], 1, None, self._declared_types(columns))
+                rows.append(_read_from(Row(**record), held_file))
+        return DataFrame(
+            rows,
+            columns or [],
+            1,
+            None,
+            self._declared_types(columns),
+            _read_files(read),
+        )
 
     def _parse_mode(self):
         """How this read treats a record it cannot read, as its `mode` option names it."""
@@ -482,7 +510,7 @@ class DataFrameReader(object):
 
         rows = []
         columns = list(self._columns) if self._columns else []
-        for _held, body in read:
+        for held_file, body in read:
             for line in body.decode("utf-8").splitlines():
                 if not line.strip():
                     continue
@@ -492,15 +520,15 @@ class DataFrameReader(object):
                 for name in record:
                     if name not in columns:
                         columns.append(name)
-                rows.append(Row(**record))
-        return DataFrame(rows, columns)
+                rows.append(_read_from(Row(**record), held_file))
+        return DataFrame(rows, columns, 1, None, None, _read_files(read))
 
     def _text(self, read):
         rows = []
-        for _held, body in read:
+        for held_file, body in read:
             for line in body.decode("utf-8").splitlines():
-                rows.append(Row(**{"value": line}))
-        return DataFrame(rows, ["value"])
+                rows.append(_read_from(Row(**{"value": line}), held_file))
+        return DataFrame(rows, ["value"], 1, None, None, _read_files(read))
 
     def _parquet(self, read, path):
         """The dataset the Parquet files under a path hold, partition columns and all.
@@ -536,11 +564,18 @@ class DataFrameReader(object):
             for row in values:
                 record = dict(zip(named, row))
                 record.update(partitioned)
-                rows.append(Row(**record))
+                rows.append(_read_from(Row(**record), held))
         for name in columns:
             if name not in types:
                 types[name] = STRING
-        return DataFrame(rows, columns, 1, None, types)
+        return DataFrame(
+            rows,
+            columns,
+            1,
+            None,
+            types,
+            [held for held, _body in read if not _hidden(held)],
+        )
 
     def load(self, path=None, format=None, schema=None, **named):
         if schema is not None:
@@ -986,12 +1021,34 @@ class DataFrame(object):
     process could hold rows for is still one every aggregate answers for.
     """
 
-    def __init__(self, rows, columns, numPartitions=1, span=None, types=None):
+    def __init__(self, rows, columns, numPartitions=1, span=None, types=None, files=None):
         self._span = span
         self._rows = None if span is not None else list(rows)
         self._columns = list(columns)
         self._partitions = max(int(numPartitions or 1), 1)
         self._types = dict(types or {})
+        # The files this dataset was READ from, which is what it is composed of; a dataset the
+        # application named by its values, or by a span of numbers, was read from none.
+        self._files = list(files or [])
+
+    def inputFiles(self):
+        """The files this dataset is composed of.
+
+        "Returns a best-effort snapshot of the files that compose this DataFrame"
+        (`DataFrame.inputFiles`): the objects the read this dataset came from covered, in the
+        order it read them. A dataset computed over another one is composed of the same files,
+        and one the application named by its own values of none at all.
+        """
+        return list(self._files)
+
+    def _derived(self, frame):
+        """`frame`, as the dataset DERIVED from this one that it is.
+
+        What a computation over this dataset answers is composed of the files this one was read
+        from, which is what `inputFiles` reports of it.
+        """
+        frame._files = list(self._files)
+        return frame
 
     def _frame_rows(self):
         """The rows of this dataset, made from its span the first time one is asked for."""
@@ -1104,8 +1161,12 @@ class DataFrame(object):
     def _over(self, partitions):
         """The same dataset over `partitions` partitions, span and all."""
         if self._span is not None:
-            return DataFrame([], self._columns, partitions, self._span, self._types)
-        return DataFrame(self._rows, self._columns, partitions, None, self._types)
+            return self._derived(
+                DataFrame([], self._columns, partitions, self._span, self._types)
+            )
+        return self._derived(
+            DataFrame(self._rows, self._columns, partitions, None, self._types)
+        )
 
     @property
     def write(self):
@@ -1126,7 +1187,14 @@ class DataFrame(object):
             rows.append(Row(**dict(zip(self._columns, held))))
         types = dict(other._types)
         types.update(self._types)
-        return DataFrame(rows, self._columns, self._partitions, None, types)
+        # A union is composed of BOTH sides' files, which is what it was read from.
+        joined = self._derived(
+            DataFrame(rows, self._columns, self._partitions, None, types)
+        )
+        joined._files = list(self._files) + [
+            held for held in other.inputFiles() if held not in self._files
+        ]
+        return joined
 
     def unionAll(self, other):
         return self.union(other)
@@ -1147,7 +1215,13 @@ class DataFrame(object):
             )
         types = dict(other._types)
         types.update(self._types)
-        return DataFrame(rows, self._columns, self._partitions, None, types)
+        joined = self._derived(
+            DataFrame(rows, self._columns, self._partitions, None, types)
+        )
+        joined._files = list(self._files) + [
+            held for held in other.inputFiles() if held not in self._files
+        ]
+        return joined
 
     def count(self):
         if self._span is not None:
@@ -1222,12 +1296,14 @@ class DataFrame(object):
                     rows.append(_matched(columns, names, None, row))
         types = dict(other._types)
         types.update(self._types)
-        return DataFrame(
-            rows,
-            columns,
-            self._partitions,
-            None,
-            dict((name, kind_of) for name, kind_of in types.items() if name in columns),
+        return self._derived(
+            DataFrame(
+                rows,
+                columns,
+                self._partitions,
+                None,
+                dict((name, kind_of) for name, kind_of in types.items() if name in columns),
+            )
         )
 
     def crossJoin(self, other):
@@ -1246,7 +1322,7 @@ class DataFrame(object):
                 rows.append(_matched(columns, [], row, right))
         types = dict(other._types)
         types.update(self._types)
-        return DataFrame(rows, columns, self._partitions, None, types)
+        return self._derived(DataFrame(rows, columns, self._partitions, None, types))
 
     def take(self, num):
         if self._span is not None:
@@ -1288,7 +1364,9 @@ class DataFrame(object):
                 continue
             seen.add(keys)
             rows.append(row)
-        return DataFrame(rows, self._columns, self._partitions, None, self._types)
+        return self._derived(
+            DataFrame(rows, self._columns, self._partitions, None, self._types)
+        )
 
     def drop_duplicates(self, subset=None):
         return self.dropDuplicates(subset)
@@ -1308,6 +1386,351 @@ class DataFrame(object):
 
     def unpersist(self, blocking=False):
         return self
+
+    def checkpoint(self, eager=True):
+        """The dataset itself: a checkpoint cuts a computed dataset's lineage, and this
+        engine holds the rows it computed, so there is nothing of the lineage left to cut.
+        """
+        return self
+
+    def localCheckpoint(self, eager=True):
+        return self
+
+    def hint(self, name, *parameters):
+        """The dataset itself: a hint names a strategy for the planner, and what this engine
+        computes does not change with one.
+        """
+        return self
+
+    def alias(self, alias):
+        """The dataset itself under another name.
+
+        "Returns a new DataFrame with an alias set" — an alias is what a statement qualifies
+        this dataset's columns by, and this engine resolves a column by its own name, so the
+        dataset an alias names is this one.
+        """
+        return self
+
+    def transform(self, func, *args, **named):
+        """What `func` makes of this dataset, which is how a chain of transformations is
+        written as functions ("concise syntax for chained custom transformations").
+        """
+        return func(self, *args, **named)
+
+    def isLocal(self):
+        """Whether `collect` and `take` can be run locally, which they can: this engine
+        computes a dataset in the process the program runs in.
+        """
+        return True
+
+    @property
+    def isStreaming(self):
+        """Whether this dataset's source is a stream, which none of this engine's is."""
+        return False
+
+    def tail(self, num):
+        """The LAST `num` rows of this dataset, as `tail` answers them."""
+        held = self._frame_rows()
+        asked = max(int(num), 0)
+        if asked == 0:
+            return []
+        return list(held[-asked:])
+
+    def offset(self, num):
+        """The rows after the first `num` of them, which is what `offset` skips."""
+        asked = max(int(num), 0)
+        return self._derived(
+            DataFrame(
+                self._frame_rows()[asked:],
+                self._columns,
+                self._partitions,
+                None,
+                self._types,
+            )
+        )
+
+    def sortWithinPartitions(self, *columns):
+        """The rows ordered inside each partition.
+
+        This engine computes a dataset in one process, so ordering within the partitions is
+        the ordering of the rows it holds — which is what `orderBy` answers.
+        """
+        return self.orderBy(*columns)
+
+    def repartitionByRange(self, numPartitions=None, *columns):
+        """The same rows over the partitions asked for: a range partitioning spreads the rows
+        by the values of the columns named, and how many partitions a dataset is held over is
+        what a program can observe of it here.
+        """
+        return self.repartition(numPartitions, *columns)
+
+    def withColumns(self, *colsMap, **named):
+        """The same dataset with every column of the mapping holding what its expression
+        computes, as `withColumns` takes a mapping of them.
+        """
+        held = self
+        for mapping in colsMap:
+            for name, column in dict(mapping).items():
+                held = held.withColumn(name, column)
+        for name, column in named.items():
+            held = held.withColumn(name, column)
+        return held
+
+    def withColumnsRenamed(self, colsMap):
+        """The same dataset with each column of the mapping under its new name."""
+        held = self
+        for old, new in dict(colsMap).items():
+            held = held.withColumnRenamed(old, new)
+        return held
+
+    def intersect(self, other):
+        """The rows this dataset and `other` BOTH hold, each once."""
+        held = other.collect()
+        kept = []
+        for row in self._frame_rows():
+            if row in held and row not in kept:
+                kept.append(row)
+        return self._derived(
+            DataFrame(kept, self._columns, self._partitions, None, self._types)
+        )
+
+    def intersectAll(self, other):
+        """The same, keeping the multiplicity the two sides share."""
+        held = list(other.collect())
+        kept = []
+        for row in self._frame_rows():
+            if row in held:
+                held.remove(row)
+                kept.append(row)
+        return self._derived(
+            DataFrame(kept, self._columns, self._partitions, None, self._types)
+        )
+
+    def subtract(self, other):
+        """The rows this dataset holds that `other` does not, each once."""
+        held = other.collect()
+        kept = []
+        for row in self._frame_rows():
+            if row not in held and row not in kept:
+                kept.append(row)
+        return self._derived(
+            DataFrame(kept, self._columns, self._partitions, None, self._types)
+        )
+
+    def exceptAll(self, other):
+        """The same, keeping the multiplicity this side holds past the other's."""
+        held = list(other.collect())
+        kept = []
+        for row in self._frame_rows():
+            if row in held:
+                held.remove(row)
+                continue
+            kept.append(row)
+        return self._derived(
+            DataFrame(kept, self._columns, self._partitions, None, self._types)
+        )
+
+    def foreach(self, f):
+        """Apply `f` to every row of this dataset, which is what `foreach` does."""
+        for row in self._frame_rows():
+            f(row)
+        return None
+
+    def foreachPartition(self, f):
+        """Apply `f` to the rows of each partition, as an iterator over them."""
+        for part in slices(self._frame_rows(), self._partitions):
+            f(iter(part))
+        return None
+
+    def fillna(self, value, subset=None):
+        """The same dataset with the null values of the columns named replaced.
+
+        `value` is one value for every column, or a mapping of column to value, as
+        `DataFrame.fillna` takes either; a column outside this dataset is left alone.
+        """
+        if isinstance(value, dict):
+            filling = dict((str(name), held) for name, held in value.items())
+        else:
+            names = [str(name) for name in (subset or self._columns)]
+            filling = dict((name, value) for name in names)
+        rows = []
+        for row in self._frame_rows():
+            record = row.asDict()
+            for name, held in filling.items():
+                if name in record and record[name] is None:
+                    record[name] = held
+            rows.append(Row(**record))
+        return self._derived(
+            DataFrame(rows, self._columns, self._partitions, None, self._types)
+        )
+
+    def dropna(self, how="any", thresh=None, subset=None):
+        """The rows that hold enough values: a row with any null in the columns named is
+        dropped under `any`, one with nothing but nulls under `all`, and `thresh` names how
+        many values a kept row must hold instead.
+        """
+        names = [str(name) for name in (subset or self._columns)]
+        kept = []
+        for row in self._frame_rows():
+            record = row.asDict()
+            held = [name for name in names if record.get(name) is not None]
+            if thresh is not None:
+                if len(held) >= int(thresh):
+                    kept.append(row)
+                continue
+            if str(how).lower() == "all":
+                if held:
+                    kept.append(row)
+                continue
+            if len(held) == len(names):
+                kept.append(row)
+        return self._derived(
+            DataFrame(kept, self._columns, self._partitions, None, self._types)
+        )
+
+    @property
+    def na(self):
+        """The null-value functions of this dataset, which `DataFrame.na` answers."""
+        return DataFrameNaFunctions(self)
+
+    def sample(self, withReplacement=None, fraction=None, seed=None):
+        """A sample of this dataset's rows, as `sample` takes its fraction.
+
+        "Returns a sampled subset of this DataFrame" — the fraction is "the probability that
+        each row is included", drawn here from the seeded generator the call names, so a
+        sample asked for with a seed is the same sample every time it is asked for. The two
+        orders of the arguments PySpark accepts (`sample(0.1)`, `sample(False, 0.1)`) are both
+        read.
+        """
+        import random
+
+        asked = withReplacement
+        if isinstance(asked, (int, float)) and not isinstance(asked, bool):
+            seed = fraction if fraction is not None and seed is None else seed
+            fraction = float(asked)
+        if fraction is None:
+            raise AnalysisException("a sample names no fraction")
+        share = max(min(float(fraction), 1.0), 0.0)
+        draw = random.Random(seed)
+        kept = [row for row in self._frame_rows() if draw.random() < share]
+        return self._derived(
+            DataFrame(kept, self._columns, self._partitions, None, self._types)
+        )
+
+    def randomSplit(self, weights, seed=None):
+        """This dataset split into as many datasets as there are weights.
+
+        "Randomly splits this DataFrame with the provided weights", which are normalised to
+        one: each row falls into the dataset whose band the seeded generator's draw lands in,
+        so every row of this dataset is in exactly one of the answers.
+        """
+        import random
+
+        held = [float(weight) for weight in weights]
+        total = sum(held)
+        if total <= 0:
+            raise AnalysisException("a split names no weight")
+        bands = []
+        running = 0.0
+        for weight in held:
+            running += weight / total
+            bands.append(running)
+        draw = random.Random(seed)
+        parts = [[] for _weight in held]
+        for row in self._frame_rows():
+            value = draw.random()
+            for index, edge in enumerate(bands):
+                if value < edge or index == len(bands) - 1:
+                    parts[index].append(row)
+                    break
+        return [
+            self._derived(
+                DataFrame(rows, self._columns, self._partitions, None, self._types)
+            )
+            for rows in parts
+        ]
+
+    def approxQuantile(self, col, probabilities, relativeError=0.0):
+        """The quantiles of the columns named, at the probabilities asked for.
+
+        "Calculates the approximate quantiles of numerical columns" — this engine holds every
+        value of the dataset, so the quantile it answers is the exact one at that position of
+        the sorted values, which is inside any error a caller allows. A null is no value of a
+        column, so none is counted.
+        """
+        names = [str(col)] if isinstance(col, str) else [str(name) for name in col]
+        asked = (
+            [float(probabilities)]
+            if isinstance(probabilities, (int, float))
+            else [float(value) for value in probabilities]
+        )
+        answered = []
+        for name in names:
+            if name not in self._columns:
+                raise AnalysisException("cannot resolve the column %s" % (name,))
+            values = sorted(
+                row[name] for row in self._frame_rows() if row[name] is not None
+            )
+            held = []
+            for probability in asked:
+                if not values:
+                    held.append(None)
+                    continue
+                at = int(max(min(probability, 1.0), 0.0) * (len(values) - 1))
+                held.append(float(values[at]))
+            answered.append(held)
+        return answered[0] if isinstance(col, str) else answered
+
+    def describe(self, *cols):
+        """The summary statistics of the columns named: the five `describe` reports.
+
+        "Computes basic statistics for numeric and string columns" — the count, the mean, the
+        standard deviation, the minimum and the maximum, one row per statistic with the
+        statistic's own name in the `summary` column, which is the shape `describe` answers.
+        """
+        return self._summary(["count", "mean", "stddev", "min", "max"], _flattened(cols))
+
+    def summary(self, *statistics):
+        """The same, for the statistics `summary` reports: `describe`'s five and the
+        quartiles between them, or the ones the call names.
+        """
+        asked = [str(name) for name in _flattened(statistics)] or [
+            "count",
+            "mean",
+            "stddev",
+            "min",
+            "25%",
+            "50%",
+            "75%",
+            "max",
+        ]
+        return self._summary(asked, [])
+
+    def _summary(self, statistics, cols):
+        """[`Self.describe`]'s and [`Self.summary`]'s own rows."""
+        names = [str(name) for name in cols] or list(self._columns)
+        for name in names:
+            if name not in self._columns:
+                raise AnalysisException("cannot resolve the column %s" % (name,))
+        rows = []
+        for statistic in statistics:
+            record = {"summary": statistic}
+            for name in names:
+                record[name] = _statistic_of(
+                    statistic, [row[name] for row in self._frame_rows()]
+                )
+            rows.append(Row(**record))
+        # Every column of a summary is TEXT, as Spark answers one: the statistics of a column
+        # are of different kinds, and one column holds them all.
+        return self._derived(
+            DataFrame(
+                rows,
+                ["summary"] + names,
+                1,
+                None,
+                dict((name, STRING) for name in ["summary"] + names),
+            )
+        )
 
     def select(self, *columns):
         """The dataset the expressions project, as `select` takes them.
@@ -1340,7 +1763,9 @@ class DataFrame(object):
             Row(**dict((column._name, column.of(row)) for column in held))
             for row in self._frame_rows()
         ]
-        return DataFrame(rows, names, self._partitions, None, self._carried(held))
+        return self._derived(
+            DataFrame(rows, names, self._partitions, None, self._carried(held))
+        )
 
     def _resolved(self, column):
         """One argument of a projection as the expression it names.
@@ -1407,7 +1832,7 @@ class DataFrame(object):
             values[column._name] = value
             kinds[column._name] = kind
         names = [column._name for column in columns]
-        return DataFrame([Row(**values)], names, 1, None, kinds)
+        return self._derived(DataFrame([Row(**values)], names, 1, None, kinds))
 
     def withColumn(self, colName, col):
         """The same dataset with the column `colName` holding what `col` computes."""
@@ -1427,7 +1852,7 @@ class DataFrame(object):
         carried = self._carried([held])
         if held._name in carried:
             types[name] = carried[held._name]
-        return DataFrame(rows, names, self._partitions, None, types)
+        return self._derived(DataFrame(rows, names, self._partitions, None, types))
 
     def withColumnRenamed(self, existing, new):
         """The same dataset with one column under another name."""
@@ -1452,7 +1877,7 @@ class DataFrame(object):
         types = {}
         for name in self._columns:
             types[str(new) if name == old else name] = self._column_type(name)
-        return DataFrame(rows, names, self._partitions, None, types)
+        return self._derived(DataFrame(rows, names, self._partitions, None, types))
 
     def drop(self, *columns):
         """The same dataset without the columns named."""
@@ -1467,7 +1892,7 @@ class DataFrame(object):
         types = dict(
             (name, kind) for name, kind in self._types.items() if name in names
         )
-        return DataFrame(rows, names, self._partitions, None, types)
+        return self._derived(DataFrame(rows, names, self._partitions, None, types))
 
     def filter(self, condition):
         """The rows of this dataset the condition holds for.
@@ -1488,7 +1913,9 @@ class DataFrame(object):
                 "a filter takes a column expression or a function of a row; %r is neither"
                 % (condition,)
             )
-        return DataFrame(kept, self._columns, self._partitions, None, self._types)
+        return self._derived(
+            DataFrame(kept, self._columns, self._partitions, None, self._types)
+        )
 
     def where(self, condition):
         return self.filter(condition)
@@ -1503,7 +1930,9 @@ class DataFrame(object):
                 key=lambda row, held=column: _sort_key(held.of(row)),
                 reverse=column._descending,
             )
-        return DataFrame(rows, self._columns, self._partitions, None, self._types)
+        return self._derived(
+            DataFrame(rows, self._columns, self._partitions, None, self._types)
+        )
 
     def sort(self, *columns):
         return self.orderBy(*columns)
@@ -1514,11 +1943,13 @@ class DataFrame(object):
         for row in self._frame_rows():
             if row not in kept:
                 kept.append(row)
-        return DataFrame(kept, self._columns, self._partitions, None, self._types)
+        return self._derived(
+            DataFrame(kept, self._columns, self._partitions, None, self._types)
+        )
 
     def limit(self, num):
-        return DataFrame(
-            self.take(num), self._columns, self._partitions, None, self._types
+        return self._derived(
+            DataFrame(self.take(num), self._columns, self._partitions, None, self._types)
         )
 
     def groupBy(self, *columns):
@@ -1545,7 +1976,7 @@ class DataFrame(object):
         for index, name in enumerate(held):
             if index < len(self._columns):
                 types[name] = self._column_type(self._columns[index])
-        return DataFrame(rows, held, self._partitions, None, types)
+        return self._derived(DataFrame(rows, held, self._partitions, None, types))
 
     def selectExpr(self, *exprs):
         """The dataset the SQL expressions project, as `selectExpr` takes them.
@@ -1569,6 +2000,79 @@ class DataFrame(object):
         for row in self.take(n):
             print(row)
         return None
+
+    def explain(self, extended=False, mode=None):
+        """Print the plan this dataset is computed by.
+
+        "Prints the (logical and physical) plans to the console for debugging purposes": what
+        this engine computes a dataset by is the scan it was read from and the columns it
+        holds, so that is what it prints — one line, under the heading the driver prints it
+        under.
+        """
+        print("== Physical Plan ==")
+        scan = ", ".join(self._files) if self._files else "LocalTableScan"
+        print("Scan [%s] %s" % (", ".join(self._columns), scan))
+        return None
+
+
+class DataFrameNaFunctions(object):
+    """The null-value functions of one dataset, which `DataFrame.na` answers.
+
+    "Functionality for working with missing data in DataFrame" — the same three the dataset
+    itself carries, which is what `df.na.fill(...)` and `df.na.drop(...)` reach.
+    """
+
+    def __init__(self, frame):
+        self._frame = frame
+
+    def fill(self, value, subset=None):
+        return self._frame.fillna(value, subset)
+
+    def drop(self, how="any", thresh=None, subset=None):
+        return self._frame.dropna(how, thresh, subset)
+
+
+def _statistic_of(statistic, values):
+    """ONE statistic of one column's values, as a summary reports it: TEXT, because the
+    statistics of a column are of different kinds and a summary holds them in one column.
+
+    The count is of the values the column HAS, as `describe` counts them; the mean and the
+    standard deviation are of its numbers (the sample deviation, which is the one Spark's
+    `stddev` answers) and are absent for a column holding none; the minimum and the maximum
+    are of its values whatever they are; and a percentile is the value at that position of the
+    sorted values.
+    """
+    held = [value for value in values if value is not None]
+    if statistic == "count":
+        return str(len(held))
+    if statistic in ("min", "max"):
+        if not held:
+            return None
+        ordered = sorted(held, key=_sort_key)
+        return str(ordered[0] if statistic == "min" else ordered[len(ordered) - 1])
+    numbers = [
+        float(value)
+        for value in held
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    ]
+    if statistic == "mean":
+        if not numbers:
+            return None
+        return str(sum(numbers) / len(numbers))
+    if statistic == "stddev":
+        if len(numbers) < 2:
+            return None
+        mean = sum(numbers) / len(numbers)
+        variance = sum((value - mean) ** 2 for value in numbers) / (len(numbers) - 1)
+        return str(variance ** 0.5)
+    if statistic.endswith("%"):
+        if not numbers:
+            return None
+        share = float(statistic[:-1]) / 100.0
+        ordered = sorted(numbers)
+        at = int(max(min(share, 1.0), 0.0) * (len(ordered) - 1))
+        return str(ordered[at])
+    raise AnalysisException("Undefined statistic: %s" % (statistic,))
 
 
 def _flattened(columns):
@@ -1665,8 +2169,10 @@ class GroupedData(object):
         for key in self._keys:
             if key._field is not None:
                 types[key._name] = self._frame._column_type(key._field)
-        return DataFrame(
-            rows, names, _shuffle_partitions(self._frame._partitions), None, types
+        return self._frame._derived(
+            DataFrame(
+                rows, names, _shuffle_partitions(self._frame._partitions), None, types
+            )
         )
 
     def count(self):

@@ -2639,17 +2639,18 @@ fn break_and_continue_leave_the_enclosing_loop() {
 
 /// RULE: the standard output of a whole COMPOUND command is redirected where the
 /// compound command carries such a redirection, so what every command inside it wrote is
-/// ONE write of that file — and a compound command redirecting any other descriptor is a
-/// form this session does not perform.
+/// ONE write of that file — with the DUPLICATION of standard error onto it (`2>&1`) carrying
+/// the diagnostics of those commands into the same file — and a compound command redirecting
+/// any other descriptor is a form this session does not perform.
 ///
 /// The rows differ along what the rule generalises over: the compound form, whether the
-/// write replaces the file or adds to it, how many commands inside wrote, and which
-/// descriptor the redirection names.
+/// write replaces the file or adds to it, how many commands inside wrote, whether the
+/// diagnostics are duplicated onto the output, and which descriptor the redirection names.
 #[test]
 fn a_redirected_compound_command_writes_one_file() {
     let statuses = Statuses::default();
     // (case, the program, the status it answers, what the tree holds at `out.txt`)
-    let rows: [(&str, &str, i32, Option<&str>); 6] = [
+    let rows: [(&str, &str, i32, Option<&str>); 8] = [
         (
             "a brace group of two commands",
             "{ echo one; echo two; } > out.txt",
@@ -2685,6 +2686,18 @@ fn a_redirected_compound_command_writes_one_file() {
             "{ echo one; } 2> out.txt",
             statuses.could_not_run,
             None,
+        ),
+        (
+            "a brace group whose diagnostics go to the same file",
+            "{ echo one; cat absent; echo two; } > out.txt 2>&1",
+            statuses.success,
+            Some("one\ncat: absent: No such file or directory\ntwo\n"),
+        ),
+        (
+            "a subshell whose diagnostics go to the same file",
+            "( cat absent ) > out.txt 2>&1",
+            statuses.failure,
+            Some("cat: absent: No such file or directory\n"),
         ),
     ];
     for (case, program, expected, held_at) in rows {
@@ -3537,5 +3550,127 @@ fn a_program_past_the_time_its_environment_allows_it_is_ended_where_it_stands() 
                 held.exit_status()
             );
         }
+    }
+}
+
+/// An environment whose one program REPORTS its own argument vector, one word per line, so what
+/// a command line delivered to it is read back exactly as it arrived.
+#[derive(Debug)]
+struct ReportingProgram;
+
+impl EnvironmentPrograms for ReportingProgram {
+    fn run(
+        &self,
+        name: &str,
+        arguments: &[String],
+        _files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramOutcome> {
+        (name == "argv").then(|| ProgramOutcome {
+            status: 0,
+            output: arguments.iter().map(|word| format!("[{word}]")).collect(),
+        })
+    }
+}
+
+/// RULE: `$@` is "the positional parameters, starting from one, initially producing one field
+/// for each" (POSIX, Special Parameters), so a command line passing a program's operands on
+/// through it delivers exactly those operands — whatever blanks, quotes or metacharacters they
+/// carry — while `$*` is the one word they join into and an unquoted `$@` is then split on
+/// blanks, as a shell splits an unquoted expansion.
+///
+/// The rows span the forms a program's operands are read in, and the operands themselves span a
+/// bare word, a word holding blanks, one holding a quote, one that looks like a parameter, and a
+/// trailing blank.
+#[test]
+fn the_operands_of_a_program_expand_to_one_field_each() {
+    // (case, the operands the session was given, the line, the words the program observed)
+    type Row = (&'static str, &'static [&'static str], &'static str, &'static [&'static str]);
+    let operands: &[&str] = &[
+        "report",
+        "plain",
+        "two words",
+        "has'single'quote",
+        "$NOT_EXPANDED",
+        "trailing space ",
+    ];
+    let rows: [Row; 6] = [
+        (
+            "the quoted expansion delivers one field per operand",
+            operands,
+            "argv \"$@\"",
+            &[
+                "[plain]",
+                "[two words]",
+                "[has'single'quote]",
+                "[$NOT_EXPANDED]",
+                "[trailing space ]",
+            ],
+        ),
+        (
+            "text around the expansion continues its first and last fields",
+            operands,
+            "argv \"before-$@-after\"",
+            &[
+                "[before-plain]",
+                "[two words]",
+                "[has'single'quote]",
+                "[$NOT_EXPANDED]",
+                "[trailing space -after]",
+            ],
+        ),
+        (
+            "the unquoted expansion is split on blanks",
+            operands,
+            "argv $@",
+            &[
+                "[plain]",
+                "[two]",
+                "[words]",
+                "[has'single'quote]",
+                "[$NOT_EXPANDED]",
+                "[trailing]",
+                "[space]",
+            ],
+        ),
+        (
+            "the joining form is one word",
+            operands,
+            "argv \"$*\"",
+            &["[plain two words has'single'quote $NOT_EXPANDED trailing space ]"],
+        ),
+        (
+            "a program given no operand delivers no field at all",
+            &["report"],
+            "argv \"$@\"",
+            &[],
+        ),
+        (
+            "a quoted empty word is still a field",
+            &["report"],
+            "argv \"\" \"$@\"",
+            &["[]"],
+        ),
+    ];
+    for (case, given, line, expected) in rows {
+        let configured = SessionConfig {
+            output: Some(OutputLimits {
+                lines: 16,
+                line_bytes: 256,
+            }),
+            ..SessionConfig::default()
+        };
+        let mut session =
+            ShellSession::with_programs(BTreeMap::new(), configured, Box::new(ReportingProgram))
+                .with_arguments(given.iter().map(|word| (*word).to_string()).collect());
+        let status = session.run(line);
+        assert_eq!(
+            status, 0,
+            "case {case:?}: expected the program to answer, got {status}"
+        );
+        let written = session.output().to_vec();
+        assert_eq!(
+            written, expected,
+            "case {case:?}: expected the words {expected:?}, got {written:?}"
+        );
     }
 }
