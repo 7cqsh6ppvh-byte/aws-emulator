@@ -8,7 +8,8 @@
 //! access logs") has API Gateway set a CloudWatch Logs DELIVERY to that destination up with
 //! the CALLING principal's permissions, so such a request is served only to a caller whose
 //! identity-based IAM policies could allow `logs:CreateLogDelivery`. Every other caller has
-//! the request REFUSED with the modelled `BadRequestException` (HTTP 400) whose message is the
+//! the request REFUSED with the modelled `BadRequestException` (HTTP 400) whose message is
+//! this service's own sentence — it could not enable logging for the caller — followed by the
 //! IAM denial relayed — the calling principal, the withheld action and which of IAM's rules
 //! withheld it — and the stage is left exactly as it was. A request that names no destination
 //! asks for no delivery, so it needs no CloudWatch Logs grant at all.
@@ -98,12 +99,22 @@ fn settings(group: Option<&str>) -> Value {
     }
 }
 
+/// The sentence API Gateway states the refusal in ahead of IAM's: the job it could not carry
+/// out on the caller's behalf.
+const LOGGING_NOT_ENABLED: &str = "Insufficient permissions to enable logging.";
+
 /// The IAM sentence a refusal relays, for a principal and the rule that withheld the action.
 ///
 /// It names NO resource: creating a log delivery is an account-level CloudWatch Logs action,
 /// so there is no resource for the sentence to name.
-fn denial(principal: &str, reason: &str) -> String {
+fn relayed(principal: &str, reason: &str) -> String {
     format!("User: {principal} is not authorized to perform: {DELIVERY_ACTION} {reason}")
+}
+
+/// The whole message a refusal of this gate carries: API Gateway's own sentence and then the
+/// relayed IAM one.
+fn denial(principal: &str, reason: &str) -> String {
+    format!("{LOGGING_NOT_ENABLED} {}", relayed(principal, reason))
 }
 
 /// Create one HTTP api with the account's own credential and answer its `ApiId`.
@@ -320,12 +331,76 @@ async fn configuring_a_log_destination_needs_the_delivery_grant() {
                     assert_eq!(
                         reply.message(),
                         denial(&principal.arn, reason),
-                        "case ({case:?}, {:?}): expected the relayed IAM denial, got {:?}",
+                        "case ({case:?}, {:?}): expected API Gateway's own sentence and then \
+                         the relayed IAM denial, got {:?}",
                         operation.case,
                         reply.message()
                     );
                 }
             }
+        }
+    }
+}
+
+/// RULE: the message of such a refusal LEADS with API Gateway's own sentence — the job it
+/// could not carry out for the caller — stated once, and the relayed IAM sentence follows it
+/// whole, whichever of IAM's rules withheld the action and whichever operation configured the
+/// logging.
+#[tokio::test]
+async fn the_refusal_leads_with_api_gateways_own_sentence() {
+    // (case, the role's inline policy, the reason clause IAM's own sentence closes with)
+    let rows: Vec<(&str, Option<String>, &str)> = vec![
+        ("no identity-based policy at all", None, NO_POLICY_ALLOWS),
+        (
+            "this service's own actions alone",
+            Some(allowing("apigateway:*")),
+            NO_POLICY_ALLOWS,
+        ),
+        (
+            "the delivery action beside an explicit deny of it",
+            Some(policy(&[
+                statement("Allow", "logs:*", "*"),
+                statement("Deny", DELIVERY_ACTION, "*"),
+            ])),
+            EXPLICIT_DENY,
+        ),
+    ];
+
+    for (index, (case, document, reason)) in rows.into_iter().enumerate() {
+        let emulator = Emulator::new();
+        let principal = emulator
+            .assumed_role(&format!("stage-logger-{index}"), document.as_deref())
+            .await;
+        let api_id = api(&emulator, case).await;
+        for operation in Configures::both(&format!("sentence-group-{index}")) {
+            if operation.method == "PATCH" {
+                plain_stage(&emulator, case, &api_id, &operation.stage_name).await;
+            }
+            let reply = emulator
+                .call(
+                    &principal.access_key_id,
+                    operation.method,
+                    &operation.path(&api_id),
+                    Some(operation.body.clone()),
+                )
+                .await;
+            let message = reply.message();
+            let lead = format!("{LOGGING_NOT_ENABLED} ");
+            let tail = message.strip_prefix(&lead);
+            assert_eq!(
+                tail,
+                Some(relayed(&principal.arn, reason).as_str()),
+                "case ({case:?}, {:?}): expected {lead:?} and then IAM's own sentence, got {:?}",
+                operation.case,
+                message
+            );
+            let stated = message.matches(LOGGING_NOT_ENABLED).count();
+            assert_eq!(
+                stated, 1,
+                "case ({case:?}, {:?}): expected API Gateway's sentence stated once, got it \
+                 {stated} times in {message:?}",
+                operation.case
+            );
         }
     }
 }

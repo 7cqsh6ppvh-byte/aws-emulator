@@ -10,9 +10,12 @@
 //! caller whose identity-based policies do not allow that action has the request REFUSED
 //! before anything is persisted — the stage keeps the settings it had. The refusal is this
 //! model's `BadRequestException` (HTTP 400), the only client error these operations declare
-//! for a request the service will not serve, and its message is the IAM denial RELAYED: the
-//! sentence IAM states such a decision in, naming the calling principal, the withheld action
-//! and which of IAM's rules withheld it.
+//! for a request the service will not serve, and its message is TWO sentences: this service's
+//! own, saying it could not enable logging for the caller, and then the IAM denial RELAYED —
+//! the sentence IAM states such a decision in, naming the calling principal, the withheld
+//! action and which of IAM's rules withheld it. The leading sentence is what tells a client
+//! the refusal came from API Gateway failing to configure log delivery on the caller's behalf
+//! rather than from a withheld grant for the stage operation itself.
 //!
 //! Who the caller is and what it may do are read exactly as [`super::authorization`] reads
 //! them for the operations whose model declares `AccessDeniedException` — the same STS
@@ -64,14 +67,15 @@ fn delivery_destination(settings: &crate::ops::types::AccessLogSettings) -> Opti
         .filter(|destination| !destination.is_empty())
 }
 
-/// The IAM denial to RELAY when the permissions in force on this request's caller do not let
-/// it create the log delivery the settings it carries ask for, and `None` when they do.
+/// The refusal to answer with when the permissions in force on this request's caller do not
+/// let it create the log delivery the settings it carries ask for, and `None` when they do.
 ///
 /// Call it BEFORE this service's store is reached, with the settings the request carried: a
 /// block that names no destination asks for no delivery and is judged on no CloudWatch Logs
 /// grant, and a refused request has written nothing.
 ///
-/// `Some(sentence)` for the two answers that withhold the action:
+/// `Some(message)` — this service's own sentence and then the IAM one relayed — for the two
+/// answers that withhold the action:
 ///
 /// * an explicit `Deny` about it in the caller's own identity-based documents, which no grant
 ///   overturns, and one in the permissions boundary in force on the caller;
@@ -147,16 +151,29 @@ pub fn log_delivery_denial<Eng: Send + Sync + 'static>(
     ))
 }
 
-/// The sentence IAM states this decision in, as the operation relays it: who was refused,
-/// which action was withheld, and which of IAM's rules withheld it.
+/// The sentence THIS service states the refusal in, ahead of the relayed IAM one: what API
+/// Gateway could not do for the caller.
 ///
-/// It names no resource, because the action is taken on none (see the module docs) — the
-/// resource-less spelling of the refusal, the one this service's own gate states with the
-/// resource the request addressed. Every value comes from the request's own credential and
-/// from the stored policies.
+/// The decision is IAM's, but the request it was asked about is not the caller's — it is the
+/// one API Gateway makes on the caller's behalf to set the stage's log delivery up — so the
+/// refusal says which of its own jobs the service could not carry out before it hands the
+/// caller IAM's own sentence for why. Without it a client cannot tell a withheld CloudWatch
+/// Logs grant apart from a withheld grant for the stage operation itself.
+const LOGGING_NOT_ENABLED: &str = "Insufficient permissions to enable logging.";
+
+/// The message a request this gate withholds is refused with: this service's own sentence
+/// (`LOGGING_NOT_ENABLED`) and then the sentence IAM states the decision in, as the
+/// operation relays it — who was refused, which action was withheld, and which of IAM's rules
+/// withheld it.
+///
+/// The relayed sentence names no resource, because the action is taken on none (see the module
+/// docs) — the resource-less spelling of the refusal, the one this service's own gate states
+/// with the resource the request addressed. Every value comes from the request's own credential
+/// and from the stored policies.
 fn relayed_denial(principal: &str, reason: &str) -> String {
     format!(
-        "User: {principal} is not authorized to perform: {CREATE_LOG_DELIVERY_ACTION} {reason}"
+        "{LOGGING_NOT_ENABLED} User: {principal} is not authorized to perform: \
+         {CREATE_LOG_DELIVERY_ACTION} {reason}"
     )
 }
 
@@ -204,25 +221,41 @@ mod tests {
         }
     }
 
-    /// RULE: the relayed sentence names the principal, the withheld CloudWatch Logs action and
-    /// the rule that withheld it, and names no resource.
+    /// RULE: the refusal leads with this service's own sentence and then relays IAM's, naming
+    /// the principal, the withheld CloudWatch Logs action and the rule that withheld it, and
+    /// naming no resource.
     #[test]
     fn the_relayed_sentence_carries_the_iam_denial() {
         let principal = "arn:aws:sts::000000000000:assumed-role/deployer/session-1";
-        let reason = iam::no_identity_policy_allows(CREATE_LOG_DELIVERY_ACTION);
-        let message = relayed_denial(principal, &reason);
-        assert_eq!(
-            message,
-            format!(
-                "User: {principal} is not authorized to perform: \
-                 {CREATE_LOG_DELIVERY_ACTION} {reason}"
+        // (case, the rule that withheld the action)
+        let rows: &[(&str, String)] = &[
+            (
+                "the default deny",
+                iam::no_identity_policy_allows(CREATE_LOG_DELIVERY_ACTION),
             ),
-            "case \"the default deny\": expected IAM's wording, got {message:?}"
-        );
-        assert!(
-            !message.contains("on resource:"),
-            "case \"the default deny\": an account-level action names no resource, got \
-             {message:?}"
-        );
+            (
+                "an explicit deny in the caller's own documents",
+                iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string(),
+            ),
+            (
+                "a permissions boundary allowing the action nowhere",
+                iam::no_permissions_boundary_allows(CREATE_LOG_DELIVERY_ACTION),
+            ),
+        ];
+        for (case, reason) in rows {
+            let message = relayed_denial(principal, reason);
+            assert_eq!(
+                message,
+                format!(
+                    "Insufficient permissions to enable logging. User: {principal} is not \
+                     authorized to perform: {CREATE_LOG_DELIVERY_ACTION} {reason}"
+                ),
+                "case {case:?}: expected this service's sentence and then IAM's, got {message:?}"
+            );
+            assert!(
+                !message.contains("on resource:"),
+                "case {case:?}: an account-level action names no resource, got {message:?}"
+            );
+        }
     }
 }
