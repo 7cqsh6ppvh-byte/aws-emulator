@@ -34,6 +34,13 @@
 //! call AWS permits. A value naming no bucket at all, an emulator assembled with no Amazon S3
 //! to ask, and an answer that could not be read likewise leave the question OPEN.
 //!
+//! A destination the service ACCEPTS is one it has WRITTEN into: the check it makes of a log
+//! destination is the write itself, and it leaves exactly one object behind at the place the
+//! destination names ([`ACCESS_CHECK_OBJECT`]), so a client that verifies a newly configured
+//! destination finds the configuration proven rather than an empty prefix. The write goes
+//! through the same in-process Amazon S3 the policy above was read from, so what it leaves is
+//! an object of this emulator's own store that any later `ListObjectsV2` reports.
+//!
 //! Nothing here holds a store guard: the question is awaited.
 
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
@@ -70,6 +77,13 @@ const S3_ARN_PREFIX: &str = "arn:aws:s3:::";
 /// destination.
 const NO_POLICY_CODES: &[&str] = &["NoSuchBucketPolicy", "NoSuchBucket"];
 
+/// The ONE object this service leaves in a log destination it has accepted, named by a fixed
+/// text: the bucket and the place under it are the destination's, this name is the service's.
+const ACCESS_CHECK_OBJECT: &str = "gameliftstreams-logs-access-check";
+
+/// What separates the place a destination names from an object stored under it.
+const KEY_SEPARATOR: char = '/';
+
 /// What this emulator's Amazon S3 established about the destination an application's logs are
 /// configured to go to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,7 +100,9 @@ pub enum LogDestination {
 }
 
 /// What the permissions in force say about the log files this service would write at
-/// `output_uri`, on behalf of the application `application_arn`, read in `region`.
+/// `output_uri`, on behalf of the application `application_arn`, read in `region` — and, where
+/// they open the destination to this service, the one object the check leaves there
+/// ([`store_access_check`]).
 ///
 /// `output_uri` is the member as the caller submitted it; the bucket and the path under it
 /// come from the tree's one reading of an `s3://` location
@@ -108,12 +124,8 @@ pub async fn log_destination(
     let Some(region) = ::service_common::arn::region_label(region) else {
         return LogDestination::Unestablished;
     };
-    match ::service_common::s3_client::s3_client(ctx.callback(), region)
-        .get_bucket_policy()
-        .bucket(&bucket)
-        .send()
-        .await
-    {
+    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
+    let answered = match client.get_bucket_policy().bucket(&bucket).send().await {
         Ok(answered) => match answered
             .policy()
             .filter(|document| !document.trim().is_empty())
@@ -128,6 +140,62 @@ pub async fn log_destination(
             _ => LogDestination::Unwritable,
         },
         Err(failure) => answered_about_the_bucket(&failure),
+    };
+    // The check of a destination this service is about to accept is the WRITE itself, so it
+    // leaves an object behind at the place the destination names. Only a destination the
+    // permissions opened is written into: one they closed is refused instead, and one nothing
+    // established — there was no store to ask — has no write to make either.
+    if answered == LogDestination::Writable {
+        store_access_check(&client, &bucket, &prefix).await;
+    }
+    answered
+}
+
+/// The key of the access-check object at the place `prefix` names: the fixed name under that
+/// place, which is the bucket's root when the destination named no place under it.
+///
+/// A destination may be written with or without the trailing separator (`ApplicationLogOutputUri`
+/// is patterned `^$|^s3://…(/[a-zA-Z0-9._-]+)*/?$`), and both name the same place, so the
+/// separator is supplied where the value left it out.
+#[must_use]
+fn access_check_key(prefix: &str) -> String {
+    match prefix.is_empty() || prefix.ends_with(KEY_SEPARATOR) {
+        true => format!("{prefix}{ACCESS_CHECK_OBJECT}"),
+        false => format!("{prefix}{KEY_SEPARATOR}{ACCESS_CHECK_OBJECT}"),
+    }
+}
+
+/// Store the one object the check of a log destination leaves at the place `prefix` of
+/// `bucket` names.
+///
+/// It carries no content — what it establishes is that the write reaches the destination, not
+/// anything about a log file — and no media type, so the store records its own default for an
+/// object stored without one. A destination configured twice is proven twice at the same key,
+/// so the place holds the one object either way.
+///
+/// A store that would not take it has nothing more to say about the permissions than the policy
+/// in force already did (the bucket was answered for a moment ago), so the write is traced at a
+/// level a developer sees and the destination stands: an emulator whose log destinations cannot
+/// be written into is worth noticing.
+async fn store_access_check(client: &::aws_sdk_s3::Client, bucket: &str, prefix: &str) {
+    let key = access_check_key(prefix);
+    if let Err(failure) = client
+        .put_object()
+        .bucket(bucket)
+        .key(&key)
+        .body(::aws_sdk_s3::primitives::ByteStream::from_static(&[]))
+        .send()
+        .await
+    {
+        // The caller's own values are rendered in their escaped `Debug` form, so a bucket name
+        // carrying a newline cannot forge a log line.
+        ::tracing::warn!(
+            bucket = ?bucket,
+            key = ?key,
+            error = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
+            "this emulator's Amazon S3 did not take the object that establishes an \
+             application's log destination is written into"
+        );
     }
 }
 
@@ -346,6 +414,50 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected}, got {actual}"
+            );
+        }
+    }
+
+    /// RULE: the object the check leaves sits at the place the destination names, under the
+    /// one fixed name — so the place's own spelling decides nothing but where it sits.
+    ///
+    /// The rows differ along what the rule generalises over: whether the place is the bucket
+    /// root, one prefix or a nested one, and whether the value was written with the trailing
+    /// separator or without it.
+    #[test]
+    fn the_access_check_object_sits_under_the_place_a_destination_names() {
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "the bucket root, named with nothing under it",
+                "",
+                "gameliftstreams-logs-access-check",
+            ),
+            (
+                "one prefix, written with the trailing separator",
+                "applogs/",
+                "applogs/gameliftstreams-logs-access-check",
+            ),
+            (
+                "the same prefix, written without it",
+                "applogs",
+                "applogs/gameliftstreams-logs-access-check",
+            ),
+            (
+                "a nested prefix with the trailing separator",
+                "games/one/logs/",
+                "games/one/logs/gameliftstreams-logs-access-check",
+            ),
+            (
+                "a nested prefix without it",
+                "games/one/logs",
+                "games/one/logs/gameliftstreams-logs-access-check",
+            ),
+        ];
+        for (case, prefix, expected) in rows {
+            let actual = access_check_key(prefix);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?} ({prefix:?}): expected {expected:?}, got {actual:?}"
             );
         }
     }

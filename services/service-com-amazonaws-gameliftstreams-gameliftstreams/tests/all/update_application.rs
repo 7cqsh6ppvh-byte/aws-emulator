@@ -16,8 +16,10 @@
 //!   it, and an empty value is a value — the model admits both an empty
 //!   `ApplicationLogPaths` (`FilePaths`, `length 0..10`) and an empty
 //!   `ApplicationLogOutputUri` (`pattern ^$|^s3://…`) — so a request carrying them turns
-//!   log collection off. Everything else about the application is immutable here, and
-//!   every answer is read back through `GetApplication` and `ListApplications`.
+//!   log collection off, and the settings then CARRY those empty values and report them;
+//!   only settings that were never set at all report neither member. Everything else about
+//!   the application is immutable here, and every answer is read back through
+//!   `GetApplication` and `ListApplications`.
 //! * `ApplicationLogOutputUri` is "Required if you specify one or more
 //!   ApplicationLogPaths", and the rule holds over the settings the application is LEFT
 //!   with: a call that clears the destination while the stored paths remain is refused
@@ -30,6 +32,9 @@
 //!   log-bucket policy has to grant, and nothing is stored. Those cases go through a router
 //!   that mounts this service beside this emulator's own Amazon S3 on ONE engine, so the
 //!   policies they are judged against are real ones, staged through Amazon S3's own API.
+//! * that check is the WRITE: a destination this service accepts holds the one object the
+//!   check leaves at the place the destination names — pinned in
+//!   `tests/all/log_destination_access_check.rs`, which drives it through the helpers below.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -54,9 +59,9 @@ const SET_INDEPENDENTLY: &str = "'ApplicationLogOutputUri' and 'ApplicationLogPa
 /// The message AWS refuses a log destination this service may not write to with, likewise.
 /// The service principal and the action are this service's own, so the whole sentence is
 /// fixed text for the error class.
-const WRITE_DENIED: &str = "The 'gameliftstreams.amazonaws.com' service does not have \
-                            permission to perform s3:PutObject actions at the specified \
-                            output URI";
+pub(crate) const WRITE_DENIED: &str = "The 'gameliftstreams.amazonaws.com' service does not \
+                                       have permission to perform s3:PutObject actions at the \
+                                       specified output URI";
 
 /// The wire error code of an error body (`__type`), or the empty string.
 fn error_code(body: &Value) -> String {
@@ -87,7 +92,7 @@ fn without_internal_id(message: &str, case: &str) -> String {
 }
 
 /// Assert one answer is the refusal `status`/`code` carrying `expected` as its message.
-fn assert_refused(
+pub(crate) fn assert_refused(
     status: u16,
     body: &Value,
     expected_status: u16,
@@ -114,7 +119,7 @@ fn assert_refused(
 
 /// The log settings a body reports: the paths in the order they are answered, and the
 /// destination, which an application that collects no logs reports none of.
-fn log_settings(body: &Value) -> (Vec<String>, Option<String>) {
+pub(crate) fn log_settings(body: &Value) -> (Vec<String>, Option<String>) {
     let paths = body["ApplicationLogPaths"]
         .as_array()
         .map(|items| {
@@ -131,7 +136,7 @@ fn log_settings(body: &Value) -> (Vec<String>, Option<String>) {
 }
 
 /// `POST /applications` with the log settings `paths`/`destination`, asserting the 201.
-async fn create_application(
+pub(crate) async fn create_application(
     router: &MultiServiceRouter,
     description: &str,
     source_uri: Option<&str>,
@@ -157,7 +162,7 @@ async fn create_application(
 }
 
 /// `PATCH /applications/<identifier>` with `body`.
-async fn update_application(
+pub(crate) async fn update_application(
     router: &MultiServiceRouter,
     identifier: &str,
     body: Value,
@@ -172,7 +177,11 @@ async fn update_application(
 }
 
 /// `GET /applications/<identifier>`, asserting the 200.
-async fn get_application(router: &MultiServiceRouter, identifier: &str, case: &str) -> Value {
+pub(crate) async fn get_application(
+    router: &MultiServiceRouter,
+    identifier: &str,
+    case: &str,
+) -> Value {
     let (status, body) = call(
         router,
         "GET",
@@ -218,8 +227,9 @@ type MergeRow = (
 
 /// RULE: an update replaces every member the request carries and keeps every member it
 /// omits, and an empty value is a value — so an empty path list and an empty destination
-/// turn log collection off. Everything else about the application is immutable, and the
-/// answer is what every later read reports.
+/// turn log collection off, and the settings then CARRY those empty values, which every
+/// read reports. Everything else about the application is immutable, and the answer is what
+/// every later read reports.
 ///
 /// The rows differ along what the rule generalises over: which of the three mutable
 /// members the request carries, how many paths it sets (one, several, the modelled maximum
@@ -292,7 +302,10 @@ async fn an_update_replaces_what_it_carries_and_keeps_what_it_omits() {
             "both log members cleared, which turns log collection off",
             (THREE_PATHS, Some(DESTINATION)),
             json!({"ApplicationLogPaths": [], "ApplicationLogOutputUri": ""}),
-            (None, NO_PATH, None),
+            // The empty values the request set are what the settings now carry, so they
+            // are what every read reports — an application whose settings were never set
+            // is the row below, which reports neither member.
+            (None, NO_PATH, Some("")),
         ),
         (
             "the paths cleared while the destination stays",
@@ -363,6 +376,8 @@ async fn an_update_replaces_what_it_carries_and_keeps_what_it_omits() {
                 "case {case:?} ({label}): expected ApplicationLogPaths {expected_paths:?}, \
                  got {body}"
             );
+            // Asserted as an `Option`, so a member the answer OMITS is distinguished from
+            // one it reports empty: the empty value a disable stored is a value.
             assert_eq!(
                 destination.as_deref(),
                 expected_destination,
@@ -657,7 +672,12 @@ async fn an_identifier_naming_no_application_is_refused() {
 
 /// A bucket policy statement of `effect`, granting `principal` the `actions` on
 /// `resources`.
-fn statement(effect: &str, principal: &str, actions: &[&str], resources: &[String]) -> Value {
+pub(crate) fn statement(
+    effect: &str,
+    principal: &str,
+    actions: &[&str],
+    resources: &[String],
+) -> Value {
     json!({
         "Effect": effect,
         "Principal": {"Service": principal},
@@ -667,14 +687,14 @@ fn statement(effect: &str, principal: &str, actions: &[&str], resources: &[Strin
 }
 
 /// A whole bucket policy document of `statements`.
-fn policy(statements: Vec<Value>) -> String {
+pub(crate) fn policy(statements: Vec<Value>) -> String {
     json!({"Version": "2012-10-17", "Statement": statements}).to_string()
 }
 
 /// The bucket policy AWS publishes for an application log bucket: the service principal,
 /// the write of a log file, the objects of the bucket, scoped by the two global condition
 /// keys a grant to a service principal carries.
-fn documented_log_grant(bucket: &str) -> String {
+pub(crate) fn documented_log_grant(bucket: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -695,7 +715,11 @@ fn documented_log_grant(bucket: &str) -> String {
 }
 
 /// Create `bucket` in [`REGION`] and attach `document` to it, if any.
-async fn stage_log_bucket(router: &MultiServiceRouter, bucket: &str, document: Option<String>) {
+pub(crate) async fn stage_log_bucket(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    document: Option<String>,
+) {
     let created = s3(router)
         .create_bucket()
         .bucket(bucket)
@@ -976,8 +1000,9 @@ async fn an_update_that_configures_no_destination_asks_nothing_of_a_bucket() {
     );
     assert_eq!(
         log_settings(&cleared),
-        (Vec::new(), None),
-        "turning log collection off asks nothing of any bucket, got {cleared}"
+        (Vec::new(), Some(String::new())),
+        "turning log collection off asks nothing of any bucket and leaves the settings \
+         carrying the empty values that turned it off, got {cleared}"
     );
 
     // And the same destination cannot be configured again while nothing grants the write.

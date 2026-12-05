@@ -31,9 +31,10 @@
 //! * [`content`] is the one read of the content an application is created from: how
 //!   many bytes the Amazon S3 location named by `ApplicationSourceUri` holds, which
 //!   is what the application's read path reports as `StorageBytes`.
-//! * [`log_destination`] is the one read of whether the Amazon S3 bucket an
+//! * [`log_destination`] is the one check of whether the Amazon S3 bucket an
 //!   application's `ApplicationLogOutputUri` names is open to the log files this
-//!   service writes into it.
+//!   service writes into it, and of the object the check leaves at the place that
+//!   destination names.
 //! * [`exported_files`] is the one write of a stream session's exported files: where
 //!   the archive `ExportStreamSessionFiles` delivers lands in the caller's Amazon S3
 //!   bucket, what it holds, and the record the export leaves on the session.
@@ -697,6 +698,19 @@ pub fn log_settings_set_independently() -> ValidationException {
     }
 }
 
+/// The destination an application's logs are COLLECTED to, given the log-settings value
+/// `output_uri` an operation is about to leave the application with.
+///
+/// `ApplicationLogOutputUri` is modelled `pattern ^$|^s3://…`, so the EMPTY value is one a
+/// caller may send, and it is what a request that turns log collection off carries: it is
+/// stored and reported like any other value, and it names no destination. Stated once here
+/// because both halves of the pair rule ([`log_settings_set_independently`]) and the check of
+/// the bucket's permissions ([`log_destination`]) ask the same question of it.
+#[must_use]
+pub fn configured_log_destination(output_uri: Option<&str>) -> Option<&str> {
+    output_uri.filter(|uri| !uri.is_empty())
+}
+
 /// The refusal a log destination whose bucket opens nothing to this service carries.
 ///
 /// "The log bucket must have permissions that give Amazon GameLift Streams access to
@@ -801,7 +815,15 @@ pub struct Application {
     pub runtime_environment: RuntimeEnvironment,
     pub executable_path: String,
     pub application_source_uri: String,
-    pub application_log_paths: Vec<String>,
+    /// The log paths the application's log settings CARRY, if those settings were ever
+    /// set at all: an empty list is a value — the settings a request that turned log
+    /// collection off left behind — while `None` is an application whose settings were
+    /// never set, which reports no member for them.
+    pub application_log_paths: Option<Vec<String>>,
+    /// The destination those settings carry, read the same way: the empty value a request
+    /// that turned log collection off set, and `None` where they were never set. The
+    /// destination logs are COLLECTED to is the value where it names one
+    /// ([`configured_log_destination`]).
     pub application_log_output_uri: Option<String>,
     /// An `ApplicationStatus` value.
     pub status: String,

@@ -340,13 +340,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ApplicationLogOutputUri` — "Required if you specify one or more
         // ApplicationLogPaths." The model cannot express the dependency, so it is
         // refused here with the modelled client-input error, in the ONE wording every
-        // operation that configures the pair refuses it with.
-        let log_paths = input.application_log_paths.clone().unwrap_or_default();
-        let log_output_uri = input
-            .application_log_output_uri
-            .clone()
-            .filter(|uri| !uri.is_empty());
-        if !log_paths.is_empty() && log_output_uri.is_none() {
+        // operation that configures the pair refuses it with. The settings are stored
+        // as the request CARRIES them — an empty value is a value the model admits,
+        // and what it names is no destination
+        // ([`crate::state::configured_log_destination`]) — and a request that carries
+        // neither member leaves settings that were never set.
+        let log_paths = input.application_log_paths.clone();
+        let log_output_uri = input.application_log_output_uri.clone();
+        let collected = log_paths.as_deref().unwrap_or_default();
+        if !collected.is_empty()
+            && crate::state::configured_log_destination(log_output_uri.as_deref()).is_none()
+        {
             return Err(CreateApplicationErrorModeled::ValidationException(
                 crate::state::log_settings_set_independently(),
             )
@@ -367,7 +371,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The NORMALIZED location, which is what the record stores: two requests whose
         // source URIs name the same prefix are the same request.
         fingerprint.text("ApplicationSourceUri", &application_source_uri);
-        fingerprint.list("ApplicationLogPaths", &log_paths);
+        // A member the request CARRIES fingerprints differently from one it omits, so a
+        // second request that turns log collection off is not the same request as one
+        // that never configured it.
+        match log_paths.as_deref() {
+            Some(paths) => fingerprint.list("ApplicationLogPaths", paths),
+            None => fingerprint.optional("ApplicationLogPaths", None),
+        }
         fingerprint.optional("ApplicationLogOutputUri", log_output_uri.as_deref());
         fingerprint.map("Tags", &input.tags.clone().unwrap_or_default());
         let fingerprint = fingerprint.finish();
@@ -453,8 +463,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: Some(application.description.clone()),
             runtime_environment: Some(application.runtime_environment.clone()),
             executable_path: Some(application.executable_path.clone()),
-            application_log_paths: (!application.application_log_paths.is_empty())
-                .then(|| application.application_log_paths.clone()),
+            application_log_paths: application.application_log_paths.clone(),
             application_log_output_uri: application.application_log_output_uri.clone(),
             application_source_uri: Some(application.application_source_uri.clone()),
             id: Some(application.id.clone()),

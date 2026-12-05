@@ -9,7 +9,8 @@
 //! is LEFT with rather than to the members one request carries: a log destination is required
 //! as soon as any log path is collected ([`crate::state::log_settings_set_independently`]),
 //! and the bucket a destination names has to be open to this service's own log writes
-//! ([`crate::state::log_destination`]).
+//! ([`crate::state::log_destination`]) — which is CHECKED by making that write, so a
+//! destination this call accepts holds the object the check leaves there.
 //!
 //! ## Shape of an operation
 //!
@@ -289,20 +290,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // replaces the stored value and one it omits keeps it. An EMPTY value is a value —
         // the model admits both an empty `ApplicationLogPaths` (`FilePaths`, `length
         // 0..10`) and an empty `ApplicationLogOutputUri` (`pattern ^$|^s3://…`) — so a
-        // request carrying them turns log collection off.
-        let log_paths = input
-            .application_log_paths
+        // request carrying them turns log collection off, and what it leaves the settings
+        // CARRYING is those empty values: they are stored and reported like any other
+        // value, and what they name is no destination
+        // ([`crate::state::configured_log_destination`]). Only settings that were never set
+        // at all carry nothing.
+        let log_paths = input.application_log_paths.clone().or(stored_log_paths);
+        let log_output_uri = input
+            .application_log_output_uri
             .clone()
-            .unwrap_or(stored_log_paths);
-        let log_output_uri = match input.application_log_output_uri.as_deref() {
-            Some(configured) => (!configured.is_empty()).then(|| configured.to_string()),
-            None => stored_log_output_uri,
-        };
+            .or(stored_log_output_uri);
 
         // The pair rule holds over the settings the application is LEFT with, not just over
         // the members one request carries: a call that clears the destination while the
         // stored paths remain would leave the collected logs with nowhere to go.
-        if !log_paths.is_empty() && log_output_uri.is_none() {
+        let collected = log_paths.as_deref().unwrap_or_default();
+        if !collected.is_empty()
+            && crate::state::configured_log_destination(log_output_uri.as_deref()).is_none()
+        {
             return Err(UpdateApplicationErrorModeled::ValidationException(
                 crate::state::log_settings_set_independently(),
             )
@@ -313,13 +318,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // "The log bucket must have permissions that give Amazon GameLift Streams access to
         // write the log files", so a destination the object store answers nothing opens to
-        // this service is refused BEFORE anything is stored. Only a destination this request
-        // CONFIGURES is asked about: a call that leaves the stored one alone asks nothing of
-        // a bucket it does not touch.
-        if let Some(configured) = input
-            .application_log_output_uri
-            .as_deref()
-            .filter(|uri| !uri.is_empty())
+        // this service is refused BEFORE anything is stored, and one it opens is WRITTEN into
+        // — the check is the write, and the object it leaves at the place the destination
+        // names is what a client verifying the configuration finds there. Only a destination
+        // this request CONFIGURES is asked about: a call that leaves the stored one alone asks
+        // nothing of a bucket it does not touch.
+        if let Some(configured) =
+            crate::state::configured_log_destination(input.application_log_output_uri.as_deref())
         {
             let answered = crate::state::log_destination::log_destination(
                 ctx,
@@ -373,8 +378,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: Some(application.description.clone()),
             runtime_environment: Some(application.runtime_environment.clone()),
             executable_path: Some(application.executable_path.clone()),
-            application_log_paths: (!application.application_log_paths.is_empty())
-                .then(|| application.application_log_paths.clone()),
+            // The settings as the record CARRIES them: an application whose log settings
+            // were turned off carries the empty values that turned them off and reports
+            // exactly those, and one whose settings were never set reports neither member.
+            application_log_paths: application.application_log_paths.clone(),
             application_log_output_uri: application.application_log_output_uri.clone(),
             application_source_uri: Some(application.application_source_uri.clone()),
             id: Some(application.id.clone()),
