@@ -12,7 +12,11 @@
 //! be refused. Identifiers that resolve to no query of this family — an id no start
 //! minted, an id of another monitor, a monitor the store does not hold at all —
 //! leave nothing to cancel and are not refused either: the stop asks for a state
-//! the service is already in, so it answers the same empty 200.
+//! the service is already in, so it answers the same empty 200. What IS refused is a
+//! `queryId` that is not of the form this service generates — the modelled
+//! `ValidationException` (HTTP 400), decided on the request's shape before the store
+//! is reached ([`crate::state::invalid_query_id`]), and the only identifier check
+//! this operation makes.
 //!
 //! ## Shape of an operation
 //!
@@ -151,6 +155,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+
+        // The FORM of the `queryId` first, and it is the ONLY identifier this
+        // operation examines: a value that is not of the shape this service's
+        // internally-generated ids take names no query under any state of the store,
+        // so it is a fault in the request itself — the modelled 400
+        // ([`crate::state::invalid_query_id`]) — decided before the store is reached.
+        if !crate::state::is_query_id(&input.query_id) {
+            return Err(
+                StopQueryMonitorTopContributorsErrorModeled::ValidationException(
+                    crate::state::invalid_query_id(&input.query_id),
+                )
+                .into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 StopQueryMonitorTopContributorsErrorModeled::InternalServerException(

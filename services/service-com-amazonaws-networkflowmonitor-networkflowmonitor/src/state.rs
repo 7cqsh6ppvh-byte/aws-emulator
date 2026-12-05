@@ -1263,17 +1263,14 @@ pub fn scope_id(sequence: u64) -> String {
     format!("00000000-0000-4000-8000-{sequence:012x}")
 }
 
-/// Whether `value` has the FORM of a `scopeId`: 8-4-4-4-12 groups of hex digits, the
-/// UUID shape the real service's "internally-generated identifier"s take and the one
-/// [`scope_id`] mints, so no id this store holds is ever refused by this check.
+/// Whether `value` has the FORM of a UUID: 8-4-4-4-12 groups of hex digits.
 ///
-/// `ScopeId` carries no `@pattern`, so nothing before a handler runs checks the form —
-/// but the form is still part of the request's SHAPE: a value that cannot be an
-/// identifier this service generates names no scope under any state of the store, and
-/// is refused as a bad request ([`invalid_scope_id`]) rather than looked up. Hex is
-/// accepted in either case, so a client that upper-cases a UUID it was handed is not
-/// told its request is malformed.
-pub fn is_scope_id(value: &str) -> bool {
+/// That is the shape EVERY "internally-generated identifier" of this service takes —
+/// the `scopeId` [`scope_id`] mints and the `queryId` [`query_id`] mints — so one
+/// predicate decides the form of both and no id this store holds is ever refused by
+/// it. Hex is accepted in either case, so a client that upper-cases an identifier it
+/// was handed is not told its request is malformed.
+pub fn is_uuid_shaped(value: &str) -> bool {
     let mut groups = value.split('-');
     let well_formed = [8usize, 4, 4, 4, 12].iter().all(|len| {
         groups.next().is_some_and(|group| {
@@ -1281,6 +1278,18 @@ pub fn is_scope_id(value: &str) -> bool {
         })
     });
     well_formed && groups.next().is_none()
+}
+
+/// Whether `value` has the FORM of a `scopeId`: the UUID shape the real service's
+/// "internally-generated identifier"s take ([`is_uuid_shaped`]) and the one
+/// [`scope_id`] mints.
+///
+/// `ScopeId` carries no `@pattern`, so nothing before a handler runs checks the form —
+/// but the form is still part of the request's SHAPE: a value that cannot be an
+/// identifier this service generates names no scope under any state of the store, and
+/// is refused as a bad request ([`invalid_scope_id`]) rather than looked up.
+pub fn is_scope_id(value: &str) -> bool {
+    is_uuid_shaped(value)
 }
 
 /// A `queryId` for sequence number `sequence`.
@@ -1292,6 +1301,18 @@ pub fn is_scope_id(value: &str) -> bool {
 /// to a minted scope id even though both draw on the one store sequence.
 pub fn query_id(sequence: u64) -> String {
     format!("00000000-0000-4000-9000-{sequence:012x}")
+}
+
+/// Whether `value` has the FORM of a `queryId`: the same UUID shape
+/// ([`is_uuid_shaped`]) every identifier this service generates takes, and the one
+/// [`query_id`] mints.
+///
+/// `queryId` is a plain `String` in the model, so nothing before a handler runs
+/// narrows it; the form is still part of the request's SHAPE, and the operations that
+/// have no absence to report about an id ([`invalid_query_id`]) refuse it on that form
+/// alone.
+pub fn is_query_id(value: &str) -> bool {
+    is_uuid_shaped(value)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -1570,6 +1591,27 @@ pub fn invalid_scope_id() -> ValidationException {
 pub fn invalid_query_scope_id() -> ValidationException {
     ValidationException {
         message: Some(refusal_message(member_not_valid("ScopeId"))),
+    }
+}
+
+/// The modelled 400 for a `queryId` that is not of the UUID form this service's
+/// internally-generated identifiers take ([`is_query_id`]).
+///
+/// A value that cannot be an id this service minted names no query under any state of
+/// the store, so nothing is resolved before it is refused — which is what makes it the
+/// only check an operation with an EMPTY output shape and no modelled absence has left
+/// to make: such an operation serves every well-formed id, whatever it resolves to
+/// ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::stop_query`]), and refuses
+/// only a value that is not an identifier at all.
+///
+/// The variable part is the rejected value, carried from the request in the braces this
+/// service names a query id in ([`no_such_query`] words a missing one the same way), so
+/// a caller reads back exactly the id it has to correct.
+pub fn invalid_query_id(query_id: &str) -> ValidationException {
+    ValidationException {
+        message: Some(refusal_message(format!(
+            "String [{{{query_id}}}] is not a valid UUID"
+        ))),
     }
 }
 

@@ -926,17 +926,22 @@ async fn an_unknown_query_id_is_answered_by_each_reader_as_its_model_allows() {
         .await;
     let known = started.text("queryId");
 
-    for case in [
-        "00000000-0000-4000-9000-000000000000",
-        "ffffffff-ffff-4fff-9fff-ffffffffffff",
-        "not-a-query-id",
-        "0",
+    // Each row carries the id and whether a `StopQuery*` SERVES it: the stop models no
+    // absence and has nothing to report about an id that resolves to no query, so the
+    // one thing it examines is the id's FORM — an id this service could have minted is
+    // served, a value that is no identifier at all is refused.
+    for (case, stop_is_served) in [
+        ("00000000-0000-4000-9000-000000000000", true),
+        ("ffffffff-ffff-4fff-9fff-ffffffffffff", true),
+        ("not-a-query-id", false),
+        ("0", false),
     ] {
         assert_ne!(case, known, "the unknown-id table must not name a real query");
         for family in FAMILIES {
             // `GetQueryStatus*` and `StopQuery*` model no 404, and neither has an
             // absence to report: the status read answers the terminal status of work
-            // nobody is running, and the stop answers its empty 200.
+            // nobody is running, and the stop answers its empty 200 for every id whose
+            // form it accepts.
             let status = plane.status(*family, case).await;
             assert_eq!(
                 status.status, 200,
@@ -953,11 +958,33 @@ async fn an_unknown_query_id_is_answered_by_each_reader_as_its_model_allows() {
             );
 
             let stopped = plane.stop(*family, case).await;
-            assert_eq!(
-                stopped.status, 200,
-                "case {family:?}/{case:?}: expected 200 from the stop, got {} with body {}",
-                stopped.status, stopped.body
-            );
+            if stop_is_served {
+                assert_eq!(
+                    stopped.status, 200,
+                    "case {family:?}/{case:?}: expected 200 from the stop, got {} with body {}",
+                    stopped.status, stopped.body
+                );
+            } else {
+                let expected = format!("String [{{{case}}}] is not a valid UUID");
+                assert_eq!(
+                    stopped.status, 400,
+                    "case {family:?}/{case:?}: expected 400 from the stop of an id that is no \
+                     UUID, got {} with body {}",
+                    stopped.status, stopped.body
+                );
+                assert!(
+                    is_error(&stopped, "ValidationException"),
+                    "case {family:?}/{case:?}: expected ValidationException, got {:?} / body {}",
+                    stopped.error_type,
+                    stopped.body
+                );
+                assert_eq!(
+                    stopped.sentence(),
+                    expected,
+                    "case {family:?}/{case:?}: expected the message {expected:?}, got {:?}",
+                    stopped.sentence()
+                );
+            }
 
             // `GetQueryResults*` DOES model a 404, so that is what it answers.
             let results = plane.results(*family, case).await;

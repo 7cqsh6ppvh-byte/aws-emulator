@@ -13,7 +13,9 @@
 //! nothing to cancel and are not refused either: the stop asks for a state the
 //! service is already in, so it answers the same empty 200. A `scopeId` that is not
 //! of the form this service generates is still the modelled `ValidationException`
-//! (HTTP 400), decided on the request's shape before the store is reached.
+//! (HTTP 400), decided on the request's shape before the store is reached, and so is
+//! a `queryId` of a form no identifier this service generates takes
+//! ([`crate::state::invalid_query_id`]).
 //!
 //! ## Shape of an operation
 //!
@@ -163,6 +165,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 StopQueryWorkloadInsightsTopContributorsErrorModeled::ValidationException(
                     crate::state::invalid_query_scope_id(),
+                )
+                .into(),
+            );
+        }
+
+        // The FORM of the `queryId` next, the other identifier this operation
+        // examines: a value that is not of the shape this service's
+        // internally-generated ids take names no query under any state of the store,
+        // so it is refused as a bad request too
+        // ([`crate::state::invalid_query_id`]), before the store is reached.
+        if !crate::state::is_query_id(&input.query_id) {
+            return Err(
+                StopQueryWorkloadInsightsTopContributorsErrorModeled::ValidationException(
+                    crate::state::invalid_query_id(&input.query_id),
                 )
                 .into(),
             );
