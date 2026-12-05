@@ -3,7 +3,8 @@
 //! ONE rule for every submitted member CycloneDX types as an array, asserted
 //! over every such member the handler reads — `components` at the document and
 //! at an assembly entry, `properties` on the document's `metadata` and on a
-//! component, and `services` on `metadata.tools`.
+//! component, `services` on `metadata.tools`, and the document's own
+//! `vulnerabilities`.
 //!
 //! The rule: the member is absent, or `null`, or an array; absent and `null`
 //! state no value and the document is scanned without one, an array IS the
@@ -47,6 +48,15 @@ fn property(nth: usize) -> Value {
 /// A CycloneDX service, the valid entry of a `services` array.
 fn service(nth: usize) -> Value {
     json!({ "name": format!("generator-{nth}"), "version": "2.0.0" })
+}
+
+/// A CycloneDX vulnerability, the valid entry of a `vulnerabilities` array.
+fn vulnerability(nth: usize) -> Value {
+    json!({
+        "bom-ref": format!("vuln-submitted-{nth}"),
+        "id": format!("CVE-1999-000{nth}"),
+        "description": "an advisory the caller already knew about",
+    })
 }
 
 /// One site a submitted array member is read at: the member's name as
@@ -107,6 +117,16 @@ fn on_the_metadata(value: Option<Value>) -> Value {
     document
 }
 
+/// The document's own `vulnerabilities` — the member the CycloneDX report
+/// writes the scan's own findings at.
+fn on_the_document_vulnerabilities(value: Option<Value>) -> Value {
+    let mut document = bom(vec![library(0)]);
+    if let Some(value) = value {
+        document["vulnerabilities"] = value;
+    }
+    document
+}
+
 /// The `services` of the 1.5 `metadata.tools` object.
 fn on_the_tools(value: Option<Value>) -> Value {
     let mut document = bom(vec![library(0)]);
@@ -154,6 +174,13 @@ fn sites() -> Vec<Site> {
             place: on_the_tools,
             entry: service,
             report_path: "/sbom/metadata/tools/services",
+        },
+        Site {
+            what: "the document's vulnerabilities",
+            member: "vulnerabilities",
+            place: on_the_document_vulnerabilities,
+            entry: vulnerability,
+            report_path: "/sbom/vulnerabilities",
         },
     ]
 }

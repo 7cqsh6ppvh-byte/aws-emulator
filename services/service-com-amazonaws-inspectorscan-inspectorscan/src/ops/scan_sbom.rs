@@ -935,8 +935,9 @@ fn submitted_properties(
 ///
 /// The array counterpart of [`submitted_string`], for the members CycloneDX
 /// types an array of its own objects — `components` ([`submitted_components`]),
-/// `properties` and `services`, and the `hashes` and `externalReferences` of a
-/// tool ([`tool_component`]): a value of
+/// `properties`, `services` and `vulnerabilities`
+/// ([`submitted_vulnerabilities`]), and the `hashes` and `externalReferences`
+/// of a tool ([`tool_component`]): a value of
 /// another JSON type is not a value that member can hold, so the document is
 /// refused for the member it is rather than reported with a member of a type no
 /// consumer of a CycloneDX document can read.
@@ -1010,6 +1011,23 @@ fn submitted_tools(metadata: &Map<String, Value>) -> Result<SubmittedTools<'_>, 
 /// [`submitted_properties`] holds for it.
 fn submitted_services(tools: &Map<String, Value>) -> Result<Option<&Vec<Value>>, ScanSbomError> {
     submitted_array(tools, "services")
+}
+
+/// The document-level `vulnerabilities` array a submitted document carries —
+/// the vulnerability nodes it already stated — `None` when it carries none, or
+/// a refusal when the member is present and is not an array.
+///
+/// CycloneDX declares `vulnerabilities` an array of vulnerability objects, and
+/// the scan appends its OWN findings to it ([`cyclonedx_report`]), so the same
+/// rule as [`submitted_properties`] holds for it: a value of another type
+/// cannot carry this scan's findings beside the nodes the caller submitted, and
+/// left to fall through it would be REPLACED by an array holding the scan's own
+/// findings alone — a 200 response discarding what the caller sent at the very
+/// member the report writes its result at.
+fn submitted_vulnerabilities(
+    document: &Map<String, Value>,
+) -> Result<Option<&Vec<Value>>, ScanSbomError> {
+    submitted_array(document, "vulnerabilities")
 }
 
 /// The string a submitted member carries, `None` when the object states none,
@@ -1094,6 +1112,7 @@ fn validate_report_members(document: &Map<String, Value>) -> Result<(), ScanSbom
     // read again where the report is built.
     let _serial_number = submitted_serial_number(document)?;
     let _version = submitted_bom_version(document)?;
+    let _vulnerabilities = submitted_vulnerabilities(document)?;
     let Some(metadata) = submitted_metadata(document)? else {
         return Ok(());
     };
@@ -2104,10 +2123,16 @@ fn cyclonedx_report(
 
     report.insert("metadata".to_string(), Value::Object(metadata));
 
-    report.insert(
-        "vulnerabilities".to_string(),
-        Value::Array(findings.iter().map(cyclonedx_vulnerability).collect()),
-    );
+    // The scan's findings are APPENDED to whatever vulnerability nodes the
+    // submitted document already carried, exactly as the arrays above are: this
+    // is the member the report writes its own result at, and a report that
+    // replaced it would answer 200 while discarding every node the caller sent.
+    let mut vulnerabilities = match submitted_vulnerabilities(&report)? {
+        Some(existing) => existing.clone(),
+        None => Vec::new(),
+    };
+    vulnerabilities.extend(findings.iter().map(cyclonedx_vulnerability));
+    report.insert("vulnerabilities".to_string(), Value::Array(vulnerabilities));
 
     Ok(Value::Object(report))
 }
