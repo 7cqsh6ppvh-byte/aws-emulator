@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Four rules about addressing an identity store and changing what it holds, driven
-//! end to end over HTTP through [`crate::harness`]:
+//! The rules about addressing an identity store, reading the store itself and changing
+//! what it holds, driven end to end over HTTP through [`crate::harness`]:
 //!
 //! 1. every operation RESOLVES the `IdentityStoreId` it is given against the stores this
 //!    account HAS — while IAM Identity Center has decided nothing about the account's
@@ -21,7 +21,11 @@
 //! 5. an identity store is UNDER a network configuration: `UpdateIdentityStore` replaces
 //!    the whole of it with exactly the values the request specifies, clearing the ones it
 //!    omits, and `DescribeIdentityStore` reports what was last set — a store nobody has
-//!    configured being under the unrestricted one.
+//!    configured being under the unrestricted one;
+//! 6. a read of the identity store ITSELF reports that store's own identity — the bare id
+//!    every admitted form of the identifier reduces to and that id's ARN in this account —
+//!    beside the configuration it is under, and reports it without writing anything, so
+//!    reading a store neither records it nor changes what a later caller sees.
 //!
 //! Each suite is a TABLE whose rows differ along what its rule generalises over: the
 //! form of the store id and what it addresses, which operation is addressed, which
@@ -35,6 +39,9 @@ use crate::harness::{
     call, emulator, error_message, ok, ok_as, refused, refused_as, string, MISSING_STORE,
     NOT_FOUND, STORE,
 };
+/// The crate under test, aliased so the recorded fixed text of an identity-store
+/// not-found can be named rather than restated (`crate::harness` names the status).
+use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 
 /// The emulator's account id, for the ARN forms the modelled `IdentityStoreId` pattern
 /// admits (`arn:aws[a-z-]*:identitystore::\d{12}:identitystore/<id>`).
@@ -1522,4 +1529,251 @@ async fn a_configuration_outside_the_published_constraints_is_refused_and_change
              the one it was already under"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 6: reading the identity store itself.
+// ---------------------------------------------------------------------------
+
+/// The partitions an ARN form of the modelled `IdentityStoreId` can name: the pattern
+/// opens with `arn:aws[a-z-]*`
+/// (`smithy_query(query="shape",shape="IdentityStoreId")`), so the standard partition and
+/// the two published ones whose name extends it are all admitted — and each names the same
+/// store, because what a partition cannot change is which store an id belongs to.
+const ARN_PARTITIONS: [&str; 3] = ["aws", "aws-cn", "aws-us-gov"];
+
+/// The published bounds of the modelled `IdentityStoreArn` length: 62..93
+/// (`smithy_query(query="shape",shape="IdentityStoreArn")`). Every ARN a read reports has
+/// to sit inside them.
+const STORE_ARN_MIN_LEN: usize = 62;
+const STORE_ARN_MAX_LEN: usize = 93;
+
+/// The ARN of the store `identity_store_id` names, written in `partition`: an identifier a
+/// caller may send, as against [`store_arn`], which is the one form this emulator REPORTS.
+fn store_arn_in(partition: &str, identity_store_id: &str) -> String {
+    format!(
+        "arn:{partition}:identitystore::{}:identitystore/{identity_store_id}",
+        account_id()
+    )
+}
+
+/// The identity stores `ListIdentityStores` reports, sorted: the state a read of a store
+/// has to leave exactly as it was.
+///
+/// One page is the whole listing here, because the default page size (100) is far past the
+/// number of stores these cases can record, and a `NextToken` beside a short page would
+/// mean the walk was not finished.
+async fn listed_identity_stores(router: &MultiServiceRouter, case: &str) -> Vec<String> {
+    let answer = ok(router, "ListIdentityStores", json!({}), case).await;
+    assert!(
+        answer["NextToken"].is_null(),
+        "case {case:?}: expected the whole listing on one page, got {answer}"
+    );
+    let mut stores: Vec<String> = answer["IdentityStores"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the required IdentityStores list, got {answer}")
+        })
+        .iter()
+        .map(|entry| string(entry, "IdentityStoreId", case))
+        .collect();
+    stores.sort();
+    stores
+}
+
+/// Rule 6: `DescribeIdentityStore` reports the identity of the store the request
+/// addressed — the bare id every admitted form of the identifier reduces to, that id's ARN
+/// in this account, and the configuration the store is under — and it is a READ: repeating
+/// it answers the same thing, and describing a store records none.
+///
+/// Rows differ along what the rule generalises over: the form of the identifier (bare `d-`
+/// id, UUID form, and either written as an ARN in each partition the pattern admits) and
+/// the state behind it (a store configured by an update, and a store nothing has touched,
+/// which is under the unrestricted configuration).
+#[tokio::test]
+async fn a_describe_reports_the_addressed_stores_identity_and_records_no_store() {
+    let router = emulator();
+    // A store in the UUID form the pattern admits, and one nothing in this test writes to
+    // or configures.
+    let uuid_store = "0123abcd-4567-89ab-cdef-0123456789ab";
+    let untouched_store = "d-00000000e5";
+
+    let seed_configuration = json!({
+        "VpceAccessRequired": true,
+        "ApiAllowSourceIps": ["203.0.113.0/24"],
+    });
+    configure_identity_store(
+        &router,
+        STORE,
+        seed_configuration.clone(),
+        STORE,
+        "the advertised store's configuration",
+    )
+    .await;
+    let uuid_configuration = json!({
+        "VpceAccessRequired": false,
+        "ApiRestrictSourceVpcs": ["vpc-0123abcd"],
+        "ScimAllowSourceIps": ["2001:db8::/32"],
+    });
+    configure_identity_store(
+        &router,
+        uuid_store,
+        uuid_configuration.clone(),
+        uuid_store,
+        "the UUID-form store's configuration",
+    )
+    .await;
+    // No VPC endpoint required and no list set: what a store nobody has configured is
+    // under, the lists being absent members because the model declares each `length 1..`.
+    let unrestricted = json!({ "VpceAccessRequired": false });
+
+    // (case, the identifier the request sends, the store it names, the configuration that
+    // store is under)
+    let mut rows: Vec<(String, String, &str, &Value)> = vec![
+        (
+            "the advertised store by its bare id".to_string(),
+            STORE.to_string(),
+            STORE,
+            &seed_configuration,
+        ),
+        (
+            "a store in UUID form, by its bare id".to_string(),
+            uuid_store.to_string(),
+            uuid_store,
+            &uuid_configuration,
+        ),
+        (
+            "a store nothing has touched".to_string(),
+            untouched_store.to_string(),
+            untouched_store,
+            &unrestricted,
+        ),
+    ];
+    for partition in ARN_PARTITIONS {
+        for (id, configuration) in [
+            (STORE, &seed_configuration),
+            (uuid_store, &uuid_configuration),
+            (untouched_store, &unrestricted),
+        ] {
+            rows.push((
+                format!("{id} by its ARN in the {partition} partition"),
+                store_arn_in(partition, id),
+                id,
+                configuration,
+            ));
+        }
+    }
+
+    let before = listed_identity_stores(&router, "before any store is read").await;
+    assert_eq!(
+        before,
+        vec![STORE.to_string()],
+        "expected the advertised store alone before any read, got {before:?}"
+    );
+
+    for (case, identifier, named, configuration) in rows {
+        let case = case.as_str();
+        let described = describe_identity_store(&router, &identifier, case).await;
+        let reported_arn = string(&described, "IdentityStoreArn", case);
+        assert_eq!(
+            (string(&described, "IdentityStoreId", case), reported_arn.clone()),
+            (named.to_string(), store_arn(named)),
+            "case {case:?}: expected the read to report the store the identifier names \
+             and that store's own ARN, got {described}"
+        );
+        assert!(
+            (STORE_ARN_MIN_LEN..=STORE_ARN_MAX_LEN).contains(&reported_arn.len()),
+            "case {case:?}: expected an ARN within the published \
+             {STORE_ARN_MIN_LEN}..={STORE_ARN_MAX_LEN} length, got {reported_arn:?} of \
+             length {}",
+            reported_arn.len()
+        );
+        assert_eq!(
+            &described["NetworkConfiguration"],
+            configuration,
+            "case {case:?}: expected the configuration the store is under, got {described}"
+        );
+
+        // A READ: asking again answers exactly the same, so nothing the first call did
+        // changed what the second one sees.
+        let again = describe_identity_store(&router, &identifier, case).await;
+        assert_eq!(
+            again, described,
+            "case {case:?}: expected a repeated read to report the same store, got {again} \
+             after {described}"
+        );
+    }
+
+    // Reading a store stores nothing in it, so it records no store either: the listing is
+    // what it was before any of those reads.
+    let after = listed_identity_stores(&router, "after every store is read").await;
+    assert_eq!(
+        after, before,
+        "expected reading a store to record none, got {after:?} after {before:?}"
+    );
+}
+
+/// Rule 6, refused: an identifier that names a store this account does NOT have is refused
+/// with the modelled `ResourceNotFoundException` naming `IDENTITY_STORE` and the recorded
+/// message, which names the value the caller addressed; the refusal records nothing.
+///
+/// Rows span the partitions an ARN can be written in and both id forms, because the ARN is
+/// what carries the OWNING ACCOUNT: the store's own id is well-formed in every row, so
+/// only the account makes it a store this emulator does not serve.
+#[tokio::test]
+async fn a_describe_of_another_accounts_store_is_refused_and_records_nothing() {
+    let router = emulator();
+    // A 12-digit account that is not this emulator's, as the modelled pattern admits.
+    let other_account = "210987654321";
+    let other_uuid = "fedcba98-7654-3210-fedc-ba9876543210";
+
+    let before = listed_identity_stores(&router, "before any refused read").await;
+
+    let mut rows: Vec<(String, String)> = vec![(
+        "the store another account's ARN names".to_string(),
+        MISSING_STORE.to_string(),
+    )];
+    for partition in ARN_PARTITIONS {
+        for id in [STORE, other_uuid, "d-9999999999"] {
+            rows.push((
+                format!("{id} under another account, in the {partition} partition"),
+                format!("arn:{partition}:identitystore::{other_account}:identitystore/{id}"),
+            ));
+        }
+    }
+
+    for (case, identifier) in rows {
+        let case = case.as_str();
+        let body = refused(
+            &router,
+            "DescribeIdentityStore",
+            json!({ "IdentityStoreId": identifier }),
+            NOT_FOUND,
+            "ResourceNotFoundException",
+            case,
+        )
+        .await;
+        assert_eq!(
+            body["ResourceType"].as_str().unwrap_or_default(),
+            "IDENTITY_STORE",
+            "case {case:?}: expected the identity store to be the missing resource, \
+             got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!(
+                "{}{identifier}",
+                identitystore::state::IDENTITY_STORE_NOT_FOUND_MESSAGE_PREFIX
+            ),
+            "case {case:?}: expected the message to name the identifier the request \
+             addressed, got {body}"
+        );
+    }
+
+    let after = listed_identity_stores(&router, "after every refused read").await;
+    assert_eq!(
+        after, before,
+        "expected a refused read to record nothing, got {after:?} after {before:?}"
+    );
 }
