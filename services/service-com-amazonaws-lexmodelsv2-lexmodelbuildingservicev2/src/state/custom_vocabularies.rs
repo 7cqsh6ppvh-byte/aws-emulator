@@ -71,6 +71,11 @@ pub const CUSTOM_VOCABULARY_STATUS_READY: &str = "Ready";
 /// behind — nothing else in this API brings a custom vocabulary into being except an import,
 /// which reports [`CUSTOM_VOCABULARY_STATUS_IMPORTING`] instead.
 pub const CUSTOM_VOCABULARY_STATUS_CREATING: &str = "Creating";
+/// See [`CUSTOM_VOCABULARY_STATUS_IMPORTING`]: the status of a vocabulary Amazon Lex is
+/// removing, which is the status the call that removes one reports for the locale it was
+/// removed from (`smithy_query(query="operation",operation="DeleteCustomVocabulary")`
+/// documents that output as "the status of removing the custom vocabulary").
+pub const CUSTOM_VOCABULARY_STATUS_DELETING: &str = "Deleting";
 
 /// How long after the import that created it a locale's vocabulary becomes
 /// [`CUSTOM_VOCABULARY_STATUS_READY`].
@@ -448,6 +453,24 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     ) -> Option<&CustomVocabulary> {
         self.custom_vocabularies
             .get(&bot_locale_key(bot_id, bot_version, locale_id))
+    }
+
+    /// Remove the custom vocabulary of one locale WHOLE — the phrases it holds with it — and
+    /// answer the record that went; `None` when the locale holds none, which is the resource
+    /// the request named not existing.
+    ///
+    /// The record goes as the call returns, the way every other delete of this control plane
+    /// drops the record it removes: from then on the vocabulary reads of that locale answer
+    /// the resource they cannot find, and the locale itself stays — the vocabulary is removed
+    /// "from the specified locale", not with it.
+    pub fn remove_custom_vocabulary(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+    ) -> Option<CustomVocabulary> {
+        self.custom_vocabularies
+            .remove(&bot_locale_key(bot_id, bot_version, locale_id))
     }
 
     /// Remove the items `item_ids` names, in that order, from the custom vocabulary of one

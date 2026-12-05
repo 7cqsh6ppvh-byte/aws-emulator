@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteCustomVocabulary
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteCustomVocabulary`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteCustomVocabulary::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the custom vocabulary of one locale of one bot version from the store — the
+//! phrases it holds with it — and reports the `Deleting` status for the triple it removed.
+//! The locale itself stays: the vocabulary is removed "from the specified locale", so
+//! everything else defined in that locale is readable afterwards and a later import or
+//! batch create brings a vocabulary into being there again.
+//!
+//! A triple this control plane holds no vocabulary under — a bot version it does not hold, a
+//! locale that version has none of, or a locale holding no vocabulary at all — is a modelled
+//! `PreconditionFailedException` (HTTP 412): this operation declares no
+//! `ResourceNotFoundException`
+//! (`smithy_query(query="operation",operation="DeleteCustomVocabulary")`). The identifiers
+//! are resolved outside in, so the message names the first one that failed to resolve.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +166,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteCustomVocabulary` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteCustomVocabularyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteCustomVocabulary"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteCustomVocabularyErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // The identifiers are resolved OUTSIDE IN, the way every operation of this service
+        // naming a resource inside another resolves them: the bot and the version of it
+        // first, then the locale inside that version, then the vocabulary of that locale —
+        // which carries no identifier of its own, the locale being what identifies it.
+        if !store.bot_version_exists(&input.bot_id, &input.bot_version) {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::EXPORTED_BOT_LABEL,
+                &[("id", &input.bot_id), ("version", &input.bot_version)],
+            )));
+        }
+        if !store.bot_locale_exists(&input.bot_id, &input.bot_version, &input.locale_id) {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::EXPORTED_BOT_LOCALE_LABEL,
+                &[("id", &input.locale_id)],
+            )));
+        }
+
+        let Some(removed) =
+            store.remove_custom_vocabulary(&input.bot_id, &input.bot_version, &input.locale_id)
+        else {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::EXPORTED_CUSTOM_VOCABULARY_LABEL,
+                &[("locale id", &input.locale_id)],
+            )));
+        };
+
+        // The record is gone with the phrases it held, so a later
+        // `DescribeCustomVocabularyMetadata` cannot find it and `ListCustomVocabularyItems`
+        // has nothing to serve; the status reported is the one the delete call itself puts
+        // the vocabulary into, and the triple reported is the one the removed record
+        // carried.
+        Ok(DeleteCustomVocabularyOutput {
+            bot_id: Some(removed.bot_id),
+            bot_version: Some(removed.bot_version),
+            locale_id: Some(removed.locale_id),
+            custom_vocabulary_status: Some(
+                crate::state::CUSTOM_VOCABULARY_STATUS_DELETING.to_string(),
+            ),
+        })
     }
+}
+
+/// Refuse the request with the modelled `PreconditionFailedException` (HTTP 412): the
+/// resource the request path names is not one this control plane holds, and this operation
+/// models no `ResourceNotFoundException` to report it with.
+fn missing(message: String) -> DeleteCustomVocabularyError {
+    DeleteCustomVocabularyErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(message),
+    })
+    .into()
 }
