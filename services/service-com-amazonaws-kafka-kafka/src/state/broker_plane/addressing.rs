@@ -5,30 +5,31 @@
 //!
 //! Amazon MSK gives each broker node a host of its OWN under one name the cluster's nodes share
 //! — `b-<id>.<cluster>.<suffix>.kafka.<region>.…`, the name `ListNodes` reports under
-//! `BrokerNodeInfo$Endpoints` and the host every pair of a bootstrap string carries — and
-//! publishes the whole cluster's brokers for one ACCESS METHOD on a single PORT: a bootstrap
-//! string lists one `host:port` pair per broker node ([`super::AccessPath`]), each pair naming
-//! its own node in the host and the method in the port. So the FIRST LABEL of an advertised host
-//! is that node's `b-<id>` label, never repeated inside one string, and everything behind it is
-//! the one cluster DNS name ([`cluster_dns_name`]) every node of the cluster is named under.
+//! `BrokerNodeInfo$Endpoints` — and publishes the whole cluster's brokers for one ACCESS METHOD
+//! on a single PORT: a bootstrap string lists one `host:port` pair per broker node
+//! ([`super::AccessPath`]), the method in the port. So the FIRST LABEL of a node's name is that
+//! node's `b-<id>` label, never repeated inside one cluster, and everything behind it is the one
+//! cluster DNS name ([`cluster_dns_name`]) every node of the cluster is named under.
 //!
-//! What this emulator publishes is that same naming in a zone it ANSWERS, not in one of Amazon
-//! Web Services' own: an address a service hands a client is an address the client then resolves
-//! and connects to, so the cluster DNS name is composed under the zone this process may announce
-//! its own names in ([`announced_zone`]) — the loopback zone RFC 6761 reserves for the interface
-//! the core binds its listeners on, unless the operator serves this emulator under a name of its
-//! own. A name under that zone resolves to the interface the core bound the broker socket on,
-//! which is where the pair's port is answered; a name composed under a zone of AWS's own would
-//! resolve to nothing a client of this emulator can reach.
+//! Those names are composed in a zone this process may announce its own names in
+//! ([`announced_zone`]) rather than in one of Amazon Web Services' own, and the names are
+//! ANSWERED where this emulator answers names at all: in the DNS of the VPC the cluster's client
+//! subnets sit in, out of the register this service records them in
+//! ([`crate::state::vpc_broker_names`]) — the per-node name with that node's own interface
+//! address and the cluster DNS name with every node's — and in the register of the planes this
+//! emulator serves in process.
+//!
+//! What a cluster PUBLISHES as an address to dial is a different question, and the answer is
+//! narrower: the `host:port` of every pair of a bootstrap string is read by a client that then
+//! connects to it from wherever it runs, so it names the address the CORE bound that method's
+//! socket at ([`served_broker_host`]) — the one interface this emulator accepts an Apache Kafka
+//! connection on. A name only the emulated network's own resolver answers is no address to a
+//! client outside that network, however closely it is shaped like the service's own naming, so
+//! it is reported as a node's NAME and never published as its endpoint.
 //!
 //! The PORT published for a method is that method's one socket, shared by every broker node of
 //! the cluster as Amazon MSK shares it, so a client reads the access method off the port of any
-//! pair it took and the node off the host.
-//!
-//! Inside the VPC a cluster's client subnets sit in, those names are answered with the addresses
-//! the nodes really hold there: the per-node name with that node's own interface address and the
-//! cluster DNS name with every node's, out of the register this service records its names in
-//! ([`crate::state::vpc_broker_names`]).
+//! pair it took.
 
 use ::service_common::data_plane_addressing as addressing;
 
@@ -37,15 +38,15 @@ use ::service_common::data_plane_addressing as addressing;
 /// cell every endpoint of that cluster sits under and `zone` is the zone this emulator announces
 /// its own names in ([`announced_zone`]).
 ///
-/// The name a client reads off a bootstrap pair once it has taken the node's own `b-<id>` label
+/// The name a client reads off a node's own name once it has taken that node's `b-<id>` label
 /// off it — shared by every node of the cluster, so a client that resolves the cluster by name
 /// discovers the whole broker set there, and distinct for every cluster of the account, since the
 /// suffix is the cluster's own.
 ///
 /// `name` is CALLER-SUPPLIED (`ClusterName` declares a length and no pattern at all), and here it
-/// becomes one label of a host this service publishes — so it is folded through the tree's one
+/// becomes one label of a host this service reports — so it is folded through the tree's one
 /// reading of a value as a DNS label ([`addressing::dns_label`]): a value carrying a host or path
-/// delimiter would otherwise make the published authority name something the caller chose, where
+/// delimiter would otherwise make the reported authority name something the caller chose, where
 /// a `:` moves the port and a `/` a path.
 #[must_use]
 pub fn cluster_dns_name(region: &str, name: &str, dns_suffix: &str, zone: &str) -> String {
@@ -58,9 +59,15 @@ pub fn cluster_dns_name(region: &str, name: &str, dns_suffix: &str, zone: &str) 
 /// `cluster_dns_name` the cluster's nodes share.
 ///
 /// The ONE statement of that form: a node's stored endpoint host
-/// ([`crate::state::BrokerNode::endpoint_host`]), which `ListNodes` reports and which every
-/// bootstrap pair of that node carries, is composed here. Two nodes of one cluster therefore
-/// differ in that first label and in nothing else, and no two clusters share a name.
+/// ([`crate::state::BrokerNode::endpoint_host`]), which `ListNodes` reports and which the DNS
+/// of the cluster's client VPC answers with that node's own interface address, is composed
+/// here. Two nodes of one cluster therefore differ in that first label and in nothing else,
+/// and no two clusters share a name.
+///
+/// A node's NAME, not the address its bootstrap pair publishes: what a client is handed to
+/// dial is the address the core bound the method's socket at
+/// ([`served_broker_host`]), because that is the one address this emulator accepts a
+/// connection at from wherever the client runs.
 #[must_use]
 pub fn broker_endpoint_host(cluster_dns_name: &str, id: i32) -> String {
     format!("b-{id}.{cluster_dns_name}")

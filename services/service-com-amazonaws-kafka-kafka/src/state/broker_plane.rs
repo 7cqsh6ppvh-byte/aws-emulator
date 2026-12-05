@@ -1189,20 +1189,27 @@ impl ComAmazonawsKafkaKafkaState {
     }
 
     /// The `host:port` the brokers of the cluster `cluster_arn` are published at for
-    /// `path`: ONE pair per broker node the cluster holds, in node-id order, each naming THAT
-    /// NODE in its host and the ACCESS METHOD in its port.
+    /// `path`: ONE pair per broker node the cluster holds, in node-id order, every one of them
+    /// the address this emulator ACCEPTS that access method's connections at.
     ///
-    /// The host is the node's own name ([`crate::state::BrokerNode::endpoint_host`]) — its
-    /// `b-<id>` label on the one cluster DNS name every node of the cluster shares — so a
-    /// client addresses broker `n` by name and two pairs of one string never name one node. The
-    /// PORT is the METHOD's and the same in every pair: Amazon MSK shares one port per method
-    /// across the cluster's nodes and separates the nodes by host, so what a client reads off
-    /// any pair of a published string is the method it reaches and the node it reaches it at.
+    /// A published pair is an address the client that read it then dials, so the host is the one
+    /// the core bound this method's socket on ([`ClusterEndpoint::authority`],
+    /// [`addressing::served_broker_host`]) and nothing else: this emulator answers on that one
+    /// interface, and a name resolved only inside the emulated network the cluster sits in —
+    /// the node's own `b-<id>` name ([`crate::state::BrokerNode::endpoint_host`]) — is no
+    /// address for a client outside it, which is where a bootstrap string is read as often as
+    /// in. That name stays the node's identity where this emulator does answer it: `ListNodes`
+    /// reports it, the DNS of the cluster's client VPC resolves it
+    /// ([`crate::state::vpc_broker_names`]) and the register of the planes served in process
+    /// holds a record under it ([`record_node_in_process`]).
     ///
-    /// A cluster that holds NO broker node of its own — MSK Serverless, which provisions them
-    /// itself — has no such name, so its nodes are published at the address the core bound that
-    /// method's socket at ([`ClusterEndpoint::authority`]), which is the one address there is to
-    /// report for it.
+    /// The PORT is the METHOD's and the same in every pair: Amazon MSK shares one port per
+    /// method across the cluster's nodes, so what a client reads off any pair of a published
+    /// string is the method it reaches. Amazon MSK tells its nodes apart by the HOST each pair
+    /// carries; this emulator is reached at ONE host, so the cluster's nodes coincide at its one
+    /// address rather than being published at addresses nothing accepts a connection at — a
+    /// second address of this interface would have to be bound at the same port, which only the
+    /// core can do.
     ///
     /// Empty — rather than `None` — for a cluster whose method has no socket open yet: the
     /// cluster is in the registry, it simply publishes nothing so far.
@@ -1217,30 +1224,14 @@ impl ComAmazonawsKafkaKafkaState {
         cluster_arn: &str,
         path: AccessPath,
     ) -> Option<Vec<(i32, String)>> {
-        let cluster = self.cluster_in(region, cluster_arn)?;
-        // The node's own name, by id, for a cluster that holds broker nodes.
-        let named: Vec<(i32, String)> = cluster
-            .brokers
-            .iter()
-            .map(|broker| (broker.id, broker.endpoint_host.clone()))
-            .collect();
+        // Asked of the cluster this Region holds, so an ARN it does not hold reports nothing.
+        let _cluster = self.cluster_in(region, cluster_arn)?;
         let Some(endpoint) = self.cluster_endpoints.get(&(cluster_arn.to_string(), path)) else {
             return Some(Vec::new());
         };
-        if !named.is_empty() {
-            let port = endpoint.port();
-            let mut published: Vec<(i32, String)> = named
-                .into_iter()
-                .map(|(node_id, host)| {
-                    (
-                        node_id,
-                        ::service_common::data_plane_addressing::host_port_authority(&host, port),
-                    )
-                })
-                .collect();
-            published.sort_by_key(|(node_id, _)| *node_id);
-            return Some(published);
-        }
+        // One pair per node the cluster reports to a client, in node-id order, at the address
+        // the core bound this method's socket at — including the one node a cluster that
+        // publishes none of its own stands behind ([`Self::broker_node_ids`]).
         let authority = endpoint.authority();
         Some(
             self.broker_node_ids(region, cluster_arn)

@@ -3,14 +3,20 @@
 //! The broker names an Amazon MSK cluster PUBLISHES are names the DNS of its client VPC
 //! ANSWERS, with the addresses the brokers really hold on that network.
 //!
-//! RULE: a provisioned cluster advertises one per-node DNS name per broker — the node's own
-//! `b-<index>` label on the one cluster DNS name every node shares — and each of those nodes is
+//! RULE: a provisioned cluster names each of its brokers with a per-node DNS name — the node's
+//! own `b-<index>` label on the one cluster DNS name every node shares, the name `ListNodes`
+//! reports for it — and each of those nodes is
 //! placed on the account's network as an elastic network interface in one of the cluster's client
 //! subnets, which is Amazon EC2's resource and therefore created THERE. Inside that VPC the names
 //! resolve off those interfaces: the cluster DNS name answers one `A` record per broker node, each
 //! address inside a client subnet's own CIDR block; a node's own name answers exactly that node's
 //! address; and a `b-<index>` the cluster does NOT have is answered `NXDOMAIN` (RCODE 3) with no
 //! records at all, because the zone is the cluster's own and there is nothing to recurse for.
+//!
+//! What the cluster PUBLISHES as an address to dial is the other half, asserted here too: every
+//! pair of a bootstrap string names the address this emulator accepts that access method's
+//! connections at, on the method's one port — a client reads a pair and connects to it from
+//! wherever it runs, so it is handed an address rather than a name only this VPC resolves.
 //!
 //! This suite lives beside the router because every half of that rule belongs to a different
 //! service on ONE shared engine, exactly as the production router mounts them: the VPC, the
@@ -380,50 +386,32 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
             .to_string();
         active_cluster(&router, &cluster_arn, case).await;
 
-        // WHAT THE CLUSTER PUBLISHES: one pair per broker node, each naming the node by its own
-        // index label on the one cluster DNS name they share, all on the method's one port.
+        // WHAT THE CLUSTER PUBLISHES: one pair per broker node, every one of them the address
+        // this emulator accepts that access method's connections at, all on the method's one
+        // port — an address a client that read the string dials from wherever it runs.
         let pairs = published_member(&router, &cluster_arn, row.member, case).await;
         assert_eq!(
             pairs.len(),
             usize::try_from(row.brokers).unwrap_or_default(),
             "case {case:?}: expected one pair per broker node, got {pairs:?}"
         );
-        let mut labels: Vec<String> = Vec::new();
-        let mut shared: BTreeSet<String> = BTreeSet::new();
         let mut ports: BTreeSet<u16> = BTreeSet::new();
         for pair in &pairs {
             let (host, port) = split(pair, case);
-            let (label, rest) = host.split_once('.').unwrap_or_else(|| {
-                panic!("case {case:?}: expected a per-broker DNS name, got {host:?}")
-            });
-            labels.push(label.to_string());
-            shared.insert(rest.to_string());
+            assert!(
+                host.trim_matches(['[', ']'])
+                    .parse::<IpAddr>()
+                    .is_ok_and(|address| address.is_loopback()),
+                "case {case:?}: expected the address this emulator answers the method at, got \
+                 {host:?}"
+            );
             ports.insert(port);
         }
-        labels.sort();
-        assert_eq!(
-            labels,
-            (1..=row.brokers)
-                .map(|id| format!("b-{id}"))
-                .collect::<Vec<String>>(),
-            "case {case:?}: expected the broker index labels of the cluster's nodes, got \
-             {pairs:?}"
-        );
-        assert_eq!(
-            shared.len(),
-            1,
-            "case {case:?}: every broker name must share ONE cluster DNS name, got {shared:?}"
-        );
         assert_eq!(
             ports.len(),
             1,
             "case {case:?}: every pair carries the access method's one port, got {ports:?}"
         );
-        let cluster_dns_name = shared
-            .iter()
-            .next()
-            .cloned()
-            .expect("the one shared cluster DNS name");
 
         // WHERE THOSE NODES SIT: one elastic network interface per broker node, in the service
         // that OWNS network interfaces — so the addresses the names resolve to are ones EC2
@@ -491,6 +479,58 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
             listed.body
         );
 
+        // WHAT THE NODES ARE NAMED: `ListNodes` reports each broker's own name — its `b-<index>`
+        // label on the ONE cluster DNS name every node of the cluster shares — which is the name
+        // the DNS of the client VPC then answers below.
+        let node_names: Vec<String> = listed
+            .body
+            .pointer("/nodeInfoList")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|node| {
+                node.pointer("/brokerNodeInfo/endpoints")
+                    .and_then(Value::as_array)?
+                    .first()?
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .collect();
+        assert_eq!(
+            node_names.len(),
+            usize::try_from(row.brokers).unwrap_or_default(),
+            "case {case:?}: expected one endpoint name per broker node, got {node_names:?}"
+        );
+        let mut labels: Vec<String> = Vec::new();
+        let mut shared: BTreeSet<String> = BTreeSet::new();
+        for name in &node_names {
+            let (label, rest) = name.split_once('.').unwrap_or_else(|| {
+                panic!("case {case:?}: expected a per-broker DNS name, got {name:?}")
+            });
+            labels.push(label.to_string());
+            shared.insert(rest.to_string());
+        }
+        labels.sort();
+        assert_eq!(
+            labels,
+            (1..=row.brokers)
+                .map(|id| format!("b-{id}"))
+                .collect::<Vec<String>>(),
+            "case {case:?}: expected the broker index labels of the cluster's nodes, got \
+             {node_names:?}"
+        );
+        assert_eq!(
+            shared.len(),
+            1,
+            "case {case:?}: every broker name must share ONE cluster DNS name, got {shared:?}"
+        );
+        let cluster_dns_name = shared
+            .iter()
+            .next()
+            .cloned()
+            .expect("the one shared cluster DNS name");
+
         // INSIDE THE VPC: the resolver a client attached to that VPC is served by. Its own
         // interface is created the same way the brokers' were, so the query comes from a client
         // really on that network.
@@ -529,17 +569,16 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
         // Each NODE's name answers exactly its own address, and the answers together are the
         // cluster's whole set.
         let mut per_node: BTreeSet<IpAddr> = BTreeSet::new();
-        for pair in &pairs {
-            let (host, _port) = split(pair, case);
-            let one = inside_vpc.addresses_of(&host);
+        for name in &node_names {
+            let one = inside_vpc.addresses_of(name);
             assert_eq!(
                 one.len(),
                 1,
-                "case {case:?}: expected {host:?} to answer exactly its own address, got {one:?}"
+                "case {case:?}: expected {name:?} to answer exactly its own address, got {one:?}"
             );
             assert!(
                 answered.contains(&one[0]),
-                "case {case:?}: expected {host:?} to answer one of the cluster's addresses \
+                "case {case:?}: expected {name:?} to answer one of the cluster's addresses \
                  {answered:?}, got {one:?}"
             );
             assert!(

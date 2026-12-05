@@ -313,13 +313,13 @@ async fn the_shared_port_answers_and_reports_every_broker_node() {
             .find(|(member, _)| member == "bootstrapBrokerString")
             .map(|(_, pairs)| pairs)
             .unwrap_or_else(|| panic!("case {case:?}: the cluster published no plaintext string"));
-        // Every pair carries the node it names in its host and the METHOD in its port: the
-        // first pair is the first node's, which is the one the wait above read, and the
-        // nodes are told apart by the `b-<id>` label while the port they share names the
-        // method.
+        // Every pair carries the METHOD in its port and the address this emulator accepts that
+        // method's connections at in its host: the nodes of a method coincide at that one
+        // address, so what a client reads off any pair it took is where to reach the cluster's
+        // brokers over this method.
         let port_of = |pair: &str, case: &str| crate::bootstrap_broker_cardinality::split(pair, case).1;
         let dialled_port = port_of(&dialled, case);
-        let labels: Vec<String> = pairs
+        let hosts: BTreeSet<String> = pairs
             .iter()
             .map(|pair| {
                 assert_eq!(
@@ -328,17 +328,27 @@ async fn the_shared_port_answers_and_reports_every_broker_node() {
                     "case {case:?}: every pair of the plaintext string carries the method's one \
                      port {dialled_port}, got {pairs:?}"
                 );
-                pair.split('.').next().unwrap_or_default().to_string()
+                crate::bootstrap_broker_cardinality::split(pair, case).0
             })
             .collect();
         assert_eq!(
-            labels,
-            (1..=*brokers)
-                .map(|id| format!("b-{id}"))
-                .collect::<Vec<String>>(),
-            "case {case:?}: expected one pair per broker node, each named by its own index \
-             label, got {pairs:?}"
+            pairs.len(),
+            usize::try_from(*brokers).unwrap_or_default(),
+            "case {case:?}: expected one pair per broker node, got {pairs:?}"
         );
+        assert_eq!(
+            hosts.len(),
+            1,
+            "case {case:?}: every pair names the one address this emulator answers the method \
+             at, got {hosts:?} in {pairs:?}"
+        );
+        for host in &hosts {
+            assert!(
+                ::service_common::data_plane_addressing::names_the_loopback_interface(host),
+                "case {case:?}: expected an address of this emulator's own interface, got \
+                 {host:?}"
+            );
+        }
 
         let mut client = Client::plaintext(case, &dialled).await;
         let negotiated = client.api_versions(case).await;

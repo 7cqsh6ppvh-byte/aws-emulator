@@ -4,21 +4,21 @@
 //! `MultiServiceRouter` the emulator serves from (the shared harness in
 //! `tests/all/kafka_harness.rs`).
 //!
-//! RULE under test: an advertised broker endpoint of a cluster is a per-node DNS NAME — the
-//! node's own `b-<index>` label on the ONE cluster DNS name every node of that cluster shares —
-//! so a bootstrap string carries one such name per broker node, no index twice, every entry on
-//! the single port of that access method. The name is the one `ListNodes` reports for the node,
-//! and it is one THIS emulator answers on: it resolves to the interface the core bound the
-//! method's socket on, and the register of the planes this emulator serves in process holds a
-//! record of its OWN under that exact name — so a client that took broker `n`'s pair opens its
-//! connection to broker `n` rather than to whichever node a shared address happens to answer as.
+//! RULE under test: a `host:port` a cluster PUBLISHES is one this emulator accepts that access
+//! method's connections at — the address the core bound the method's socket at — so a bootstrap
+//! string carries one pair per broker node, every pair on the single port of that method and at
+//! that one address, and the register of the planes this emulator serves in process holds a
+//! record under each published pair. A broker node's own `b-<index>` DNS NAME — its index label
+//! on the ONE cluster DNS name every node of the cluster shares — is the node's identity rather
+//! than an address to dial: `ListNodes` reports it, the register holds a record of its own under
+//! it, and the DNS of the cluster's client VPC answers it; it is not published as an endpoint,
+//! because a name only the emulated network resolves is no address for a client outside it.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
 //! `bootstrap_broker_ports` pins the per-method port, `bootstrap_host_is_resolved_and_answered`
 //! hands each pair to the stock resolver and `bootstrap_addresses_dialled_as_published` dials
-//! them — none of them asks what the HOST of a pair names, which is what a client that addresses
-//! broker `n`, verifies a broker's name in its TLS peer check or scrapes one broker's metrics
-//! reads.
+//! them — none of them asks what the HOST of a pair names, nor whether the node's own name is
+//! reported and reachable where this emulator answers names.
 //!
 //! The rows differ along what the rule generalises over: the number of broker nodes (one, two,
 //! three, and the model's own maximum, which carries two-digit index labels), the number of
@@ -132,13 +132,13 @@ async fn listed_nodes(emulator: &Emulator, arn: &str, case: &str) -> BTreeMap<i6
         .collect()
 }
 
-/// RULE: every pair of every bootstrap member a cluster publishes names ONE broker node of that
-/// cluster — its own `b-<index>` label on the one cluster DNS name every node shares — on the
-/// single port of that access method; the names cover every node exactly once, the shared part
-/// is one value across the whole cluster and across its methods, and each name is a dialable
-/// record of its own in the register of the planes this emulator serves.
+/// RULE: every pair of every bootstrap member a cluster publishes names the one address this
+/// emulator accepts that access method's connections at, on that method's single port, one pair
+/// per broker node — and each published pair is a dialable record in the register of the planes
+/// this emulator serves. The node's own `b-<index>` name under the cluster's one DNS name is
+/// what `ListNodes` reports for it, and that name is a record of its own in the same register.
 #[tokio::test]
-async fn every_published_pair_names_its_own_broker_node_under_the_clusters_one_dns_name() {
+async fn every_published_pair_is_the_address_this_emulator_answers_the_method_at() {
     let emulator = Emulator::new();
     let rows = rows();
     let mut clusters = Vec::new();
@@ -163,27 +163,33 @@ async fn every_published_pair_names_its_own_broker_node_under_the_clusters_one_d
             "case {case:?}: expected {} to be published, got {members:?}",
             row.awaited
         );
-        // The ONE shared part of the names, across every member of every method.
-        let mut shared: BTreeSet<String> = BTreeSet::new();
+        // The ONE host every published pair of the cluster carries, across every member of
+        // every method: this emulator answers on one interface.
+        let mut published_hosts: BTreeSet<String> = BTreeSet::new();
+        // The port each method is published on, by the node ids its pairs cover.
+        let mut ports_by_member: BTreeMap<String, u16> = BTreeMap::new();
         for (member, pairs) in &members {
             let probe = format!("{case} / {member}");
-            // One pair per broker node, and the index labels are exactly the cluster's own
-            // broker ids — each once, so no two pairs name one node.
-            let mut labels: Vec<String> = Vec::new();
+            // One pair per broker node the cluster holds, every one of them the address the
+            // core bound this method's socket at, on that method's one port.
+            assert_eq!(
+                pairs.len(),
+                usize::try_from(row.brokers).unwrap_or_default(),
+                "case {probe:?}: expected one hostname:port pair per broker node, got {pairs:?}"
+            );
             let mut ports: BTreeSet<u16> = BTreeSet::new();
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
-                let (label, rest) = host.split_once('.').unwrap_or_else(|| {
-                    panic!(
-                        "case {probe:?}: expected a per-broker DNS name with an index label, \
-                         got {host:?}"
-                    )
-                });
-                // A host a client is handed is a host it resolves and dials, so it names the
-                // interface the core bound this method's socket on.
+                // An ADDRESS, not a name: what a client is handed is the address the core
+                // bound, so it carries no label to resolve at all.
+                assert!(
+                    host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok(),
+                    "case {probe:?}: expected the address the core bound this method's socket \
+                     at, got {host:?}"
+                );
                 assert!(
                     ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-                    "case {probe:?}: expected a name of this emulator's own interface, got \
+                    "case {probe:?}: expected an address of this emulator's own interface, got \
                      {host:?}"
                 );
                 assert!(
@@ -192,35 +198,86 @@ async fn every_published_pair_names_its_own_broker_node_under_the_clusters_one_d
                      {host:?}"
                 );
                 // The register of the planes this emulator serves holds a record under this
-                // very name, so a client that took THIS node's pair reaches a plane recorded
-                // for it rather than one some other address answers.
+                // very pair, so an in-process client that took it reaches this cluster's broker.
                 let dialed = planes.dialable(&host, port).unwrap_or_else(|| {
                     panic!("case {probe:?}: {pair:?} must resolve to a plane this emulator serves")
                 });
                 assert_eq!(
                     dialed.authority.to_ascii_lowercase(),
                     pair.to_ascii_lowercase(),
-                    "case {probe:?}: expected {pair:?} to be held under its own name, got {:?}",
+                    "case {probe:?}: expected {pair:?} to be held under the address published, \
+                     got {:?}",
                     dialed.authority
                 );
-                labels.push(label.to_string());
                 ports.insert(port);
-                shared.insert(rest.to_string());
+                published_hosts.insert(host);
             }
-            assert_eq!(
-                labels,
-                (1..=row.brokers)
-                    .map(|id| format!("b-{id}"))
-                    .collect::<Vec<String>>(),
-                "case {probe:?}: expected one pair per broker node, each named by its own \
-                 index label, got {pairs:?}"
-            );
             assert_eq!(
                 ports.len(),
                 1,
                 "case {probe:?}: every pair of one string carries the method's one port, got \
                  {ports:?} in {pairs:?}"
             );
+            ports_by_member.insert(member.clone(), ports.into_iter().next().unwrap_or_default());
+        }
+        assert_eq!(
+            published_hosts.len(),
+            1,
+            "case {case:?}: every published pair of the cluster names the one address this \
+             emulator answers at, got {published_hosts:?}"
+        );
+
+        // And the NAMES: `ListNodes` reports each node's own `b-<index>` name on the cluster's
+        // one DNS name, each node once, and the register holds a record under that name too —
+        // so a client inside the cluster's network that resolved broker `n` reaches broker `n`.
+        let listed = listed_nodes(&emulator, cluster, case).await;
+        let method_port = ports_by_member
+            .values()
+            .copied()
+            .next()
+            .unwrap_or_default();
+        let mut shared: BTreeSet<String> = BTreeSet::new();
+        for id in 1..=row.brokers {
+            let endpoints = listed
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| panic!("case {case:?}: ListNodes reported no broker {id}"));
+            assert_eq!(
+                endpoints.len(),
+                1,
+                "case {case:?}: expected one endpoint name for broker {id}, got {endpoints:?}"
+            );
+            let name = &endpoints[0];
+            let (label, rest) = name.split_once('.').unwrap_or_else(|| {
+                panic!("case {case:?}: expected a per-broker DNS name, got {name:?}")
+            });
+            assert_eq!(
+                label,
+                format!("b-{id}"),
+                "case {case:?}: expected broker {id} to be named by its own index label, got \
+                 {name:?}"
+            );
+            assert!(
+                ::service_common::data_plane_addressing::names_the_loopback_interface(name),
+                "case {case:?}: expected a name of this emulator's own interface, got {name:?}"
+            );
+            assert!(
+                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(name),
+                "case {case:?}: a reported name must name no endpoint of AWS's own, got {name:?}"
+            );
+            let dialed = planes.dialable(name, method_port).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the name {name:?} of broker {id} must resolve to a plane \
+                     this emulator serves"
+                )
+            });
+            assert_eq!(
+                dialed.authority.to_ascii_lowercase(),
+                format!("{name}:{method_port}").to_ascii_lowercase(),
+                "case {case:?}: expected broker {id} to be held under its own name, got {:?}",
+                dialed.authority
+            );
+            shared.insert(rest.to_string());
         }
         assert_eq!(
             shared.len(),
@@ -228,31 +285,6 @@ async fn every_published_pair_names_its_own_broker_node_under_the_clusters_one_d
             "case {case:?}: every broker of the cluster must sit under ONE cluster DNS name, \
              got {shared:?}"
         );
-
-        // And the name a pair carries is the name the cluster reports for that node, so the
-        // two readers of a broker's identity cannot drift.
-        let listed = listed_nodes(&emulator, cluster, case).await;
-        let published_hosts: BTreeMap<i64, String> = members
-            .iter()
-            .flat_map(|(_, pairs)| pairs)
-            .map(|pair| {
-                let (host, _port) = split(pair, case);
-                let label = host.split('.').next().unwrap_or_default().to_string();
-                let id = label
-                    .strip_prefix("b-")
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .unwrap_or_default();
-                (id, host)
-            })
-            .collect();
-        for (id, host) in &published_hosts {
-            assert_eq!(
-                listed.get(id).map(Vec::as_slice),
-                Some([host.clone()].as_slice()),
-                "case {case:?}: expected ListNodes to report broker {id} at {host:?}, got {:?}",
-                listed.get(id)
-            );
-        }
     }
 }
 

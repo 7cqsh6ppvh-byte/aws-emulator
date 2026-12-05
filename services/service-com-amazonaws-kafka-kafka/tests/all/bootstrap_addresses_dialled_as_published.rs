@@ -202,10 +202,9 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
             );
         }
         // No two access METHODS are published at one address: the port a pair carries is
-        // what says which method a client reached. Within one method the pairs differ in
-        // their host — each names its own broker node, under the `b-<id>` label — so what is
-        // counted here is the distinct PORTS against the distinct methods published, and the
-        // distinct addresses against the pairs each method carries.
+        // what says which method a client reached. Within one method the pairs coincide — the
+        // nodes of a method share the one address this emulator answers it at — so what is
+        // counted here is the distinct PORTS against the distinct methods published.
         let every_port: BTreeSet<u16> = members
             .iter()
             .flat_map(|(_, pairs)| pairs)
@@ -225,9 +224,9 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
             let distinct: BTreeSet<&String> = pairs.iter().collect();
             assert_eq!(
                 distinct.len(),
-                pairs.len(),
-                "case {case:?}: every pair of {member} must name a broker node of its own, \
-                 got {pairs:?}"
+                1,
+                "case {case:?}: every pair of {member} must name the one address this emulator \
+                 answers that method at, got {pairs:?}"
             );
         }
     }

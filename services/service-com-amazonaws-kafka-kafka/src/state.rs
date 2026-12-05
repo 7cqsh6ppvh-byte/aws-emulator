@@ -1252,9 +1252,11 @@ pub struct BrokerNode {
     /// `b-<id>.<cluster DNS name>`, the name Amazon MSK gives this node: its own `b-<id>`
     /// label on the one name the cluster's nodes share
     /// ([`broker_plane::addressing::broker_endpoint_host`]), composed under the zone this
-    /// emulator ANSWERS its own names in. It is what `ListNodes` reports and the HOST every
-    /// bootstrap pair of this node carries, so a client addresses this node by name and
-    /// resolves that name to the interface the core bound the method's socket on.
+    /// emulator ANSWERS its own names in. It is what `ListNodes` reports and what the DNS of
+    /// the cluster's client VPC answers with this node's own interface address
+    /// ([`vpc_broker_names`]) — this node's NAME, while the address a bootstrap pair publishes
+    /// for it is the one the core bound its access method's socket at, which is the address a
+    /// client reaches this emulator at from wherever it runs.
     pub endpoint_host: String,
     /// The one subnet of `BrokerNodeGroupInfo$ClientSubnets` this broker's
     /// network interface sits in. Stored rather than recomputed per read, so the
