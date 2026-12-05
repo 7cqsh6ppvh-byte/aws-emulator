@@ -45,3 +45,45 @@ Actual (emulator): step (2) never happens — _find_error_code polls logs:GetLog
    Expected: an event with "errorCode":"Kinesis.AccessDenied".
    Observed: no event carrying an errorCode member is ever written; the poll never satisfies its predicate and the check is killed at the 60 s budget.
 6. (Never reached) Confirm the bad marker never appears under bad/, then iam:PutRolePolicy on role B adding kinesis:GetRecords on the stream ARN, kinesis:PutRecord a new marker, and confirm it is delivered under bad/.
+
+## Resolution
+
+The cause as stated — "no event with an `errorCode` member ever appears in the configured log
+group/stream for the under-permissioned stream", "the emulator appears not to evaluate the source
+role's policy on the Kinesis-source ingestion path at all" — does not hold in this tree, and
+nothing here re-words a refusal: every call of this scenario answers 2xx.
+
+A `KinesisStreamAsSource` stream RETRIEVES its records under the role its
+`KinesisStreamSourceConfiguration` names, and what that retrieval may do is decided by the
+permissions in force on that role at the ATTEMPT. The retrieval is
+`services/service-com-amazonaws-firehose-firehose-20150804/src/state/kinesis_source.rs` (the source
+poll, driven by the one in-process delivery clock); its authorization question and its report are
+`.../src/state/kinesis_source/source_read_authorization.rs`, which asks IAM about the first call of
+the read set the role withholds and writes one event under the `errorCode`
+`Kinesis.AccessDenied` — naming that call, the source stream and the role — into the log group and
+log stream the destination's `CloudWatchLoggingOptions` name, while the shard positions stay where
+they were, so the destination prefix receives nothing.
+
+Two suites added with this report drive the whole scenario end to end:
+
+- `services/service-com-amazonaws-firehose-firehose-20150804/tests/all/kinesis_source_read_refusal.rs`
+  — a table over WHICH call the role withholds and HOW (an allow stopping short of the records
+  read, one stopping short of the shard iterator, the read set granted on another stream, an
+  explicit `Deny` beside a grant of everything) beside the role that allows the whole read set,
+  plus the grant added in place that restores the retrieval with nothing recreated.
+- `core/router/tests/all/firehose_source_read_refusal_on_an_authenticating_router.rs` — the same
+  four beats on the ASSEMBLED emulator with request authentication ON, which is how the emulator
+  serves traffic: the retrieval's question to IAM is signed and verified like any other call.
+
+What the recorded check cannot do is OBSERVE it inside the replay harness's 60 s wall clock: it
+looks again only after a fixed `time.sleep(10)`, so each of its waits — the deployment, the
+positive control's delivery, the report, the absence window, and the grant-and-deliver beat this
+check adds over its `missing-s3-permission` sibling — costs ten seconds however fast the emulator
+answered. The whole scenario is answered in about 6 s (the authenticating-router suite above runs
+in 6.4 s), and the spans it is made of — a Kinesis activation, a Firehose `CREATING`→`ACTIVE`
+span, a source poll, the authorization span and a zero-second buffer window — are each a span this
+tree states for its own reasons. Earlier records of this same cause
+(`20261120T082455Z-firehose-kinesis-s3-the-cfn-deployed-kinesis-firehose.md`,
+`20261127T120636Z-firehose-kinesis-s3-2-net-new-causes-the.md`,
+`20261202T182922Z-firehose-kinesis-s3-a-kinesis-sourced-delivery-stream.md`) landed with the same
+finding.
