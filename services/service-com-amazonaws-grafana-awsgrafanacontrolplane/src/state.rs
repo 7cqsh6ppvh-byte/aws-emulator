@@ -547,6 +547,13 @@ impl Workspace {
     /// changes nothing, so a repeated association neither restarts the upgrade the
     /// first one began nor gives a free trial a second span; and a free trial the
     /// workspace was in stays consumed once something replaces it.
+    ///
+    /// A workspace gets ONE free trial, so the trial's end instant belongs to the
+    /// trial that STARTED, not to each call that names it: naming the free trial a
+    /// workspace is already in writes the licence record again but leaves that
+    /// instant exactly where the call that began the trial put it, whatever token
+    /// the repeat carries, and the trial still running is not yet a trial the
+    /// workspace has fully used.
     pub fn associate_license(
         &mut self,
         license_type: &str,
@@ -558,18 +565,39 @@ impl Workspace {
         {
             return false;
         }
+        // Whether this call names the free trial the workspace is ALREADY in: then the
+        // trial the earlier call started simply carries on under the licence record
+        // this call writes, rather than a second trial beginning here.
+        let continues_free_trial = license_type == LICENSE_ENTERPRISE_FREE_TRIAL
+            && self.license_type.as_deref() == Some(LICENSE_ENTERPRISE_FREE_TRIAL);
         // A free trial this workspace was IN has been used, and it is not handed
         // back by what replaces it any more than by a removal
         // ([`Workspace::has_consumed_free_trial`]): the consumption is recorded
-        // before the new licence is written over it.
-        self.free_trial_consumed = self.has_consumed_free_trial();
+        // before the new licence is written over it. A trial that carries on is not
+        // a trial anything replaced, so it is not recorded as used up while it still
+        // has a span left to run — `has_consumed_free_trial` reports the workspace IN
+        // a trial as consuming it, and the record keeps what ends that trial.
+        if !continues_free_trial {
+            self.free_trial_consumed = self.has_consumed_free_trial();
+        }
         self.license_type = Some(license_type.to_string());
         self.grafana_token = grafana_token;
         // Only a free trial ENDS on its own: a licence held through a Grafana Labs
         // account is "valid until the license is removed"
-        // (`WorkspaceDescription$licenseExpiration`).
-        self.free_trial_expiration =
-            (license_type == LICENSE_ENTERPRISE_FREE_TRIAL).then(|| now + FREE_TRIAL_PERIOD);
+        // (`WorkspaceDescription$licenseExpiration`). A trial that carries on keeps
+        // the instant it was already due to end; one that STARTS here ends a trial
+        // period from this call.
+        self.free_trial_expiration = if license_type != LICENSE_ENTERPRISE_FREE_TRIAL {
+            None
+        } else if continues_free_trial {
+            // The licence and its end instant are written, removed and ended
+            // together, so a workspace holding a free trial always carries the
+            // instant that trial ends: the fallback is what a record without one
+            // would get, never a span this call takes off a trial already running.
+            self.free_trial_expiration.or(Some(now + FREE_TRIAL_PERIOD))
+        } else {
+            Some(now + FREE_TRIAL_PERIOD)
+        };
         true
     }
 

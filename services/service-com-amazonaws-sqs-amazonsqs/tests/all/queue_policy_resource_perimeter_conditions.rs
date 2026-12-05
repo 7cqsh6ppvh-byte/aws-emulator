@@ -328,7 +328,7 @@ async fn depth(emulator: &Emulator, case: &str, url: &str) -> String {
 async fn a_resource_owner_condition_decides_the_send() {
     for (index, (case, statements, expected)) in rows().into_iter().enumerate() {
         let emulator = Emulator::new();
-        let organization = emulator.organization_id();
+        let organization = emulator.organization_id(case).await;
         assert_ne!(
             organization, ANOTHER_ORGANIZATION,
             "case {case:?}: the row about another organization needs an id the account is \
@@ -412,6 +412,16 @@ async fn a_resource_owner_condition_decides_the_send() {
 async fn a_resource_organization_perimeter_admits_every_operation_of_the_owning_organization() {
     let case = "a perimeter deny over every action of this service";
     let emulator = Emulator::new();
+    // The perimeter compares the calling principal's organization with the one owning the
+    // queue, so the account has to belong to an organization for either side to resolve:
+    // that membership is what this request establishes (see [`Emulator::organization_id`]),
+    // and both keys then answer with it.
+    let organization = emulator.organization_id(case).await;
+    assert!(
+        organization.starts_with("o-"),
+        "case {case:?}: the account must belong to an organization for this perimeter to \
+         compare one, got {organization:?}"
+    );
     let name = "resource-perimeter-operations";
     let url = emulator.queue(case, name).await;
     let arn = expected_arn(name);

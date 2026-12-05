@@ -224,7 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already fully used its free trial", and a trial that has been used up is not
         // handed back — by a removal or by a further association. A workspace still IN its
         // trial is a different matter: the licence it holds is that trial, so naming it
-        // again is the association it already has rather than a second trial.
+        // again is the association it already has rather than a second trial, and the
+        // trial it names carries on to the instant it was already due to end
+        // ([`crate::state::Workspace::associate_license`]).
         if input.license_type == crate::state::LICENSE_ENTERPRISE_FREE_TRIAL
             && workspace.free_trial_consumed
         {

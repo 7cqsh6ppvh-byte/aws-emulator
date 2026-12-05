@@ -21,6 +21,12 @@
 //! it `UPGRADING` until the clock owes it `ACTIVE`; an association naming exactly what the
 //! workspace already holds writes nothing.
 //!
+//! THE ONE-TRIAL RULE UNDER TEST: the instant a free trial ends belongs to the association
+//! that STARTED that trial, so naming the trial the workspace is already in writes the
+//! licence record again without moving that instant and without handing out a second span,
+//! whatever the optional `Grafana-Token` header does between the calls — while a trial
+//! something REPLACED or the clock ended is used up and is not handed back.
+//!
 //! The tables span what each rule generalises over: every value of the model's
 //! `LicenseType` as the licence the workspace HOLDS (and holding none at all), crossed with
 //! every value as the licence the request NAMES — so both the matching and the mismatching
@@ -688,6 +694,40 @@ fn end_free_trial_of(emulator: &Emulator, id: &str) {
     workspace.free_trial_expiration = Some(SystemTime::now() - Duration::from_secs(1));
 }
 
+/// The instant the store holds as the end of the free trial the workspace `id` is in, as
+/// persisted.
+fn stored_free_trial_end(emulator: &Emulator, id: &str) -> Option<SystemTime> {
+    let state = service_state(&*emulator.engine).expect("the grafana store is reachable");
+    let store = state.lock();
+    store
+        .workspaces
+        .get(id)
+        .and_then(|workspace| workspace.free_trial_expiration)
+}
+
+/// Move the end of the free trial the stored workspace `id` is in to a MARKER instant part
+/// way through the trial, and answer that instant.
+///
+/// Written straight into the store, like [`end_free_trial_of`], because the trial's own
+/// span is far longer than any test: an instant no association ever computes is what makes
+/// a span the service restarted unmistakable, with no case waiting on a clock. The marker
+/// is still in the future, so the trial is running when the case names it again.
+fn mark_free_trial_end_of(emulator: &Emulator, id: &str) -> SystemTime {
+    let marker = SystemTime::now() + FREE_TRIAL_PERIOD / 2;
+    let state = service_state(&*emulator.engine).expect("the grafana store is reachable");
+    let mut store = state.lock();
+    let workspace = store
+        .workspaces
+        .get_mut(id)
+        .unwrap_or_else(|| panic!("the store holds the workspace {id} this case created"));
+    assert!(
+        workspace.free_trial_expiration.is_some(),
+        "the workspace {id} this case associated a free trial with must carry its end"
+    );
+    workspace.free_trial_expiration = Some(marker);
+    marker
+}
+
 /// One row of the association table: the association the case makes FIRST (if any), the
 /// licence and token the request under test names, and the licence record the workspace
 /// holds afterwards.
@@ -1253,6 +1293,227 @@ async fn a_free_trial_is_over_at_the_instant_the_record_carries() {
         (refused.status, refused.error_code()),
         (400, "ValidationException"),
         "a trial that has run out must not be handed back, got {} with {:?}",
+        refused.status,
+        refused.body
+    );
+}
+
+/// One row of the repeated-free-trial table: the Grafana Labs token the association that
+/// STARTS the trial carries, and the one the association naming that same trial again
+/// carries.
+///
+/// `GrafanaToken` is OPTIONAL for a free trial — only the full enterprise licence
+/// documents a token as required — so the rows differ along what that header does between
+/// the two calls: absent then present, present then another value, present then absent,
+/// unchanged, and at each published bound of `GrafanaToken`'s `@length(min: 1, max: 36)`.
+/// Source: `smithy_query(query="operation",operation="AssociateLicense")`.
+struct TrialRepeatRow {
+    case: &'static str,
+    first_token: Option<&'static str>,
+    repeat_token: Option<&'static str>,
+}
+
+fn trial_repeat_rows() -> Vec<TrialRepeatRow> {
+    vec![
+        TrialRepeatRow {
+            case: "no token, then a token",
+            first_token: None,
+            repeat_token: Some(FIRST_GRAFANA_TOKEN),
+        },
+        TrialRepeatRow {
+            case: "a token, then another one",
+            first_token: Some(FIRST_GRAFANA_TOKEN),
+            repeat_token: Some(SECOND_GRAFANA_TOKEN),
+        },
+        TrialRepeatRow {
+            case: "a token, then none",
+            first_token: Some(FIRST_GRAFANA_TOKEN),
+            repeat_token: None,
+        },
+        TrialRepeatRow {
+            case: "the same token twice",
+            first_token: Some(FIRST_GRAFANA_TOKEN),
+            repeat_token: Some(FIRST_GRAFANA_TOKEN),
+        },
+        TrialRepeatRow {
+            case: "no token either time",
+            first_token: None,
+            repeat_token: None,
+        },
+        TrialRepeatRow {
+            case: "then a token of the shortest published length",
+            first_token: Some(FIRST_GRAFANA_TOKEN),
+            repeat_token: Some(SHORTEST_GRAFANA_TOKEN),
+        },
+        TrialRepeatRow {
+            case: "then a token of the longest published length",
+            first_token: Some(FIRST_GRAFANA_TOKEN),
+            repeat_token: Some(LONGEST_GRAFANA_TOKEN),
+        },
+    ]
+}
+
+/// THE RULE for a trial already running: a workspace gets ONE free trial, so the instant
+/// that trial ends belongs to the association that STARTED it — naming the free trial the
+/// workspace is already in writes the licence record again but never moves that instant and
+/// never hands out a second span, whatever the `Grafana-Token` header does between the
+/// calls, and the trial still running is not yet a trial the workspace has fully used, so a
+/// further association of it is accepted rather than refused.
+#[tokio::test]
+async fn naming_the_free_trial_a_workspace_is_in_never_restarts_its_span() {
+    for row in trial_repeat_rows() {
+        // A fresh store per row: no row can pass on another's write.
+        let emulator = emulator();
+        let id = active_workspace(&emulator).await;
+        let started = associate(&emulator, &id, ENTERPRISE_FREE_TRIAL, row.first_token).await;
+        assert_eq!(
+            started.status, 202,
+            "case {:?}: the free trial this case starts must be associated, got {} with {:?}",
+            row.case, started.status, started.body
+        );
+        await_status(&emulator, &id, "ACTIVE").await;
+        // The instant this trial is due to end, part way through the trial, so a span the
+        // service restarted could not be mistaken for it.
+        let trial_end = mark_free_trial_end_of(&emulator, &id);
+        let before = describe(&emulator, &id).await;
+
+        let repeated = associate(&emulator, &id, ENTERPRISE_FREE_TRIAL, row.repeat_token).await;
+        assert_eq!(
+            repeated.status, 202,
+            "case {:?}: expected HTTP 202, got {} with {:?}",
+            row.case, repeated.status, repeated.body
+        );
+        assert_eq!(
+            (
+                repeated.license_type().as_deref(),
+                repeated.grafana_token().as_deref(),
+                repeated.free_trial_consumed(),
+            ),
+            (
+                Some(ENTERPRISE_FREE_TRIAL),
+                row.repeat_token,
+                Some(true)
+            ),
+            "case {:?}: expected the workspace to hold the free trial tied to the token \
+             the repeat names, got {:?}",
+            row.case,
+            repeated.workspace()
+        );
+        // THE SPAN: the trial still ends at the instant it was already due to end.
+        assert_eq!(
+            stored_free_trial_end(&emulator, &id),
+            Some(trial_end),
+            "case {:?}: expected the stored trial to keep ending at the instant the \
+             association that started it set, got {:?}",
+            row.case,
+            stored_free_trial_end(&emulator, &id)
+        );
+        assert_eq!(
+            repeated.free_trial_expiration(),
+            before.free_trial_expiration(),
+            "case {:?}: expected the reported freeTrialExpiration to be unmoved ({:?}), \
+             got {:?}",
+            row.case,
+            before.free_trial_expiration(),
+            repeated.free_trial_expiration()
+        );
+
+        // Every later read reports the same trial end.
+        await_status(&emulator, &id, "ACTIVE").await;
+        let after = describe(&emulator, &id).await;
+        assert_eq!(
+            (
+                after.license_type().as_deref(),
+                after.grafana_token().as_deref(),
+                after.free_trial_consumed(),
+                after.free_trial_expiration(),
+            ),
+            (
+                Some(ENTERPRISE_FREE_TRIAL),
+                row.repeat_token,
+                Some(true),
+                before.free_trial_expiration(),
+            ),
+            "case {:?}: expected DescribeWorkspace to report the trial the first \
+             association started, got {:?}",
+            row.case,
+            after.body
+        );
+
+        // The trial is being used, not used UP: the workspace is not recorded as having
+        // fully used a trial it is still in, so naming it again is accepted — and keeps
+        // the same end instant — rather than refused.
+        let again = associate(
+            &emulator,
+            &id,
+            ENTERPRISE_FREE_TRIAL,
+            Some(SECOND_GRAFANA_TOKEN),
+        )
+        .await;
+        assert_eq!(
+            (again.status, again.error_code()),
+            (202, ""),
+            "case {:?}: expected a further association of the running trial to be \
+             accepted, got {} with {:?}",
+            row.case,
+            again.status,
+            again.body
+        );
+        assert_eq!(
+            stored_free_trial_end(&emulator, &id),
+            Some(trial_end),
+            "case {:?}: expected the trial end to stay where the first association put \
+             it, got {:?}",
+            row.case,
+            stored_free_trial_end(&emulator, &id)
+        );
+    }
+}
+
+/// THE RULE where the trial DOES end: a free trial that something replaced is used up, so
+/// the workspace keeps the consumption and no further trial can be associated with it —
+/// which is what tells a trial carried on from a trial replaced.
+#[tokio::test]
+async fn a_free_trial_replaced_by_the_full_license_is_used_up() {
+    let emulator = emulator();
+    let id = active_workspace(&emulator).await;
+    assert_eq!(
+        associate(&emulator, &id, ENTERPRISE_FREE_TRIAL, None)
+            .await
+            .status,
+        202,
+        "the free trial this case replaces must be associated"
+    );
+    await_status(&emulator, &id, "ACTIVE").await;
+    mark_free_trial_end_of(&emulator, &id);
+
+    let upgraded = associate(&emulator, &id, ENTERPRISE, Some(FIRST_GRAFANA_TOKEN)).await;
+    assert_eq!(
+        (
+            upgraded.status,
+            upgraded.license_type().as_deref(),
+            upgraded.free_trial_expiration(),
+            upgraded.free_trial_consumed(),
+        ),
+        (202, Some(ENTERPRISE), None, Some(true)),
+        "a full licence replacing a running trial must end that trial and keep it \
+         consumed, got {} with {:?}",
+        upgraded.status,
+        upgraded.body
+    );
+    assert_eq!(
+        stored_free_trial_end(&emulator, &id),
+        None,
+        "the replaced trial must carry no end instant any more, got {:?}",
+        stored_free_trial_end(&emulator, &id)
+    );
+
+    await_status(&emulator, &id, "ACTIVE").await;
+    let refused = associate(&emulator, &id, ENTERPRISE_FREE_TRIAL, None).await;
+    assert_eq!(
+        (refused.status, refused.error_code()),
+        (400, "ValidationException"),
+        "a trial the full licence replaced must not be handed back, got {} with {:?}",
         refused.status,
         refused.body
     );
