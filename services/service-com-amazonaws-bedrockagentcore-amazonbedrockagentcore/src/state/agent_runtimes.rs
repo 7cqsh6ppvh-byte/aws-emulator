@@ -196,6 +196,11 @@ pub struct RuntimeSessionRecord {
     /// Set by the stop that ended the session: a stopped session runs nothing more, and a
     /// second stop of it has nothing left to stop.
     pub stopped_at: Option<SystemTime>,
+    /// The working tree the COMMANDS of this session read and write
+    /// ([`super::run_runtime_command`]), keyed by the path each file is held at: a file one
+    /// command wrote is a file the next command of the same session reads, and no command of
+    /// another session can see it. Empty for a session no command has run in.
+    pub command_files: BTreeMap<String, String>,
 }
 
 impl RuntimeSessionRecord {
@@ -214,6 +219,7 @@ impl RuntimeSessionRecord {
             started_at: now,
             written_at: now,
             stopped_at: None,
+            command_files: BTreeMap::new(),
         }
     }
 

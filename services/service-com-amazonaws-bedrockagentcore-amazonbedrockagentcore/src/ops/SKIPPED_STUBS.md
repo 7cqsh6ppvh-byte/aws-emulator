@@ -28,8 +28,6 @@ file in `src/ops/`, the shapes its request and its events need are in
 `Service::override_operation` — which the router consults BEFORE the generated routing
 table, whose shim for a `@streaming`-output operation declines the request.
 
-`InvokeAgentRuntimeCommand` above is NOT implemented and still answers the framework's
-"modeled but not served" response; it has its own gap issue.
-
+// HAND-AUTHORED: InvokeAgentRuntimeCommand — src/ops/invoke_agent_runtime_command.rs
 // HAND-AUTHORED: InvokeCodeInterpreter — src/ops/invoke_code_interpreter.rs
 // HAND-AUTHORED: InvokeHarness — src/ops/invoke_harness.rs

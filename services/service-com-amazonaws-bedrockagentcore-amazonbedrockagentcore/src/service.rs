@@ -45,6 +45,7 @@ use std::sync::Arc;
 
 use crate::ops::get_browser_session::GetBrowserSession;
 use crate::ops::get_code_interpreter_session::GetCodeInterpreterSession;
+use crate::ops::invoke_agent_runtime_command::InvokeAgentRuntimeCommand;
 use crate::ops::invoke_code_interpreter::InvokeCodeInterpreter;
 use crate::ops::invoke_harness::InvokeHarness;
 use service_common::event_stream::EventStreamRoute;
@@ -97,6 +98,14 @@ const HARNESSES_SEGMENT: &str = "harnesses";
 /// operation="GetBrowserSession")`), read by the same seam.
 const BROWSERS_SEGMENT: &str = "browsers";
 
+/// The segments of `InvokeAgentRuntimeCommand`'s modelled URI,
+/// `/runtimes/{agentRuntimeArn}/commands` (source: `smithy_query(query="operation",
+/// operation="InvokeAgentRuntimeCommand")`), whose runtime ARN is a label so the match is on
+/// the method and on the segments around it.
+const RUNTIMES_SEGMENT: &str = "runtimes";
+/// See [`RUNTIMES_SEGMENT`].
+const COMMANDS_SEGMENT: &str = "commands";
+
 /// The two trailing segments both SESSION READS share:
 /// `/{family}/{identifier}/sessions/get` — `GetBrowserSession` and
 /// `GetCodeInterpreterSession` (source: `smithy_query(query="operation",
@@ -143,10 +152,10 @@ fn addressed_session_read(path: &str) -> Option<SessionRead> {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 ///
-/// Besides the generated entry it holds this service's two event-stream operations,
-/// `InvokeCodeInterpreter` and `InvokeHarness`. Neither is in the entry's routing table in
-/// a servable form: the generated `ErasedOperation` shim of an operation whose output is a
-/// `@streaming` union declines the request (it cannot drive
+/// Besides the generated entry it holds this service's three event-stream operations,
+/// `InvokeCodeInterpreter`, `InvokeHarness` and `InvokeAgentRuntimeCommand`. None is in the
+/// entry's routing table in a servable form: the generated `ErasedOperation` shim of an
+/// operation whose output is a `@streaming` union declines the request (it cannot drive
 /// `serialize_as_event_stream<P>` through an object-safe `run`), so each is held here
 /// behind an [`EventStreamRoute`] and routed by [`EmulatedService::override_operation`] —
 /// which the router consults FIRST, before the generated table.
@@ -154,6 +163,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     invoke_code_interpreter: EventStreamRoute<InvokeCodeInterpreter<Eng>>,
     invoke_harness: EventStreamRoute<InvokeHarness<Eng>>,
+    invoke_agent_runtime_command: EventStreamRoute<InvokeAgentRuntimeCommand<Eng>>,
     /// The two session reads, held here as well as in the entry's table because the route
     /// matcher cannot name them for a request that carries no `sessionId`
     /// ([`addressed_session_read`]).
@@ -172,6 +182,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 &engine,
             ))),
             invoke_harness: EventStreamRoute(InvokeHarness::new(Arc::clone(&engine))),
+            invoke_agent_runtime_command: EventStreamRoute(InvokeAgentRuntimeCommand::new(
+                Arc::clone(&engine),
+            )),
             get_browser_session: GetBrowserSession::new(Arc::clone(&engine)),
             get_code_interpreter_session: GetCodeInterpreterSession::new(engine),
         }
@@ -234,16 +247,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // The two event-stream operations the generated routing table cannot serve: each
+        // The three event-stream operations the generated routing table cannot serve: each
         // output member targets a `@streaming` union, so the generated shim declines the
-        // request and this seam \u2014 which the router consults FIRST \u2014 hands it to the
+        // request and this seam — which the router consults FIRST — hands it to the
         // hand-authored operation instead.
         //
         // Each is routed by the method and the URI the model binds it to: `POST
         // /code-interpreters/{codeInterpreterIdentifier}/tools/invoke`, whose identifier is
-        // a label so the match is on the method and on the two segments after it, and `POST
-        // /harnesses/invoke`, which carries no label at all. Every other request, including
-        // this service's other `@streaming` operations, still resolves through the
+        // a label so the match is on the method and on the two segments after it, `POST
+        // /harnesses/invoke`, which carries no label at all, and `POST
+        // /runtimes/{agentRuntimeArn}/commands`, whose ARN is a label. Every other request,
+        // including this service's other `@streaming` operations, still resolves through the
         // generated table and keeps answering the framework's "modeled but not served"
         // response rather than being half-served here.
         if req.method() != http::Method::POST.as_str() {
@@ -277,7 +291,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             == Some(HARNESSES_SEGMENT)
             && service_common::nth_path_segment(path, 1) == Some(INVOKE_SEGMENT)
             && service_common::nth_path_segment(path, 2).is_none();
-        addresses_harness_invocation.then_some(&self.invoke_harness as &dyn ErasedOperation)
+        if addresses_harness_invocation {
+            return Some(&self.invoke_harness as &dyn ErasedOperation);
+        }
+        // The command invocation of an agent runtime, whose answer is the same kind of
+        // `@streaming` union: `POST /runtimes/{agentRuntimeArn}/commands`, whose ARN is a
+        // label so the match is on the method and on the segments around it.
+        let addresses_runtime_command = service_common::nth_path_segment(path, 0)
+            == Some(RUNTIMES_SEGMENT)
+            && service_common::nth_path_segment(path, 2) == Some(COMMANDS_SEGMENT)
+            && service_common::nth_path_segment(path, 3).is_none();
+        addresses_runtime_command
+            .then_some(&self.invoke_agent_runtime_command as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

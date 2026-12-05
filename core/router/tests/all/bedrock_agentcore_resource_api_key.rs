@@ -128,6 +128,31 @@ pub(crate) struct Emulator {
     engine: Arc<engine::InMemoryEngine>,
 }
 
+/// Hold one workload identity in the plane that OWNS workload identities, exactly as its
+/// `CreateWorkloadIdentity` persists one.
+///
+/// The store is written directly rather than through that operation because the identity is
+/// a FIXTURE here: what these suites drive is the token exchange, and a mint is refused for a
+/// name the account does not hold.
+fn hold_workload_identity(engine: &engine::InMemoryEngine, name: &str) {
+    use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as control;
+
+    let state = control::state::service_state(engine).expect("the control plane state");
+    let now = std::time::SystemTime::now();
+    let mut store = state.lock();
+    store.workload_identities.insert(
+        name.to_string(),
+        control::state::WorkloadIdentityRecord {
+            name: name.to_string(),
+            workload_identity_arn: control::state::workload_identity_arn(REGION, name),
+            allowed_resource_oauth2_return_urls: None,
+            tags: std::collections::BTreeMap::new(),
+            created_at: now,
+            updated_at: now,
+        },
+    );
+}
+
 impl Emulator {
     pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -144,6 +169,11 @@ impl Emulator {
                 &engine,
             )),
         );
+        // The workload identity the mints below are made for, held the way the CONTROL plane's
+        // `CreateWorkloadIdentity` holds one: that plane OWNS workload identities, this data
+        // plane creates none, and a mint for a name the account does not hold is refused
+        // before anything is minted.
+        hold_workload_identity(&engine, WORKLOAD);
         Self { router, engine }
     }
 

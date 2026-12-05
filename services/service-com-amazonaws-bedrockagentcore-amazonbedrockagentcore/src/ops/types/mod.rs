@@ -17,18 +17,20 @@
 // HAND-AUTHORED MODULES. The four below are not rendered from the model, so the op-stub
 // generator neither writes nor declares them; they are declared here because `types/mod.rs`
 // is the only parent of this directory, and a model update that rewrites this file drops
-// these four lines with it.
+// these lines with it.
 //
 // * `date_time_wire` — the schema and serializer of every response shape with a
 //   `@timestampFormat("date-time")` member, which the vendored derive cannot attach.
 // * `validation_refusal` — the two bodies this service's modelled `ValidationException`
 //   carries.
-// * `invoke_code_interpreter_types` / `invoke_harness_types` — the request and event shapes
-//   of the two hand-authored event-stream operations the generator declines
+// * `invoke_code_interpreter_types` / `invoke_harness_types` /
+//   `invoke_agent_runtime_command_types` — the request and event shapes of the
+//   hand-authored event-stream operations the generator declines
 //   (`src/ops/SKIPPED_STUBS.md`).
 // * `payment_intent_wire` — the same timestamp-format compensation as `date_time_wire`, for
 //   the payment-intent family.
 pub mod date_time_wire;
+pub mod invoke_agent_runtime_command_types;
 pub mod invoke_code_interpreter_types;
 pub mod invoke_harness_types;
 pub mod payment_intent_wire;
@@ -279,6 +281,8 @@ pub use update_browser_stream_types::*;
 // The hand-authored modules declared at the top of this file, re-exported on the same terms.
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use date_time_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use invoke_agent_runtime_command_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use invoke_code_interpreter_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

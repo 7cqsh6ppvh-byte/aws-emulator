@@ -175,6 +175,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // calling principal are what say whether it may obtain a token for this identity.
         crate::state::authorize(&*self.engine, ctx, Self::NAME, &resource)
             .map_err(GetWorkloadAccessTokenForUserIdErrorModeled::AccessDeniedException)?;
+
+        // WHOSE identity it is decides next: a workload identity is created through the
+        // control plane and is unique within one account, so a name that account does not
+        // hold is not the caller's and no token is minted for it.
+        match crate::state::workload_identity_held_by_caller(&*self.engine, &input.workload_name) {
+            Some(true) => {}
+            Some(false) => {
+                return Err(
+                    GetWorkloadAccessTokenForUserIdErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: Some(
+                                crate::state::WORKLOAD_IDENTITY_NOT_THE_CALLERS.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                )
+            }
+            None => {
+                return Err(
+                    GetWorkloadAccessTokenForUserIdErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: Some(
+                                crate::state::WORKLOAD_IDENTITY_STORE_UNAVAILABLE.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                )
+            }
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetWorkloadAccessTokenForUserIdErrorModeled::InternalServerException(
                 InternalServerException {

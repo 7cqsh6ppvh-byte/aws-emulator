@@ -64,6 +64,32 @@ pub(crate) fn delete_code_interpreter(engine: &engine::InMemoryEngine, code_inte
         .forget_code_interpreter(code_interpreter_id);
 }
 
+/// Create a workload identity the way the CONTROL plane's `CreateWorkloadIdentity` does: by
+/// holding the record in the plane that OWNS workload identities, which is where this data
+/// plane — whose own API creates none — resolves the identity a token request names. A name
+/// that plane holds no record for is not the caller account's, and no token is minted for it.
+pub(crate) fn create_workload_identity(
+    engine: &engine::InMemoryEngine,
+    region: &str,
+    name: &str,
+) {
+    let state = service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::state::service_state(engine)
+        .expect("the control plane state");
+    let now = std::time::SystemTime::now();
+    let mut store = state.lock();
+    store.workload_identities.insert(
+        name.to_string(),
+        service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::state::WorkloadIdentityRecord {
+            name: name.to_string(),
+            workload_identity_arn: service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::state::workload_identity_arn(region, name),
+            allowed_resource_oauth2_return_urls: None,
+            tags: std::collections::BTreeMap::new(),
+            created_at: now,
+            updated_at: now,
+        },
+    );
+}
+
 /// Move a stored browser session's creation instant `by` further into the past, so a case
 /// reaches the far side of a time-to-live without sleeping for it. This is the test
 /// reaching into the store the handlers share, not an emulator behaviour.

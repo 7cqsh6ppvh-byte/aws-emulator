@@ -169,6 +169,13 @@ impl Harness {
         super::harness::create_memory(&self.engine, memory_id);
     }
 
+    /// Create the workload identity the mint cases address, the way the CONTROL plane's
+    /// `CreateWorkloadIdentity` does — this data plane creates none of its own, and a name
+    /// the account does not hold is refused before IAM's verdict is reached.
+    pub(crate) fn create_workload_identity(&self, workload: &str) {
+        super::harness::create_workload_identity(&self.engine, REGION, workload);
+    }
+
     /// One awsQuery call to IAM or STS: `signing_name` picks the service, `version` its API
     /// version.
     async fn query(
@@ -468,6 +475,10 @@ async fn a_workload_access_token_is_minted_only_for_a_caller_iam_permits() {
     ];
 
     let mut minted = 0usize;
+    // Both identities the rows address are the caller account's, created through the plane
+    // that owns workload identities: what each row is refused for is IAM's verdict alone.
+    harness.create_workload_identity(WORKLOAD);
+    harness.create_workload_identity(OTHER_WORKLOAD);
     for row in &rows {
         let case = row.case;
         let (key, principal) = harness.assumed_role(row.role, row.policy.as_deref()).await;

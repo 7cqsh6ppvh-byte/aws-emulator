@@ -188,6 +188,9 @@ async fn a_token_minted_for_a_presented_jwt_acts_for_that_jwt_s_subject() {
 
     let mut minted: BTreeSet<String> = BTreeSet::new();
     for (case, workload, subject, claims) in cases {
+        // The identity a token is obtained for is created through the CONTROL plane, which
+        // owns workload identities: a name this account does not hold is not the caller's.
+        super::harness::create_workload_identity(&engine, REGION, &workload);
         let (status, body) = get_token(
             &router,
             json!({ "workloadName": workload, "userToken": presented(&claims) }),
@@ -266,6 +269,9 @@ async fn a_token_minted_for_a_presented_jwt_acts_for_that_jwt_s_subject() {
 #[tokio::test]
 async fn a_presented_token_this_plane_cannot_accept_mints_nothing() {
     let (router, engine) = emulator();
+    // The identity every row names IS the caller account's, so what each row is refused for
+    // is the token it presents and nothing else.
+    super::harness::create_workload_identity(&engine, REGION, "demo.agent");
     let seconds = numeric_date(SystemTime::now());
     // The one sentence AWS words the expiry class with, from the recorded refusal; every
     // other class carries the invalid-token sentence of this plane.

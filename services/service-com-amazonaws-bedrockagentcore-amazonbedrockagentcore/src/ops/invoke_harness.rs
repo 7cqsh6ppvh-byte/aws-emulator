@@ -97,7 +97,7 @@
 use super::types::*;
 use aws_smithy_runtime_api::http::{Request, Response};
 use service_common::event_stream::{
-    deserialize_request, error_response, event_stream_only_response, frame_event,
+    error_response, event_stream_only_response, frame_event, read_request, RequestRefusal,
 };
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
 use std::sync::Arc;
@@ -160,6 +160,22 @@ fn internal(message: impl Into<String>) -> InvokeHarnessErrorModeled {
     })
 }
 
+/// How this service states the refusal of a request this operation read itself.
+///
+/// A boundary refusal is worded by [`crate::service::validation`], the one place this service
+/// words a broken requirement, so a request an operation reads for itself is refused in
+/// exactly the words the framework's own refusal seam would have used for the same violation;
+/// a body the codec could not parse at all has no violation form, so the reader's own
+/// sentence carries it.
+fn stated_refusal(refusal: RequestRefusal) -> InvokeHarnessErrorModeled {
+    match refusal {
+        RequestRefusal::Invalid(violations) => {
+            validation(crate::service::validation::stated_envelope(&violations))
+        }
+        RequestRefusal::Unreadable(message) => validation(message),
+    }
+}
+
 /// The `InvokeHarness` operation.
 ///
 /// Owns the shared engine (the constructor seam). The generated routing table holds one of
@@ -188,7 +204,7 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
     ) -> Result<Response, InvokeHarnessErrorModeled> {
         let started = Instant::now();
         let input: InvokeHarnessInput =
-            deserialize_request(protocol, req, &InvokeHarnessInput::SCHEMA).map_err(validation)?;
+            read_request(protocol, req, &InvokeHarnessInput::SCHEMA).map_err(stated_refusal)?;
 
         // IAM decides FIRST: the resource this call addresses is the harness its ARN names,
         // taken from the request alone.

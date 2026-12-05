@@ -136,7 +136,7 @@ use aws_smithy_runtime_api::http::{Request, Response};
 use rquickjs::function::Func;
 use rquickjs::{CatchResultExt, Context, Ctx, Runtime, Value};
 use service_common::event_stream::{
-    deserialize_request, error_response, event_stream_response, frame_event,
+    error_response, event_stream_response, frame_event, read_request, RequestRefusal,
 };
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -268,6 +268,22 @@ fn malformed_request(message: impl Into<String>) -> InvokeCodeInterpreterErrorMo
     ))
 }
 
+/// How this service states the refusal of a request this operation read itself.
+///
+/// A boundary refusal is worded by [`crate::service::validation`], the one place this service
+/// words a broken requirement, so a request an operation reads for itself is refused in
+/// exactly the words the framework's own refusal seam would have used for the same violation;
+/// a body the codec could not parse at all has no violation form, so the reader's own
+/// sentence carries it.
+fn stated_refusal(refusal: RequestRefusal) -> InvokeCodeInterpreterErrorModeled {
+    match refusal {
+        RequestRefusal::Invalid(violations) => {
+            malformed_request(crate::service::validation::stated_envelope(&violations))
+        }
+        RequestRefusal::Unreadable(message) => malformed_request(message),
+    }
+}
+
 /// This operation's own modelled 400 `ValidationException`, for ARGUMENTS the invoked tool
 /// cannot run without or cannot run with.
 ///
@@ -367,8 +383,8 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         req: &Request,
     ) -> Result<Response, InvokeCodeInterpreterErrorModeled> {
         let input: InvokeCodeInterpreterInput =
-            deserialize_request(protocol, req, &InvokeCodeInterpreterInput::SCHEMA)
-                .map_err(malformed_request)?;
+            read_request(protocol, req, &InvokeCodeInterpreterInput::SCHEMA)
+                .map_err(stated_refusal)?;
 
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| internal("the shared engine does not carry this service's state"))?;

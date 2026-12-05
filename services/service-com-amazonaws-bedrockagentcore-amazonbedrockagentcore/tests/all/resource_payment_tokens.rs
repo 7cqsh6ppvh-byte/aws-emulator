@@ -129,8 +129,21 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// The control plane's workload identity route (source: smithy_query query="operation"
+/// operation="CreateWorkloadIdentity": `http`).
+const CREATE_IDENTITY_ROUTE: &str = "/identities/CreateWorkloadIdentity";
+
 /// A workload access token of this plane's own minting, which a first-party call presents back.
+///
+/// The identity it is obtained for is created through the CONTROL plane first, because that is
+/// the plane that owns workload identities: a mint for a name this account does not hold is
+/// refused before anything is minted.
 async fn workload_token(router: &MultiServiceRouter) -> String {
+    let (status, created) = post(router, CREATE_IDENTITY_ROUTE, json!({"name": WORKLOAD})).await;
+    assert_eq!(
+        status, 201,
+        "creating the workload identity answers 201: {created}"
+    );
     let (status, body) = post(
         router,
         WORKLOAD_TOKEN_ROUTE,

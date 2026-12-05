@@ -245,6 +245,9 @@ async fn a_flow_needing_no_user_is_answered_with_the_resources_token() {
     let (router, engine) = emulator();
     held_provider(&engine, PROVIDER, "GithubOauth2", discovery_config("gh-client"));
     held_provider(&engine, "metadata-api", "CustomOauth2", metadata_config("client-1"));
+    // The workload identity the presented token is obtained for, held by the plane that owns
+    // workload identities: a mint of a token for a name the account does not hold is refused.
+    super::harness::create_workload_identity(&engine, REGION, WORKLOAD);
     let token = workload_token(&router).await;
 
     // (case, provider, scopes, the recipients the request names, the issuer expected, the
@@ -403,6 +406,7 @@ async fn a_flow_needing_no_user_is_answered_with_the_resources_token() {
 async fn a_three_legged_flow_is_answered_with_its_token_only_once_the_user_authorized() {
     let (router, engine) = emulator();
     held_provider(&engine, PROVIDER, "GithubOauth2", discovery_config("gh-client"));
+    super::harness::create_workload_identity(&engine, REGION, WORKLOAD);
     let token = user_token(&router, "user-1").await;
     let ask = |session: Option<String>, forced: bool| {
         let token = token.clone();

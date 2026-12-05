@@ -242,6 +242,9 @@ async fn a_minted_token_names_the_workload_and_user_the_request_asked_for() {
 
     let mut minted: BTreeSet<String> = BTreeSet::new();
     for (case, region, workload, user) in cases {
+        // The identity a token is obtained for is created through the CONTROL plane, which
+        // owns workload identities: a name this account does not hold is not the caller's.
+        super::harness::create_workload_identity(&engine, region, &workload);
         let before = SystemTime::now();
         let (status, body) = get_token(
             &router,
@@ -355,6 +358,7 @@ async fn every_call_mints_its_own_token() {
     let (router, engine) = emulator();
 
     let request = json!({"workloadName": "repeat.agent", "userId": "user-1"});
+    super::harness::create_workload_identity(&engine, "us-east-1", "repeat.agent");
     let mut tokens: Vec<String> = Vec::new();
     for attempt in 1..=3 {
         let (status, body) = get_token(&router, "us-east-1", request.clone()).await;
@@ -558,6 +562,7 @@ async fn a_token_minted_for_the_workload_itself_names_no_user() {
 
     let mut minted: BTreeSet<String> = BTreeSet::new();
     for (case, region, workload) in cases {
+        super::harness::create_workload_identity(&engine, region, &workload);
         let before = SystemTime::now();
         let (status, body) =
             get_workload_token(&router, region, json!({"workloadName": workload})).await;
@@ -668,6 +673,7 @@ async fn the_workload_mint_and_the_user_mint_record_different_issuances() {
     let (router, engine) = emulator();
 
     let mut for_workload: Vec<String> = Vec::new();
+    super::harness::create_workload_identity(&engine, "us-east-1", "repeat.agent");
     for attempt in 1..=3 {
         let (status, body) =
             get_workload_token(&router, "us-east-1", json!({"workloadName": "repeat.agent"})).await;
@@ -852,6 +858,7 @@ fn unissued_token(workload: &str, user: &str) -> String {
 async fn a_minted_token_is_accepted_by_the_first_party_api_key_call() {
     let (router, engine) = emulator();
 
+    super::harness::create_workload_identity(&engine, "us-east-1", "exchange.agent");
     let (status, body) = get_token(
         &router,
         "us-east-1",
@@ -1016,6 +1023,7 @@ async fn the_api_key_call_refuses_a_token_no_live_issuance_backs() {
 
     // A token this plane has just minted gets past the token check, which is what makes the
     // refusals above about the token rather than about the call.
+    super::harness::create_workload_identity(&engine, "us-east-1", "exchange.agent");
     let (status, body) = get_token(
         &router,
         "us-east-1",

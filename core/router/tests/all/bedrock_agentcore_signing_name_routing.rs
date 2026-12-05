@@ -221,18 +221,18 @@ fn exactly_one_service_sharing_the_agentcore_signing_name_claims_each_request() 
             OWNER_DATA,
         ),
         (
-            // `InvokeAgentRuntimeCommand` is modelled but UNWIRED: the scaffold generator
-            // declines an operation with a `@streaming` event-stream output
-            // (`…-bedrockagentcore-amazonbedrockagentcore/src/ops/SKIPPED_STUBS.md`), so
-            // it is in neither service's route table and belongs to neither. That is the
-            // router's `404 UnknownService` — not this issue's retryable `500
-            // AmbiguousService`, which is what it answered before, and not a claim by the
-            // service that does not serve it.
-            "data InvokeAgentRuntimeCommand, modelled but unwired",
+            // `InvokeAgentRuntimeCommand` is modelled with a `@streaming` event-stream
+            // output, so the scaffold generator declined a stub for it
+            // (`…-bedrockagentcore-amazonbedrockagentcore/src/ops/SKIPPED_STUBS.md`) and it
+            // is HAND-AUTHORED instead: the DATA plane binds `POST
+            // /runtimes/{agentRuntimeArn}/commands` and serves it, so that plane claims it
+            // alone — not both planes (the router's retryable `500 AmbiguousService`, which
+            // is what this issue was about) and not neither.
+            "data InvokeAgentRuntimeCommand, hand-authored beside the generated table",
             "POST",
             "localhost:9297",
             "/runtimes/probe-0123456789/commands",
-            OWNER_NEITHER,
+            OWNER_DATA,
         ),
         (
             "data GetAgentCard, five segments deep",

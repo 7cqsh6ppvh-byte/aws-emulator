@@ -183,7 +183,22 @@ async fn create_provider(router: &MultiServiceRouter, name: &str, api_key: &str)
 }
 
 /// Mint a workload access token for a user, as the account's own credential, and answer it.
+///
+/// The workload identity it is minted for is created through the CONTROL plane first, because
+/// that plane OWNS workload identities: a mint for a name this account does not hold is
+/// refused before anything is minted.
 async fn live_token(router: &MultiServiceRouter) -> String {
+    let created = agentcore(
+        router,
+        AMBIENT_KEY,
+        "/identities/CreateWorkloadIdentity",
+        &json!({"name": WORKLOAD}),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "setup: the fixture workload identity must be created, got {created:?}"
+    );
     let answer = agentcore(
         router,
         AMBIENT_KEY,

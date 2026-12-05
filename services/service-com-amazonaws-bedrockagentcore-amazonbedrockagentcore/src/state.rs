@@ -156,6 +156,12 @@ pub use presented_user_tokens::*;
 mod workload_identity_tokens;
 pub use workload_identity_tokens::*;
 
+/// Whether the WORKLOAD IDENTITY a call names is one the caller's account holds:
+/// [`workload_identity_held_by_caller`], the gate every mint of this plane takes before it
+/// reads anything the request presents.
+mod workload_identities;
+pub use workload_identities::*;
+
 /// The resource-credential half of the identity plane: [`api_key_secret_of_provider`] and
 /// [`api_key_held_for`], which resolve the API key credential provider a call names against
 /// the plane that owns it and read the key out of the secret holding it.
@@ -204,6 +210,12 @@ pub use dataset_executions::*;
 /// running in one.
 mod agent_runtimes;
 pub use agent_runtimes::*;
+
+/// The COMMAND plane of that same runtime: [`run_runtime_command`], which performs a
+/// caller's command line in the session it was sent to, and [`allowed_command_time`], how
+/// long one invocation allows it.
+mod agent_runtime_commands;
+pub use agent_runtime_commands::*;
 
 /// The harness plane: [`resolve_harness`], which says which harness an invocation reached,
 /// and [`harness_turn`], the turn its stream carries.

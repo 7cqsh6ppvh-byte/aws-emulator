@@ -11,7 +11,12 @@
 //! 1. whether the CALLER may obtain a token for the identity it named, from the IAM policies
 //!    in force on the principal the request signed with ([`crate::state::authorize`]) —
 //!    `AccessDeniedException` when it may not;
-//! 2. whether the presented user token is one this plane accepts
+//! 2. whether that workload identity is one the caller's ACCOUNT holds
+//!    ([`crate::state::workload_identity_held_by_caller`]) — `AccessDeniedException` (403)
+//!    when it is not, decided before anything the request PRESENTS is read, because an
+//!    identity that is not the caller's is a permanent authorization failure and no fresher
+//!    token would change it;
+//! 3. whether the presented user token is one this plane accepts
 //!    ([`crate::state::user_of_presented_token`]) — `UnauthorizedException` when it is not,
 //!    which is the class the model documents for a JWT bearer token that is invalid. The
 //!    user a minted token acts for is that token's own subject.
@@ -177,6 +182,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // IAM decides BEFORE the presented token is read and before anything is minted.
         crate::state::authorize(&*self.engine, ctx, Self::NAME, &resource)
             .map_err(GetWorkloadAccessTokenForJWTErrorModeled::AccessDeniedException)?;
+
+        // WHOSE identity it is decides next, before anything the request PRESENTS is read:
+        // a workload identity is created through the control plane and is unique within one
+        // account, so a name that account does not hold is not the caller's — a permanent
+        // authorization failure, not something a fresher token would fix.
+        match crate::state::workload_identity_held_by_caller(&*self.engine, &input.workload_name) {
+            Some(true) => {}
+            Some(false) => {
+                return Err(
+                    GetWorkloadAccessTokenForJWTErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: Some(
+                                crate::state::WORKLOAD_IDENTITY_NOT_THE_CALLERS.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                )
+            }
+            None => {
+                return Err(
+                    GetWorkloadAccessTokenForJWTErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: Some(
+                                crate::state::WORKLOAD_IDENTITY_STORE_UNAVAILABLE.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                )
+            }
+        }
 
         let issued_at = ::std::time::SystemTime::now();
         // The user this call acts on behalf of is the subject of the token it presents, and
