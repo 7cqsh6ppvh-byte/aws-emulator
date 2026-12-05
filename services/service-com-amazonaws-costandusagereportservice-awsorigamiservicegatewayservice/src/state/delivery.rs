@@ -80,13 +80,24 @@ pub fn delivery_prefix(definition: &ReportDefinition) -> String {
     }
 }
 
+/// When the delivery that follows `now` falls due: one [`DELIVERY_INTERVAL`] after it, or
+/// `now` itself for a monotonic clock that cannot reach that far.
+///
+/// The ONE statement of the schedule's rule, which the constant's documentation states
+/// governs both the delivery an accepting call owes and the delivery that follows a
+/// performed one: both scheduling paths derive their next due instant here
+/// ([`delivery_falls_due`] and [`StoredReport::record_delivery`]), so a change to the
+/// cadence or to the saturation cannot leave the two on different rules.
+fn next_due_after(now: Instant) -> Instant {
+    now.checked_add(DELIVERY_INTERVAL).unwrap_or(now)
+}
+
 /// When the next delivery of a report whose definition is accepted NOW falls due.
 ///
 /// Read off the emulator's clock rather than the process clock, so a caller can hold the
 /// span open or cross it deliberately.
 pub fn delivery_falls_due<Eng: Send + Sync + 'static>(engine: &Eng) -> Instant {
-    let now = ::service_common::clock::now(engine);
-    now.checked_add(DELIVERY_INTERVAL).unwrap_or(now)
+    next_due_after(::service_common::clock::now(engine))
 }
 
 impl StoredReport {
@@ -99,7 +110,7 @@ impl StoredReport {
     }
 
     /// Record the delivery that fell due at `due_at` and ended `status`, and schedule the
-    /// next one a [`DELIVERY_INTERVAL`] after `now`.
+    /// next one for the instant the schedule's rule puts after `now` ([`next_due_after`]).
     ///
     /// A report whose schedule has moved on since `due_at` records nothing: that delivery
     /// has already been performed, so two passes racing on one due delivery leave exactly
@@ -114,7 +125,7 @@ impl StoredReport {
             at: SystemTime::now(),
             status: status.to_string(),
         });
-        self.next_delivery_due = Some(now.checked_add(DELIVERY_INTERVAL).unwrap_or(now));
+        self.next_delivery_due = Some(next_due_after(now));
     }
 }
 
