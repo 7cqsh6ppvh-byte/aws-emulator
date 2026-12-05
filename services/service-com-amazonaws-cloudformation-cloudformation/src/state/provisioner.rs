@@ -4508,6 +4508,11 @@ use batch_job_definitions::*;
 /// of those types ([`network_and_delivery`], [`batch_share_policies`]).
 mod batch_in_place;
 use batch_in_place::*;
+/// Applying a CHANGED `AWS::Kinesis::Stream` declaration to the data stream a stack already
+/// has: the Amazon Kinesis Data Streams call each of that type's updatable properties takes a
+/// new value through — the in-place half of the stream's own arms in [`data_and_storage`].
+mod kinesis_stream_in_place;
+use kinesis_stream_in_place::*;
 pub(crate) use batch_share_policies::*;
 use compute_fleet::*;
 pub(crate) use network_and_delivery::*;

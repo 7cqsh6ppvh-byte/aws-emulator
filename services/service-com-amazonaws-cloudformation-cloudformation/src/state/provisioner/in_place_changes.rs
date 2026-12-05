@@ -1297,6 +1297,19 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // Every property of an `AWS::Kinesis::Stream` but its `Name` is one Amazon Kinesis
+            // Data Streams changes on a stream that goes on existing, each through a call of
+            // its own — the retention window, the shard count, the capacity mode, the
+            // record-distribution strategy and server-side encryption
+            // ([`kinesis_stream_in_place::update_kinesis_stream`]) — so the stream keeps its
+            // name, and with it the ARN the stack published and every record already in it.
+            // Its `Name` is create-only ([`super::super::template::name_is_create_only`]): no
+            // call of that service renames a stream, so a declaration stating another name
+            // asks for a different stream and is replaced instead. Its `Tags` travel
+            // separately ([`Self::retag`]).
+            Self::KinesisStream => {
+                update_kinesis_stream(ctx, region, resource, declared).await
+            }
             // The Amazon SageMaker AI types whose resources that service publishes no call to
             // rewrite: a changed declaration of one of them is a REPLACEMENT except for its
             // `Tags`, which that service changes in place through its own tagging calls
