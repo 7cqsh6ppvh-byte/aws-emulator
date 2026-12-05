@@ -42,7 +42,9 @@ use crate::association_delete_gate_spans_billing_periods::{
 use crate::billing_group_billing_periods::{
     current_period, primary_account_id, Emulator as GroupEmulator,
 };
-use crate::pricing_rule_association_periods::{shift_period, DELETE_PLAN_PATH};
+use crate::pricing_rule_association_periods::{
+    periods_spanning_a_life, shift_period, DELETE_PLAN_PATH,
+};
 
 /// How a row spells the plan its delete addresses: both spellings the modelled
 /// `PricingPlanArn` pattern admits name the same record.
@@ -82,15 +84,6 @@ struct Case {
     /// Is the delete of the plan refused in this world? Stated per row rather than
     /// derived, so the table says what the rule requires.
     refused: bool,
-}
-
-/// The billing periods a row probes: from one period before the group was created through
-/// the period after the current one, so the probe spans the whole life the reads report the
-/// group for and one period on either side of it.
-fn probe_periods(now: &str, created_back: i64) -> Vec<String> {
-    (-1..=created_back + 1)
-        .map(|back| shift_period(now, -back))
-        .collect()
 }
 
 #[tokio::test]
@@ -256,7 +249,9 @@ async fn a_plan_a_deleted_billing_group_still_computes_with_cannot_be_deleted() 
             holders.push(stored);
         }
 
-        let probes = probe_periods(&now, case.created_back);
+        // From one period before the group was created through the period after the current
+        // one, so the probe spans the whole life the reads report the group for.
+        let probes = periods_spanning_a_life(&now, case.created_back);
         // What the period-scoped reader says about the deleted group BEFORE the delete of
         // the plan is what the gate has to decide from.
         let mut reporting: Vec<String> = Vec::new();

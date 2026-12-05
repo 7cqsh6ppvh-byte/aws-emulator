@@ -211,6 +211,61 @@ pub type DeletedPricingRuleRecord = DeletedRecord<PricingRuleRecord>;
 /// call is made in and every later one, and out of no earlier one.
 pub type DeletedPricingPlanRecord = DeletedRecord<PricingPlanRecord>;
 
+impl DeletedPricingPlanRecord {
+    /// Does a read of one of the billing periods this deleted plan is still REPORTED in
+    /// ([`Self::reported_in`]) report an association from it to the pricing rule
+    /// `rule_arn`?
+    ///
+    /// The delete kept the plan's own rule associations, so every period before it goes on
+    /// reporting the rules the plan really associated there
+    /// ([`ComAmazonawsBillingconductorAwsbillingconductorState::pricing_plans_referencing_rule`]),
+    /// which is what makes a DELETED plan hold a rule back from being deleted just as a
+    /// stored plan does. An association is in force over a half-open stretch of periods
+    /// ([`PricingRuleAssociationRecord`]) and this record answers for the half-open stretch
+    /// from the period the plan was created in up to the period the delete was made in, so
+    /// the plan reports the rule in some period exactly when those two stretches share one
+    /// ([`half_open_ranges_overlap`]) — a plan created and deleted inside ONE period, like
+    /// one whose association was ended in the period it started in, reports it in none.
+    ///
+    /// `rule_arn` is a FULL rule ARN, and an association may name the rule in either
+    /// spelling the `PricingRuleArn` pattern allows, so both sides are normalised. An
+    /// association in force in no period at all holds nothing back wherever it is held
+    /// ([`BillingPeriodHistoryRecord::covers_any_period`], the same guard the stored plans
+    /// are filtered by), which is also every association this store prunes rather than
+    /// keeps.
+    pub fn reports_rule_association(&self, rule_arn: &str) -> bool {
+        let (Some(created), Some(deleted)) = (
+            billing_period_key(&self.record.creation_billing_period()),
+            billing_period_key(&self.deletion_billing_period()),
+        ) else {
+            return false;
+        };
+        // A record whose delete was made in the very period it was created in is reported
+        // by no period at all, the guard [`Self::reported_versions`] states for the
+        // generations of the same record.
+        if created >= deleted {
+            return false;
+        }
+        self.record
+            .pricing_rule_associations
+            .iter()
+            .any(|association| {
+                association.covers_any_period()
+                    && normalize_pricing_rule_arn(&association.arn) == rule_arn
+                    && half_open_ranges_overlap(
+                        (Some(created), Some(deleted)),
+                        (
+                            billing_period_key(&association.inclusive_start_billing_period),
+                            association
+                                .exclusive_end_billing_period
+                                .as_deref()
+                                .and_then(billing_period_key),
+                        ),
+                    )
+            })
+    }
+}
+
 impl DeletedBillingGroupRecord {
     /// The name this group carried in `billing_period` — the name it OCCUPIED there —
     /// or `None` when it did not exist in that period.

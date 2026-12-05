@@ -114,6 +114,20 @@ pub(crate) fn probe_periods(start: &str, now: &str) -> Vec<String> {
     ]
 }
 
+/// Every billing period from one BEFORE the period `created_back` months back through the
+/// one after `now`: the whole stretch a resource created that far back can be reported for,
+/// plus one period on either side of it.
+///
+/// Shared by the suites that ask what a DELETED resource's record still reports, which probe
+/// a resource's whole life rather than the periods around one association
+/// (`tests/all/deleted_billing_group_holds_pricing_plan_back.rs`,
+/// `tests/all/deleted_pricing_plan_holds_pricing_rule_back.rs`).
+pub(crate) fn periods_spanning_a_life(now: &str, created_back: i64) -> Vec<String> {
+    (-1..=created_back + 1)
+        .map(|back| shift_period(now, -back))
+        .collect()
+}
+
 /// `POST /delete-pricing-rule` — the write that can strand an association
 /// (`smithy_query(query="operation",operation="DeletePricingRule")`).
 pub(crate) const DELETE_RULE_PATH: &str = "/delete-pricing-rule";

@@ -3794,8 +3794,11 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
     /// an association to it ([`Self::pricing_plans_referencing_rule_in_any_period`]), so
     /// no association a plan still holds can name a rule this removal took away — and the
     /// ended associations a read of a closed period reports keep the periods they really
-    /// were in force in. A plan's own associations go with the plan
-    /// ([`Self::remove_pricing_plan`]), which is what makes the rule deletable again.
+    /// were in force in. Deleting the PLAN does not make the rule deletable again: the
+    /// delete keeps the plan's associations for the periods before it
+    /// ([`Self::remove_pricing_plan`]), and those periods go on reporting them, so what
+    /// frees the rule is ending the association in every period that reports it
+    /// ([`PricingPlanRecord::end_rule_associations`]).
     /// `tests/all/pricing_rule_delete_reader_agreement.rs` holds the readers to it.
     ///
     /// What the delete does NOT erase is the rule's own record of the billing periods it
@@ -3910,8 +3913,9 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
         stored.chain(deleted).collect::<BTreeSet<String>>().into_iter().collect()
     }
 
-    /// The ARNs of every stored pricing plan that associates this pricing rule in ANY
-    /// billing period — the association that holds a rule back from being deleted.
+    /// The ARNs of every pricing plan that associates this pricing rule in ANY billing
+    /// period a read of this store can still ask about — the association that holds a rule
+    /// back from being deleted.
     ///
     /// An association carries the billing periods it is in force over
     /// ([`PricingRuleAssociationRecord`]), and a read scoped to one of those periods
@@ -3921,8 +3925,18 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
     /// force in no period at all holds nothing back
     /// ([`PricingRuleAssociationRecord::covers_any_period`]), which is also every
     /// association this store drops rather than keeps.
+    ///
+    /// The plans those reads report are [`Self::pricing_plans_in`]'s: the plans the store
+    /// still holds, and the plans a delete has since removed, for the periods before that
+    /// delete took effect — so a DELETED plan's still-reportable associations
+    /// ([`DeletedPricingPlanRecord::reports_rule_association`]) hold a rule back exactly as
+    /// a stored plan's do, the way a deleted billing group's still-reportable generations
+    /// hold a pricing plan back ([`Self::billing_groups_referencing_pricing_plan`]). Keyed
+    /// by ARN, so one plan is reported once and the sequence is creation order whether or
+    /// not the plan is still stored.
     pub fn pricing_plans_referencing_rule_in_any_period(&self, rule_arn: &str) -> Vec<String> {
-        self.pricing_plans
+        let stored = self
+            .pricing_plans
             .iter()
             .filter(|(_, plan)| {
                 plan.pricing_rule_associations.iter().any(|association| {
@@ -3930,8 +3944,13 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
                         && normalize_pricing_rule_arn(&association.arn) == rule_arn
                 })
             })
-            .map(|(arn, _)| arn.clone())
-            .collect()
+            .map(|(arn, _)| arn.clone());
+        let deleted = self
+            .deleted_pricing_plans
+            .iter()
+            .filter(|deleted| deleted.reports_rule_association(rule_arn))
+            .map(|deleted| deleted.record.arn.clone());
+        stored.chain(deleted).collect::<BTreeSet<String>>().into_iter().collect()
     }
 
     /// The ARNs of every pricing plan `billing_period` holds that associates this pricing

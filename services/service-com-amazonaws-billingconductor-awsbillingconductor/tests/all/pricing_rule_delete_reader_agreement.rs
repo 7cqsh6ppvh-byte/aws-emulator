@@ -20,8 +20,11 @@
 //! the modelled `ConflictException` (reason
 //! `PRICING_RULE_ATTACHED_TO_PRICING_PLAN_DELETE_CONFLICT`) while one does — including an
 //! association a later call has ENDED, which a read of a period it was in force in still
-//! reports. The hold is the PLAN's: a plan's associations go with the plan, so deleting
-//! the plan makes the rule deletable again (the second table).
+//! reports. Deleting the PLAN does not release that hold either: the plan's delete keeps
+//! its associations for the periods before it and those periods go on reporting them, so
+//! the rule becomes deletable only once no period reports the association at all (the
+//! second table; `tests/all/deleted_pricing_plan_holds_pricing_rule_back.rs` owns the
+//! billing-period reach of that hold over a deleted plan).
 //!
 //! Rows differ along what the rule generalises over: how far back the association started
 //! (the current period, one, two and thirteen periods back, which crosses a year
@@ -322,11 +325,11 @@ async fn deleting_a_pricing_rule_leaves_every_association_reader_agreeing() {
 }
 
 #[tokio::test]
-async fn a_rule_is_deletable_once_the_plan_holding_its_association_is_gone() {
+async fn a_rule_is_deletable_once_no_billing_period_reports_its_association() {
     let em = Emulator::new();
     let now = current_period();
-    // Rows differ along how far back the ended association started, so the hold the plan
-    // has on the rule is released by the plan's own delete whatever period it covers.
+    // Rows differ along how far back the ended association started, so the hold a plan has
+    // on the rule outlives the plan's own delete whatever period it covers.
     for (index, months_back) in [1i64, 2, 13].into_iter().enumerate() {
         let start = shift_period(&now, -months_back);
         let case = format!("an association in force from {start:?} until {now:?}");
@@ -358,25 +361,91 @@ async fn a_rule_is_deletable_once_the_plan_holding_its_association_is_gone() {
              association, got {status} with {body:?}"
         );
 
-        // A plan's associations are the plan's own records, so they go with it.
+        // A plan's delete does not erase the associations it held: the periods before it
+        // are closed bills the plan really associated the rule in, and they go on reporting
+        // it, so the rule is held back exactly as before.
         let (status, body) = em.post(DELETE_PLAN_PATH, &json!({"Arn": plan})).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected the delete of {plan} to be served, got {status} with \
              {body:?}"
         );
+        let (status, body) = em.post(DELETE_RULE_PATH, &json!({"Arn": rule})).await;
+        assert_eq!(
+            status, 409,
+            "case {case:?}: expected the delete to stay refused while the deleted plan {plan} \
+             reports the association, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ConflictException",
+            "case {case:?}: expected ConflictException, got {body:?}"
+        );
+        assert_eq!(
+            body["Reason"].as_str(),
+            Some("PRICING_RULE_ATTACHED_TO_PRICING_PLAN_DELETE_CONFLICT"),
+            "case {case:?}: expected the reason the model enumerates for this conflict, got \
+             {body:?}"
+        );
+        // Those are the periods the deleted plan is still reported for, each naming the
+        // rule it really associated there — and the rule the refusal kept is reported for
+        // every period from its creation on, so the ARN they report resolves.
+        for period in probe_periods(&start, &now) {
+            let reports_the_plan = period_months(&period) >= period_months(&start)
+                && period_months(&period) < period_months(&now);
+            let holds_the_rule = period_months(&period) >= period_months(&start);
+            assert_eq!(
+                rule_is_reported(&em, &case, &rule, &period).await,
+                holds_the_rule,
+                "case {case:?}: expected ListPricingRules to report the rule {rule} the refusal \
+                 kept for {period}: {holds_the_rule}"
+            );
+            let (status, plans) = em.plans_for_rule_answer(&rule, Some(&period)).await;
+            let expected_status = if holds_the_rule { 200 } else { 404 };
+            assert_eq!(
+                status, expected_status,
+                "case {case:?}: expected HTTP {expected_status} reading the plans of {rule} in \
+                 {period}, got {status} with {plans:?}"
+            );
+            let expected_plans: Vec<String> = if reports_the_plan {
+                vec![plan.clone()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                plans, expected_plans,
+                "case {case:?}: expected {period} to report {expected_plans:?} for {rule}, got \
+                 {plans:?}"
+            );
+        }
+
+        // The hold is released once NO period reports the association: with the plan's
+        // delete made in the very period the plan was created in, no period reports the
+        // plan — and so none reports an association of its. The wire can only delete now,
+        // so the stored deletion instant is backdated.
+        em.delete_plan_in(&plan, &start);
+        for period in probe_periods(&start, &now) {
+            if period_months(&period) < period_months(&start) {
+                continue;
+            }
+            let (status, plans) = em.plans_for_rule_answer(&rule, Some(&period)).await;
+            assert_eq!(
+                (status, plans.as_slice()),
+                (200, &[][..]),
+                "case {case:?}: no period may report a plan no period holds, but {period} \
+                 answered {status} with {plans:?}"
+            );
+        }
 
         let (status, body) = em.post(DELETE_RULE_PATH, &json!({"Arn": rule})).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: expected the rule's delete to be served once no plan reports the \
+            "case {case:?}: expected the rule's delete to be served once no period reports the \
              association, got {status} with {body:?}"
         );
         // The delete ends the rule FROM the billing period it was made in, so the periods
         // before it — the ones this row backdated the rule's creation into — still report
-        // it. The plan's delete ends the plan at the same bound, so each of those periods
-        // goes on reporting the plan it really associated the rule in, and only the
-        // periods from the deletes on report neither.
+        // it, and only the periods from the delete on report no such rule.
         for period in probe_periods(&start, &now) {
             let before_the_delete = period_months(&period) >= period_months(&start)
                 && period_months(&period) < period_months(&now);
@@ -393,15 +462,9 @@ async fn a_rule_is_deletable_once_the_plan_holding_its_association_is_gone() {
                 "case {case:?}: expected HTTP {expected_status} reading the plans of the deleted \
                  rule in {period}, got {status} with {plans:?}"
             );
-            let expected_plans: Vec<String> = if before_the_delete {
-                vec![plan.clone()]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(
-                plans, expected_plans,
-                "case {case:?}: expected {period} to report {expected_plans:?} for {rule}, got \
-                 {plans:?}"
+            assert!(
+                plans.is_empty(),
+                "case {case:?}: expected {period} to report no plan for {rule}, got {plans:?}"
             );
         }
     }
