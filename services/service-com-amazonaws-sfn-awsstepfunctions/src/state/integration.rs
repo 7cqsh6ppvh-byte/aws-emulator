@@ -4819,6 +4819,10 @@ mod fis;
 /// AWS Batch's own wire facts, reached through the AWS SDK integration family alone.
 mod batch;
 
+/// Security Agent's own wire facts, reached through the AWS SDK integration family
+/// alone.
+mod securityagent;
+
 /// AWS Secrets Manager's own wire facts, reached through the AWS SDK integration family
 /// alone.
 mod secretsmanager;

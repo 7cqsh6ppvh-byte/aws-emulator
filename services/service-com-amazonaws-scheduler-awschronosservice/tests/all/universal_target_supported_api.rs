@@ -32,8 +32,20 @@ fn universal_target(service: &str, operation: &str) -> String {
     format!("arn:aws:scheduler:::aws-sdk:{service}:{operation}")
 }
 
-/// A write body whose target names `arn` and hands it `Input`.
+/// A write body whose target names `arn` and hands it an `Input` carrying every member
+/// the requests of the operations below require, so each row is judged on the operation
+/// it names rather than on its payload: `sqs:sendMessage` requires `QueueUrl` and
+/// `MessageBody` and `dynamodb:putItem` requires `TableName` and `Item`
+/// (`service_common::universal_target_apis`), and a member an operation does not take is
+/// no part of its own request.
 fn body(arn: &str) -> serde_json::Value {
+    let input = serde_json::json!({
+        "QueueUrl": "http://127.0.0.1/orders",
+        "MessageBody": "a message",
+        "TableName": "orders",
+        "Item": {},
+    })
+    .to_string();
     serde_json::json!({
         "ScheduleExpression": SEEDED_EXPRESSION,
         "FlexibleTimeWindow": { "Mode": "OFF" },
@@ -41,7 +53,7 @@ fn body(arn: &str) -> serde_json::Value {
         "Target": {
             "Arn": arn,
             "RoleArn": "arn:aws:iam::000000000000:role/r",
-            "Input": "{\"QueueName\":\"orders\"}"
+            "Input": input
         }
     })
 }

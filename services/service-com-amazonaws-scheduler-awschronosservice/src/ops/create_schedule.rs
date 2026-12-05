@@ -250,10 +250,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // refused rather than stored.
             .or_else(|| crate::state::target_arn_violation(&input.target.arn))
             // A universal target names the CALL the occurrence makes rather than a
-            // resource, so the service and operation it names are request validation
-            // too: a schedule whose target names no call is refused rather than
-            // stored.
-            .or_else(|| crate::state::universal_target_violation(&input.target.arn))
+            // resource, so the service, the operation it names and the request the
+            // `Input` hands it are request validation too: a schedule whose target
+            // names no call, or hands it a payload its request could not be made
+            // from, is refused rather than stored.
+            .or_else(|| {
+                crate::state::universal_target_violation(
+                    &input.target.arn,
+                    input.target.input.as_deref(),
+                )
+            })
             // `AwsVpcConfiguration$AssignPublicIp` states a requirement about TWO
             // members of a target's ECS parameters, which no boundary walk can
             // apply: a task asking for a public address under a launch type that

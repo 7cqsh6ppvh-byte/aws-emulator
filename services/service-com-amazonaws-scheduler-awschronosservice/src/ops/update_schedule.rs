@@ -277,10 +277,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // that would leave a target naming no ARN is refused rather than applied.
             .or_else(|| crate::state::target_arn_violation(&input.target.arn))
             // A universal target names the CALL each occurrence makes rather than a
-            // resource, so the service and operation it names are request validation
-            // too: an update that would leave a target naming no call is refused
-            // rather than applied.
-            .or_else(|| crate::state::universal_target_violation(&input.target.arn))
+            // resource, so the service, the operation it names and the request the
+            // `Input` hands it are request validation too: an update that would leave a
+            // target naming no call, or handing it a payload its request could not be
+            // made from, is refused rather than applied.
+            .or_else(|| {
+                crate::state::universal_target_violation(
+                    &input.target.arn,
+                    input.target.input.as_deref(),
+                )
+            })
             // The same cross-member requirement a create is held to: an update that
             // would leave a task asking for a public address under a launch type
             // that assigns none is refused rather than applied.

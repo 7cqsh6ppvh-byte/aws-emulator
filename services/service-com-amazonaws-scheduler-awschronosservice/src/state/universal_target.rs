@@ -86,12 +86,26 @@ const FIRST_ERROR_STATUS: u16 = 400;
 /// id — `states` for the service whose id is `sfn`), or naming the operation in any
 /// other case than lowerCamelCase, is refused.
 ///
+/// A pair whose two fields are written that way is RESOLVED against the called service's
+/// own API: the operation has to be one that service declares ([`declares`]), so a
+/// misspelt or invented operation of a service whose APIs the tree states is refused in
+/// the same words as a pair written in no SDK's spelling rather than stored as a schedule
+/// whose every occurrence could only fail.
+///
 /// A pair that DOES name an operation is held to one more rule: the operation has to be
 /// one a schedule invokes. An operation whose only effect is its own answer
 /// ([`only_reads`], read from the tree's single statement of the APIs a universal target
 /// may name) changes nothing when it is performed and has no caller for that answer, so
 /// this service supports no schedule for one and the write is refused in those words
 /// ([`unsupported_api`]) rather than stored.
+///
+/// `Target$Input` is the REQUEST that operation is invoked with — "the text, or
+/// well-formed JSON, passed to the target" — so a stated payload is resolved against the
+/// operation's request too: one that does not carry every member that request requires
+/// could never be made, and the write is refused naming the members it is missing
+/// ([`missing_request_fields`]). `input` is `Target$Input` as the write states it, and
+/// `None` where the write states none — there is then no request document to resolve, and
+/// nothing is claimed about it.
 ///
 /// `None` for every `Target$Arn` that is not written as a universal target — a
 /// templated target names a RESOURCE, whose own form the modelled constraints and the
@@ -108,7 +122,7 @@ const FIRST_ERROR_STATUS: u16 = 400;
 /// all (a resource field carrying no api, or an empty field) states nothing for the
 /// refusal to name, so it is left to the occurrence to report as unattempted rather
 /// than refused in words about a pair the request did not write.
-pub fn universal_target_violation(target_arn: &str) -> Option<String> {
+pub fn universal_target_violation(target_arn: &str, input: Option<&str>) -> Option<String> {
     let parsed = ::service_common::arn::parse(target_arn)?;
     if !names_universal_target(&parsed) {
         return None;
@@ -124,9 +138,21 @@ pub fn universal_target_violation(target_arn: &str) -> Option<String> {
     if !names_a_call {
         return Some(invalid_universal_target(service, api));
     }
+    // The pair is written the way a call is named; whether the NAMED SERVICE has that
+    // operation at all is the next half of the same question, and is answered wherever
+    // the tree states that service's own APIs ([`declares`]).
+    if !declares(service, api) {
+        return Some(invalid_universal_target(service, api));
+    }
     // The pair names an operation; whether that operation is one a SCHEDULE may
     // invoke is the other half of the rule ([`only_reads`]).
-    only_reads(service, api).then(|| unsupported_api(api))
+    if only_reads(service, api) {
+        return Some(unsupported_api(api));
+    }
+    // The operation is one a schedule invokes, and `Target$Input` is the request it is
+    // invoked with: a payload the operation's own request could never be made from is
+    // refused here rather than stored ([`missing_request_fields`]).
+    missing_request_fields(service, api, input?).map(|missing| missing_fields(&missing))
 }
 
 /// How this service states a universal target whose api and service do not name one
@@ -165,6 +191,64 @@ fn unsupported_api(api: &str) -> String {
 fn only_reads(service: &str, api: &str) -> bool {
     ::service_common::universal_target_apis::apis_of(service)
         .is_some_and(|apis| apis.only_reads(api))
+}
+
+/// Whether `api` is an operation `service` HAS.
+///
+/// WHICH operations a service has is a fact of that service's own model, read from the
+/// same single statement [`only_reads`] is read from. A service that statement holds
+/// nothing for is NOT judged — AWS's universal targets span "over 6,000 API operations
+/// across more than 270 services", far more than this emulator hosts, so refusing a
+/// target for an unlisted service would refuse a schedule the service accepts — which is
+/// why this answers `true` for one.
+fn declares(service: &str, api: &str) -> bool {
+    ::service_common::universal_target_apis::apis_of(service)
+        .is_none_or(|apis| apis.names(api))
+}
+
+/// How this service states a payload the resolved operation's own request could not be
+/// made from: the members that request requires and the payload does not carry, in the
+/// order the invoked model declares them required, named as the request document names
+/// them.
+fn missing_fields(missing: &[&str]) -> String {
+    format!(
+        "Invalid RequestJson provided. Reason Request payload is missing the following \
+         field(s): {}.",
+        missing.join(", ")
+    )
+}
+
+/// The members of `api`'s request that `input` does not carry, or `None` when none is
+/// missing — including for every pair whose required members this tree does not hold, and
+/// for an `Input` that is no JSON object at all, about which nothing is claimed here.
+///
+/// A universal target's `Input` IS the request the invoked operation is handed, in the
+/// form an AWS SDK request document takes it, so what it has to carry is that operation's
+/// own required members — a fact of the INVOKED model, read from the tree's single
+/// statement of the APIs a universal target may name
+/// ([`::service_common::universal_target_apis::ServiceApis::required_input_of`]), which
+/// states them under that document's own spelling.
+fn missing_request_fields(
+    service: &str,
+    api: &str,
+    input: &str,
+) -> Option<Vec<&'static str>> {
+    let required = ::service_common::universal_target_apis::apis_of(service)?
+        .required_input_of(api)?;
+    // A payload past the SIZE this service takes is refused by the bound on that size
+    // ([`super::MAX_TARGET_INPUT_BYTES`]), which is the sentence such a write earns, so
+    // one is not read as a request document here.
+    if input.len() > super::MAX_TARGET_INPUT_BYTES {
+        return None;
+    }
+    let carried = ::serde_json::from_str::<Value>(input).ok()?;
+    let carried = carried.as_object()?;
+    let missing: Vec<&str> = required
+        .iter()
+        .copied()
+        .filter(|member| !carried.contains_key(*member))
+        .collect();
+    (!missing.is_empty()).then_some(missing)
 }
 
 /// Whether `service` is written the way an SDK service id is when the AWS SDK family
@@ -756,7 +840,7 @@ mod tests {
             ),
         ];
         for (case, arn, refused) in rows {
-            let violation = universal_target_violation(arn);
+            let violation = universal_target_violation(arn, None);
             assert_eq!(
                 violation.is_some(),
                 refused,
@@ -816,7 +900,7 @@ mod tests {
 
         for (case, service, operation, refused) in rows {
             let arn = format!("arn:aws:scheduler:::aws-sdk:{service}:{operation}");
-            let violation = universal_target_violation(&arn);
+            let violation = universal_target_violation(&arn, None);
             assert_eq!(
                 violation.is_some(),
                 refused,
@@ -830,6 +914,165 @@ mod tests {
                      states, got {message:?}"
                 );
             }
+        }
+    }
+
+    /// An operation the NAMED SERVICE does not declare names no call, so the pair is
+    /// refused in the same words a pair written in no SDK's spelling is. The rows differ
+    /// along the service named, along how the operation misses (a name no model declares,
+    /// another service's operation, a plural of a real one), and along the service whose
+    /// APIs this tree holds none of, which is not judged.
+    #[test]
+    fn a_universal_target_naming_an_operation_the_service_does_not_have_is_refused() {
+        // (case, the service, the operation, whether the write is refused)
+        let rows: [(&str, &str, &str, bool); 8] = [
+            ("an operation no model declares", "securityagent", "renameAgentSpace", true),
+            ("a plural of a real operation", "sqs", "sendMessages", true),
+            ("another service's operation", "dynamodb", "sendMessage", true),
+            ("an operation of the right service", "securityagent", "updateAgentSpace", false),
+            ("another operation of it", "securityagent", "createTargetDomain", false),
+            ("a write of a queue", "sqs", "sendMessage", false),
+            // A service the shared statement holds no APIs for is not judged.
+            ("an invented operation of an unlisted service", "sfn", "frobnicate", false),
+            ("a real operation of an unlisted service", "sfn", "startExecution", false),
+        ];
+
+        for (case, service, operation, refused) in rows {
+            let arn = format!("arn:aws:scheduler:::aws-sdk:{service}:{operation}");
+            let violation = universal_target_violation(&arn, None);
+            assert_eq!(
+                violation.is_some(),
+                refused,
+                "case {case:?}: expected refused={refused} for {arn}, got {violation:?}"
+            );
+            if let Some(message) = violation {
+                assert_eq!(
+                    message,
+                    format!(
+                        "Invalid RequestJson provided. Reason The api {operation} is not valid \
+                         for the service aws-sdk:{service}."
+                    ),
+                    "case {case:?}: expected the refusal to name the pair the value states, got \
+                     {message:?}"
+                );
+            }
+        }
+    }
+
+    /// One row of the payload table: the service and the operation the target names, the
+    /// `Input` the write states (`None` where it states none), and the members the refusal
+    /// reports missing (empty where the write is served).
+    type PayloadRow = (&'static str, &'static str, &'static str, Option<&'static str>, &'static [&'static str]);
+
+    /// `Target$Input` is the request the named operation is invoked with, so a payload
+    /// that does not carry a member that request requires is refused, naming every
+    /// member it is missing as the request document names it. The rows differ along the
+    /// service and operation named, along how many members are owed, along whether the
+    /// payload keys one in the wire form the invoked model uses instead, and along the
+    /// pairs nothing is claimed about — a payload that is no JSON object, and an
+    /// operation whose required members this tree does not hold.
+    #[test]
+    fn a_universal_target_whose_input_omits_a_required_member_is_refused() {
+        // (case, the service, the operation, the Input, the members reported missing)
+        let rows: [PayloadRow; 11] = [
+            (
+                "a payload carrying the one member the request requires",
+                "securityagent",
+                "updateAgentSpace",
+                Some(r#"{"AgentSpaceId":"as-1","Name":"renamed"}"#),
+                &[],
+            ),
+            (
+                "the same payload keyed as the invoked model's wire form spells it",
+                "securityagent",
+                "updateAgentSpace",
+                Some(r#"{"agentSpaceId":"as-1","name":"renamed"}"#),
+                &["AgentSpaceId"],
+            ),
+            (
+                "a payload carrying none of it",
+                "securityagent",
+                "updateAgentSpace",
+                Some(r#"{"Description":"only a note"}"#),
+                &["AgentSpaceId"],
+            ),
+            (
+                "an empty request document",
+                "securityagent",
+                "updateAgentSpace",
+                Some("{}"),
+                &["AgentSpaceId"],
+            ),
+            (
+                "an operation owing two members, with neither",
+                "sqs",
+                "sendMessage",
+                Some(r#"{"DelaySeconds":1}"#),
+                &["MessageBody", "QueueUrl"],
+            ),
+            (
+                "the same operation with one of the two",
+                "sqs",
+                "sendMessage",
+                Some(r#"{"QueueUrl":"http://127.0.0.1/q"}"#),
+                &["MessageBody"],
+            ),
+            (
+                "the same operation with both",
+                "sqs",
+                "sendMessage",
+                Some(r#"{"QueueUrl":"http://127.0.0.1/q","MessageBody":"m"}"#),
+                &[],
+            ),
+            (
+                "an operation owing three members, with one",
+                "securityagent",
+                "batchExportFindings",
+                Some(r#"{"AgentSpaceId":"as-1"}"#),
+                &["FindingIds", "IssueDestination"],
+            ),
+            (
+                // No request document is stated at all, so nothing of one is missing.
+                "no Input on the target",
+                "securityagent",
+                "updateAgentSpace",
+                None,
+                &[],
+            ),
+            (
+                // Text that is no JSON object states no request, which is the
+                // occurrence's to report rather than this rule's.
+                "an Input that is not a JSON object",
+                "securityagent",
+                "updateAgentSpace",
+                Some("not json"),
+                &[],
+            ),
+            (
+                // An operation whose required members this tree does not hold.
+                "an operation nothing is claimed about",
+                "securityagent",
+                "updateIntegration",
+                Some("{}"),
+                &[],
+            ),
+        ];
+
+        for (case, service, operation, input, missing) in rows {
+            let arn = format!("arn:aws:scheduler:::aws-sdk:{service}:{operation}");
+            let violation = universal_target_violation(&arn, input);
+            let expected = (!missing.is_empty()).then(|| {
+                format!(
+                    "Invalid RequestJson provided. Reason Request payload is missing the \
+                     following field(s): {}.",
+                    missing.join(", ")
+                )
+            });
+            assert_eq!(
+                violation, expected,
+                "case {case:?}: expected {expected:?} for {arn} with {input:?}, got \
+                 {violation:?}"
+            );
         }
     }
 }

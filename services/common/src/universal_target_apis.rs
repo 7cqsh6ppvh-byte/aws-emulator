@@ -50,8 +50,14 @@ pub struct ServiceApis {
     /// The members the INPUT of an operation requires, for the operations this
     /// slice holds that list for: each entry is an operation of
     /// [`Self::operations`] and the `@required` members of its input shape, in
-    /// alphabetical order. An operation with no entry is one whose required
-    /// members this slice does not hold, and nothing is claimed about its input.
+    /// alphabetical order and under the spelling an AWS SDK REQUEST DOCUMENT keys
+    /// a member by — the model's member name with its first character upper-cased
+    /// (`agentSpaceId` is written `AgentSpaceId`) — because the input a target
+    /// naming an API operation carries IS such a document rather than that
+    /// operation's own wire body. A model that already spells its members that way
+    /// is therefore stated verbatim. An operation with no entry is one whose
+    /// required members this slice does not hold, and nothing is claimed about its
+    /// input.
     pub required_input: &'static [(&'static str, &'static [&'static str])],
 }
 
@@ -106,6 +112,12 @@ pub const SERVICE_APIS: &[ServiceApis] = &[
         // rather than to one request document, so what a caller's own JSON
         // request has to carry is not the input shape's `@required` set alone.
         required_input: &[],
+    },
+    ServiceApis {
+        service: "securityagent",
+        operations: SECURITYAGENT_OPERATIONS,
+        read_only: SECURITYAGENT_READ_ONLY,
+        required_input: SECURITYAGENT_REQUIRED_INPUT,
     },
 ];
 
@@ -476,6 +488,214 @@ const S3_READ_ONLY: &[&str] = &[
     "SelectObjectContent",
 ];
 
+/// Every operation Security Agent models.
+///
+/// Source: the operations bound to the service shape of
+/// `services/service-com-amazonaws-securityagent-securityagent/smithy-model/
+/// com-amazonaws-securityagent-securityagent.json`.
+const SECURITYAGENT_OPERATIONS: &[&str] = &[
+    "AddArtifact",
+    "BatchCreateSecurityRequirements",
+    "BatchDeleteCodeReviews",
+    "BatchDeletePentests",
+    "BatchDeleteSecurityRequirements",
+    "BatchDeleteThreatModels",
+    "BatchDisassociateFindingIssue",
+    "BatchExportFindings",
+    "BatchGetAgentSpaces",
+    "BatchGetArtifactMetadata",
+    "BatchGetCodeReviewJobTasks",
+    "BatchGetCodeReviewJobs",
+    "BatchGetCodeReviews",
+    "BatchGetFindings",
+    "BatchGetPentestJobTasks",
+    "BatchGetPentestJobs",
+    "BatchGetPentests",
+    "BatchGetSecurityRequirements",
+    "BatchGetTargetDomains",
+    "BatchGetThreatModelJobTasks",
+    "BatchGetThreatModelJobs",
+    "BatchGetThreatModels",
+    "BatchGetThreats",
+    "BatchUpdateSecurityRequirements",
+    "CreateAgentSpace",
+    "CreateApplication",
+    "CreateCodeReview",
+    "CreateIntegration",
+    "CreateMembership",
+    "CreatePentest",
+    "CreatePrivateConnection",
+    "CreateSecurityRequirementPack",
+    "CreateTargetDomain",
+    "CreateThreat",
+    "CreateThreatModel",
+    "DeleteAgentSpace",
+    "DeleteApplication",
+    "DeleteArtifact",
+    "DeleteIntegration",
+    "DeleteMembership",
+    "DeletePrivateConnection",
+    "DeleteSecurityRequirementPack",
+    "DeleteTargetDomain",
+    "DescribePrivateConnection",
+    "GetApplication",
+    "GetArtifact",
+    "GetIntegration",
+    "GetSecurityRequirementPack",
+    "ImportSecurityRequirements",
+    "InitiateProviderRegistration",
+    "ListActorMessages",
+    "ListAgentSpaces",
+    "ListApplications",
+    "ListArtifacts",
+    "ListCodeReviewJobTasks",
+    "ListCodeReviewJobsForCodeReview",
+    "ListCodeReviews",
+    "ListDiscoveredEndpoints",
+    "ListFindings",
+    "ListIntegratedResources",
+    "ListIntegrations",
+    "ListMemberships",
+    "ListPentestJobTasks",
+    "ListPentestJobsForPentest",
+    "ListPentests",
+    "ListPrivateConnections",
+    "ListSecurityRequirementPacks",
+    "ListSecurityRequirements",
+    "ListTagsForResource",
+    "ListTargetDomains",
+    "ListThreatModelJobTasks",
+    "ListThreatModelJobs",
+    "ListThreatModels",
+    "ListThreats",
+    "ResumePentestJob",
+    "StartCodeRemediation",
+    "StartCodeReviewJob",
+    "StartPentestJob",
+    "StartThreatModelJob",
+    "StopCodeReviewJob",
+    "StopPentestJob",
+    "StopThreatModelJob",
+    "TagResource",
+    "UntagResource",
+    "UpdateAgentSpace",
+    "UpdateApplication",
+    "UpdateCodeReview",
+    "UpdateFinding",
+    "UpdateIntegratedResources",
+    "UpdateIntegration",
+    "UpdatePentest",
+    "UpdatePrivateConnectionCertificate",
+    "UpdateSecurityRequirementPack",
+    "UpdateTargetDomain",
+    "UpdateThreat",
+    "UpdateThreatModel",
+    "VerifyTargetDomain",
+];
+
+/// The Security Agent operations whose only effect is their own answer: every
+/// batch read of a record by id, every single-record read, the private-connection
+/// description, the tag read and every listing.
+///
+/// Each of the rest changes an agent space, an application, a membership, an
+/// artifact, an integration, a private connection, a requirement pack, a target
+/// domain, a threat, a threat model, a code review, a pentest, a job or a
+/// finding. `BatchExportFindings` is NOT one — it exports the findings it names to
+/// the issue destination the request states — and neither is `VerifyTargetDomain`,
+/// which performs a domain's verification and moves its status, nor
+/// `InitiateProviderRegistration`, which starts a registration and mints the state
+/// that carries it.
+const SECURITYAGENT_READ_ONLY: &[&str] = &[
+    "BatchGetAgentSpaces",
+    "BatchGetArtifactMetadata",
+    "BatchGetCodeReviewJobTasks",
+    "BatchGetCodeReviewJobs",
+    "BatchGetCodeReviews",
+    "BatchGetFindings",
+    "BatchGetPentestJobTasks",
+    "BatchGetPentestJobs",
+    "BatchGetPentests",
+    "BatchGetSecurityRequirements",
+    "BatchGetTargetDomains",
+    "BatchGetThreatModelJobTasks",
+    "BatchGetThreatModelJobs",
+    "BatchGetThreatModels",
+    "BatchGetThreats",
+    "DescribePrivateConnection",
+    "GetApplication",
+    "GetArtifact",
+    "GetIntegration",
+    "GetSecurityRequirementPack",
+    "ListActorMessages",
+    "ListAgentSpaces",
+    "ListApplications",
+    "ListArtifacts",
+    "ListCodeReviewJobTasks",
+    "ListCodeReviewJobsForCodeReview",
+    "ListCodeReviews",
+    "ListDiscoveredEndpoints",
+    "ListFindings",
+    "ListIntegratedResources",
+    "ListIntegrations",
+    "ListMemberships",
+    "ListPentestJobTasks",
+    "ListPentestJobsForPentest",
+    "ListPentests",
+    "ListPrivateConnections",
+    "ListSecurityRequirementPacks",
+    "ListSecurityRequirements",
+    "ListTagsForResource",
+    "ListTargetDomains",
+    "ListThreatModelJobTasks",
+    "ListThreatModelJobs",
+    "ListThreatModels",
+    "ListThreats",
+];
+
+/// The `@required` input members of the Security Agent operations this slice holds
+/// them for, alphabetically within each operation and in the SDK request
+/// document's spelling of each ([`ServiceApis::required_input`]) — that model
+/// spells its own members in lowerCamelCase (`agentSpaceId`), which such a
+/// document keys under `AgentSpaceId`.
+///
+/// Source: each operation's input in the model named above.
+const SECURITYAGENT_REQUIRED_INPUT: &[(&str, &[&str])] = &[
+    ("BatchExportFindings", &["AgentSpaceId", "FindingIds", "IssueDestination"]),
+    ("BatchGetAgentSpaces", &["AgentSpaceIds"]),
+    ("BatchGetArtifactMetadata", &["AgentSpaceId", "ArtifactIds"]),
+    ("BatchGetFindings", &["AgentSpaceId", "FindingIds"]),
+    ("BatchGetTargetDomains", &["TargetDomainIds"]),
+    ("CreateAgentSpace", &["Name"]),
+    ("CreateMembership", &["AgentSpaceId", "ApplicationId", "MemberType", "MembershipId"]),
+    ("CreateTargetDomain", &["TargetDomainName", "VerificationMethod"]),
+    ("CreateThreat", &["AgentSpaceId", "ThreatJobId"]),
+    ("CreateThreatModel", &["AgentSpaceId", "ServiceRole", "Title"]),
+    ("DeleteAgentSpace", &["AgentSpaceId"]),
+    ("DeleteApplication", &["ApplicationId"]),
+    ("DeleteTargetDomain", &["TargetDomainId"]),
+    ("DescribePrivateConnection", &["PrivateConnectionName"]),
+    ("GetApplication", &["ApplicationId"]),
+    ("GetArtifact", &["AgentSpaceId", "ArtifactId"]),
+    ("GetIntegration", &["IntegrationId"]),
+    ("GetSecurityRequirementPack", &["PackId"]),
+    ("ListTagsForResource", &["ResourceArn"]),
+    ("StartCodeRemediation", &["AgentSpaceId", "FindingIds"]),
+    ("StartCodeReviewJob", &["AgentSpaceId", "CodeReviewId"]),
+    ("StartPentestJob", &["AgentSpaceId", "PentestId"]),
+    ("StartThreatModelJob", &["AgentSpaceId", "ThreatModelId"]),
+    ("StopCodeReviewJob", &["AgentSpaceId", "CodeReviewJobId"]),
+    ("StopPentestJob", &["AgentSpaceId", "PentestJobId"]),
+    ("StopThreatModelJob", &["AgentSpaceId", "ThreatModelJobId"]),
+    ("TagResource", &["ResourceArn", "Tags"]),
+    ("UntagResource", &["ResourceArn", "TagKeys"]),
+    ("UpdateAgentSpace", &["AgentSpaceId"]),
+    ("UpdateApplication", &["ApplicationId"]),
+    ("UpdateFinding", &["AgentSpaceId", "FindingId"]),
+    ("UpdateTargetDomain", &["TargetDomainId", "VerificationMethod"]),
+    ("UpdateThreat", &["AgentSpaceId", "ThreatId"]),
+    ("VerifyTargetDomain", &["TargetDomainId"]),
+];
+
 #[cfg(test)]
 mod tests {
     use super::{apis_of, SERVICE_APIS};
@@ -483,13 +703,13 @@ mod tests {
     /// RULE: an operation a service's model declares is one of its APIs,
     /// whatever case it is spelled in, and one it does not declare is not.
     ///
-    /// The rows span the two services the table holds, both spellings of an
+    /// The rows span the services the table holds, both spellings of an
     /// operation, an operation of ANOTHER service in the table, and a service
     /// the table holds nothing for.
     #[test]
     fn an_api_of_a_service_is_one_its_model_declares() {
         // (case, service, action, whether it is an API of that service)
-        let rows: [(&str, &str, &str, bool); 8] = [
+        let rows: [(&str, &str, &str, bool); 12] = [
             ("a write, as a target ARN spells it", "dynamodb", "putItem", true),
             ("the same operation in the model's case", "dynamodb", "PutItem", true),
             ("a read of the same service", "dynamodb", "query", true),
@@ -497,6 +717,10 @@ mod tests {
             ("another service's operation", "dynamodb", "sendMessage", false),
             ("a queue write", "sqs", "sendMessage", true),
             ("a queue operation that does not exist", "sqs", "sendMessages", false),
+            ("an agent-space update", "securityagent", "updateAgentSpace", true),
+            ("the same operation in the model's case", "securityagent", "UpdateAgentSpace", true),
+            ("an agent-space operation that does not exist", "securityagent", "renameAgentSpace", false),
+            ("an operation of a REST service with a path-bound member", "securityagent", "tagResource", true),
             ("a service the table holds nothing for", "lambda", "invoke", false),
         ];
         for (case, service, action, expected) in rows {
@@ -515,7 +739,7 @@ mod tests {
     #[test]
     fn an_operation_that_only_reads_is_the_one_the_entry_names() {
         // (case, service, action, whether it only reads)
-        let rows: [(&str, &str, &str, bool); 12] = [
+        let rows: [(&str, &str, &str, bool); 16] = [
             ("an item read", "dynamodb", "getItem", true),
             ("a transactional read", "dynamodb", "transactGetItems", true),
             ("an item write", "dynamodb", "putItem", false),
@@ -528,6 +752,15 @@ mod tests {
             ("an object query, which changes nothing", "s3", "selectObjectContent", true),
             ("a restore, which starts one", "s3", "restoreObject", false),
             ("an object write", "s3", "putObject", false),
+            ("a batch read of agent spaces", "securityagent", "batchGetAgentSpaces", true),
+            ("a listing of them", "securityagent", "listAgentSpaces", true),
+            (
+                "an export, whose name reads like a read and which writes elsewhere",
+                "securityagent",
+                "batchExportFindings",
+                false,
+            ),
+            ("an agent-space update", "securityagent", "updateAgentSpace", false),
         ];
         for (case, service, action, expected) in rows {
             let read = apis_of(service).is_some_and(|apis| apis.only_reads(action));
