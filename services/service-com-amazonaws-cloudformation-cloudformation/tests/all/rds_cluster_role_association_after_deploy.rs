@@ -233,7 +233,11 @@ fn role_id(index: usize) -> String {
 
 /// The stack's outputs, keyed by `OutputKey`: the answer carries one `OutputValue` per key, so
 /// the two parallel lists zip.
-fn outputs_of(case: &str, described: &str) -> BTreeMap<String, String> {
+///
+/// `pub(crate)` so the sibling suite that deploys the same estate with the roles' identity
+/// policies and paths varied ([`crate::rds_cluster_mixed_trust_role_deployment`]) reads the
+/// stack's published ARNs through this one reader rather than growing a second copy of it.
+pub(crate) fn outputs_of(case: &str, described: &str) -> BTreeMap<String, String> {
     let keys = xml_texts(described, "OutputKey");
     let values = xml_texts(described, "OutputValue");
     assert_eq!(
@@ -258,7 +262,10 @@ fn declared_role(stack: &str, index: usize, trust: Value) -> Value {
 
 /// The `(RoleArn, FeatureName, Status)` triples Amazon RDS reports on a DB cluster, read one per
 /// `AssociatedRoles` entry of its answer.
-async fn reported_roles(
+///
+/// `pub(crate)` for the reason [`outputs_of`] is: both suites ask Amazon RDS the same question
+/// about a cluster a stack deployed, so there is one reading of that answer.
+pub(crate) async fn reported_roles(
     router: &MultiServiceRouter,
     case: &str,
     identifier: &str,
@@ -287,7 +294,9 @@ async fn reported_roles(
 }
 
 /// One `AddRoleToDBCluster` over Amazon RDS's own wire.
-async fn add_role(
+///
+/// `pub(crate)` for the reason [`outputs_of`] is: one caller of that operation for both suites.
+pub(crate) async fn add_role(
     router: &MultiServiceRouter,
     identifier: &str,
     role_arn: &str,
