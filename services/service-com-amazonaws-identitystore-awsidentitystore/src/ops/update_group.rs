@@ -206,10 +206,6 @@ impl GroupAttribute {
     }
 }
 
-/// The `target` the audit record this operation emits carries, so a consumer can
-/// select the access trail without reading the rest of the emulator's traces.
-const AUDIT_TARGET: &str = "emulator::audit";
-
 /// The modelled `ValidationException` for a request this operation cannot apply.
 ///
 /// The members every exception of this service carries come from the one constructor
@@ -311,6 +307,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The access record for a state-changing operation: who, what, which resource
+        // and the outcome. Opened before any work, so it is written whichever way this
+        // handler returns — the refusals included — and the record is formatted after
+        // the state lock this handler takes below has been released
+        // (`crate::state::AuditedCall`, the one record shape every write path of this
+        // crate leaves). Metadata only: `DisplayName` and `Description` are
+        // `@sensitive`, so which attributes the call asked for is recorded and their
+        // values are not.
+        let mut audit = crate::state::AuditedCall::attempt(
+            Self::NAME,
+            crate::state::ResourceKind::Group.resource_type(),
+            &input.identity_store_id,
+            ctx,
+        );
+        audit.resource(crate::state::resource_key(&input.group_id));
+        audit.attributes(crate::state::requested_attribute_paths(&input.operations));
         // Who is making the change: recorded as the group's `UpdatedBy`.
         let updated_by = crate::state::caller_principal(&*self.engine, ctx);
         // Resolved first, from the request alone: an operation this service cannot
@@ -366,7 +378,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // untouched.
         let mut updated = stored.clone();
         let previous_display_name = stored.display_name.clone();
-        let mut changed_attributes: Vec<&'static str> = Vec::new();
         for (attribute, value) in changes {
             match attribute {
                 // `Group$DisplayName` is not `@required` in the model
@@ -376,9 +387,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // a request this service can apply.
                 GroupAttribute::DisplayName => updated.display_name = value,
                 GroupAttribute::Description => updated.description = value,
-            }
-            if !changed_attributes.contains(&attribute.path()) {
-                changed_attributes.push(attribute.path());
             }
         }
 
@@ -438,26 +446,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Written back under the key it was READ with, so the lookup an operation does
         // through `resource_key` and the record it stores cannot end up under two keys.
         store.groups.insert(group_key, updated);
-        // Everything below is owned, so the state lock is released before the record is
-        // formatted: the critical section covers the state change only.
-        drop(state);
-        // The access record for a state-changing operation: who, what, which resource
-        // and the outcome. Metadata only — `DisplayName` and `Description` are
-        // `@sensitive`, so which attributes changed is recorded and their values are
-        // not, and request-derived values are `Debug`-escaped so none can split a
-        // record. The access key id NAMES the caller and is not a secret; no signature
-        // or secret key is read.
-        ::tracing::info!(
-            target: AUDIT_TARGET,
-            operation = Self::NAME,
-            caller = ?::emulator_server::extract_akid(&ctx.parts().headers),
-            identity_store = ?output.identity_store_id,
-            group = ?output.group_id,
-            attributes = ?changed_attributes,
-            revision = ?output.revision,
-            outcome = "updated",
-            "identity store group updated",
-        );
+        audit.revision(output.revision.clone());
+        audit.ended(crate::state::OUTCOME_UPDATED);
         Ok(output)
     }
 }

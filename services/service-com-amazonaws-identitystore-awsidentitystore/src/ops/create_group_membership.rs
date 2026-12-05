@@ -174,6 +174,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The access record for a state-changing operation: who, what, which resource
+        // and the outcome, opened before any work so it is written whichever way this
+        // handler returns — the refusals included — and formatted after the state lock
+        // this handler takes below has been released (`crate::state::AuditedCall`, the
+        // one record shape every write path of this crate leaves).
+        let mut audit = crate::state::AuditedCall::attempt(
+            Self::NAME,
+            crate::state::ResourceKind::Membership.resource_type(),
+            &input.identity_store_id,
+            ctx,
+        );
         // Who is creating this membership: recorded as its `CreatedBy`, which a later
         // `ListGroupMemberships` reports.
         let created_by = crate::state::caller_principal(&*self.engine, ctx);
@@ -277,6 +288,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             membership_arn: membership.membership_arn.clone(),
         };
         store.insert_membership(membership);
+        audit.resource(output.membership_id.clone());
+        audit.ended(crate::state::OUTCOME_CREATED);
         Ok(output)
     }
 }

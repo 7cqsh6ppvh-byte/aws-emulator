@@ -174,8 +174,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The access record for a state-changing operation: who, what, which resource
+        // and the outcome, opened before any work so it is written whichever way this
+        // handler returns — the refusals and the idempotent repeat included — and
+        // formatted after the state lock this handler takes below has been released
+        // (`crate::state::AuditedCall`, the one record shape every write path of this
+        // crate leaves).
+        let mut audit = crate::state::AuditedCall::attempt(
+            Self::NAME,
+            crate::state::ResourceKind::Group.resource_type(),
+            &input.identity_store_id,
+            ctx,
+        );
+        audit.resource(crate::state::resource_key(&input.group_id));
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteGroupErrorModeled::InternalServerException(crate::state::store_unavailable())
         })?;
@@ -191,6 +204,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@idempotent` owes the same empty success it owes for a group that is already
         // gone (below).
         let Some(store) = state.resolve_recorded_store_mut(&store_key) else {
+            // Nothing to remove, so nothing changed: the record says so rather than
+            // claiming a deletion.
+            audit.ended(crate::state::OUTCOME_UNCHANGED);
             return Ok(DeleteGroupOutput {});
         };
         // Both the bare id and the resource's ARN name the same group.
@@ -223,7 +239,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // memberships that named it (`IdentityStoreData::remove_group`). Its `None`
         // means the group was already gone, which this idempotent delete answers with
         // the same empty success.
-        store.remove_group(&group_key);
+        audit.ended(if store.remove_group(&group_key).is_some() {
+            crate::state::OUTCOME_DELETED
+        } else {
+            crate::state::OUTCOME_UNCHANGED
+        });
         Ok(DeleteGroupOutput {})
     }
 }

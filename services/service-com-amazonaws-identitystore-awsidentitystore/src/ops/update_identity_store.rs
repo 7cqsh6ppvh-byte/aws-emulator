@@ -159,8 +159,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The access record for a state-changing operation: who, what, which resource
+        // and the outcome, opened before any work so it is written whichever way this
+        // handler returns — the refusals included — and formatted after the state lock
+        // this handler takes below has been released (`crate::state::AuditedCall`, the
+        // one record shape every write path of this crate leaves). The subject here is
+        // the identity STORE itself, which the modelled `ResourceType` names
+        // (`crate::state::RESOURCE_TYPE_IDENTITY_STORE`); the configuration's own values
+        // are not recorded.
+        let mut audit = crate::state::AuditedCall::attempt(
+            Self::NAME,
+            crate::state::RESOURCE_TYPE_IDENTITY_STORE,
+            &input.identity_store_id,
+            ctx,
+        );
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateIdentityStoreErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),
@@ -173,6 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // because the answer comes from another service's records.
         let store_key = crate::state::addressed_store_key(&*self.engine, &input.identity_store_id)
             .map_err(UpdateIdentityStoreErrorModeled::ResourceNotFoundException)?;
+        audit.resource(store_key.clone());
         // The configuration is the only thing this operation changes, and the member that
         // carries it is optional, so a request providing none asks for no change: it writes
         // nothing and reports the store it was addressed to. The "values you omit are
@@ -180,7 +195,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::NetworkConfigurationRecord::from_requested`]), not about the
         // configuration member itself.
         if let Some(requested) = input.network_configuration {
-            let mut state = state.lock();
             // A configuration has to OUTLIVE the request that set it, so it is recorded
             // against the store it was addressed to — and against the STORE, because that
             // is whose property it is. This operation stores no resource in the store, so
@@ -191,6 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             //
             // A FULL REPLACEMENT: what the store is under afterwards is exactly what this
             // request specified, so a value it omitted is cleared rather than carried over.
+            let mut state = state.lock();
             state
                 .configure_store(
                     &store_key,
@@ -201,6 +216,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::store_record_unavailable(quota),
                     )
                 })?;
+            audit.ended(crate::state::OUTCOME_UPDATED);
+        } else {
+            // A request that provided no configuration asked for no change, and a
+            // success that changed nothing is recorded as the no-op it was.
+            audit.ended(crate::state::OUTCOME_UNCHANGED);
         }
 
         Ok(UpdateIdentityStoreOutput {

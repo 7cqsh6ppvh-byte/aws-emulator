@@ -1811,6 +1811,12 @@ pub fn unsupported_attribute_path_message(path: &str) -> String {
 mod attribute_text;
 pub use attribute_text::*;
 
+/// The access record every state-changing call of this service leaves: a submodule
+/// because attribution is a concern of its own, shared by every write path of this crate
+/// rather than owned by any one operation.
+mod audit;
+pub use audit::*;
+
 /// The cursor for a page that starts at the resource `resource_id` names.
 ///
 /// Hex of the id rather than the id itself, so a caller cannot read structure into the

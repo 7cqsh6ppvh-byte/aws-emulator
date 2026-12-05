@@ -220,6 +220,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The access record for a state-changing operation: who, what, which resource
+        // and the outcome, opened before any work so it is written whichever way this
+        // handler returns — the refusals included — and formatted after the state lock
+        // this handler takes below has been released (`crate::state::AuditedCall`, the
+        // one record shape every write path of this crate leaves). Metadata only: the
+        // user's own attributes are `@sensitive` and none of them is recorded.
+        let mut audit = crate::state::AuditedCall::attempt(
+            Self::NAME,
+            crate::state::ResourceKind::User.resource_type(),
+            &input.identity_store_id,
+            ctx,
+        );
         // `UserName` NAMES the user, and a name this API reserves cannot name one: a
         // create carrying a reserved name is refused with the modelled
         // `ValidationException` and stores nothing. Asked of the REQUEST alone, so it is
@@ -350,6 +362,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::take_unique_name(&mut store.user_name_index, user_name, &user_id);
         }
         store.users.insert(user_id, user);
+        audit.resource(output.user_id.clone());
+        audit.revision(output.revision.clone());
+        audit.ended(crate::state::OUTCOME_CREATED);
         Ok(output)
     }
 }

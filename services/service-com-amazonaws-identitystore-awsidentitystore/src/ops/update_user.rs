@@ -216,6 +216,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The access record for a state-changing operation: who, what, which resource
+        // and the outcome, opened before any work so it is written whichever way this
+        // handler returns — the refusals included — exactly as the sibling update of a
+        // group leaves one (`crate::state::AuditedCall`, the one record shape every
+        // write path of this crate leaves). Metadata only: a user's attributes are
+        // `@sensitive`, so which attributes the call asked for is recorded and their
+        // values are not.
+        let mut audit = crate::state::AuditedCall::attempt(
+            Self::NAME,
+            crate::state::ResourceKind::User.resource_type(),
+            &input.identity_store_id,
+            ctx,
+        );
+        audit.resource(crate::state::resource_key(&input.user_id));
+        audit.attributes(crate::state::requested_attribute_paths(&input.operations));
         // Who is making the change: recorded as the user's `UpdatedBy`.
         let updated_by = crate::state::caller_principal(&*self.engine, ctx);
         // Resolved FIRST, from the request alone: an operation this service cannot
@@ -348,6 +363,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         store.users.insert(user_key, updated);
+        audit.revision(output.revision.clone());
+        audit.ended(crate::state::OUTCOME_UPDATED);
         Ok(output)
     }
 }
