@@ -38,7 +38,10 @@ use crate::instance_lifecycle::{does_not_exist_message, error_code, Emulator};
 /// The wire error (awsJson `__type`) of the refusal these operations answer, and
 /// the body `code` the GUI-session calls carry with it: the modelled exception's
 /// own name in both.
-const INVALID_INPUT: &str = "InvalidInputException";
+///
+/// `pub(crate)` so a sibling suite about this refusal class names it once here
+/// rather than carrying a copy.
+pub(crate) const INVALID_INPUT: &str = "InvalidInputException";
 
 /// The wire error of the OTHER class — the envelope the resource readers answer
 /// the same condition with — and the body `code` it carries.
@@ -97,7 +100,10 @@ const MISSING_SERVICES: &[&str] = &["cs", "never-created-service", "svc-01234567
 /// StopGUISession,CreateGUISessionAccessDetails")` — one `@required`
 /// `resourceName` each, and both `InvalidInputException` and `NotFoundException`
 /// modelled on all three.
-const GUI_SESSION_OPERATIONS: &[&str] = &[
+///
+/// `pub(crate)` so a sibling suite spanning the same three operations takes this
+/// one list rather than repeating it.
+pub(crate) const GUI_SESSION_OPERATIONS: &[&str] = &[
     "StartGUISession",
     "StopGUISession",
     "CreateGUISessionAccessDetails",
@@ -123,7 +129,10 @@ fn container_metric_body(service: &str) -> Value {
 
 /// Assert `status`/`body` is the fixed-text invalid-input refusal, and that it
 /// discloses nothing of `name`.
-fn assert_fixed_text_refusal(case: &str, status: u16, body: &Value, name: &str) {
+///
+/// `pub(crate)` so every suite about this refusal class asserts it through the
+/// one helper.
+pub(crate) fn assert_fixed_text_refusal(case: &str, status: u16, body: &Value, name: &str) {
     assert_eq!(
         status, 400,
         "case {case}: expected HTTP 400, got {status} {body:?}"
@@ -238,30 +247,40 @@ async fn a_deleted_computer_earns_the_same_refusal_as_one_never_created() {
     // The CONTROL: the instance reader answers the same condition with the
     // service's `DoesNotExist` envelope, so the refusal above is this operation
     // class's own and not a change to how the service reports a missing resource.
+    assert_instance_reader_does_not_exist(&format!("the deleted {name:?}"), &emulator, name).await;
+}
+
+/// Assert the instance READER answers the missing `name` with the service's
+/// `DoesNotExist` envelope — the control that keeps the refusal above a fact
+/// about the GUI-session operations rather than about the service.
+///
+/// `pub(crate)` so a sibling suite asserts the same control through this helper.
+pub(crate) async fn assert_instance_reader_does_not_exist(
+    case: &str,
+    emulator: &Emulator,
+    name: &str,
+) {
     let (status, body) = emulator
         .call("GetInstance", json!({"instanceName": name}))
         .await;
     assert_eq!(
         status, 400,
-        "case GetInstance on the deleted {name:?}: expected HTTP 400, got {status} {body:?}"
+        "case GetInstance on {case}: expected HTTP 400, got {status} {body:?}"
     );
     assert_eq!(
         error_code(&body),
         NOT_FOUND,
-        "case GetInstance on the deleted {name:?}: expected the wire error {NOT_FOUND}, got \
-         {body:?}"
+        "case GetInstance on {case}: expected the wire error {NOT_FOUND}, got {body:?}"
     );
     assert_eq!(
         body["code"].as_str(),
         Some(DOES_NOT_EXIST),
-        "case GetInstance on the deleted {name:?}: expected the body code {DOES_NOT_EXIST}, got \
-         {body:?}"
+        "case GetInstance on {case}: expected the body code {DOES_NOT_EXIST}, got {body:?}"
     );
     assert_eq!(
         body["message"].as_str(),
         Some(does_not_exist_message("Instance", name).as_str()),
-        "case GetInstance on the deleted {name:?}: expected the resource-type/name message, got \
-         {body:?}"
+        "case GetInstance on {case}: expected the resource-type/name message, got {body:?}"
     );
 }
 
