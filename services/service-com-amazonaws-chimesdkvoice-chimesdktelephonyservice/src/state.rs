@@ -53,6 +53,12 @@ mod termination;
 
 pub use termination::TerminationRecord;
 
+/// A Voice Connector's TERMINATION CREDENTIALS — the SIP credential set the routes under a
+/// connector's own termination path write, report and remove entries from.
+mod termination_credentials;
+
+pub use termination_credentials::{TerminationCredentialRecord, TerminationCredentialSet};
+
 /// The VOICE TONE ANALYSIS TASK — the asynchronous request started under a connector's own
 /// path, and the clock that moves it out of the queue.
 mod voice_tone_analysis;
@@ -406,6 +412,14 @@ pub struct VoiceConnectorRecord {
     /// reports. Held on the connector rather than in a map beside it, for the reason
     /// [`termination`] gives, so a connector's delete takes its termination settings with it.
     pub termination: Option<TerminationRecord>,
+    /// The connector's TERMINATION CREDENTIALS: the SIP credential set
+    /// `PutVoiceConnectorTerminationCredentials` writes,
+    /// `ListVoiceConnectorTerminationCredentials` reports the user names of and
+    /// `DeleteVoiceConnectorTerminationCredentials` removes entries from. Empty until a write
+    /// of its own stores credentials, and held on the connector rather than in a map beside
+    /// it, for the reason [`termination_credentials`] gives, so a connector's delete takes its
+    /// credentials with it.
+    pub termination_credentials: TerminationCredentialSet,
 }
 
 impl VoiceConnectorRecord {
@@ -447,6 +461,9 @@ impl VoiceConnectorRecord {
             // A created connector carries no termination settings: they exist once a write
             // of its own puts them, which is what lets a read report whether it has any.
             termination: None,
+            // Nor any SIP credentials: a created connector's credential set is empty until a
+            // write of its own stores credentials in it.
+            termination_credentials: TerminationCredentialSet::default(),
         }
     }
 
