@@ -64,6 +64,16 @@ const NOT_SERVED_STATUS: u16 = 404;
 /// is.
 const NO_APPLICATION_STATUS: u16 = 502;
 
+/// What it answers while the environment is carrying out a deployment that took
+/// every one of its instances out of service together — the `AllAtOnce`
+/// deployment policy, which "deploys the new version to all instances
+/// simultaneously" ([`crate::state::version_deployment`]).
+///
+/// The status a load balancer answers for a request it has no instance in
+/// service to send on: nothing is running the application until the deployment
+/// finishes, which is the availability a batched policy exists to keep.
+const NO_INSTANCE_IN_SERVICE_STATUS: u16 = 503;
+
 /// The media type an answer this plane renders itself carries.
 const PLAIN_TEXT: &str = "text/plain; charset=utf-8";
 
@@ -372,6 +382,12 @@ async fn serve<Eng: Send + Sync + 'static>(
         let Some(environment) = environment_answering(&store, &addressed) else {
             return rendered(NOT_SERVED_STATUS, PLAIN_TEXT, Vec::new());
         };
+        // An environment deploying to every one of its instances at once has
+        // none left in service, so there is nothing behind the address until the
+        // deployment finishes.
+        if environment.is_out_of_service() {
+            return rendered(NO_INSTANCE_IN_SERVICE_STATUS, PLAIN_TEXT, Vec::new());
+        }
         let environment_id = environment.environment_id.clone();
         // The Region this environment's own records live in, read off the address
         // the request was sent to where that address names one.
@@ -386,21 +402,28 @@ async fn serve<Eng: Send + Sync + 'static>(
     let Some(deployed) = deployed else {
         return rendered(NO_APPLICATION_STATUS, PLAIN_TEXT, Vec::new());
     };
+    // TIMED around the run itself: how long the instance spent running the
+    // application for this request is what the operating-system metrics the
+    // health agent reports are measured from
+    // ([`crate::state::instance_system_metrics`]).
+    let started = ::std::time::Instant::now();
     let answered = deployed.serve(&request).await;
+    let took = started.elapsed();
     delivered(ctx, streaming.as_ref(), &answered.output).await;
     match answered.response {
         Some(response) => {
             // What the APPLICATION answered is what the health agent on the
             // instance observes of it ([`crate::state::served_requests`]): the
-            // status the application set is recorded, so the enhanced-health
-            // reports are about the traffic it really served. Nothing of the
-            // environment's own state moves here — no status, no quota and no
-            // deployment — and an answer this plane rendered itself is none of the
-            // application's and is not recorded.
+            // status the application set and the time it took are recorded, so
+            // the enhanced-health reports are about the traffic it really served
+            // and the work it really did. Nothing of the environment's own state
+            // moves here — no status, no quota and no deployment — and an answer
+            // this plane rendered itself is none of the application's and is not
+            // recorded.
             if let Some(state) = service_state(engine) {
                 state
                     .lock()
-                    .record_served_answer(&environment_id, response.status);
+                    .record_served_answer(&environment_id, response.status, took);
             }
             served(&response)
         }

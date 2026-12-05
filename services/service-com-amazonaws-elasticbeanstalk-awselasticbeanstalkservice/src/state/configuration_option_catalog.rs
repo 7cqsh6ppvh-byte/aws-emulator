@@ -319,6 +319,39 @@ pub(super) const OPTION_BATCH_SIZE: &str = "BatchSize";
 /// the bound for the type this option puts in force.
 pub(super) const OPTION_BATCH_SIZE_TYPE: &str = "BatchSizeType";
 
+/// The option in the same namespace that chooses HOW a deployment reaches the
+/// instances — whether it goes to all of them at once or a batch at a time (see
+/// [`super::version_deployment`], which carries the deployment out).
+pub(super) const OPTION_DEPLOYMENT_POLICY: &str = "DeploymentPolicy";
+
+/// "Deploy the new version to all instances simultaneously" —
+/// [`OPTION_DEPLOYMENT_POLICY`]'s documented default, and the one value that
+/// takes every instance out of service together.
+pub(super) const DEPLOYMENT_POLICY_ALL_AT_ONCE: &str = "AllAtOnce";
+/// Deploy onto a FRESH set of instances and move the traffic over.
+pub(super) const DEPLOYMENT_POLICY_IMMUTABLE: &str = "Immutable";
+/// Deploy a batch of instances at a time, keeping the rest in service.
+pub(super) const DEPLOYMENT_POLICY_ROLLING: &str = "Rolling";
+/// The same, with one ADDITIONAL batch launched first, so the environment keeps
+/// its full capacity throughout.
+pub(super) const DEPLOYMENT_POLICY_ROLLING_WITH_ADDITIONAL_BATCH: &str =
+    "RollingWithAdditionalBatch";
+/// The replacement of [`DEPLOYMENT_POLICY_IMMUTABLE`], with the traffic shifted
+/// onto the new set gradually.
+pub(super) const DEPLOYMENT_POLICY_TRAFFIC_SPLITTING: &str = "TrafficSplitting";
+
+/// The value set [`OPTION_DEPLOYMENT_POLICY`] publishes — the whole of what a
+/// configuration may put in force, so the catalog entry and the deployment that
+/// READS it ([`super::version_deployment::DeploymentBatches`]) cannot disagree
+/// about which policies exist.
+pub(super) const DEPLOYMENT_POLICIES: &[&str] = &[
+    DEPLOYMENT_POLICY_ALL_AT_ONCE,
+    DEPLOYMENT_POLICY_IMMUTABLE,
+    DEPLOYMENT_POLICY_ROLLING,
+    DEPLOYMENT_POLICY_ROLLING_WITH_ADDITIONAL_BATCH,
+    DEPLOYMENT_POLICY_TRAFFIC_SPLITTING,
+];
+
 /// The batch size type of a batch size stated as a share of the group, and
 /// [`OPTION_BATCH_SIZE_TYPE`]'s documented default.
 pub(super) const BATCH_SIZE_TYPE_PERCENTAGE: &str = "Percentage";
@@ -652,17 +685,11 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     .with_values(BATCH_SIZE_TYPES),
     ConfigurationOption::new(
         NAMESPACE_COMMAND,
-        "DeploymentPolicy",
+        OPTION_DEPLOYMENT_POLICY,
         CHANGE_SEVERITY_NO_INTERRUPTION,
-        "AllAtOnce",
+        DEPLOYMENT_POLICY_ALL_AT_ONCE,
     )
-    .with_values(&[
-        "AllAtOnce",
-        "Immutable",
-        "Rolling",
-        "RollingWithAdditionalBatch",
-        "TrafficSplitting",
-    ]),
+    .with_values(DEPLOYMENT_POLICIES),
     ConfigurationOption::new(
         NAMESPACE_COMMAND,
         "IgnoreHealthCheck",

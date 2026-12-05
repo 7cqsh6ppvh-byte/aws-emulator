@@ -337,14 +337,15 @@ async fn an_environment_publishes_the_name_its_prefix_forms() {
             "case {case:?}: a prefix that is not available reserves no name, got body {}",
             checked.body
         );
-        // The NAME `CheckDNSAvailability` reports for that prefix is a different
-        // value: it is about the PREFIX, so it carries no environment's sub-domain
-        // and is never the name an environment publishes.
+        // The name a prefix forms in this Region carries the sub-domain the
+        // account publishes there, so the bare `<prefix>.<region>` name is not
+        // what either read reports: `CheckDNSAvailability` reports the very name
+        // the environment holding the prefix publishes (`dns_availability.rs`).
         assert_ne!(
             cname,
             format!("{prefix}.{}.{CNAME_ZONE}", row.region),
-            "case {case:?}: the name an environment publishes carries its own sub-domain, so it \
-             is not the name the prefix alone forms"
+            "case {case:?}: the name an environment publishes carries the account's sub-domain, \
+             so it is not the bare name the prefix and the Region alone form"
         );
 
         // The EndpointURL is the ADDRESS of what answers behind the name — "the

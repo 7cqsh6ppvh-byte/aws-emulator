@@ -217,6 +217,10 @@ pub fn environment_instance_health(environment: &Environment) -> Vec<SingleInsta
     let causes = environment_health_causes(environment);
     let deployment = environment.current_deployment();
     let metrics = environment.application_metrics();
+    // "Operating system metrics from the instance": one reading of the
+    // environment's own instances, so every instance of it reports the same
+    // measurement rather than a recomputation per entry.
+    let system = environment.system_status();
     resources
         .instances
         .iter()
@@ -238,10 +242,10 @@ pub fn environment_instance_health(environment: &Environment) -> Vec<SingleInsta
             application_metrics: Some(metrics.clone()),
             // "Operating system metrics from the instance" — CPU utilization and
             // load average, which the enhanced-health agent reads from the
-            // running operating system. No instance runs here, so there are no
-            // operating-system metrics to report rather than numbers nothing
-            // measured.
-            system: None,
+            // running operating system: the application process the instance
+            // runs is what runs there, so the metrics are measured from the
+            // requests it served ([`super::instance_system_metrics`]).
+            system: Some(system.clone()),
             deployment: Some(deployment.clone()),
             availability_zone: Some(availability_zone(&environment.region, index)),
             instance_type: Some(instance_type.clone()),

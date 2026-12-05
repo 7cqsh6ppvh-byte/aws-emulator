@@ -20,13 +20,13 @@
 //!
 //! * the CNAME is the NAME the environment's CNAME PREFIX forms in its Region,
 //!   with the sub-domain its account publishes there between the prefix and the
-//!   Region ([`environment_cname`]) — in the same zone this service REPORTS a
-//!   prefix's name in ([`fully_qualified_cname`],
-//!   `CheckDNSAvailability$FullyQualifiedCNAME`), so the name a caller is told a
-//!   prefix reserves and the name the environment that took it publishes do not
-//!   contradict each other. A `SwapEnvironmentCNAMEs` moves these whole names
-//!   between two environments, which is what makes the other environment's
-//!   application answer at one;
+//!   Region ([`environment_cname`]) — the ONE name a prefix forms, which this
+//!   service also REPORTS as the name that prefix reserves
+//!   ([`fully_qualified_cname`], `CheckDNSAvailability$FullyQualifiedCNAME`), so
+//!   the name a caller is told a prefix reserves and the name the environment that
+//!   took it publishes are the same name rather than two names that disagree. A
+//!   `SwapEnvironmentCNAMEs` moves these whole names between two environments,
+//!   which is what makes the other environment's application answer at one;
 //! * the `EndpointURL` is the address of what answers BEHIND that name
 //!   ([`Environment::endpoint_url`]): the host of the load balancer the
 //!   environment's own inventory holds ([`load_balancer_host`]) for a
@@ -136,25 +136,19 @@ pub fn environment_sub_domain(region: &str) -> String {
 /// what `CheckDNSAvailability$FullyQualifiedCNAME` reports, "the fully qualified
 /// CNAME to reserve when CreateEnvironment is called with the provided prefix".
 ///
-/// A NAME the report is ABOUT, in the zone Elastic Beanstalk publishes its
-/// environments' names in ([`CNAME_ZONE`]): what a caller does with it is read
-/// `Available` beside it and then create an environment under that prefix. The
-/// name that environment then publishes carries the sub-domain its account
-/// publishes in that Region between the prefix and the Region
-/// ([`environment_cname`]), which is the one difference between the two values: a
-/// report about a prefix is about the prefix alone.
-///
-/// The PREFIX is the first label, exactly as the caller wrote it, because that is
-/// the documented route back to it: a client splits the first dot-label off a
-/// published name and hands it to `CheckDNSAvailability`. The REGION is the label
-/// behind it, read through the Region grammar every model's ARN pattern states for
-/// that field (`::service_common::arn::region_label`) so no value a request
-/// carried can make the reported name name an authority the caller chose.
+/// The name the environment that reserves that prefix PUBLISHES, which is what the
+/// member is about: a caller reads `Available` beside it, creates an environment
+/// under that prefix and then finds that environment reporting this very name as
+/// its `CNAME`. So it is [`environment_cname`] over this account's sub-domain in
+/// that Region and NOT a second composition of the name — the two reads of one
+/// prefix cannot contradict each other about the name it carries, whichever of
+/// them a client asks first, and a client that recovers a prefix from a published
+/// name and asks about it is told about the name it already holds.
 ///
 /// The same prefix in two Regions is two names, which is why the Region is part of
 /// the name and `CheckDNSAvailability` reports on the two separately.
 pub fn fully_qualified_cname(region: &str, cname_prefix: &str) -> String {
-    format!("{cname_prefix}.{}.{CNAME_ZONE}", published_region(region))
+    environment_cname(region, cname_prefix, &environment_sub_domain(region))
 }
 
 /// The NAME an ENVIRONMENT publishes as its `CNAME`, "the URL to the CNAME for
@@ -472,18 +466,18 @@ mod tests {
                 "case {case:?}: expected the reported name in the service's own zone, got \
                  {reported:?}"
             );
-            assert_eq!(
-                reported,
-                format!("{prefix}.{}.{CNAME_ZONE}", published_region(region)),
-                "case {case:?}: expected the prefix and the Region ahead of the service's own \
-                 zone"
-            );
-            // And the name the ENVIRONMENT publishes, which carries the
-            // sub-domain its account publishes in that Region between the prefix
-            // and the Region.
+            // And the name the ENVIRONMENT taking that prefix publishes, which
+            // carries the sub-domain its account publishes in that Region between
+            // the prefix and the Region: the SAME name, so the two reads of one
+            // prefix cannot contradict each other.
             let sub_domain = environment_sub_domain(region);
             let cname = environment_cname(region, prefix, &sub_domain);
             let label = addressing::dns_label(prefix);
+            assert_eq!(
+                reported, cname,
+                "case {case:?}: expected the reported name to be the one the environment taking \
+                 the prefix publishes, got {reported:?} and {cname:?}"
+            );
             assert_eq!(
                 cname,
                 format!(

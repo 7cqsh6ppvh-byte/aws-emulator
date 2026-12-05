@@ -139,12 +139,14 @@ async fn assert_free(emulator: &Emulator, case: &str, region: &str, prefix: &str
         "case {case:?}: {why} ({prefix}), got {}",
         answer.body
     );
-    let expected = format!("{prefix}.{region}.{}", crate::lifecycle::CNAME_ZONE);
-    assert_eq!(
+    // The CNAME it would reserve is the name the environment taking it
+    // publishes, so the report is held to the form every suite holds a published
+    // `CNAME` to.
+    crate::lifecycle::assert_published_cname(
+        case,
         answer.expect("FullyQualifiedCNAME", case),
-        expected,
-        "case {case:?}: an available prefix names the CNAME it would reserve ({prefix}), got {}",
-        answer.body
+        region,
+        prefix,
     );
 }
 

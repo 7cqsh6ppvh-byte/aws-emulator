@@ -72,6 +72,7 @@ pub mod environment_plane_endpoint;
 pub mod event_notifications;
 pub mod instance_log_streaming;
 pub mod instance_provisioning;
+pub mod instance_system_metrics;
 pub mod javascript_process;
 pub mod managed_action_schedule;
 /// The account's object storage — the Elastic Beanstalk storage bucket and
@@ -94,7 +95,10 @@ pub mod python_program;
 pub mod running_environment;
 pub mod served_requests;
 pub mod stated_cname_prefix;
+pub mod version_deployment;
 pub mod version_processing;
+mod environment_info;
+pub use environment_info::*;
 
 pub use application_runtime::*;
 pub use application_process::*;
@@ -115,6 +119,7 @@ pub use environment_plane_endpoint::*;
 pub use event_notifications::*;
 pub use instance_log_streaming::*;
 pub use instance_provisioning::*;
+pub use instance_system_metrics::*;
 pub use managed_action_schedule::*;
 pub use object_storage::*;
 pub use operations_role::*;
@@ -126,6 +131,7 @@ pub use served_requests::*;
 pub use stated_cname_prefix::*;
 pub use python_application::*;
 pub use python_program::*;
+pub use version_deployment::*;
 pub use version_processing::*;
 
 /// This service's ARN namespace, from the model's `aws.api#service` trait
@@ -1926,6 +1932,21 @@ impl PendingStatus {
             format!("Successfully launched environment: {environment_name}"),
         )
     }
+
+    /// The same move, due after `span` rather than after one
+    /// [`STATUS_TRANSITION_SPAN`].
+    ///
+    /// What the clock owes in STAGES takes a span per stage: a deployment
+    /// carried out one batch of instances at a time is due once every batch has
+    /// had its own ([`DeploymentBatches::duration`]), which is what makes the
+    /// batched policies take longer than the one that deploys to everything at
+    /// once.
+    #[must_use]
+    pub fn due_in(mut self, span: Duration) -> Self {
+        self.due_at = Instant::now() + span;
+        self.due_date = due_date_in(span);
+        self
+    }
 }
 
 /// One [`STATUS_TRANSITION_SPAN`] from now, on the server clock.
@@ -1934,12 +1955,16 @@ impl PendingStatus {
 /// milliseconds, so adding it keeps the stored instant one a `date-time`
 /// rendering can express exactly.
 fn due_date() -> ::aws_smithy_types::DateTime {
+    due_date_in(STATUS_TRANSITION_SPAN)
+}
+
+/// `span` from now, on the server clock — the same reading [`due_date`] is the
+/// one-span case of, for a change the clock owes after several of them.
+fn due_date_in(span: Duration) -> ::aws_smithy_types::DateTime {
     let at = now();
-    let nanos =
-        u64::from(at.subsec_nanos()) + u64::from(STATUS_TRANSITION_SPAN.subsec_micros()) * 1_000;
-    let seconds = at.secs()
-        + i64::try_from(STATUS_TRANSITION_SPAN.as_secs() + nanos / 1_000_000_000)
-            .unwrap_or_default();
+    let nanos = u64::from(at.subsec_nanos()) + u64::from(span.subsec_micros()) * 1_000;
+    let seconds =
+        at.secs() + i64::try_from(span.as_secs() + nanos / 1_000_000_000).unwrap_or_default();
     ::aws_smithy_types::DateTime::from_secs_and_nanos(
         seconds,
         u32::try_from(nanos % 1_000_000_000).unwrap_or_default(),
@@ -2387,6 +2412,13 @@ pub struct Environment {
     /// The requests this environment's application has ANSWERED, which is what
     /// the enhanced-health reports observe of it ([`served_requests`]).
     pub served_answers: Vec<ServedAnswer>,
+    /// The DEPLOYMENT this environment is carrying out, for an update that is
+    /// deploying to its instances: how the configuration it deploys has it
+    /// batched, whether the environment keeps answering while it runs, and the
+    /// application version it lands ([`version_deployment`]). `None` for an
+    /// environment with no deployment in flight, which is every environment
+    /// whose status change the clock has already completed.
+    pub in_flight_deployment: Option<InFlightDeployment>,
 }
 
 impl Environment {
@@ -2577,6 +2609,9 @@ impl Environment {
         self.health_status = Some(HEALTH_STATUS_PENDING.to_string());
         self.abortable_operation_in_progress = false;
         self.date_updated = now();
+        // Whatever deployment was in flight goes with the environment: there is
+        // nothing left for it to land on.
+        self.in_flight_deployment = None;
         self.pending_status = Some(PendingStatus {
             due_at: Instant::now() + STATUS_TRANSITION_SPAN,
             due_date: due_date(),
@@ -2695,6 +2730,10 @@ impl Environment {
         self.health_status = Some(HEALTH_STATUS_PENDING.to_string());
         self.abortable_operation_in_progress = false;
         self.date_updated = now();
+        // The deployment the update was carrying out is cancelled, so it is no
+        // longer in flight: nothing of it lands, and the instances it had not
+        // reached keep the process they were running.
+        self.in_flight_deployment = None;
         self.pending_status = Some(PendingStatus::completion_to_ready(
             request_id,
             "abortEnvironmentUpdate completed successfully.",
@@ -2724,7 +2763,19 @@ impl Environment {
     /// Health goes `Grey`/`Pending` for the duration, as the model documents for
     /// an environment whose "health checks are suspended during an
     /// UpdateEnvironment or RestartEnvironment request".
-    pub fn begin_update(&mut self, request_id: &str, draft: Option<DraftConfiguration>) {
+    ///
+    /// `deployment` is how the configuration this update deploys has the
+    /// deployment CARRIED OUT ([`version_deployment`]): the return to `Ready` is
+    /// owed one [`STATUS_TRANSITION_SPAN`] per batch, rather than one span
+    /// whatever the policy, and the record is what says whether the environment
+    /// keeps answering while the deployment runs and whether its landing records
+    /// a deployed release.
+    pub fn begin_update(
+        &mut self,
+        request_id: &str,
+        draft: Option<DraftConfiguration>,
+        deployment: InFlightDeployment,
+    ) {
         // The update deploys an application version or a configuration change,
         // which is what the deployment id counts.
         self.begin_deployment();
@@ -2741,8 +2792,10 @@ impl Environment {
                 request_id,
                 "updateEnvironment completed successfully.",
             )
-            .deploying_the_application(),
+            .deploying_the_application()
+            .due_in(deployment.batches.duration()),
         );
+        self.in_flight_deployment = Some(deployment);
     }
 
     /// Bring the Amazon Web Services resources this environment runs on in line
@@ -2828,126 +2881,24 @@ impl Environment {
             // none left to report.
             self.resources = None;
         }
+        // The deployment this change was carrying out is no longer in flight,
+        // and the LANDING of one that carried an application version is what
+        // records the deployment event ([`version_deployment`]), ahead of the
+        // completion event of the call that asked for it.
+        let landed = self
+            .in_flight_deployment
+            .take()
+            .filter(|_| pending.deploys_the_application)
+            .and_then(|deployment| deployment.landing_event());
         Some(CompletedTransition {
             request_id: pending.request_id,
             message: pending.completion_message,
             severity: pending.completion_severity,
             at: pending.due_date,
             subject: self.event_subject(),
+            landed,
         })
     }
-}
-
-/// The compile of one environment's information that a `RequestEnvironmentInfo`
-/// started, and what a later `RetrieveEnvironmentInfo` of the same `InfoType`
-/// reports from it.
-///
-/// "Initiates a request to compile the specified type of information of the
-/// deployed environment … Use RetrieveEnvironmentInfo to obtain the set of
-/// logs": the two operations are a request and a later read of its result, so
-/// this record is what the store holds between them. One record per environment
-/// and `InfoType`, kept until the clock deletes the files the compile produced
-/// ([`ENVIRONMENT_INFO_RETENTION`]).
-#[derive(Debug, Clone)]
-pub struct EnvironmentInfoCompilation {
-    /// The information compiled, one of
-    /// [`crate::ops::types::ENVIRONMENT_INFO_TYPE_VALUES`] — the `InfoType` the
-    /// request asked for and the one a retrieve of it reports.
-    pub info_type: String,
-    /// When the compile finishes, one [`ENVIRONMENT_INFO_COMPILE_SPAN`] after
-    /// the call that started it. Until then there is nothing to retrieve.
-    pub due_at: Instant,
-    /// The same instant on the server clock: the `SampleTimestamp` every entry
-    /// of this compile reports ("the time stamp when this information was
-    /// retrieved"), dated when the compile FINISHED rather than when some later
-    /// retrieve happened to observe it as finished.
-    pub sample_timestamp: ::aws_smithy_types::DateTime,
-    /// When the files this compile produced are deleted, one
-    /// [`ENVIRONMENT_INFO_RETENTION`] after it finished.
-    pub expires_at: Instant,
-    /// The Amazon EC2 instances the information is compiled from, and the file
-    /// compiled from each: the environment's own inventory at the moment of the
-    /// request, so an instance its Auto Scaling group has since replaced is not
-    /// reported as sampled and one it has since added is not either.
-    pub files: Vec<CompiledEnvironmentInfoFile>,
-    /// The Amazon S3 bucket the compiled files were stored in.
-    pub bucket: String,
-    /// The request that started the compile, which the event its completion
-    /// records belongs to.
-    pub request_id: String,
-    /// Whether the event the FINISHED compile owes has been recorded yet, so
-    /// the completion is recorded exactly once however many calls observe it.
-    pub completion_recorded: bool,
-}
-
-impl EnvironmentInfoCompilation {
-    /// The compile `RequestEnvironmentInfo` starts for `info_type` from
-    /// `compiled`, due one [`ENVIRONMENT_INFO_COMPILE_SPAN`] from now.
-    pub fn started(info_type: &str, compiled: CompiledEnvironmentInfo, request_id: &str) -> Self {
-        let due_at = Instant::now() + ENVIRONMENT_INFO_COMPILE_SPAN;
-        Self {
-            info_type: info_type.to_string(),
-            due_at,
-            // The same span on the server clock; the two constants are one
-            // value, so `due_date` dates this compile too.
-            sample_timestamp: due_date(),
-            expires_at: due_at + ENVIRONMENT_INFO_RETENTION,
-            files: compiled.files,
-            bucket: compiled.bucket,
-            request_id: request_id.to_string(),
-            completion_recorded: false,
-        }
-    }
-
-    /// Whether the compile has finished by `at`.
-    pub fn is_compiled(&self, at: Instant) -> bool {
-        self.due_at <= at
-    }
-
-    /// Whether the files the compile produced have been deleted by `at`.
-    pub fn is_deleted(&self, at: Instant) -> bool {
-        self.expires_at <= at
-    }
-
-    /// What object storage must forget once the files are deleted.
-    pub fn to_discarded(&self) -> DiscardedEnvironmentInfo {
-        DiscardedEnvironmentInfo {
-            bucket: self.bucket.clone(),
-            s3_keys: self.files.iter().map(|file| file.s3_key.clone()).collect(),
-        }
-    }
-
-    /// What `RetrieveEnvironmentInfo` reports from this compile: one
-    /// `EnvironmentInfoDescription` per instance the information was compiled
-    /// from, each naming the information compiled, the instance it came from,
-    /// the instant the compile sampled it and the URL its file downloads at.
-    pub fn to_descriptions(&self) -> Vec<EnvironmentInfoDescription> {
-        self.files
-            .iter()
-            .map(|file| EnvironmentInfoDescription {
-                info_type: Some(self.info_type.clone()),
-                ec2_instance_id: Some(file.ec2_instance_id.clone()),
-                sample_timestamp: Some(self.sample_timestamp),
-                // "The retrieved information. Currently contains a presigned
-                // Amazon S3 URL."
-                message: file.message.clone(),
-            })
-            .collect()
-    }
-}
-
-/// A status change the clock has made due and this store has applied, and the
-/// event that change records: the request it belongs to, its message, the
-/// instant it came due and the resources it is about.
-#[derive(Debug, Clone)]
-struct CompletedTransition {
-    request_id: String,
-    message: String,
-    /// The severity the event carries, from the change's own
-    /// [`PendingStatus::completion_severity`].
-    severity: &'static str,
-    at: ::aws_smithy_types::DateTime,
-    subject: EventSubject,
 }
 
 /// Build one of the generated `EnvironmentDescription` structs from a stored
@@ -3943,6 +3894,19 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             }
         }
         for transition in completed {
+            // The deployment landed BEFORE the call that asked for it completed,
+            // so its event is recorded first and the two carry the same instant
+            // and the same request: a client reading the stream newest-first
+            // reads the completion, then the deployment, then the start.
+            if let Some(landed) = transition.landed {
+                self.record_event_at(
+                    &transition.request_id,
+                    SEVERITY_INFO,
+                    landed,
+                    transition.subject.clone(),
+                    transition.at,
+                );
+            }
             self.record_event_at(
                 &transition.request_id,
                 transition.severity,

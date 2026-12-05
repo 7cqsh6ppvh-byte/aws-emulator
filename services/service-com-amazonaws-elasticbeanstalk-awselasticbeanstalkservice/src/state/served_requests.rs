@@ -29,13 +29,20 @@
 use super::*;
 
 /// One answer the environment's application served: the status the application
-/// set, and when it answered.
+/// set, when it answered, and how long the application took over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServedAnswer {
     /// When the application answered.
     pub at: Instant,
     /// The status it answered with.
     pub status: u16,
+    /// How long the instance spent RUNNING the application for this request —
+    /// measured by the plane around the run itself
+    /// ([`crate::service::environment_plane`]), which is the only thing on the
+    /// instance that does any work here. It is what the operating-system metrics
+    /// the health agent reports are derived from
+    /// ([`super::instance_system_metrics`]).
+    pub took: Duration,
 }
 
 /// How many answers one environment keeps.
@@ -55,6 +62,19 @@ pub const MAX_SERVED_ANSWERS: usize = 256;
 /// environment is reported healthy again once it has gone this long without
 /// failing a request.
 pub const HEALTH_JUDGEMENT_SPAN: Duration = Duration::from_secs(60);
+
+/// The WIDEST span any of these reports reads, which is how far back the record
+/// is kept: the longest load-average period the operating-system metrics report
+/// ([`super::instance_system_metrics::LOAD_AVERAGE_PERIODS`]), since every
+/// other window is inside it. An answer older than this is read by no report, so
+/// it is dropped as the next one is recorded.
+fn observation_span() -> Duration {
+    super::instance_system_metrics::LOAD_AVERAGE_PERIODS
+        .into_iter()
+        .max()
+        .unwrap_or(HEALTH_JUDGEMENT_SPAN)
+        .max(HEALTH_JUDGEMENT_SPAN)
+}
 
 /// The share of answers that have to be server failures for the agent to report a
 /// MODERATE number of request failures (`Warning`, Yellow), a HIGH number
@@ -78,22 +98,24 @@ const SERVER_FAILURE_STATUS: u16 = 500;
 
 impl Environment {
     /// Record that this environment's application answered one request with
-    /// `status`.
+    /// `status`, having spent `took` running the application for it.
     ///
     /// Called by the data plane once the application has answered
     /// ([`crate::service::environment_plane`]): what the agent reports is what the
-    /// application really answered. Answers older than the span the agent judges
-    /// are dropped here, so the record holds the observation the reports read and
-    /// not the whole history of the address.
-    pub fn record_served_answer(&mut self, status: u16) {
+    /// application really answered, and how long it really took. Answers older
+    /// than the widest span these reports read ([`observation_span`]) are dropped
+    /// here, so the record holds the observation the reports read and not the
+    /// whole history of the address.
+    pub fn record_served_answer(&mut self, status: u16, took: Duration) {
         let at = Instant::now();
+        let span = observation_span();
         self.served_answers
-            .retain(|answer| at.duration_since(answer.at) < HEALTH_JUDGEMENT_SPAN);
+            .retain(|answer| at.duration_since(answer.at) < span);
         let excess = (self.served_answers.len() + 1).saturating_sub(MAX_SERVED_ANSWERS);
         if excess > 0 {
             self.served_answers.drain(..excess);
         }
-        self.served_answers.push(ServedAnswer { at, status });
+        self.served_answers.push(ServedAnswer { at, status, took });
     }
 
     /// The answers this environment's application served inside `span`.
@@ -104,6 +126,22 @@ impl Environment {
             .filter(|answer| now.duration_since(answer.at) < span)
             .map(|answer| answer.status)
             .collect()
+    }
+
+    /// How long the instance spent RUNNING the application inside `span`: the
+    /// time it took over every request it answered in it.
+    ///
+    /// What the operating-system metrics the health agent reports are read off
+    /// ([`super::instance_system_metrics`]): the application process is the only
+    /// thing running on the instance, so the time it was running IS the time the
+    /// instance was busy.
+    pub(super) fn busy_within(&self, span: Duration) -> Duration {
+        let now = Instant::now();
+        self.served_answers
+            .iter()
+            .filter(|answer| now.duration_since(answer.at) < span)
+            .map(|answer| answer.took)
+            .sum()
     }
 
     /// "Application request metrics for an environment" over "the most recent time
@@ -213,14 +251,14 @@ impl Environment {
 
 impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// Record that the application of the environment `environment_id` answered
-    /// one request with `status`.
+    /// one request with `status`, having spent `took` running for it.
     ///
     /// The one write the data plane performs on this store: what the agent reports
     /// of an application is what that application answered, so the answer is
     /// recorded where every reader of this environment reads it.
-    pub fn record_served_answer(&mut self, environment_id: &str, status: u16) {
+    pub fn record_served_answer(&mut self, environment_id: &str, status: u16, took: Duration) {
         if let Some(environment) = self.environments.get_mut(environment_id) {
-            environment.record_served_answer(status);
+            environment.record_served_answer(status, took);
         }
     }
 }

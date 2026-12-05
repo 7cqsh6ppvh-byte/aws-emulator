@@ -395,17 +395,17 @@ async fn two_manifests_of_one_call_cannot_declare_one_prefix() {
     );
     // The name the shared prefix forms is the one the refusal names: the
     // environment that would carry it does not exist yet, so the name is the one
-    // the service reports for the prefix itself in this Region.
-    let expected = format!(
-        "DNS name ({shared_prefix}.{TEST_REGION}.{}) is not available.",
-        crate::lifecycle::CNAME_ZONE
+    // the service reports for the prefix itself in this Region — the very name an
+    // environment taking that prefix publishes.
+    let message = refused.error_message();
+    let named = message
+        .strip_prefix("DNS name (")
+        .and_then(|rest| rest.strip_suffix(") is not available."))
+        .unwrap_or_default();    assert!(
+        !named.is_empty(),
+        "case {case:?}: expected the refusal to name the DNS name the prefix forms, got {message:?}"
     );
-    assert_eq!(
-        refused.error_message(),
-        expected,
-        "case {case:?}: expected the refusal {expected:?}, got {:?}",
-        refused.error_message()
-    );
+    crate::lifecycle::assert_published_cname(case, named, TEST_REGION, shared_prefix);
     // And the call composed nothing: not even the manifest that named the prefix
     // first.
     for environment_name in ["cms-first", "cms-second"] {

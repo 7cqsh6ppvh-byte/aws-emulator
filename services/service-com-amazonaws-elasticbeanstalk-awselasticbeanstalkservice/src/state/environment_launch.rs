@@ -145,6 +145,11 @@ impl Environment {
             // application has answered no request for the health agent to report
             // on ([`super::served_requests`]).
             served_answers: Vec::new(),
+            // The launch is this environment's own provisioning and no
+            // deployment to instances it already runs, so there is no batched
+            // deployment in flight over it ([`super::version_deployment`]): one
+            // is recorded by the update that starts it.
+            in_flight_deployment: None,
             // "This number increases by one each time that you deploy source
             // code or change instance configuration settings": the launch is
             // this environment's first deployment, which is what its instances

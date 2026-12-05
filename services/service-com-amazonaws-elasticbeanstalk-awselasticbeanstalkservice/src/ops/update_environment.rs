@@ -689,12 +689,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
         ))
         .then(|| {
             crate::state::DraftConfiguration::pending(
-                option_settings,
+                option_settings.clone(),
                 environment.solution_stack_name.clone(),
                 environment.platform_arn.clone(),
             )
         });
-        environment.begin_update(&request_id, draft);
+        // HOW this deployment reaches the instances: the configuration this
+        // update DEPLOYS decides it — `aws:elasticbeanstalk:command`
+        // `DeploymentPolicy` with its `BatchSize`/`BatchSizeType`
+        // ([`crate::state::version_deployment`]) — over the instances the
+        // environment is made of now. It is what the return to `Ready` is owed
+        // after (a batch at a time, not all at once), what says whether the
+        // environment keeps answering while the deployment runs, and what
+        // records the deployment event when it lands.
+        let deployment = crate::state::InFlightDeployment::of(
+            &option_settings,
+            environment
+                .resources
+                .as_ref()
+                .map(|resources| resources.instances.len())
+                .unwrap_or_default(),
+            input.version_label.as_deref(),
+        );
+        environment.begin_update(&request_id, draft, deployment);
 
         let output = crate::state::environment_description!(UpdateEnvironmentOutput, environment);
         let subject = environment.event_subject();

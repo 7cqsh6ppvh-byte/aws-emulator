@@ -2,11 +2,11 @@
 
 //! `CheckDNSAvailability`, over the service's awsQuery HTTP surface.
 //!
-//! The rules under test: the DNS name a prefix forms is
-//! `<prefix>.<region>.elasticbeanstalk.<zone>`, which is what
+//! The rules under test: the DNS name a prefix forms is the name the environment
+//! created under that prefix publishes as its `CNAME`
+//! (`<prefix>.<sub-domain>.<region>.elasticbeanstalk.<zone>`), and that is what
 //! `FullyQualifiedCNAME` reports for a prefix that is AVAILABLE — the name that
-//! prefix would reserve — and which is also the name the environment created under
-//! that prefix publishes as its `CNAME`. The name is HELD by at most ONE live
+//! prefix would reserve. The name is HELD by at most ONE live
 //! environment in its Region — the one that reserved it, or the one answering at it
 //! now — and it is available exactly when the prefix can be a host name label at all
 //! and no live environment holds it; a prefix that is not available reserves nothing,
@@ -19,7 +19,7 @@
 //! adds no second copy of it.
 
 use crate::lifecycle::{
-    assert_published_cname, wait_for_status, Emulator, CNAME_ZONE, SOLUTION_STACK, TEST_REGION,
+    assert_published_cname, wait_for_status, Emulator, SOLUTION_STACK, TEST_REGION,
 };
 
 /// How long a poll below waits for a transition the CLOCK owes to be completed before it
@@ -29,16 +29,6 @@ const RELEASE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60)
 
 /// How long a poll below waits between two looks.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// The DNS name `prefix` forms in `region`, as `CheckDNSAvailability` reports it:
-/// the prefix, the Region and this service's own label in the zone this emulator
-/// announces its names in, spelled out here rather than read off the crate so the
-/// FORM is what this suite holds the report to. The environment that takes that
-/// prefix publishes the same name under a sub-domain of its own, which
-/// `assert_published_cname` holds it to.
-fn dns_name(prefix: &str, region: &str) -> String {
-    format!("{prefix}.{region}.{CNAME_ZONE}")
-}
 
 /// One `CheckDNSAvailability` call: its prefix, the region it is signed for, and
 /// whether the answer must be `true`.
@@ -193,12 +183,14 @@ async fn availability_is_derived_from_the_prefix_and_the_live_environments() {
         // it would take, and one that cannot reports no name at all — the name
         // belongs to whoever holds it.
         if case.available {
-            assert_eq!(
-                answer.expect("FullyQualifiedCNAME", case.name),
-                dns_name(case.prefix, case.region),
-                "case {:?}: unexpected FullyQualifiedCNAME in {}",
+            // The name the prefix would reserve is the name the environment
+            // taking it publishes, so the report is held to the very form every
+            // suite holds a published `CNAME` to.
+            assert_published_cname(
                 case.name,
-                answer.body
+                answer.expect("FullyQualifiedCNAME", case.name),
+                case.region,
+                case.prefix,
             );
             continue;
         }

@@ -19,7 +19,9 @@
 //! whether it carries either at all, the syntax a configuration file is written
 //! in (YAML, and the JSON that YAML is a superset of), where in the archive the
 //! file sits, whether the file is text, and whether the bundle is an archive at
-//! all. Every suite here mounts the S3 service beside Elastic Beanstalk on ONE
+//! all — a bundle no archive reader will read carries neither of the two files,
+//! so there is nothing in it for the validation to fail on. Every suite here
+//! mounts the S3 service beside Elastic Beanstalk on ONE
 //! engine and uploads the bundle through the S3 front door, so the archive the
 //! create pre-processes is one object storage really holds.
 
@@ -184,9 +186,22 @@ const ROWS: &[Row] = &[
         terminal: eb::state::VERSION_STATUS_FAILED,
     },
     Row {
+        // Pre-processing validates "the environment manifest (env.yaml) and
+        // configuration files (*.config files in the .ebextensions folder) IN
+        // the source bundle" and not the container they travel in, so a bundle
+        // that is no archive carries neither file and has nothing to fail on —
+        // what it costs its caller surfaces at deploy time.
         case: "a bundle that is not an archive",
         bundle: Bundle::Raw(b"this is not an archive, it is a sentence"),
-        terminal: eb::state::VERSION_STATUS_FAILED,
+        terminal: eb::state::VERSION_STATUS_PROCESSED,
+    },
+    Row {
+        // The same, for bytes carrying a `.zip` signature the reader still
+        // cannot read a central directory out of: the archive's own framing is
+        // not what the verdict is about either.
+        case: "a bundle whose archive framing is truncated",
+        bundle: Bundle::Raw(b"PK\x03\x04 and then nothing an archive reader can follow"),
+        terminal: eb::state::VERSION_STATUS_PROCESSED,
     },
 ];
 

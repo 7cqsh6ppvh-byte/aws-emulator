@@ -287,8 +287,8 @@ async fn every_published_value_is_a_host_this_emulator_answers_for() {
         let reported_name = format!("{prefix}.{}.{PUBLISHED_CNAME_ZONE}", row.region);
         assert_ne!(
             cname, reported_name,
-            "case {case:?}: the name an environment publishes carries its own sub-domain, so it \
-             is not the name the prefix alone forms"
+            "case {case:?}: the name an environment publishes carries the account's sub-domain, \
+             so it is not the bare name the prefix and the Region alone form"
         );
 
         // A later read publishes values the rule holds for too: the rule is about

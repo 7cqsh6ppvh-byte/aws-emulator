@@ -4,15 +4,17 @@
 //! awsQuery HTTP surface.
 //!
 //! The rule under test: the member is a fully qualified DOMAIN NAME — a
-//! dot-separated name whose first label is exactly the requested `CNAMEPrefix`,
-//! whose second label is the Region the request was signed for, followed by the
-//! service's own domain (itself at least two labels, so it carries a dot), with
-//! no `:` and no `/` anywhere and within the member's modelled length
-//! (`DNSCname` @length 1..255, from
+//! dot-separated name whose first label is the requested `CNAMEPrefix` as one DNS
+//! label, followed by the sub-domain this account publishes in the Region, the
+//! Region the request was signed for, and the service's own domain (itself at
+//! least two labels, so it carries a dot), with no `:` and no `/` anywhere and
+//! within the member's modelled length (`DNSCname` @length 1..255, from
 //! `smithy_query(operation="CheckDNSAvailability")`). The member exists so a
 //! client can predict the host name a future environment answers on, split the
 //! first dot-label back off to recover the prefix, or write the value into a DNS
-//! record — none of which a host literal with a port or a URL path supports.
+//! record — none of which a host literal with a port or a URL path supports. That
+//! the name is the very one the environment taking the prefix then publishes is
+//! `published_cname_agreement.rs`.
 //!
 //! `dns_availability.rs` holds the `Available` rule and spells the whole name
 //! out; this suite holds the name apart into its parts and checks the form that
@@ -41,11 +43,12 @@ struct FormCase<'a> {
     region: &'static str,
 }
 
-/// The parts `value` splits into under the rule: the first label, the second
-/// label and the domain behind them.
+/// The parts `value` splits into under the rule: the first label, the sub-domain
+/// behind it, the Region label and the domain behind them.
 struct Parts<'a> {
     first_label: &'a str,
     second_label: &'a str,
+    region_label: &'a str,
     domain: &'a str,
 }
 
@@ -65,16 +68,27 @@ fn parts<'a>(value: &'a str, case: &str) -> Parts<'a> {
         !value.starts_with('.') && !value.ends_with('.'),
         "case {case:?}: expected no empty leading or trailing label, got {value:?}"
     );
-    // Three parts, so the domain behind the two leading labels comes back whole
+    // Four parts, so the domain behind the three leading labels comes back whole
     // rather than being reassembled from them.
-    let mut labels = value.splitn(3, '.');
-    let (first_label, second_label, domain) = match (labels.next(), labels.next(), labels.next()) {
-        (Some(first_label), Some(second_label), Some(domain)) => (first_label, second_label, domain),
+    let mut labels = value.splitn(4, '.');
+    let (first_label, second_label, region_label, domain) = match (
+        labels.next(),
+        labels.next(),
+        labels.next(),
+        labels.next(),
+    ) {
+        (Some(first_label), Some(second_label), Some(region_label), Some(domain)) => {
+            (first_label, second_label, region_label, domain)
+        }
         _ => panic!(
-            "case {case:?}: expected a prefix label, a region label and a domain behind them, \
-             got {value:?}"
+            "case {case:?}: expected a prefix label, a sub-domain, a region label and a domain \
+             behind them, got {value:?}"
         ),
     };
+    assert!(
+        !second_label.is_empty(),
+        "case {case:?}: expected a sub-domain label behind the prefix, got {value:?}"
+    );
     assert!(
         domain.contains('.'),
         "case {case:?}: expected the trailing domain to carry at least one dot, got {domain:?} in {value:?}"
@@ -86,6 +100,7 @@ fn parts<'a>(value: &'a str, case: &str) -> Parts<'a> {
     Parts {
         first_label,
         second_label,
+        region_label,
         domain,
     }
 }
@@ -182,15 +197,19 @@ async fn fully_qualified_cname_is_a_dns_name_built_from_the_prefix_and_the_regio
         );
         let value = answer.expect("FullyQualifiedCNAME", case.name).to_string();
         let split = parts(&value, case.name);
+        // The prefix as ONE DNS label, which is how a published name carries it:
+        // DNS compares labels ignoring case, so the label is the lower-cased
+        // prefix.
+        let expected_label = case.prefix.to_ascii_lowercase();
         assert_eq!(
-            split.first_label, case.prefix,
-            "case {:?}: expected the first label to be the requested prefix {:?}, got {:?} in {value:?}",
-            case.name, case.prefix, split.first_label
+            split.first_label, expected_label,
+            "case {:?}: expected the first label to be the requested prefix {expected_label:?}, got {:?} in {value:?}",
+            case.name, split.first_label
         );
         assert_eq!(
-            split.second_label, case.region,
-            "case {:?}: expected the second label to be the request's region {:?}, got {:?} in {value:?}",
-            case.name, case.region, split.second_label
+            split.region_label, case.region,
+            "case {:?}: expected the region {:?} as the label behind the sub-domain, got {:?} in {value:?}",
+            case.name, case.region, split.region_label
         );
         domains.push((case.name, split.domain.to_string()));
     }
@@ -244,9 +263,9 @@ async fn the_reported_name_does_not_change_between_calls() {
     let first_value = first.expect("FullyQualifiedCNAME", case).to_string();
     let before = parts(&first_value, case);
     assert_eq!(
-        (before.first_label, before.second_label),
+        (before.first_label, before.region_label),
         (prefix, TEST_REGION),
-        "case {case:?}: expected the prefix and the region as the first two labels, got {first_value:?}"
+        "case {case:?}: expected the prefix as the first label and the region behind the sub-domain, got {first_value:?}"
     );
 
     let setup = emulator
@@ -312,12 +331,13 @@ async fn the_reported_name_does_not_change_between_calls() {
     // equally wrong fails here rather than passing the equality above.
     let after = parts(&second_value, case);
     assert_eq!(
-        (after.first_label, after.second_label),
+        (after.first_label, after.region_label),
         (prefix, TEST_REGION),
-        "case {case:?}: expected the prefix and the region as the first two labels, got {second_value:?}"
+        "case {case:?}: expected the prefix as the first label and the region behind the sub-domain, got {second_value:?}"
     );
     assert_eq!(
-        after.domain, before.domain,
-        "case {case:?}: expected the same service domain as before the create, got {second_value:?}"
+        (after.second_label, after.domain),
+        (before.second_label, before.domain),
+        "case {case:?}: expected the same sub-domain and service domain as before the create, got {second_value:?}"
     );
 }

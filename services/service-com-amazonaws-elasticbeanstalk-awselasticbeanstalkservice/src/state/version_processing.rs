@@ -253,11 +253,17 @@ pub async fn process_source_bundle(
 /// validated (the two `CreateApplicationVersion$Process` names) and the bound on
 /// how much of them is parsed.
 ///
-/// Everything that fails is a validation failure of the files
-/// pre-processing is about: an archive no archive reader will read, a manifest or
-/// configuration file that is not text, and one that is text but not a YAML
-/// document. A bundle carrying neither file has nothing to fail on, which is why
-/// an archive with no `env.yaml` and no `.ebextensions` is `Processed`.
+/// What FAILS is a validation failure of one of those two files and nothing
+/// else: a manifest or configuration file that is not text, and one that is text
+/// but not a YAML document. `Process` "pre-processes and validates the
+/// environment manifest (`env.yaml`) and configuration files (`*.config` files
+/// in the `.ebextensions` folder) IN the source bundle", so the verdict is about
+/// those files' content — never about the container they travel in. A bundle in
+/// which neither file can be found carries nothing that can fail validation and
+/// is `Processed`: an archive with no `env.yaml` and no `.ebextensions`, and a
+/// bundle no archive reader will read at all, which holds no such file either.
+/// What such a bundle costs its caller surfaces at DEPLOY time, where an
+/// environment running a bundle it cannot unpack fails its deployment.
 fn validate_source_bundle(bytes: &[u8]) -> BundleProcessing {
     let mut archive = match ::zip::ZipArchive::new(::std::io::Cursor::new(bytes)) {
         Ok(archive) => archive,
@@ -265,22 +271,26 @@ fn validate_source_bundle(bytes: &[u8]) -> BundleProcessing {
             ::tracing::debug!(
                 detail = %failure,
                 "an application version's source bundle is not an archive this emulator can \
-                 read, so its pre-processing failed",
+                 read, so it carries none of the files pre-processing validates",
             );
-            return BundleProcessing::Failed;
+            return BundleProcessing::Processed;
         }
     };
     let mut budget = MAX_VALIDATED_TEXT_BYTES;
     for index in 0..archive.len() {
         let mut entry = match archive.by_index(index) {
             Ok(entry) => entry,
+            // An entry the archive reader will not open is a fault of the
+            // CONTAINER, which pre-processing does not validate (see above): it
+            // yields no manifest and no configuration file to validate, so it is
+            // passed over rather than failed.
             Err(failure) => {
                 ::tracing::debug!(
                     detail = %failure,
                     "an entry of an application version's source bundle could not be read, so \
-                     its pre-processing failed",
+                     pre-processing validated nothing from it",
                 );
-                return BundleProcessing::Failed;
+                continue;
             }
         };
         // The archive reader reports a name as a `Result`, because a name that

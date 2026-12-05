@@ -362,12 +362,25 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         let settings = merge_option_settings(&[], &manifest.option_settings);
         let draft = (!same_option_settings(&environment.option_settings, &settings)).then(|| {
             DraftConfiguration::pending(
-                settings,
+                settings.clone(),
                 environment.solution_stack_name.clone(),
                 environment.platform_arn.clone(),
             )
         });
-        environment.begin_update(request_id, draft);
+        // And it is carried out the way `UpdateEnvironment` carries a deployment
+        // out: batched by the configuration it deploys, over the instances the
+        // environment is made of ([`super::version_deployment`]), landing the
+        // version the manifest named.
+        let deployment = InFlightDeployment::of(
+            &settings,
+            environment
+                .resources
+                .as_ref()
+                .map(|resources| resources.instances.len())
+                .unwrap_or_default(),
+            Some(version_label),
+        );
+        environment.begin_update(request_id, draft, deployment);
         let updated = environment.clone();
         let subject = updated.event_subject();
         // The update has STARTED here; the event for its completion is recorded
