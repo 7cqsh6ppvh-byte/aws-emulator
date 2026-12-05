@@ -1406,3 +1406,481 @@ async fn a_repeated_entry_id_refuses_the_whole_batch() {
     );
 }
 
+/// The sentence the data endpoint reports an ALIAS that stands for no property
+/// with, written out by hand as the oracle: an alias is one property lookup too,
+/// so the absence names the PROPERTY and the dimension the request addressed it
+/// by.
+fn alias_absence(alias: &str) -> String {
+    format!("Property not found (Property Alias = {alias})")
+}
+
+/// The entry of a reported list that carries `entry_id`, if the list holds one.
+fn entry_named<'a>(list: &'a Value, entry_id: &str) -> Option<&'a Value> {
+    list.as_array()?
+        .iter()
+        .find(|entry| entry["entryId"] == entry_id)
+}
+
+/// One refusable entry of the table below:
+/// `(entryId, case, the identification members, the window the entry names,
+/// whether only the WINDOWED reads can carry the row, the code, the message)`.
+type RefusedRow = (
+    &'static str,
+    &'static str,
+    Value,
+    (i64, i64),
+    bool,
+    &'static str,
+    String,
+);
+
+/// The `entryId` of the one entry that RESOLVES, used where a served entry rides
+/// beside refused ones.
+const SERVED_ENTRY_ID: &str = "served";
+
+/// Rule 9: a batch READ answers every entry of one request INDEPENDENTLY and keys
+/// each refusal by that entry's own `entryId`, so a request whose every entry is
+/// refused still answers HTTP 200 and reports each entry with its own code and
+/// message — a resolution failure in the data endpoint's not-found wording, a
+/// validation failure as the bracketed list of findings it is — and a served entry
+/// beside them is answered under its own id.
+///
+/// The rows span the whole class the rule generalises over: every way an entry can
+/// fail to resolve (either half of the pair, both halves, an alias nothing stands
+/// under) and every way it can fail validation (each identification combination
+/// that names no one stream, and a window that does not open before it closes).
+/// They all ride in ONE request, so a handler that reported one entry's refusal
+/// under another entry's id, or that let one refused entry sink the request, fails.
+#[tokio::test]
+async fn every_refused_entry_of_a_batch_read_is_keyed_by_its_own_entry_id() {
+    let router = router();
+    let (asset_id, property_id) = fixture(&router, "Turbine9").await;
+    let both = json!({ "assetId": asset_id, "propertyId": property_id });
+
+    // One reading inside the window below, so the served control entry has a
+    // sample to report; the value is the one this request sent, so the assertion
+    // has an oracle of its own.
+    let (_, put_route, seed) = batch_write(&both);
+    let (status, stored) = call(
+        &router,
+        "POST",
+        put_route,
+        Some(json!({ "entries": [seed] })),
+    )
+    .await;
+    assert_eq!(status, 200, "seeding one reading: got {status} {stored}");
+    assert_eq!(
+        stored["errorEntries"].as_array().map(Vec::len),
+        Some(0),
+        "seeding one reading: the entry must be accepted, got {stored}"
+    );
+
+    // A window that DOES open before it closes and holds the seeded reading, so a
+    // row is refused for what it names and nothing else.
+    let open_window = (now_seconds() - 3_600, now_seconds() + 600);
+
+    let rows: Vec<RefusedRow> = vec![
+        (
+            "unknown-asset",
+            "an asset id nothing was created under, beside a property that exists",
+            json!({ "assetId": UNKNOWN_ID, "propertyId": property_id }),
+            open_window,
+            false,
+            NOT_FOUND,
+            property_absence(UNKNOWN_ID, &property_id),
+        ),
+        (
+            "unknown-property",
+            "an asset that exists, beside a property id nothing minted",
+            json!({ "assetId": asset_id, "propertyId": UNKNOWN_ID }),
+            open_window,
+            false,
+            NOT_FOUND,
+            property_absence(&asset_id, UNKNOWN_ID),
+        ),
+        (
+            "unknown-pair",
+            "both halves of the pair absent",
+            json!({ "assetId": UNKNOWN_ID, "propertyId": OTHER_UNKNOWN_ID }),
+            open_window,
+            false,
+            NOT_FOUND,
+            property_absence(UNKNOWN_ID, OTHER_UNKNOWN_ID),
+        ),
+        (
+            "unbound-alias",
+            "an alias no property stands under",
+            json!({ "propertyAlias": SOME_ALIAS }),
+            open_window,
+            false,
+            NOT_FOUND,
+            alias_absence(SOME_ALIAS),
+        ),
+        (
+            "property-only",
+            "a property id with no asset id and no alias",
+            json!({ "propertyId": property_id }),
+            open_window,
+            false,
+            INVALID_REQUEST,
+            as_a_list(UNDER_SPECIFIED),
+        ),
+        (
+            "asset-only",
+            "an asset id with no property id and no alias",
+            json!({ "assetId": asset_id }),
+            open_window,
+            false,
+            INVALID_REQUEST,
+            as_a_list(UNDER_SPECIFIED),
+        ),
+        (
+            "nothing-at-all",
+            "an entry naming no identification member at all",
+            json!({}),
+            open_window,
+            false,
+            INVALID_REQUEST,
+            as_a_list(UNDER_SPECIFIED),
+        ),
+        (
+            "all-three",
+            "the alias beside both ids",
+            json!({
+                "assetId": asset_id,
+                "propertyId": property_id,
+                "propertyAlias": SOME_ALIAS,
+            }),
+            open_window,
+            false,
+            INVALID_REQUEST,
+            as_a_list(OVER_SPECIFIED),
+        ),
+        (
+            "inverted-window",
+            "a resolving pair over a window that closes before it opens",
+            both.clone(),
+            (open_window.1, open_window.0),
+            true,
+            INVALID_REQUEST,
+            as_a_list(WINDOW_REFUSAL),
+        ),
+    ];
+
+    // (operation, whether its own entry carries a window at all) — the
+    // latest-value read's entry has no window members, so the window row is not
+    // one of its inputs.
+    let reads: [(&str, bool); 3] = [
+        ("BatchGetAssetPropertyValue", false),
+        ("BatchGetAssetPropertyValueHistory", true),
+        ("BatchGetAssetPropertyAggregates", true),
+    ];
+
+    for (operation, windowed) in reads {
+        let mut route = String::new();
+        let mut entries: Vec<Value> = Vec::new();
+        let mut expected: Vec<(&str, &str, &str, &String)> = Vec::new();
+        for (entry_id, variation, members, window, needs_window, code, message) in &rows {
+            if *needs_window && !windowed {
+                continue;
+            }
+            let (_, uri, mut entry) = batch_reads(members, *window)
+                .into_iter()
+                .find(|(named, ..)| *named == operation)
+                .unwrap_or_else(|| panic!("{operation} is a batch read of this endpoint"));
+            route = uri.to_string();
+            entry["entryId"] = json!(entry_id);
+            entries.push(entry);
+            expected.push((entry_id, variation, code, message));
+        }
+
+        let (status, answered) = call(
+            &router,
+            "POST",
+            &route,
+            Some(json!({ "entries": entries.clone() })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "{operation}: a request whose every entry is refused is still answered, \
+             got {status} {answered}"
+        );
+        assert_eq!(
+            answered["errorEntries"].as_array().map(Vec::len),
+            Some(expected.len()),
+            "{operation}: every refused entry is reported exactly once, got {answered}"
+        );
+        assert_eq!(
+            answered["successEntries"].as_array().map(Vec::len),
+            Some(0),
+            "{operation}: no entry of this request can be served, got {answered}"
+        );
+        assert_eq!(
+            answered["skippedEntries"].as_array().map(Vec::len),
+            Some(0),
+            "{operation}: no earlier page processed anything, got {answered}"
+        );
+        for (entry_id, variation, code, message) in &expected {
+            let case = format!("{operation}, {variation}");
+            let reported = entry_named(&answered["errorEntries"], entry_id)
+                .unwrap_or_else(|| panic!("case {case:?}: no error entry {entry_id} in {answered}"));
+            assert_eq!(
+                reported["errorCode"].as_str().unwrap_or(""),
+                *code,
+                "case {case:?}: expected {code}, got {reported}"
+            );
+            assert_eq!(
+                reported["errorMessage"].as_str().unwrap_or(""),
+                message.as_str(),
+                "case {case:?}: expected {message:?}, got {reported}"
+            );
+        }
+
+        // The same entries with ONE entry that resolves appended: the served entry
+        // and the refused ones ride in the same answer, each under its own id, so
+        // neither kind can displace the other.
+        let (_, _, mut served) = batch_reads(&both, open_window)
+            .into_iter()
+            .find(|(named, ..)| *named == operation)
+            .unwrap_or_else(|| panic!("{operation} is a batch read of this endpoint"));
+        served["entryId"] = json!(SERVED_ENTRY_ID);
+        let mut mixed = entries;
+        mixed.push(served);
+        let (status, answered) = call(
+            &router,
+            "POST",
+            &route,
+            Some(json!({ "entries": mixed })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "{operation}: a served entry beside refused ones is answered, \
+             got {status} {answered}"
+        );
+        assert!(
+            entry_named(&answered["successEntries"], SERVED_ENTRY_ID).is_some(),
+            "{operation}: the entry that resolves is reported under its own id, \
+             got {answered}"
+        );
+        assert_eq!(
+            answered["errorEntries"].as_array().map(Vec::len),
+            Some(expected.len()),
+            "{operation}: a served entry changes no other entry's report, got {answered}"
+        );
+        for (entry_id, variation, code, message) in &expected {
+            let case = format!("{operation}, {variation}, beside a served entry");
+            let reported = entry_named(&answered["errorEntries"], entry_id)
+                .unwrap_or_else(|| panic!("case {case:?}: no error entry {entry_id} in {answered}"));
+            assert_eq!(
+                reported["errorCode"].as_str().unwrap_or(""),
+                *code,
+                "case {case:?}: expected {code}, got {reported}"
+            );
+            assert_eq!(
+                reported["errorMessage"].as_str().unwrap_or(""),
+                message.as_str(),
+                "case {case:?}: expected {message:?}, got {reported}"
+            );
+        }
+    }
+}
+
+/// One row of the uniqueness table below: `(case, the entries of the request as
+/// `(entryId, identification)`, whether the request is refused whole)`.
+type UniquenessRow<'a> = (&'a str, Vec<(&'a str, Value)>, bool);
+
+/// Rule 10: `entryId` uniqueness is a REQUEST-level rule of the batch reads,
+/// checked before any entry is resolved — so a request that repeats one is refused
+/// WHOLE, whatever its entries would otherwise have been answered with, and the
+/// same entries under distinct ids are each answered under their own id.
+///
+/// The rows span what the repeated entries would have been: two that resolve, two
+/// that identify nothing (which, were the check run after resolution, would come
+/// back as per-entry reports with the request answered 200), one of each, and a
+/// repeat sitting among distinct ids — against the control row of distinct ids,
+/// which every read answers from the seeded reading.
+#[tokio::test]
+async fn a_repeated_entry_id_is_refused_before_any_entry_is_resolved() {
+    let router = router();
+    let (asset_id, property_id) = fixture(&router, "Turbine10").await;
+    let both = json!({ "assetId": asset_id, "propertyId": property_id });
+
+    // One reading for the control row to report, and the value this request sent
+    // as the oracle for what the control row must carry back.
+    let (_, put_route, seed) = batch_write(&both);
+    let seeded_value = seed["propertyValues"][0]["value"]["doubleValue"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no seeded double in {seed}"));
+    let (status, stored) = call(
+        &router,
+        "POST",
+        put_route,
+        Some(json!({ "entries": [seed] })),
+    )
+    .await;
+    assert_eq!(status, 200, "seeding one reading: got {status} {stored}");
+    assert_eq!(
+        stored["errorEntries"].as_array().map(Vec::len),
+        Some(0),
+        "seeding one reading: the entry must be accepted, got {stored}"
+    );
+    let window = (now_seconds() - 3_600, now_seconds() + 600);
+    let absent_pair = json!({ "assetId": UNKNOWN_ID, "propertyId": property_id });
+
+    // (case, the entries of the request as `(entryId, identification)`, whether
+    // the request is refused whole)
+    let rows: Vec<UniquenessRow<'_>> = vec![
+        (
+            "one id over two entries that would both be served",
+            vec![("twin", both.clone()), ("twin", both.clone())],
+            true,
+        ),
+        (
+            "one id over two entries that identify nothing",
+            vec![("twin", json!({})), ("twin", json!({}))],
+            true,
+        ),
+        (
+            "one id over a resolving entry and an unresolvable one",
+            vec![("twin", both.clone()), ("twin", absent_pair.clone())],
+            true,
+        ),
+        (
+            "a repeat sitting among distinct ids",
+            vec![
+                ("first", both.clone()),
+                ("second", json!({})),
+                ("first", both.clone()),
+            ],
+            true,
+        ),
+        (
+            "distinct ids over the same property and window",
+            vec![("first", both.clone()), ("second", both.clone())],
+            false,
+        ),
+    ];
+
+    for (variation, request, refused) in &rows {
+        for operation in [
+            "BatchGetAssetPropertyValue",
+            "BatchGetAssetPropertyValueHistory",
+            "BatchGetAssetPropertyAggregates",
+        ] {
+            let case = format!("{operation}, {variation}");
+            let mut route = String::new();
+            let entries: Vec<Value> = request
+                .iter()
+                .map(|(entry_id, members)| {
+                    let (_, uri, mut entry) = batch_reads(members, window)
+                        .into_iter()
+                        .find(|(named, ..)| *named == operation)
+                        .unwrap_or_else(|| {
+                            panic!("{operation} is a batch read of this endpoint")
+                        });
+                    route = uri.to_string();
+                    entry["entryId"] = json!(entry_id);
+                    entry
+                })
+                .collect();
+            let sent = entries.len();
+            let (status, answered) = call(
+                &router,
+                "POST",
+                &route,
+                Some(json!({ "entries": entries })),
+            )
+            .await;
+            if *refused {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: a repeated entryId refuses the whole request, \
+                     got {status} {answered}"
+                );
+                assert_eq!(
+                    error_code(&answered),
+                    INVALID_REQUEST,
+                    "case {case:?}: expected {INVALID_REQUEST}, got {answered}"
+                );
+                assert_eq!(
+                    error_message(&answered),
+                    REPEATED_ENTRY_ID,
+                    "case {case:?}: expected {REPEATED_ENTRY_ID:?}, got {:?}",
+                    error_message(&answered)
+                );
+                // Refused BEFORE resolution: no entry of the request is reported
+                // in any form, not even the ones that identify nothing.
+                for member in ["errorEntries", "successEntries", "skippedEntries"] {
+                    assert!(
+                        answered.get(member).is_none(),
+                        "case {case:?}: a whole-request refusal reports no {member}, \
+                         got {answered}"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: distinct ids are answered, got {status} {answered}"
+                );
+                assert_eq!(
+                    answered["errorEntries"].as_array().map(Vec::len),
+                    Some(0),
+                    "case {case:?}: every entry resolves, got {answered}"
+                );
+                assert_eq!(
+                    answered["successEntries"].as_array().map(Vec::len),
+                    Some(sent),
+                    "case {case:?}: every entry is answered under its own id, \
+                     got {answered}"
+                );
+                for (entry_id, _) in request {
+                    let served = entry_named(&answered["successEntries"], entry_id)
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: no success entry {entry_id} in {answered}")
+                        });
+                    assert!(
+                        reports_the_seeded_value(operation, served, seeded_value),
+                        "case {case:?}: entry {entry_id} must report the seeded \
+                         reading {seeded_value}, got {served}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Whether a success entry of `operation` reports the seeded reading: each batch
+/// read carries its answer in its own member, so what counts as "the reading is
+/// there" is that read's own shape.
+fn reports_the_seeded_value(operation: &str, entry: &Value, seeded: f64) -> bool {
+    match operation {
+        // `BatchGetAssetPropertyValueSuccessEntry$assetPropertyValue` — the one
+        // latest value of the stream.
+        "BatchGetAssetPropertyValue" => {
+            entry["assetPropertyValue"]["value"]["doubleValue"].as_f64() == Some(seeded)
+        }
+        // `BatchGetAssetPropertyValueHistorySuccessEntry$assetPropertyValueHistory`
+        // — the samples inside the entry's window.
+        "BatchGetAssetPropertyValueHistory" => entry["assetPropertyValueHistory"]
+            .as_array()
+            .is_some_and(|samples| {
+                samples
+                    .iter()
+                    .any(|sample| sample["value"]["doubleValue"].as_f64() == Some(seeded))
+            }),
+        // `BatchGetAssetPropertyAggregatesSuccessEntry$aggregatedValues` — one
+        // window per resolution interval that holds a sample, so the COUNT the
+        // entry asks for is the one sample this suite seeded.
+        "BatchGetAssetPropertyAggregates" => entry["aggregatedValues"]
+            .as_array()
+            .is_some_and(|windows| {
+                windows
+                    .iter()
+                    .any(|window| window["value"]["count"].as_f64() == Some(1.0))
+            }),
+        other => panic!("{other} is not a batch read of this endpoint"),
+    }
+}
+
