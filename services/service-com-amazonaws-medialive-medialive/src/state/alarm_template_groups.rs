@@ -195,33 +195,30 @@ impl ComAmazonawsMedialiveMedialiveState {
             .or_else(|| self.alarm_template_group_named(region, identifier))
     }
 
-    /// The cloudwatch alarm template groups stored in `region`, in the order a
-    /// listing reports them ([`super::listing_position`]: the groups the SERVICE
-    /// published first, then the account's own in mint order), beginning at the
-    /// group `start` names when a `NextToken` carried a resume point.
+    /// The cloudwatch alarm template groups stored in `region`, in the two parts
+    /// a listing reports them in ([`super::ListingParts`]: the catalog the
+    /// SERVICE publishes, and the account's own from the resume point a
+    /// `NextToken` named), each in id order.
     ///
     /// The store itself is private, so this is how a listing reads it — the same
     /// reading the listing of the TEMPLATES inside them already uses
     /// ([`ComAmazonawsMedialiveMedialiveState::alarm_templates_in`]): a scan from
-    /// the resume point in that order, which is why a token naming a group
-    /// deleted since the previous page resumes at the next surviving id instead
-    /// of failing. Groups of other regions are invisible, for the reason
+    /// the resume point in id order, which is why a token naming a group deleted
+    /// since the previous page resumes at the next surviving id instead of
+    /// failing. Groups of other regions are invisible, for the reason
     /// [`Self::alarm_template_group`] states.
     pub fn alarm_template_groups_in<'a>(
         &'a self,
         region: &'a str,
         start: Option<&'a str>,
-    ) -> impl Iterator<Item = &'a CloudWatchAlarmTemplateGroupRecord> + 'a {
-        let mut ordered: Vec<&'a CloudWatchAlarmTemplateGroupRecord> = self
-            .alarm_template_groups
-            .values()
-            .filter(|group| group.region == region)
-            .collect();
-        ordered.sort_by_key(|group| super::listing_position(&group.id));
-        let from = start.map(super::listing_position);
-        ordered
-            .into_iter()
-            .filter(move |group| from.is_none_or(|first| super::listing_position(&group.id) >= first))
+    ) -> super::ListingParts<'a, CloudWatchAlarmTemplateGroupRecord> {
+        super::listing_parts(
+            self.alarm_template_groups
+                .values()
+                .filter(move |group| group.region == region),
+            |group: &'a CloudWatchAlarmTemplateGroupRecord| group.id.as_str(),
+            start,
+        )
     }
 
     /// Project a stored group onto the `CloudWatchAlarmTemplateGroupSummary` a

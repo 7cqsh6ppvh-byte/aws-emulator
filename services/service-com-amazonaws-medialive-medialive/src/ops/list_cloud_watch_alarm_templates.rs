@@ -217,28 +217,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // `NextToken` is the id the next page starts at, in the order a listing
-        // reports this kind — the templates the SERVICE publishes, then the
-        // account's own in mint order — so resuming is a scan from that id in
-        // that order. Every filter the request named must hold, so naming several
-        // narrows the listing to the templates all of them admit.
-        let mut remaining = state
-            .alarm_templates_in(&region, input.next_token.as_deref())
-            .filter(|template| {
-                group_id.as_ref().is_none_or(|id| &template.group_id == id)
-                    && signal_map_group_ids
-                        .as_ref()
-                        .is_none_or(|ids| ids.contains(&template.group_id))
-                    && crate::state::template_scope::admits(scope, &template.id)
-            });
+        // `MaxResults` and `NextToken` walk the templates the ACCOUNT created,
+        // which is the collection a caller adds to and removes from; the catalog
+        // the SERVICE publishes is reported in full beside that page
+        // ([`crate::state::ListingParts`]), so a request that asks for a page
+        // smaller than the catalog is still answered with every published
+        // template and with the account's own. Every filter the request named
+        // must hold for both parts, so naming several narrows the listing to the
+        // templates all of them admit.
+        let parts = state.alarm_templates_in(&region, input.next_token.as_deref());
+        let admits = |template: &&crate::state::CloudWatchAlarmTemplateRecord| {
+            group_id.as_ref().is_none_or(|id| &template.group_id == id)
+                && signal_map_group_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&template.group_id))
+                && crate::state::template_scope::admits(scope, &template.id)
+        };
+        let mut remaining = parts.account.into_iter().filter(admits);
 
-        let templates: Vec<CloudWatchAlarmTemplateSummary> = remaining
-            .by_ref()
-            .take(page_size)
+        let templates: Vec<CloudWatchAlarmTemplateSummary> = parts
+            .published
+            .into_iter()
+            .filter(admits)
+            .chain(remaining.by_ref().take(page_size))
             .map(crate::state::alarm_template_summary)
             .collect();
-        // Absent on the last page: a token is handed out only when a template the
-        // filters admit is left over after this one.
+        // Absent on the last page: a token is handed out only when a template of
+        // the paged collection — the account's own — is left over after this
+        // page.
         let next_token = remaining.next().map(|template| template.id.clone());
 
         Ok(ListCloudWatchAlarmTemplatesOutput {

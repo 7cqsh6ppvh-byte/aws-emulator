@@ -17,7 +17,7 @@ use service_com_amazonaws_medialive_medialive::state::MAX_LIST_PAGE_SIZE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{
-    account_owned_names, create_in as create_group_in, entry_point, timestamp,
+    account_owned, account_owned_names, create_in as create_group_in, entry_point, timestamp,
     AWS_PROVIDED_ID_PREFIX,
 };
 use crate::wire::{call_in_region, error_code, medialive, DEFAULT_REGION};
@@ -220,12 +220,17 @@ async fn every_page(
         let allowed = page_size.map_or(MAX_LIST_PAGE_SIZE, |size| {
             (size as usize).min(MAX_LIST_PAGE_SIZE)
         });
+        // `MaxResults` cuts the collection the ACCOUNT's own templates make up;
+        // the catalog the SERVICE publishes travels beside that page, so it is
+        // the account's own entries that the size bounds.
+        let paged = account_owned(&page);
         assert!(
-            page.len() <= allowed,
-            "case {case:?}: expected at most {allowed} summaries in a page, got {}",
-            page.len()
+            paged.len() <= allowed,
+            "case {case:?}: expected at most {allowed} of the account's own summaries in a \
+             page, got {}",
+            paged.len()
         );
-        pages.push(page.len());
+        pages.push(paged.len());
         for summary in &page {
             ids.push(summary["id"].as_str().unwrap_or_default().to_string());
         }

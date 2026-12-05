@@ -553,31 +553,28 @@ impl ComAmazonawsMedialiveMedialiveState {
             .find(|template| template.region == region && template.name == name)
     }
 
-    /// The cloudwatch alarm templates stored in `region`, in the order a listing
-    /// reports them ([`super::listing_position`]: the templates the SERVICE
-    /// published first, then the account's own in mint order), beginning at the
-    /// template `start` names when a `NextToken` carried a resume point.
+    /// The cloudwatch alarm templates stored in `region`, in the two parts a
+    /// listing reports them in ([`super::ListingParts`]: the catalog the SERVICE
+    /// publishes, and the account's own from the resume point a `NextToken`
+    /// named), each in id order.
     ///
     /// The store itself is private, so this is how a listing reads it: a scan
-    /// from the resume point in that order, which is why a token naming a
-    /// template deleted since the previous page resumes at the next surviving id
-    /// instead of failing. Templates of other regions are invisible, for the
-    /// reason [`Self::alarm_template`] states.
+    /// from the resume point in id order, which is why a token naming a template
+    /// deleted since the previous page resumes at the next surviving id instead
+    /// of failing. Templates of other regions are invisible, for the reason
+    /// [`Self::alarm_template`] states.
     pub fn alarm_templates_in<'a>(
         &'a self,
         region: &'a str,
         start: Option<&'a str>,
-    ) -> impl Iterator<Item = &'a CloudWatchAlarmTemplateRecord> + 'a {
-        let mut ordered: Vec<&'a CloudWatchAlarmTemplateRecord> = self
-            .alarm_templates
-            .values()
-            .filter(|template| template.region == region)
-            .collect();
-        ordered.sort_by_key(|template| super::listing_position(&template.id));
-        let from = start.map(super::listing_position);
-        ordered.into_iter().filter(move |template| {
-            from.is_none_or(|first| super::listing_position(&template.id) >= first)
-        })
+    ) -> super::ListingParts<'a, CloudWatchAlarmTemplateRecord> {
+        super::listing_parts(
+            self.alarm_templates
+                .values()
+                .filter(move |template| template.region == region),
+            |template: &'a CloudWatchAlarmTemplateRecord| template.id.as_str(),
+            start,
+        )
     }
 
     /// The ids of the templates stored in the cloudwatch alarm template group

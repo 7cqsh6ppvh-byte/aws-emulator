@@ -541,7 +541,7 @@ async fn the_published_catalog_is_the_same_everywhere() {
 /// Rule: `Scope` narrows a listing by PROVENANCE — "options for all scopes, AWS
 /// provided resources, or local resources" — and the published catalog is
 /// reported beside the account's own resources on every call, whether the account
-/// has created anything or not.
+/// has created anything or not, whatever page size was asked for.
 ///
 /// The rows are the scope options (including a request that names none) crossed
 /// with the two account states a merge can be read in.
@@ -588,10 +588,9 @@ async fn the_published_catalog_is_merged_with_the_accounts_own() {
             "case {case:?}: expected {own_count} of the account's own groups, got {listed:?}"
         );
 
-        // A listing reports the resources of a kind in the order they came into
-        // being, and the published catalog was published before the account
-        // created anything, so every published entry precedes every entry of the
-        // account's own.
+        // The catalog travels BESIDE the page of the account's own resources, so
+        // a response reports it first and every entry of the account's own after
+        // it.
         let provenances: Vec<bool> = listed.iter().map(is_aws_provided).collect();
         assert!(
             provenances.windows(2).all(|pair| pair[0] || !pair[1]),
@@ -600,8 +599,10 @@ async fn the_published_catalog_is_merged_with_the_accounts_own() {
         );
     }
 
-    // The page cut follows that order: a page the size of the published catalog
-    // carries exactly it, and the token resumes at the account's own group.
+    // The page cut is on the account's own collection: a request that asks for a
+    // page the size of the published catalog is answered with that catalog in
+    // full AND with the account's own group beside it, and hands out no token,
+    // because nothing of the paged collection was left over.
     let page_size = PUBLISHED_GROUPS.len();
     let (status, body) = call_in_region(
         &router,
@@ -619,14 +620,17 @@ async fn the_published_catalog_is_merged_with_the_accounts_own() {
     assert_eq!(
         published_by_name(&page).len(),
         page_size,
-        "expected a page the size of the published catalog to carry exactly it, got {page:?}"
+        "expected every published group beside the page, got {page:?}"
     );
-    let next = body["nextToken"].as_str().unwrap_or_default().to_string();
-    let resumed = list_groups(&router, DEFAULT_REGION, &format!("?nextToken={next}")).await;
     assert_eq!(
-        account_owned(&resumed).len(),
+        account_owned(&page).len(),
         1,
-        "expected the next page to carry the account's own group, got {resumed:?}"
+        "expected the account's own group in the same response, got {page:?}"
+    );
+    assert_eq!(
+        body["nextToken"],
+        Value::Null,
+        "expected no token beside a page nothing of the account's was left over after, got {body}"
     );
 }
 

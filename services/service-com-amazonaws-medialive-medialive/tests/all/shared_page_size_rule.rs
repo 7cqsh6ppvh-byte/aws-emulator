@@ -12,6 +12,11 @@
 //! one listing's, so the table below spans the OPERATION: every operation that
 //! cuts a page runs every row.
 //!
+//! What the size cuts is the collection the ACCOUNT holds: a listing that reports
+//! the catalog the SERVICE publishes beside its page ([`publishes_a_catalog`])
+//! carries that catalog whatever size was asked for, because it is no collection
+//! of the account's.
+//!
 //! `tests/all/list_page_size.rs` pins what a page CARRIES over a table of sizes
 //! against filled collections; this suite pins that each paginated operation
 //! reaches the same rule — both bounds, their wording and the ceiling — whichever
@@ -247,6 +252,23 @@ fn paginated_operations() -> Vec<Paginated> {
 /// /prod/offerings).
 const OFFERINGS: &str = "/prod/offerings";
 
+/// Whether a response of the listing that reports its page in `member` carries
+/// the catalog the SERVICE publishes BESIDE that page.
+///
+/// The two monitor-template listings do: the AWS-provided alarm template groups
+/// and the templates in them are no collection of the account's — every account
+/// and region reads the same catalog, no caller adds to it or removes from it,
+/// and nothing in it names a place a caller could resume at — so a response
+/// reports them in full beside the page it cuts, and `MaxResults` bounds the
+/// account's OWN entries. Every other listing of this service pages over one
+/// collection, so the size bounds its whole response.
+fn publishes_a_catalog(member: &str) -> bool {
+    matches!(
+        member,
+        "cloudWatchAlarmTemplates" | "cloudWatchAlarmTemplateGroups"
+    )
+}
+
 /// The owner a row's listing hangs off, created on `router`, answering its
 /// minted id (the empty string for a collection of the account itself).
 async fn owner_id(router: &MultiServiceRouter, case: &str, owner: Owner) -> String {
@@ -397,21 +419,29 @@ async fn one_page_size_rule_for_every_paginated_operation() {
             );
             let cut_at = asked_for.unwrap_or(ceiling);
             let page = reported(&case, &body, row.member);
+            // The entries the size actually cuts: a listing that reports the
+            // service-published catalog beside its page is bounded on the
+            // account's own entries ([`publishes_a_catalog`]).
+            let paged = if publishes_a_catalog(row.member) {
+                crate::support::account_owned(&page)
+            } else {
+                page.clone()
+            };
             assert!(
-                i64::try_from(page.len()).expect("a page length fits an i64") <= cut_at,
-                "case {case:?}: expected at most {cut_at} {} entries in a page, got {}",
+                i64::try_from(paged.len()).expect("a page length fits an i64") <= cut_at,
+                "case {case:?}: expected at most {cut_at} paged {} entries in a page, got {}",
                 row.member,
-                page.len()
+                paged.len()
             );
             // A token is handed out only when an entry was left over after the
             // page, which it cannot be unless the page was cut at that size.
             if body.get("nextToken").and_then(Value::as_str).is_some() {
                 assert_eq!(
-                    i64::try_from(page.len()).expect("a page length fits an i64"),
+                    i64::try_from(paged.len()).expect("a page length fits an i64"),
                     cut_at,
                     "case {case:?}: expected a nextToken only beside a page cut at {cut_at}, got \
                      {} entries",
-                    page.len()
+                    paged.len()
                 );
             }
         }

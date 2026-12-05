@@ -197,27 +197,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // `NextToken` is the id the next page starts at, in the order a listing
-        // reports this kind — the groups the SERVICE publishes, then the
-        // account's own in mint order — so resuming is a scan from that id in
-        // that order. Every filter the request named must hold, so naming both
-        // narrows the listing to the groups both admit.
-        let mut remaining = state
-            .alarm_template_groups_in(&region, input.next_token.as_deref())
-            .filter(|group| {
-                signal_map_group_ids
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(&group.id))
-                    && crate::state::template_scope::admits(scope, &group.id)
-            });
+        // `MaxResults` and `NextToken` walk the groups the ACCOUNT created,
+        // which is the collection a caller adds to and removes from; the catalog
+        // the SERVICE publishes is reported in full beside that page
+        // ([`crate::state::ListingParts`]), so a request that asks for a page
+        // smaller than the catalog is still answered with every published group
+        // and with the account's own. Every filter the request named must hold
+        // for both parts, so naming both narrows the listing to the groups both
+        // admit.
+        let parts = state.alarm_template_groups_in(&region, input.next_token.as_deref());
+        let admits = |group: &&crate::state::CloudWatchAlarmTemplateGroupRecord| {
+            signal_map_group_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&group.id))
+                && crate::state::template_scope::admits(scope, &group.id)
+        };
+        let mut remaining = parts.account.into_iter().filter(admits);
 
-        let groups: Vec<CloudWatchAlarmTemplateGroupSummary> = remaining
-            .by_ref()
-            .take(page_size)
+        let groups: Vec<CloudWatchAlarmTemplateGroupSummary> = parts
+            .published
+            .into_iter()
+            .filter(admits)
+            .chain(remaining.by_ref().take(page_size))
             .map(|group| state.alarm_template_group_summary(group))
             .collect();
-        // Absent on the last page: a token is handed out only when a group the
-        // filters admit is left over after this one.
+        // Absent on the last page: a token is handed out only when a group of
+        // the paged collection — the account's own — is left over after this
+        // page.
         let next_token = remaining.next().map(|group| group.id.clone());
 
         Ok(ListCloudWatchAlarmTemplateGroupsOutput {

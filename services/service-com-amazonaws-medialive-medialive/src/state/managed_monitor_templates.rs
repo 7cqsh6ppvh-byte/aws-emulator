@@ -133,19 +133,66 @@ pub fn is_published_id(id: &str) -> bool {
     id.starts_with(PUBLISHED_ID_PREFIX)
 }
 
-/// The place the monitor template resource `id` takes in a listing of its kind:
-/// the resources the SERVICE published before the account existed first, then the
-/// ones the account created, each in id order — the order the catalog's own ids
-/// sort in for the published ones, and mint order for the account's.
+/// What a listing of a monitor template resource reports, in two parts: the
+/// catalog the SERVICE publishes and the resources the ACCOUNT created.
 ///
-/// A listing reports the resources of a kind in the order they came into being,
-/// and every entry of this catalog was published before any account resource was
-/// created ([`FIRST_GROUP_PUBLISHED_AT_MILLIS`]) — so a page cut at a given size reports the
-/// published catalog before anything the caller made. The key is derived from the
-/// ID ALONE, which is what a `NextToken` carries, so a token whose resource was
-/// deleted since the previous page still names the place to resume at.
-pub fn listing_position(id: &str) -> (u8, &str) {
-    (u8::from(!is_published_id(id)), id)
+/// The parts are separate because only ONE of them is the collection a page is
+/// cut from. The catalog is not a collection of the account's at all — it is the
+/// same in every account and every region, no caller can add to it or remove
+/// from it, and nothing identifies a place in it that a caller could resume at —
+/// so a response reports it in full beside the page it serves, which is what a
+/// recorded listing shows: a request whose `MaxResults` was smaller than the
+/// catalog was answered with every published group AND the group the account had
+/// just created, in one response. `MaxResults` and `NextToken` therefore walk the
+/// account's own resources, and the published catalog travels with the page that
+/// starts a fresh walk.
+#[derive(Debug)]
+pub struct ListingParts<'a, R> {
+    /// The resources the SERVICE publishes, in id order — in full on a request
+    /// that starts a fresh walk, and EMPTY on a continuation, so a client paging
+    /// the listing is handed each published resource exactly once.
+    pub published: Vec<&'a R>,
+    /// The resources the ACCOUNT created, in id order, from the resume point a
+    /// `NextToken` named — the collection a page is cut from.
+    pub account: Vec<&'a R>,
+}
+
+/// Split the monitor template resources of one kind into the two parts a listing
+/// reports ([`ListingParts`]), each in id order, resuming the account's own at
+/// the resource `start` names when a `NextToken` carried a resume point.
+///
+/// One reading for every listing of this family (the alarm template groups and
+/// the alarm templates inside them), so neither can drift into a page rule or an
+/// order of its own.
+///
+/// Each part is ordered by the id ALONE, which is what a `NextToken` carries, so
+/// a token whose resource was deleted since the previous page still names the
+/// place to resume at: the scan simply continues at the next surviving id. A
+/// request still narrows what it is reported by `Scope` ([`template_scope`]),
+/// which is applied to both parts by the caller.
+pub fn listing_parts<'a, R, F>(
+    records: impl Iterator<Item = &'a R>,
+    id: F,
+    start: Option<&'a str>,
+) -> ListingParts<'a, R>
+where
+    R: 'a,
+    F: Fn(&'a R) -> &'a str + Copy + 'a,
+{
+    let mut published: Vec<&'a R> = Vec::new();
+    let mut account: Vec<&'a R> = Vec::new();
+    for record in records {
+        if is_published_id(id(record)) {
+            if start.is_none() {
+                published.push(record);
+            }
+        } else if start.is_none_or(|first| id(record) >= first) {
+            account.push(record);
+        }
+    }
+    published.sort_by_key(|record| id(record));
+    account.sort_by_key(|record| id(record));
+    ListingParts { published, account }
 }
 
 /// Why a write to a monitor template resource changed nothing.
@@ -362,10 +409,9 @@ pub mod target_resource_type {
 
 /// The published catalog, written in the order the groups' names sort in.
 ///
-/// The TABLE's order is the table's own: a listing reports the published
-/// resources of a kind in id order ([`listing_position`]), which is the order a
-/// `NextToken` resumes a page at, so where a row sits here changes nothing a
-/// caller sees.
+/// The TABLE's order is the table's own: a listing reports the resources of a
+/// kind in id order ([`in_listing_order`]), which is the order a `NextToken`
+/// resumes a page at, so where a row sits here changes nothing a caller sees.
 ///
 /// The set is the same in every region and for every account: this is what the
 /// service publishes, not what a caller created.
