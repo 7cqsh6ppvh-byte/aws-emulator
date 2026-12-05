@@ -60,7 +60,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::emulator::{alarm_kind, alarm_kinds, Emulator};
+use crate::emulator::{alarm_kind, alarm_kinds, Emulator, POLICY_INVOCATION_DESCRIPTION};
 
 /// How long a poll that waits for a clock keeps looking, and how long it sleeps between
 /// looks. Generous: both the alarm clock and the scaling clock wake up several times inside
@@ -511,13 +511,14 @@ async fn a_breach_moves_the_capacity_the_target_value_asks_for() {
             row.capacity
         );
 
-        // The movement is reported as one scaling activity, naming the capacity it set and
-        // the alarm and policy that caused it.
+        // The movement is reported as the pair of activities one invocation leaves: the sizing
+        // record naming the capacity it set, newest, and the record of the invocation itself
+        // beside it — both naming the alarm and policy that caused them.
         let listed = activities(&emulator, &target, case).await;
         assert_eq!(
             listed.len(),
-            1,
-            "case {case:?}: expected exactly one scaling activity, got {listed:?}"
+            2,
+            "case {case:?}: expected the invocation and the movement it issued, got {listed:?}"
         );
         let activity = &listed[0];
         let expected_description = format!(
@@ -530,12 +531,23 @@ async fn a_breach_moves_the_capacity_the_target_value_asks_for() {
             json!(expected_description),
             "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
         );
+        assert_eq!(
+            listed[1]["Description"],
+            json!(POLICY_INVOCATION_DESCRIPTION),
+            "case {case:?}: expected the invocation record beside the movement, got {listed:?}"
+        );
         let expected_cause =
             format!("monitor alarm {alarm_name} in state ALARM triggered policy tracker");
         assert_eq!(
             activity["Cause"],
             json!(expected_cause),
             "case {case:?}: expected Cause {expected_cause:?}, got {activity:?}"
+        );
+        assert_eq!(
+            listed[1]["Cause"],
+            json!(expected_cause),
+            "case {case:?}: expected the invocation to report the same Cause \
+             {expected_cause:?}, got {listed:?}"
         );
     }
 }
@@ -597,8 +609,9 @@ async fn a_suspended_scale_out_is_withheld_and_delivered_when_the_suspension_is_
     let control_activities = activities(&emulator, &control_target, case).await;
     assert_eq!(
         control_activities.len(),
-        1,
-        "case {case:?}: expected the control to record one activity, got {control_activities:?}"
+        2,
+        "case {case:?}: expected the control to record its one invocation and the movement it \
+         issued, got {control_activities:?}"
     );
 
     // The suspended subject: its own scale-out alarm is in ALARM, it keeps the same alarm
@@ -696,8 +709,9 @@ async fn a_suspended_scale_out_is_withheld_and_delivered_when_the_suspension_is_
     let listed = activities(&emulator, &subject_target, case).await;
     assert_eq!(
         listed.len(),
-        1,
-        "case {case:?}: expected the delivery to be one scaling activity, got {listed:?}"
+        2,
+        "case {case:?}: expected the delivery to be one invocation and the movement it issued, \
+         got {listed:?}"
     );
     let activity = &listed[0];
     let expected_description = format!(
@@ -709,6 +723,11 @@ async fn a_suspended_scale_out_is_withheld_and_delivered_when_the_suspension_is_
         activity["Description"],
         json!(expected_description),
         "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
+    );
+    assert_eq!(
+        listed[1]["Description"],
+        json!(POLICY_INVOCATION_DESCRIPTION),
+        "case {case:?}: expected the invocation record beside the movement, got {listed:?}"
     );
     let expected_cause =
         format!("monitor alarm {held_alarm} in state ALARM triggered policy subject-tracker");
@@ -885,13 +904,13 @@ async fn a_managed_alarm_is_graded_with_no_cloudwatch_request_at_all() {
             activities(&emulator, &target, case).await,
         );
 
-        // And the movement is explained: one activity, naming the capacity it set and the
-        // policy's own scale-out alarm that caused it.
+        // And the movement is explained: the invocation and the movement it issued, naming the
+        // capacity it set and the policy's own scale-out alarm that caused it.
         let listed = activities(&emulator, &target, case).await;
         assert_eq!(
             listed.len(),
-            1,
-            "case {case:?}: expected exactly one scaling activity, got {listed:?}"
+            2,
+            "case {case:?}: expected the invocation and the movement it issued, got {listed:?}"
         );
         let activity = &listed[0];
         let expected_description = format!(
@@ -903,6 +922,11 @@ async fn a_managed_alarm_is_graded_with_no_cloudwatch_request_at_all() {
             activity["Description"],
             json!(expected_description),
             "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
+        );
+        assert_eq!(
+            listed[1]["Description"],
+            json!(POLICY_INVOCATION_DESCRIPTION),
+            "case {case:?}: expected the invocation record beside the movement, got {listed:?}"
         );
         let cause = activity["Cause"].as_str().unwrap_or_default();
         assert!(
@@ -1348,14 +1372,16 @@ async fn a_reading_past_the_target_moves_once_to_the_capacity_it_asks_for() {
 
         // ONE movement, however long the alarm goes on reporting the same breach: an alarm
         // executes its actions when it CHANGES state, so the capacity the answer asked for is
-        // reached once rather than added to on every evaluation.
+        // reached once rather than added to on every evaluation. The log holds the two records
+        // of that one invocation and gains no further one.
         let deadline = Instant::now() + REST_WATCH;
         loop {
             let listed = activities(&emulator, &target, case).await;
             assert_eq!(
                 listed.len(),
-                1,
-                "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
+                2,
+                "case {case:?}: expected the one movement the breach asked for and the \
+                 invocation that issued it, got {listed:?}"
             );
             let held = capacity_of(&emulator, row, resource).await;
             assert_eq!(

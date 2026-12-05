@@ -508,8 +508,8 @@ async fn a_clamped_step_scaling_breach_reports_the_capacity_it_landed_on() {
         let listed = activities(&emulator, target.clone(), case).await;
         assert_eq!(
             listed.len(),
-            1,
-            "case {case:?}: expected exactly one scaling activity, got {listed:?}"
+            2,
+            "case {case:?}: expected the invocation and the movement it issued, got {listed:?}"
         );
         assert_reports_capacity(&listed[0], ECS_NOUN, row.capacity, "ecs", case);
         assert_eq!(

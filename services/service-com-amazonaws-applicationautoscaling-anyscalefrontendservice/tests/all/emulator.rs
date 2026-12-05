@@ -946,6 +946,21 @@ pub fn alarm_triggered_cause(alarm_name: &str, policy_name: &str) -> String {
     format!("monitor alarm {alarm_name} in state ALARM triggered policy {policy_name}")
 }
 
+/// The `Description` of the activity that records the INVOCATION an alarm breach raised on a
+/// scaling policy — the record of the invocation itself, which names the trigger rather than a
+/// capacity.
+///
+/// One invocation leaves two kinds of record where it moved capacity: this one, and the
+/// capacity-sizing activity whose `Description` states the capacity that was set. Spelled HERE,
+/// once, so every suite reads one wording.
+pub const POLICY_INVOCATION_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+
+/// Whether `activity` is the record of a policy INVOCATION rather than of a capacity movement,
+/// by the `Description` only the former carries ([`POLICY_INVOCATION_DESCRIPTION`]).
+pub fn is_policy_invocation(activity: &Value) -> bool {
+    activity["Description"] == POLICY_INVOCATION_DESCRIPTION
+}
+
 /// How many hexadecimal digits a scalable target's own identifier carries.
 const TARGET_ID_HEX_DIGITS: usize = 32;
 

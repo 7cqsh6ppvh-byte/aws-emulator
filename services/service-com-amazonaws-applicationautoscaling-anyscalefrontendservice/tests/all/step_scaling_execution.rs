@@ -35,17 +35,17 @@
 //! policy once: the capacity moves by one step adjustment and then HOLDS, however many further
 //! evaluations grade the same state. The next step comes when the alarm leaves `ALARM` and
 //! returns to it, and then only outside the policy's `Cooldown` — the wait a transition inside
-//! is netted against ([`a_breach_that_does_not_let_up_moves_the_target_once_per_transition`]).
+//! is netted against ([`drive_continuing`], one test per row of [`CONTINUING_CATALOG`]).
 //! And the movement that one transition performed settles where a movement settles: terminal
 //! at `Successful` once the owning service reports the capacity in effect, with no later
-//! movement to override it ([`a_sustained_breach_settles_one_successful_activity`]).
+//! movement to override it ([`drive_settled`], one test per row of [`SETTLED_CATALOG`]).
 //!
 //! The same two rules together bound what the policies of ONE scalable target can reach. A
 //! policy whose alarm merely stays in `ALARM` raises nothing further, and one triggered while
 //! another policy's wait is still running is decided against the capacity that policy's
 //! decision was taken FROM — so the capacity a client reads is one adjustment past that base
 //! and never the sum of the adjustments the triggered policies state
-//! ([`a_policy_triggered_inside_another_policys_wait_adds_one_adjustment_and_no_more`],
+//! ([`a_plus_two_policy_inside_a_plus_one_policys_wait_adds_one_adjustment_and_no_more`],
 //! [`a_policy_triggered_inside_another_policys_wait_is_bounded_by_the_window_in_force`]).
 //!
 //! And the wait itself CLOSES. It is a wait on one previous scaling activity, so the span runs
@@ -81,7 +81,10 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::emulator::{alarm_triggered_cause, Emulator, PolicyAlarm};
+use crate::emulator::{
+    alarm_triggered_cause, is_policy_invocation, Emulator, PolicyAlarm,
+    POLICY_INVOCATION_DESCRIPTION,
+};
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
 const NAMESPACE: &str = "ecs";
@@ -434,13 +437,14 @@ async fn an_alarm_breach_executes_the_policy_clamped_into_the_registered_window(
             row.capacity
         );
 
-        // The movement is reported as one scaling activity, which names the capacity it set
-        // and the alarm and policy that caused it.
+        // The movement is reported as the pair of activities one invocation leaves: the sizing
+        // record naming the capacity it set, newest, and the record of the invocation itself
+        // beside it — both naming the alarm and policy that caused them.
         let listed = activities(&emulator, &resource_id, case).await;
         assert_eq!(
             listed.len(),
-            1,
-            "case {case:?}: expected exactly one scaling activity, got {listed:?}"
+            2,
+            "case {case:?}: expected the invocation and the movement it issued, got {listed:?}"
         );
         let activity = &listed[0];
         let expected_description = format!("Setting desired count to {}.", row.capacity);
@@ -449,11 +453,23 @@ async fn an_alarm_breach_executes_the_policy_clamped_into_the_registered_window(
             json!(expected_description),
             "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
         );
+        let invocation = &listed[1];
+        assert_eq!(
+            invocation["Description"],
+            json!(POLICY_INVOCATION_DESCRIPTION),
+            "case {case:?}: expected the invocation record beside the movement, got {listed:?}"
+        );
         let expected_cause = alarm_triggered_cause(&alarm_name, "step-policy");
         assert_eq!(
             activity["Cause"],
             json!(expected_cause),
             "case {case:?}: expected Cause {expected_cause:?}, got {activity:?}"
+        );
+        assert_eq!(
+            invocation["Cause"],
+            json!(expected_cause),
+            "case {case:?}: expected the invocation to report the same Cause \
+             {expected_cause:?}, got {invocation:?}"
         );
         assert_eq!(
             activity["NotScaledReasons"],
@@ -592,12 +608,13 @@ async fn one_transition_is_executed_once_and_the_next_waits_for_the_cooldown() {
     );
 
     // The alarm is STILL in ALARM: that is the same transition, which has already been
-    // performed, so no further pass performs it again.
+    // performed, so no further pass performs it again — the log keeps the two records that one
+    // invocation left.
     for _ in 0..3 {
         let listed = activities(&emulator, &resource_id, case).await;
         assert_eq!(
             listed.len(),
-            1,
+            2,
             "case {case:?}: expected the one transition to be executed once, got {listed:?}"
         );
         tokio::time::sleep(CLOCK_POLL).await;
@@ -616,7 +633,7 @@ async fn one_transition_is_executed_once_and_the_next_waits_for_the_cooldown() {
     let listed = activities(&emulator, &resource_id, case).await;
     assert_eq!(
         listed.len(),
-        1,
+        2,
         "case {case:?}: expected a breach inside the cooldown to record no activity, \
          got {listed:?}"
     );
@@ -1145,14 +1162,17 @@ async fn not_scaled_reasons(emulator: &Emulator, resource_id: &str, case: &str) 
 
 /// What each activity that MOVED capacity says it set the capacity to, oldest first.
 ///
-/// A decision that moved no capacity reports the reason it was withheld
-/// (`ScalingActivity$NotScaledReasons`), so the movements are the activities that carry none:
-/// this is the log of what the successive executions really did to the resource.
+/// Two kinds of activity are not such a movement: the record of the INVOCATION an alarm breach
+/// raised, which names the trigger rather than a capacity, and a decision that moved nothing,
+/// which is that same record carrying the reason it was withheld
+/// (`ScalingActivity$NotScaledReasons`). So the movements are the activities that are neither,
+/// and this is the log of what the successive executions really did to the resource.
 async fn movement_descriptions(emulator: &Emulator, resource_id: &str, case: &str) -> Vec<String> {
     let mut listed = activities(emulator, resource_id, case).await;
     listed.reverse();
     listed
         .iter()
+        .filter(|activity| !is_policy_invocation(activity))
         .filter(|activity| activity["NotScaledReasons"] == Value::Null)
         .map(|activity| {
             activity["Description"]
@@ -1163,152 +1183,181 @@ async fn movement_descriptions(emulator: &Emulator, resource_id: &str, case: &st
         .collect()
 }
 
-#[tokio::test]
-async fn a_breach_that_does_not_let_up_moves_the_target_once_per_transition() {
-    for row in CONTINUING_CATALOG {
-        let case = row.case;
-        let emulator = Emulator::empty();
-        let cluster = "continuing";
-        let service = "web";
-        let resource_id = emulator
-            .given_ecs_service(cluster, service, row.starting)
-            .await;
-        register(&emulator, &resource_id, row.min, row.max, case).await;
-        let policy_arn = put_step_policy(
-            &emulator,
-            &resource_id,
-            "step-policy",
-            json!({
-                "AdjustmentType": row.adjustment_type,
-                "StepAdjustments": step_adjustments(row.steps),
-                "Cooldown": row.cooldown,
-            }),
-            case,
-        )
-        .await;
-        let alarm_name = "continuing-alarm";
-        given_continuing_alarm(
-            &emulator,
-            alarm_name,
-            &policy_arn,
-            row.comparison_operator,
-            case,
-        )
-        .await;
+/// The row of [`CONTINUING_CATALOG`] whose `case` is `case`.
+///
+/// The catalog stays ONE table — it is what states the class the rule has to hold over — while
+/// each row is driven by a test of its own, so no single test carries the whole table's runtime.
+fn continuing_row(case: &str) -> &'static ContinuingRow {
+    CONTINUING_CATALOG
+        .iter()
+        .find(|row| row.case == case)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a row of CONTINUING_CATALOG"))
+}
 
-        // The alarm's transition into `ALARM` executes the policy, so the capacity moves by the
-        // step whose interval the breach falls in.
-        let first = *row.capacities.first().expect("a row names a capacity");
-        let reached = await_while_breaching(
+/// Drive ONE row of [`CONTINUING_CATALOG`] and assert the rule on it.
+async fn drive_continuing(row: &ContinuingRow) {
+    let case = row.case;
+    let emulator = Emulator::empty();
+    let cluster = "continuing";
+    let service = "web";
+    let resource_id = emulator
+        .given_ecs_service(cluster, service, row.starting)
+        .await;
+    register(&emulator, &resource_id, row.min, row.max, case).await;
+    let policy_arn = put_step_policy(
+        &emulator,
+        &resource_id,
+        "step-policy",
+        json!({
+            "AdjustmentType": row.adjustment_type,
+            "StepAdjustments": step_adjustments(row.steps),
+            "Cooldown": row.cooldown,
+        }),
+        case,
+    )
+    .await;
+    let alarm_name = "continuing-alarm";
+    given_continuing_alarm(
+        &emulator,
+        alarm_name,
+        &policy_arn,
+        row.comparison_operator,
+        case,
+    )
+    .await;
+
+    // The alarm's transition into `ALARM` executes the policy, so the capacity moves by the
+    // step whose interval the breach falls in.
+    let first = *row.capacities.first().expect("a row names a capacity");
+    let reached = await_while_breaching(
+        &emulator,
+        cluster,
+        service,
+        row.breach,
+        first,
+        CONTINUING_WAIT,
+        case,
+    )
+    .await;
+    assert_eq!(
+        reached, first,
+        "case {case:?}: expected the alarm's transition into ALARM to drive the ECS \
+         desiredCount to {first}, got {reached:?}"
+    );
+
+    // And then it HOLDS. The metric goes on breaching and the alarm goes on being graded,
+    // but it does not change state again, so there is no further action to execute: one
+    // transition is one step adjustment, not one per evaluation.
+    let held = watch_while_breaching(
+        &emulator,
+        cluster,
+        service,
+        row.breach,
+        first,
+        QUIET_WATCH,
+        case,
+    )
+    .await;
+    assert_eq!(
+        held, first,
+        "case {case:?}: expected the capacity to hold at {first} while the alarm merely \
+         stays in ALARM, got {held:?}"
+    );
+    let state = alarm_state(&emulator, alarm_name, case).await;
+    assert_eq!(
+        state, "ALARM",
+        "case {case:?}: expected the alarm to have been breaching throughout the watch, \
+         got {state:?}"
+    );
+
+    // The next step comes from the next TRANSITION: the breach lets up, the alarm leaves
+    // `ALARM`, and the still-breaching series puts it back there. A transition that lands
+    // inside the policy's wait is netted against the movement in flight and adds nothing,
+    // so it is the first one after that wait which applies the step.
+    for expected in row.capacities.iter().skip(1) {
+        let moved = await_through_fresh_transitions(
             &emulator,
             cluster,
             service,
-            row.breach,
-            first,
-            CONTINUING_WAIT,
-            case,
-        )
-        .await;
-        assert_eq!(
-            reached, first,
-            "case {case:?}: expected the alarm's transition into ALARM to drive the ECS \
-             desiredCount to {first}, got {reached:?}"
-        );
-
-        // And then it HOLDS. The metric goes on breaching and the alarm goes on being graded,
-        // but it does not change state again, so there is no further action to execute: one
-        // transition is one step adjustment, not one per evaluation.
-        let held = watch_while_breaching(
-            &emulator,
-            cluster,
-            service,
-            row.breach,
-            first,
-            QUIET_WATCH,
-            case,
-        )
-        .await;
-        assert_eq!(
-            held, first,
-            "case {case:?}: expected the capacity to hold at {first} while the alarm merely \
-             stays in ALARM, got {held:?}"
-        );
-        let state = alarm_state(&emulator, alarm_name, case).await;
-        assert_eq!(
-            state, "ALARM",
-            "case {case:?}: expected the alarm to have been breaching throughout the watch, \
-             got {state:?}"
-        );
-
-        // The next step comes from the next TRANSITION: the breach lets up, the alarm leaves
-        // `ALARM`, and the still-breaching series puts it back there. A transition that lands
-        // inside the policy's wait is netted against the movement in flight and adds nothing,
-        // so it is the first one after that wait which applies the step.
-        for expected in row.capacities.iter().skip(1) {
-            let moved = await_through_fresh_transitions(
-                &emulator,
-                cluster,
-                service,
-                alarm_name,
-                row.breach,
-                *expected,
-                case,
-            )
-            .await;
-            assert_eq!(
-                moved, *expected,
-                "case {case:?}: expected a fresh transition into ALARM to drive the ECS \
-                 desiredCount to {expected}, got {moved:?}"
-            );
-        }
-
-        // The last capacity is the bound the registered window stops the policy at, so a
-        // transition after it is DECIDED and withheld, which is what the reason the model names
-        // says about it — "Application Auto Scaling will not scale capacity to values that are
-        // outside of the minimum and maximum range".
-        let withheld = await_withheld_reason(
-            &emulator,
-            &resource_id,
             alarm_name,
             row.breach,
-            row.reason_code,
+            *expected,
             case,
         )
         .await;
         assert_eq!(
-            withheld["Code"].as_str().unwrap_or_default(),
-            row.reason_code,
-            "case {case:?}: expected a later transition to be withheld as {}, got {withheld:?}",
-            row.reason_code
-        );
-        let last = *row.capacities.last().expect("a row names a capacity");
-        assert_eq!(
-            withheld["CurrentCapacity"].as_i64(),
-            Some(last),
-            "case {case:?}: expected the withheld decision to report the capacity the climb \
-             ended at, got {withheld:?}"
-        );
-        let settled = emulator.ecs_desired_count(cluster, service).await;
-        assert_eq!(
-            settled, last,
-            "case {case:?}: expected the registered window to stop the climb at {last}, \
-             got {settled:?}"
-        );
-
-        // And each of those executions is one movement of the log, in the order they happened:
-        // one per transition the policy was executed for, and none for the evaluations in
-        // between.
-        let expected: Vec<String> = row
-            .capacities
-            .iter()
-            .map(|capacity| format!("Setting desired count to {capacity}."))
-            .collect();
-        let moved = movement_descriptions(&emulator, &resource_id, case).await;
-        assert_eq!(
-            moved, expected,
-            "case {case:?}: expected one scaling activity per transition, got {moved:?}"
+            moved, *expected,
+            "case {case:?}: expected a fresh transition into ALARM to drive the ECS \
+             desiredCount to {expected}, got {moved:?}"
         );
     }
+
+    // The last capacity is the bound the registered window stops the policy at, so a
+    // transition after it is DECIDED and withheld, which is what the reason the model names
+    // says about it — "Application Auto Scaling will not scale capacity to values that are
+    // outside of the minimum and maximum range".
+    let withheld = await_withheld_reason(
+        &emulator,
+        &resource_id,
+        alarm_name,
+        row.breach,
+        row.reason_code,
+        case,
+    )
+    .await;
+    assert_eq!(
+        withheld["Code"].as_str().unwrap_or_default(),
+        row.reason_code,
+        "case {case:?}: expected a later transition to be withheld as {}, got {withheld:?}",
+        row.reason_code
+    );
+    let last = *row.capacities.last().expect("a row names a capacity");
+    assert_eq!(
+        withheld["CurrentCapacity"].as_i64(),
+        Some(last),
+        "case {case:?}: expected the withheld decision to report the capacity the climb \
+         ended at, got {withheld:?}"
+    );
+    let settled = emulator.ecs_desired_count(cluster, service).await;
+    assert_eq!(
+        settled, last,
+        "case {case:?}: expected the registered window to stop the climb at {last}, \
+         got {settled:?}"
+    );
+
+    // And each of those executions is one movement of the log, in the order they happened:
+    // one per transition the policy was executed for, and none for the evaluations in
+    // between.
+    let expected: Vec<String> = row
+        .capacities
+        .iter()
+        .map(|capacity| format!("Setting desired count to {capacity}."))
+        .collect();
+    let moved = movement_descriptions(&emulator, &resource_id, case).await;
+    assert_eq!(
+        moved, expected,
+        "case {case:?}: expected one scaling activity per transition, got {moved:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_breach_of_one_task_per_transition_climbs_to_the_ceiling() {
+    drive_continuing(continuing_row("one task per transition to the ceiling")).await;
+}
+
+#[tokio::test]
+async fn a_breach_of_two_tasks_per_transition_climbs_one_wait_apart() {
+    drive_continuing(continuing_row("two tasks per transition, one wait apart")).await;
+}
+
+#[tokio::test]
+async fn a_breach_of_three_tasks_per_transition_descends_to_the_floor() {
+    drive_continuing(continuing_row("three tasks per transition down to the floor")).await;
+}
+
+#[tokio::test]
+async fn a_percentage_breach_moves_by_the_capacity_each_execution_finds() {
+    drive_continuing(continuing_row("a percentage of the capacity each execution finds")).await;
 }
 
 #[tokio::test]
@@ -1989,135 +2038,166 @@ async fn await_successful_activity(
     }
 }
 
+/// The row of [`SETTLED_CATALOG`] whose `case` is `case`. See [`continuing_row`].
+fn settled_row(case: &str) -> &'static SettledRow {
+    SETTLED_CATALOG
+        .iter()
+        .find(|row| row.case == case)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a row of SETTLED_CATALOG"))
+}
+
+/// Drive ONE row of [`SETTLED_CATALOG`] and assert the rule on it.
+async fn drive_settled(row: &SettledRow) {
+    let case = row.case;
+    let emulator = Emulator::empty();
+    let cluster = "settling";
+    let service = "web";
+    let resource_id = emulator
+        .given_ecs_service(cluster, service, row.starting)
+        .await;
+    register(&emulator, &resource_id, row.min, row.max, case).await;
+    let policy_arn = put_step_policy(
+        &emulator,
+        &resource_id,
+        "step-policy",
+        json!({
+            "AdjustmentType": row.adjustment_type,
+            "StepAdjustments": step_adjustments(row.steps),
+            // No wait at all, so nothing but the one-action-per-transition rule can be what
+            // keeps the breach from being applied again.
+            "Cooldown": 0,
+        }),
+        case,
+    )
+    .await;
+    let alarm_name = "settling-alarm";
+    given_continuing_alarm(
+        &emulator,
+        alarm_name,
+        &policy_arn,
+        row.comparison_operator,
+        case,
+    )
+    .await;
+
+    // The breach moves the ECS service's desired count once, and the cluster then has to
+    // make that count real.
+    let desired = await_while_breaching(
+        &emulator,
+        cluster,
+        service,
+        row.breach,
+        row.capacity,
+        CONTINUING_WAIT,
+        case,
+    )
+    .await;
+    assert_eq!(
+        desired, row.capacity,
+        "case {case:?}: expected the breach to move the ECS desiredCount to {}, \
+         got {desired:?}",
+        row.capacity
+    );
+    let running = await_while_breaching_running(
+        &emulator,
+        cluster,
+        service,
+        row.breach,
+        row.capacity,
+        case,
+    )
+    .await;
+    assert_eq!(
+        running, row.capacity,
+        "case {case:?}: expected ECS to report {} tasks running, got {running:?}",
+        row.capacity
+    );
+
+    // So the movement that set that count settles terminal: `Successful`, with the
+    // `EndTime` of the instant it was fulfilled at and the `Description` of the change it
+    // made.
+    let settled = await_successful_activity(&emulator, &resource_id, row.breach, case).await;
+    assert_eq!(
+        settled["StatusCode"],
+        json!(SUCCESSFUL),
+        "case {case:?}: expected the fulfilled movement to report {SUCCESSFUL}, \
+         got {settled:?}"
+    );
+    assert_eq!(
+        settled["Description"],
+        json!(format!("Setting desired count to {}.", row.capacity)),
+        "case {case:?}: expected the movement's own Description, got {settled:?}"
+    );
+    let start = settled["StartTime"].as_f64().unwrap_or_default();
+    let end = settled["EndTime"].as_f64().unwrap_or_else(|| {
+        panic!("case {case:?}: expected a fulfilled movement to carry an EndTime, got {settled:?}")
+    });
+    assert!(
+        end >= start,
+        "case {case:?}: expected EndTime {end} at or after StartTime {start}, got {settled:?}"
+    );
+
+    // And it STAYS successful while the metric goes on breaching: the alarm does not
+    // transition again, so no later movement displaces this one and the log a client polls
+    // really does hold a successful activity for the capacity that moved.
+    let held = watch_while_breaching(
+        &emulator,
+        cluster,
+        service,
+        row.breach,
+        row.capacity,
+        QUIET_WATCH,
+        case,
+    )
+    .await;
+    assert_eq!(
+        held, row.capacity,
+        "case {case:?}: expected the capacity to hold at {} while the alarm stays in ALARM, \
+         got {held:?}",
+        row.capacity
+    );
+    let listed = activities(&emulator, &resource_id, case).await;
+    let successful: Vec<&Value> = listed
+        .iter()
+        .filter(|activity| activity["StatusCode"] == json!(SUCCESSFUL))
+        .collect();
+    assert_eq!(
+        successful.len(),
+        2,
+        "case {case:?}: expected the fulfilled movement and the invocation that issued it \
+         to be the successful activities, got {listed:?}"
+    );
+    assert_eq!(
+        listed.len(),
+        2,
+        "case {case:?}: expected the breach to record the invocation and its movement in \
+         all, got {listed:?}"
+    );
+}
+
 #[tokio::test]
-async fn a_sustained_breach_settles_one_successful_activity() {
-    for row in SETTLED_CATALOG {
-        let case = row.case;
-        let emulator = Emulator::empty();
-        let cluster = "settling";
-        let service = "web";
-        let resource_id = emulator
-            .given_ecs_service(cluster, service, row.starting)
-            .await;
-        register(&emulator, &resource_id, row.min, row.max, case).await;
-        let policy_arn = put_step_policy(
-            &emulator,
-            &resource_id,
-            "step-policy",
-            json!({
-                "AdjustmentType": row.adjustment_type,
-                "StepAdjustments": step_adjustments(row.steps),
-                // No wait at all, so nothing but the one-action-per-transition rule can be what
-                // keeps the breach from being applied again.
-                "Cooldown": 0,
-            }),
-            case,
-        )
-        .await;
-        let alarm_name = "settling-alarm";
-        given_continuing_alarm(
-            &emulator,
-            alarm_name,
-            &policy_arn,
-            row.comparison_operator,
-            case,
-        )
-        .await;
+async fn a_sustained_scale_out_by_a_task_count_settles_its_activity() {
+    drive_settled(settled_row("a scale out by a task count")).await;
+}
 
-        // The breach moves the ECS service's desired count once, and the cluster then has to
-        // make that count real.
-        let desired = await_while_breaching(
-            &emulator,
-            cluster,
-            service,
-            row.breach,
-            row.capacity,
-            CONTINUING_WAIT,
-            case,
-        )
-        .await;
-        assert_eq!(
-            desired, row.capacity,
-            "case {case:?}: expected the breach to move the ECS desiredCount to {}, \
-             got {desired:?}",
-            row.capacity
-        );
-        let running = await_while_breaching_running(
-            &emulator,
-            cluster,
-            service,
-            row.breach,
-            row.capacity,
-            case,
-        )
-        .await;
-        assert_eq!(
-            running, row.capacity,
-            "case {case:?}: expected ECS to report {} tasks running, got {running:?}",
-            row.capacity
-        );
+#[tokio::test]
+async fn a_sustained_scale_out_to_an_exact_capacity_settles_its_activity() {
+    drive_settled(settled_row("a scale out to an exact capacity")).await;
+}
 
-        // So the movement that set that count settles terminal: `Successful`, with the
-        // `EndTime` of the instant it was fulfilled at and the `Description` of the change it
-        // made.
-        let settled = await_successful_activity(&emulator, &resource_id, row.breach, case).await;
-        assert_eq!(
-            settled["StatusCode"],
-            json!(SUCCESSFUL),
-            "case {case:?}: expected the fulfilled movement to report {SUCCESSFUL}, \
-             got {settled:?}"
-        );
-        assert_eq!(
-            settled["Description"],
-            json!(format!("Setting desired count to {}.", row.capacity)),
-            "case {case:?}: expected the movement's own Description, got {settled:?}"
-        );
-        let start = settled["StartTime"].as_f64().unwrap_or_default();
-        let end = settled["EndTime"].as_f64().unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected a fulfilled movement to carry an EndTime, got {settled:?}"
-            )
-        });
-        assert!(
-            end >= start,
-            "case {case:?}: expected EndTime {end} at or after StartTime {start}, got {settled:?}"
-        );
+#[tokio::test]
+async fn a_sustained_scale_out_by_a_percentage_settles_its_activity() {
+    drive_settled(settled_row("a scale out by a percentage")).await;
+}
 
-        // And it STAYS successful while the metric goes on breaching: the alarm does not
-        // transition again, so no later movement displaces this one and the log a client polls
-        // really does hold a successful activity for the capacity that moved.
-        let held = watch_while_breaching(
-            &emulator,
-            cluster,
-            service,
-            row.breach,
-            row.capacity,
-            QUIET_WATCH,
-            case,
-        )
-        .await;
-        assert_eq!(
-            held, row.capacity,
-            "case {case:?}: expected the capacity to hold at {} while the alarm stays in ALARM, \
-             got {held:?}",
-            row.capacity
-        );
-        let listed = activities(&emulator, &resource_id, case).await;
-        let successful: Vec<&Value> = listed
-            .iter()
-            .filter(|activity| activity["StatusCode"] == json!(SUCCESSFUL))
-            .collect();
-        assert_eq!(
-            successful.len(),
-            1,
-            "case {case:?}: expected exactly one successful activity, got {listed:?}"
-        );
-        assert_eq!(
-            listed.len(),
-            1,
-            "case {case:?}: expected the breach to record one activity in all, got {listed:?}"
-        );
-    }
+#[tokio::test]
+async fn a_sustained_scale_in_by_a_task_count_settles_its_activity() {
+    drive_settled(settled_row("a scale in by a task count")).await;
+}
+
+#[tokio::test]
+async fn a_sustained_scale_out_clamped_at_the_ceiling_settles_its_activity() {
+    drive_settled(settled_row("a scale out clamped at the registered ceiling")).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -2640,6 +2720,7 @@ async fn drive_twin(row: &TwinRow) {
     let listed = activities(&emulator, &resource_id, case).await;
     let by_control: Vec<String> = listed
         .iter()
+        .filter(|activity| !is_policy_invocation(activity))
         .filter_map(|activity| activity["Cause"].as_str())
         .filter(|cause| cause.ends_with(&format!("triggered policy {CONTROL_POLICY}")))
         .map(ToString::to_string)
@@ -2647,16 +2728,35 @@ async fn drive_twin(row: &TwinRow) {
     assert_eq!(
         by_control.len(),
         1,
-        "case {case:?}: expected exactly one activity caused by the control policy's one \
+        "case {case:?}: expected exactly one movement caused by the control policy's one \
          transition, got {by_control:?}"
     );
 }
 
+/// The row of `catalog` whose `case` is `case`. See [`continuing_row`].
+fn twin_row(catalog: &'static [TwinRow], case: &str) -> &'static TwinRow {
+    catalog
+        .iter()
+        .find(|row| row.case == case)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a row of the twin catalog"))
+}
+
 #[tokio::test]
-async fn a_policy_triggered_inside_another_policys_wait_adds_one_adjustment_and_no_more() {
-    for row in TWIN_NETTED_CATALOG {
-        drive_twin(row).await;
-    }
+async fn a_plus_two_policy_inside_a_plus_one_policys_wait_adds_one_adjustment_and_no_more() {
+    drive_twin(twin_row(
+        TWIN_NETTED_CATALOG,
+        "a +2 policy triggered inside a +1 policy's hour-long wait",
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn a_plus_three_policy_inside_a_plus_two_policys_wait_adds_one_adjustment_and_no_more() {
+    drive_twin(twin_row(
+        TWIN_NETTED_CATALOG,
+        "a +3 policy triggered inside a +2 policy's half-hour wait",
+    ))
+    .await;
 }
 
 #[tokio::test]
@@ -3271,11 +3371,13 @@ async fn drive_resumed(row: &ResumedRow) {
         "case {case:?}: expected one activity for the other direction and one for the resumed \
          action, got {moved:?}"
     );
-    // Each of them names the alarm that caused it and the policy that alarm triggered.
+    // Each MOVEMENT names the alarm that caused it and the policy that alarm triggered; the
+    // record of each invocation names the same cause beside it.
     let mut listed = activities(&emulator, &resource_id, case).await;
     listed.reverse();
     let causes: Vec<String> = listed
         .iter()
+        .filter(|activity| !is_policy_invocation(activity))
         .map(|activity| activity["Cause"].as_str().unwrap_or_default().to_string())
         .collect();
     assert_eq!(
@@ -3284,7 +3386,17 @@ async fn drive_resumed(row: &ResumedRow) {
             alarm_triggered_cause(OTHER_ALARM, OTHER_POLICY),
             alarm_triggered_cause(HELD_ALARM, HELD_POLICY),
         ],
-        "case {case:?}: expected each activity to name its own alarm and policy, got {causes:?}"
+        "case {case:?}: expected each movement to name its own alarm and policy, got {causes:?}"
+    );
+    let invocation_causes: Vec<String> = listed
+        .iter()
+        .filter(|activity| is_policy_invocation(activity))
+        .map(|activity| activity["Cause"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        invocation_causes, causes,
+        "case {case:?}: expected one invocation record per movement, naming the same causes, \
+         got {invocation_causes:?}"
     );
 }
 

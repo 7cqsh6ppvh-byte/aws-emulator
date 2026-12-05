@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::emulator::{Emulator, PolicyAlarm};
+use crate::emulator::{is_policy_invocation, Emulator, PolicyAlarm};
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
 const NAMESPACE: &str = "ecs";
@@ -325,12 +325,13 @@ async fn a_breach_is_clamped_into_the_window_registered_when_it_is_dispatched() 
              movement was clamped into"
         );
 
-        // The movement is the one activity of the target, and it names the capacity it set.
+        // The movement is one of the two activities the invocation left, and it names the
+        // capacity it set; the record of the invocation itself is the other.
         let listed = activities(&emulator, &resource_id, case).await;
         assert_eq!(
             listed.len(),
-            1,
-            "case {case:?}: expected exactly one scaling activity, got {listed:?}"
+            2,
+            "case {case:?}: expected the invocation and the movement it issued, got {listed:?}"
         );
         let expected_description = format!("Setting desired count to {}.", row.capacity);
         assert_eq!(
@@ -409,9 +410,19 @@ async fn each_breach_of_one_policy_is_clamped_into_the_window_of_its_own_instant
     }
 
     let listed = activities(&emulator, &resource_id, case).await;
+    let movements: Vec<&Value> = listed
+        .iter()
+        .filter(|activity| !is_policy_invocation(activity))
+        .collect();
+    assert_eq!(
+        movements.len(),
+        3,
+        "case {case:?}: expected one movement per breach, got {listed:?}"
+    );
     assert_eq!(
         listed.len(),
-        3,
-        "case {case:?}: expected one scaling activity per breach, got {listed:?}"
+        6,
+        "case {case:?}: expected each breach to record its invocation beside its movement, \
+         got {listed:?}"
     );
 }

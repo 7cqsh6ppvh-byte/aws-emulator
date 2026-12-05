@@ -39,7 +39,9 @@
 //!    window, not of the window that was in force when the policy was put. An adjustment that
 //!    overshoots a bound is still PERFORMED, at the bound;
 //! 4. set the capacity of the resource the target scales, in the service that owns it; and
-//! 5. record the movement as a scaling activity, which `DescribeScalingActivities` reports.
+//! 5. record the INVOCATION as a scaling activity ([`record_invocation`]) and, where the
+//!    decision moved capacity, the movement as a scaling activity of its own, both of which
+//!    `DescribeScalingActivities` reports.
 //!
 //! The pass is owed by the CLOCK and not by any request: the alarm transitioned at an instant
 //! in the past, so the execution was due then, whether or not anybody called this service
@@ -1522,8 +1524,9 @@ fn wait_measured_from(
         .map_or(started, |ended| ended.max(started))
 }
 
-/// Perform one movement: consume the transition, set the capacity, record the activity — which
-/// is what queues the capacity the resource is owed — record the scaling decision it settles for
+/// Perform one movement: consume the transition, set the capacity, record the invocation
+/// ([`record_invocation`]) and the movement's own activity — which is what queues the capacity the
+/// resource is owed — record the scaling decision it settles for
 /// the target's policies, and start this policy's cooldown, or CONTINUE the one this movement
 /// delivers the remainder of ([`Movement::continues_wait_from`]).
 fn perform_movement(
@@ -1572,6 +1575,17 @@ fn perform_movement(
         .targets
         .get(&policy.key.target)
         .map_or(base, |target| target.current_capacity);
+    // The INVOCATION, recorded before the movement it issued so that the sizing activity is
+    // the newer of the pair. See [`record_invocation`].
+    record_invocation(
+        store,
+        &policy.key.target,
+        &cause,
+        capacity,
+        super::ACTIVITY_SUCCESSFUL,
+        Vec::new(),
+        moved_at,
+    );
     store.record_capacity_change(&policy.key.target, held, capacity, cause, moved_at);
     if let Some(target) = store.targets.get_mut(&policy.key.target) {
         target.current_capacity = capacity;
@@ -1683,10 +1697,53 @@ fn breach_cause(policy: &FiringPolicy, breach: &Breach) -> String {
     )
 }
 
-/// What this service DESCRIBES a decision taken on an alarm breach as, for a decision that
-/// moved no capacity: the fixed text a not-scaled activity carries, which names the trigger
-/// rather than a movement — there is none to name.
-const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+/// What this service DESCRIBES the INVOCATION an alarm breach raised as: the fixed text that
+/// names the trigger rather than a capacity — what this record reports is that the policy was
+/// invoked, so it says the same thing whether the decision moved capacity or was withheld.
+const POLICY_INVOCATION_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+
+/// Record the INVOCATION an alarm breach raised on a policy, as the activity that reports the
+/// invocation ITSELF.
+///
+/// One invocation leaves one such record, beside the capacity-sizing activity a decision that
+/// MOVED capacity records as well
+/// ([`ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState::record_capacity_change`]).
+/// The two report different things, which is why an invocation that scaled leaves both: the
+/// sizing activity reports a capacity CHANGE, so it is outstanding until the service owning the
+/// scaled resource has realised that capacity ([`super::capacity_fulfilment`]) and reaches no
+/// terminal status at all on a resource that never does; this record reports that the alarm
+/// invoked the policy and the decision was issued, which this service decides by itself and is
+/// therefore settled at the instant it is recorded, whatever the owning service still has to
+/// do. So a policy that really acted leaves a terminal activity in the ledger even where the
+/// capacity it asked for is never realised.
+///
+/// `status_code` is what the decision came to: `Successful` for an invocation that issued a
+/// capacity change, and the `Failed` of one a registered bound withheld, which additionally
+/// carries the reason that bound is reported as. A withheld decision never started, so it ends
+/// at no instant and is reported only to a caller that asks for not-scaled activities; an
+/// invocation that issued a change ends at the instant it issued it.
+fn record_invocation(
+    store: &mut ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState,
+    target: &TargetKey,
+    cause: &str,
+    capacity: i32,
+    status_code: &str,
+    not_scaled_reasons: Vec<NotScaledReason>,
+    at: SystemTime,
+) {
+    store.record_activity(
+        target,
+        at,
+        super::ActivityEntry {
+            description: POLICY_INVOCATION_DESCRIPTION.to_string(),
+            cause: cause.to_string(),
+            capacity,
+            status_code: status_code.to_string(),
+            status_message: None,
+            not_scaled_reasons,
+        },
+    );
+}
 
 /// Record the decision a breach produced no movement for as the not-scaled activity the
 /// model describes: `StatusCode` `Failed`, the fixed description, and the reason code beside
@@ -1723,17 +1780,14 @@ fn record_not_scaled(
         return;
     }
     let capacity = reported.current_capacity.unwrap_or_default();
-    store.record_activity(
+    record_invocation(
+        store,
         &policy.key.target,
+        &breach_cause(policy, breach),
+        capacity,
+        super::ACTIVITY_FAILED,
+        vec![reported],
         SystemTime::now().max(now),
-        super::ActivityEntry {
-            description: NOT_SCALED_DESCRIPTION.to_string(),
-            cause: breach_cause(policy, breach),
-            capacity,
-            status_code: super::ACTIVITY_FAILED.to_string(),
-            status_message: None,
-            not_scaled_reasons: vec![reported],
-        },
     );
 }
 

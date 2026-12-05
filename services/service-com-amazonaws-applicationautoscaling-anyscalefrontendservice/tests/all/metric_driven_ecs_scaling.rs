@@ -414,7 +414,8 @@ async fn a_metric_driven_policy_scales_an_ecs_service_running_on_launched_ec2_ca
     );
 
     // The negative leg: the twin nothing published for stays in INSUFFICIENT_DATA, and the
-    // whole scenario records exactly ONE scaling activity — the one the FED alarm caused.
+    // whole scenario records exactly ONE policy invocation — the one the FED alarm raised —
+    // which is the pair of activities below.
     let unfed = awaited_alarm_state(&emulator, UNFED_ALARM, "INSUFFICIENT_DATA").await;
     assert_eq!(
         unfed, "INSUFFICIENT_DATA",
@@ -428,14 +429,20 @@ async fn a_metric_driven_policy_scales_an_ecs_service_running_on_launched_ec2_ca
         let listed = activities(&emulator, &resource_id).await;
         assert_eq!(
             listed.len(),
-            1,
-            "expected the fed alarm's scale-out to be the only scaling activity, got {listed:?}"
+            2,
+            "expected the fed alarm's scale-out and the invocation that issued it to be the \
+             only scaling activities, got {listed:?}"
         );
         let cause = listed[0]["Cause"].as_str().unwrap_or_default().to_string();
         assert_eq!(
             cause,
             format!("monitor alarm {FED_ALARM} in state ALARM triggered policy {POLICY}"),
             "expected the one activity to be caused by the fed alarm, got {cause:?}"
+        );
+        assert_eq!(
+            listed[1]["Cause"].as_str().unwrap_or_default().to_string(),
+            cause,
+            "expected the invocation beside it to report the same cause, got {listed:?}"
         );
         assert!(
             !cause.contains(UNFED_ALARM),

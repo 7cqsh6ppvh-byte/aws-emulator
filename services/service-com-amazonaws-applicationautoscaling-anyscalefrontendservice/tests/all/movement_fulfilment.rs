@@ -61,7 +61,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::ACTIVITY_FULFILMENT;
 
-use crate::emulator::{resource_id_for, Emulator};
+use crate::emulator::{
+    is_policy_invocation, resource_id_for, Emulator, POLICY_INVOCATION_DESCRIPTION,
+};
 
 /// The status a movement carries until the owning service has the capacity it set in effect.
 const IN_PROGRESS: &str = "InProgress";
@@ -935,8 +937,11 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
 
         if !row.runs_tasks {
             // The loop's movement landed on an estate with nowhere to run what the count asks
-            // for, so Amazon ECS never realises it: the ledger holds no successful activity for
-            // this target at all, and the newest one is still in flight with no `EndTime`.
+            // for, so Amazon ECS never realises it: the SIZING activity is still in flight with
+            // no `EndTime`, and no movement of this target has succeeded. The INVOCATION that
+            // issued the change is settled all the same — what that record reports is that the
+            // policy acted — so the one successful activity in the ledger is that record
+            // ([`a_policy_invocation_settles_beside_the_sizing_activity_it_issued`]).
             let stalled =
                 watched_status(&emulator, &target, IN_PROGRESS, stalled_watch(), case).await;
             assert_awaiting(&stalled, ECS_NOUN, row.capacity, "ecs", case);
@@ -946,9 +951,15 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
                 .filter(|entry| field(entry, "StatusCode") == SUCCESSFUL)
                 .collect();
             assert!(
-                successful.is_empty(),
-                "case {case:?}: expected no {SUCCESSFUL} activity for a count Amazon ECS \
+                successful.iter().all(|entry| is_policy_invocation(entry)),
+                "case {case:?}: expected no MOVEMENT to be {SUCCESSFUL} for a count Amazon ECS \
                  cannot realise, got {listed:?}"
+            );
+            assert_eq!(
+                successful.len(),
+                1,
+                "case {case:?}: expected the invocation that issued the change to be the one \
+                 {SUCCESSFUL} activity, got {listed:?}"
             );
             continue;
         }
@@ -967,8 +978,8 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
         let held = watched_status(&emulator, &target, SUCCESSFUL, settled_watch(), case).await;
         assert_fulfilled(&held, ECS_NOUN, row.capacity, "ecs", case);
 
-        // Read as a client reads it: the default view of the ledger holds this one movement,
-        // and it is reported as having succeeded.
+        // Read as a client reads it: the default view of the ledger holds this one movement and
+        // the invocation that issued it, and both are reported as having succeeded.
         let listed = activities(&emulator, &target, case).await;
         let successful: Vec<&Value> = listed
             .iter()
@@ -976,8 +987,17 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
             .collect();
         assert_eq!(
             successful.len(),
+            2,
+            "case {case:?}: expected the movement and the invocation that issued it to be the \
+             {SUCCESSFUL} activities in the ledger, got {listed:?}"
+        );
+        assert_eq!(
+            successful
+                .iter()
+                .filter(|entry| is_policy_invocation(entry))
+                .count(),
             1,
-            "case {case:?}: expected exactly one {SUCCESSFUL} activity in the ledger, \
+            "case {case:?}: expected exactly one of them to be the invocation record, \
              got {listed:?}"
         );
     }
@@ -1084,6 +1104,349 @@ async fn a_stalled_movement_settles_once_the_capacity_to_realise_it_arrives() {
              capacity, got {running}",
             row.capacity
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A policy invocation settles beside the sizing activity it issued
+// ---------------------------------------------------------------------------
+//
+// One alarm-driven policy invocation leaves TWO records in the ledger, because they report two
+// different things. The SIZING activity reports a capacity change, so it is outstanding until
+// the owning service has realised that capacity and stays `InProgress` for ever on an estate
+// that cannot (the suites above). The INVOCATION activity reports that the alarm invoked the
+// policy and that the capacity change was issued — which this service decides by itself — so it
+// is terminal at the instant it is recorded: `Successful`, with an `EndTime`, whatever the
+// owning service does with the capacity afterwards.
+//
+// That is the answer `DescribeScalingActivities` owes a client asking "did my policy fire, and
+// did the invocation succeed?": a policy that really moved capacity leaves at least one
+// `Successful` activity even where the new capacity is never realised, so a client filtering the
+// log on that status can tell a policy that was never invoked from one whose target has not
+// caught up.
+//
+// The rows differ in the policy TYPE whose invocation is recorded, in the direction and
+// magnitude of the movement it issues, and in whether the estate can realise that movement at
+// all.
+
+/// Which kind of policy a row's invocation comes from, and so what invokes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InvokedPolicy {
+    /// A `StepScaling` policy, fired by an alarm a client wires to it through its
+    /// `AlarmActions`.
+    Step,
+    /// A `TargetTrackingScaling` policy, fired by one of the alarms the policy itself minted on
+    /// the metric it tracks.
+    TargetTracking,
+}
+
+/// One policy invocation that issued a capacity change.
+struct InvocationRow {
+    case: &'static str,
+    policy: InvokedPolicy,
+    /// Whether the cluster has a container instance to place the tasks on. See
+    /// [`MovementRow::runs_tasks`].
+    runs_tasks: bool,
+    starting: i64,
+    window: (i64, i64),
+    /// The `ScalingAdjustment` of the single step, for an [`InvokedPolicy::Step`] row.
+    adjustment: i64,
+    /// The value of the tracked series, for an [`InvokedPolicy::TargetTracking`] row.
+    measured: f64,
+    /// Where the count lands.
+    capacity: i64,
+}
+
+/// The policy each row below puts, by the type it is.
+const INVOCATION_POLICY_NAME: &str = "invoked";
+
+const INVOCATION_CATALOG: &[InvocationRow] = &[
+    // The estate of the recorded scenario: a step scaling policy scaling out a service whose
+    // cluster has no container instance, so the count it sets is never realised.
+    InvocationRow {
+        case: "a step scaling scale out on a cluster with no container instance",
+        policy: InvokedPolicy::Step,
+        runs_tasks: false,
+        starting: 2,
+        window: (1, 20),
+        adjustment: 6,
+        measured: 0.0,
+        capacity: 8,
+    },
+    // The other direction, by another magnitude, on a cluster that realises the count: the
+    // invocation record is the same record, settled at the same instant.
+    InvocationRow {
+        case: "a step scaling scale in on a cluster with capacity",
+        policy: InvokedPolicy::Step,
+        runs_tasks: true,
+        starting: 5,
+        window: (1, 20),
+        adjustment: -3,
+        measured: 0.0,
+        capacity: 2,
+    },
+    // The other policy TYPE, whose own control loop decides the capacity: 2 * 150 / 50 = 6,
+    // again on the estate that can never realise it.
+    InvocationRow {
+        case: "a target-tracking scale out on a cluster with no container instance",
+        policy: InvokedPolicy::TargetTracking,
+        runs_tasks: false,
+        starting: 2,
+        window: (1, 20),
+        adjustment: 0,
+        measured: 150.0,
+        capacity: 6,
+    },
+];
+
+/// Put the row's policy and arrange for it to be invoked, answering the name of the alarm whose
+/// transition invokes it where the row's client wires one itself.
+async fn given_invoked_policy(
+    emulator: &Emulator,
+    target: &Value,
+    row: &InvocationRow,
+) -> Option<String> {
+    let case = row.case;
+    let mut request = target.clone();
+    request["PolicyName"] = json!(INVOCATION_POLICY_NAME);
+    match row.policy {
+        InvokedPolicy::Step => {
+            request["PolicyType"] = json!("StepScaling");
+            request["StepScalingPolicyConfiguration"] = json!({
+                "AdjustmentType": "ChangeInCapacity",
+                "MetricAggregationType": "Maximum",
+                // Nothing here breaches twice, so the wait a previous activity is given is
+                // named rather than left to its default.
+                "Cooldown": 0,
+                "StepAdjustments": [
+                    {"MetricIntervalUpperBound": 0.0, "ScalingAdjustment": row.adjustment},
+                ],
+            });
+        }
+        InvokedPolicy::TargetTracking => {
+            request["PolicyType"] = json!("TargetTrackingScaling");
+            request["TargetTrackingScalingPolicyConfiguration"] = json!({
+                "TargetValue": TRACKED_TARGET_VALUE,
+                "ScaleOutCooldown": 0,
+                "ScaleInCooldown": 0,
+                "CustomizedMetricSpecification": {
+                    "Namespace": METRIC_NAMESPACE,
+                    "MetricName": TRACKED_METRIC_NAME,
+                    "Dimensions": [{"Name": "ServiceName", "Value": SERVICE}],
+                    "Statistic": TRACKED_STATISTIC,
+                },
+            });
+        }
+    }
+    let (status, body) = emulator.call("PutScalingPolicy", request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutScalingPolicy to answer 200, got {status} {body:?}"
+    );
+    if row.policy == InvokedPolicy::TargetTracking {
+        // The policy minted its own alarms on the metric it tracks, so publishing the series is
+        // what puts one of them in `ALARM`.
+        publish_tracked_load(emulator, row.measured, case).await;
+        return None;
+    }
+    let policy_arn = body["PolicyARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a PolicyARN, got {body:?}"))
+        .to_string();
+    // The alarm a client wires itself: its actions name the policy's ARN, and the published
+    // value sits below the threshold it compares against.
+    let alarm_name = format!("{}-alarm", case.replace(' ', "-"));
+    let (status, body) = emulator
+        .call_cloudwatch(
+            "PutMetricAlarm",
+            json!({
+                "AlarmName": alarm_name,
+                "Namespace": METRIC_NAMESPACE,
+                "MetricName": METRIC_NAME,
+                "Dimensions": [{"Name": "ServiceName", "Value": SERVICE}],
+                "Statistic": "Maximum",
+                "Period": 10,
+                "EvaluationPeriods": 1,
+                "DatapointsToAlarm": 1,
+                "Threshold": THRESHOLD,
+                "ComparisonOperator": "LessThanThreshold",
+                "TreatMissingData": "notBreaching",
+                "AlarmActions": [policy_arn],
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutMetricAlarm to answer 200, got {status} {body:?}"
+    );
+    let (status, body) = emulator
+        .call_cloudwatch(
+            "PutMetricData",
+            json!({
+                "Namespace": METRIC_NAMESPACE,
+                "MetricData": [{
+                    "MetricName": METRIC_NAME,
+                    "Dimensions": [{"Name": "ServiceName", "Value": SERVICE}],
+                    "Value": PUBLISHED_VALUE,
+                    // The alarm above is evaluated on a sub-minute period, which a series is
+                    // readable at only when it is STORED at that resolution
+                    // (`MetricDatum$StorageResolution`).
+                    "StorageResolution": 1,
+                }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutMetricData to answer 200, got {status} {body:?}"
+    );
+    Some(alarm_name)
+}
+
+/// The two activities one invocation left for `target`: the capacity-sizing record and the
+/// invocation record, told apart by the `Description` only the latter carries.
+async fn invocation_pair(emulator: &Emulator, target: &Value, case: &str) -> (Value, Value) {
+    let listed = activities(emulator, target, case).await;
+    let invocations: Vec<&Value> = listed
+        .iter()
+        .filter(|activity| is_policy_invocation(activity))
+        .collect();
+    assert_eq!(
+        invocations.len(),
+        1,
+        "case {case:?}: expected exactly one invocation record, got {listed:?}"
+    );
+    let sizing: Vec<&Value> = listed
+        .iter()
+        .filter(|activity| !is_policy_invocation(activity))
+        .collect();
+    assert_eq!(
+        sizing.len(),
+        1,
+        "case {case:?}: expected exactly one capacity-sizing record, got {listed:?}"
+    );
+    (sizing[0].clone(), invocations[0].clone())
+}
+
+#[tokio::test]
+async fn a_policy_invocation_settles_beside_the_sizing_activity_it_issued() {
+    for row in INVOCATION_CATALOG {
+        let case = row.case;
+        let emulator = Emulator::empty();
+        let resource_id = if row.runs_tasks {
+            emulator
+                .given_ecs_service(CLUSTER, SERVICE, row.starting)
+                .await
+        } else {
+            emulator
+                .given_ecs_service_without_capacity(CLUSTER, SERVICE, row.starting)
+                .await
+        };
+        let target = target_of(ECS_DIMENSION, &resource_id);
+        register(&emulator, ECS_DIMENSION, &resource_id, row.window, case).await;
+        let alarm_name = given_invoked_policy(&emulator, &target, row).await;
+
+        let moved = await_desired_count(&emulator, row.capacity, BREACH_WAIT).await;
+        assert_eq!(
+            moved, row.capacity,
+            "case {case:?}: expected the invocation to move the ECS desiredCount to {}, \
+             got {moved} (activities {:?})",
+            row.capacity,
+            activities(&emulator, &target, case).await,
+        );
+
+        // The pair the invocation left: the sizing record naming the capacity it set, and the
+        // invocation record naming the trigger, both caused by the same transition.
+        let (sizing, invocation) = invocation_pair(&emulator, &target, case).await;
+        let expected_description = format!("Setting {ECS_NOUN} to {}.", row.capacity);
+        assert_eq!(
+            field(&sizing, "Description"),
+            expected_description,
+            "case {case:?}: expected the sizing record's Description {expected_description:?}, \
+             got {sizing:?}"
+        );
+        assert_eq!(
+            field(&invocation, "Description"),
+            POLICY_INVOCATION_DESCRIPTION,
+            "case {case:?}: expected the invocation record's Description \
+             {POLICY_INVOCATION_DESCRIPTION:?}, got {invocation:?}"
+        );
+        let cause = field(&invocation, "Cause");
+        assert!(
+            cause.contains(INVOCATION_POLICY_NAME),
+            "case {case:?}: expected the invocation's Cause to name the policy \
+             {INVOCATION_POLICY_NAME:?}, got {cause:?}"
+        );
+        if let Some(alarm_name) = &alarm_name {
+            assert!(
+                cause.contains(alarm_name),
+                "case {case:?}: expected the invocation's Cause to name the alarm \
+                 {alarm_name:?}, got {cause:?}"
+            );
+        }
+        assert_eq!(
+            cause,
+            field(&sizing, "Cause"),
+            "case {case:?}: expected both records of one invocation to report the same Cause, \
+             got {invocation:?} beside {sizing:?}"
+        );
+        assert_eq!(
+            invocation["NotScaledReasons"],
+            Value::Null,
+            "case {case:?}: expected an invocation that scaled to carry no NotScaledReasons, \
+             got {invocation:?}"
+        );
+        assert_ne!(
+            invocation["ActivityId"], sizing["ActivityId"],
+            "case {case:?}: expected the two records to carry ActivityIds of their own, \
+             got {invocation:?} beside {sizing:?}"
+        );
+
+        // The invocation's own record is terminal from the instant it was written, and stays so
+        // for the whole of a watch — while the sizing record of an estate that cannot realise
+        // the capacity is still in flight with no `EndTime` throughout.
+        let watch = if row.runs_tasks {
+            settled_watch()
+        } else {
+            stalled_watch()
+        };
+        let deadline = Instant::now() + watch;
+        loop {
+            let (sizing, invocation) = invocation_pair(&emulator, &target, case).await;
+            assert_eq!(
+                field(&invocation, "StatusCode"),
+                SUCCESSFUL,
+                "case {case:?}: expected the invocation that issued the change to report \
+                 {SUCCESSFUL}, got {invocation:?}"
+            );
+            let start = invocation["StartTime"].as_f64().unwrap_or_default();
+            let end = invocation["EndTime"].as_f64().unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected a settled invocation to carry an EndTime, \
+                     got {invocation:?}"
+                )
+            });
+            assert!(
+                end >= start,
+                "case {case:?}: expected EndTime {end} at or after StartTime {start}, \
+                 got {invocation:?}"
+            );
+            if !row.runs_tasks {
+                assert_awaiting(&sizing, ECS_NOUN, row.capacity, "ecs", case);
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+
+        if row.runs_tasks {
+            // And the estate that CAN realise the capacity settles the sizing record too, which
+            // is the second successful activity of the same invocation.
+            let settled =
+                awaited_status(&emulator, &target, SUCCESSFUL, settling_wait(), case).await;
+            assert_fulfilled(&settled, ECS_NOUN, row.capacity, "ecs", case);
+        }
     }
 }
 

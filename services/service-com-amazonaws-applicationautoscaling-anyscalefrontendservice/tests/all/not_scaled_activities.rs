@@ -34,7 +34,10 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
-use super::emulator::{alarm_triggered_cause, Emulator, PolicyAlarm};
+use super::emulator::{
+    alarm_triggered_cause, is_policy_invocation, Emulator, PolicyAlarm,
+    POLICY_INVOCATION_DESCRIPTION,
+};
 
 /// How long a case polls for what the clock performs: well past the quarter-second the
 /// in-process clock waits between passes and the fulfilment span a movement takes.
@@ -49,8 +52,10 @@ const METRIC_NAMESPACE: &str = "AWS/ECS";
 /// See [`METRIC_NAMESPACE`].
 const METRIC_NAME: &str = "CPUUtilization";
 
-/// The description every activity taken on an alarm breach that scaled nothing carries.
-const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+/// The description every activity that records the INVOCATION an alarm breach raised carries,
+/// whether that invocation scaled or a bound withheld the movement
+/// ([`POLICY_INVOCATION_DESCRIPTION`]).
+const NOT_SCALED_DESCRIPTION: &str = POLICY_INVOCATION_DESCRIPTION;
 
 /// One breach a registered bound withholds.
 struct WithheldRow {
@@ -228,15 +233,36 @@ async fn a_decision_a_bound_withholds_is_recorded_as_a_not_scaled_activity() {
              got {delivered}",
             row.delivered
         );
-        let scaled: Vec<Value> = activities(&emulator, &target, true)
-            .await
-            .into_iter()
+        let listed = activities(&emulator, &target, true).await;
+        let scaled: Vec<Value> = listed
+            .iter()
             .filter(|activity| activity["NotScaledReasons"].is_null())
+            .filter(|activity| !is_policy_invocation(activity))
+            .cloned()
             .collect();
         assert_eq!(
             scaled.len(),
             1,
             "case {case:?}: expected the delivered movement to be recorded once, got {scaled:?}"
+        );
+        // And the INVOCATION that delivered it is recorded beside it, settled: what that record
+        // reports is that the policy acted, which this service decided by itself.
+        let invocations: Vec<&Value> = listed
+            .iter()
+            .filter(|activity| {
+                is_policy_invocation(activity) && activity["NotScaledReasons"].is_null()
+            })
+            .collect();
+        assert_eq!(
+            invocations.len(),
+            1,
+            "case {case:?}: expected the invocation that issued the delivered movement to be \
+             recorded once, got {listed:?}"
+        );
+        assert_eq!(
+            invocations[0]["StatusCode"],
+            json!("Successful"),
+            "case {case:?}: expected that invocation to be settled, got {invocations:?}"
         );
     }
 }
@@ -506,9 +532,12 @@ async fn a_decision_a_suspended_direction_withholds_is_delivered_when_the_suspen
             .collect();
         assert_eq!(
             descriptions,
-            vec![format!("Setting desired count to {}.", row.resumed)],
-            "case {case:?}: expected the delivered movement to be the one activity of the \
-             withheld decision, got {listed:?}"
+            vec![
+                format!("Setting desired count to {}.", row.resumed),
+                NOT_SCALED_DESCRIPTION.to_string(),
+            ],
+            "case {case:?}: expected the delivered movement and the invocation that issued it to \
+             be the activities of the withheld decision, got {listed:?}"
         );
         let cause = listed[0]["Cause"].as_str().unwrap_or_default().to_string();
         let expected_cause = alarm_triggered_cause(alarm_name, "the-policy");
@@ -554,10 +583,12 @@ async fn a_decision_a_suspended_direction_withholds_is_delivered_when_the_suspen
             descriptions,
             vec![
                 format!("Setting desired count to {}.", row.transitioned),
+                NOT_SCALED_DESCRIPTION.to_string(),
                 format!("Setting desired count to {}.", row.resumed),
+                NOT_SCALED_DESCRIPTION.to_string(),
             ],
-            "case {case:?}: expected the delivered movement and the fresh transition's own, got \
-             {descriptions:?}"
+            "case {case:?}: expected the delivered movement and the fresh transition's own, each \
+             beside the invocation that issued it, got {descriptions:?}"
         );
     }
 }

@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::emulator::{Emulator, ACCOUNT, REGION};
+use super::emulator::{is_policy_invocation, Emulator, ACCOUNT, REGION};
 
 /// The namespace and dimension every row scales.
 const NAMESPACE: &str = "ecs";
@@ -724,11 +724,21 @@ async fn two_policies_triggered_together_move_the_target_once_by_the_largest_cap
         let by_winner = attributable(winner);
         assert_eq!(
             by_winner.len(),
+            2,
+            "case {case:?}: expected the invocation of {winner:?} and the movement it issued, \
+             got {by_winner:?}"
+        );
+        let movements: Vec<&Value> = by_winner
+            .iter()
+            .filter(|activity| !is_policy_invocation(activity))
+            .collect();
+        assert_eq!(
+            movements.len(),
             1,
-            "case {case:?}: expected exactly one activity attributable to {winner:?}, got \
+            "case {case:?}: expected exactly one movement attributable to {winner:?}, got \
              {by_winner:?}"
         );
-        let activity = &by_winner[0];
+        let activity = movements[0];
         let expected_description = format!("Setting desired count to {}.", row.capacity);
         assert_eq!(
             activity["Description"],
