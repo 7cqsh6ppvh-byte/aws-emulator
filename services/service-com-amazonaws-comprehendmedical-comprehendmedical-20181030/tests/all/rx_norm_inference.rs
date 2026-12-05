@@ -3,8 +3,8 @@
 //! End-to-end tests for RxNorm ontology linking: the synchronous `InferRxNorm`, which
 //! places medication mentions in clinical text and links each one to the RxNorm concepts
 //! it could refer to, and the ASYNCHRONOUS job family that runs that same linking over a
-//! folder of documents (`StartRxNormInferenceJob` and `DescribeRxNormInferenceJob`, at the
-//! end of this file).
+//! folder of documents (`StartRxNormInferenceJob`, `DescribeRxNormInferenceJob`,
+//! `ListRxNormInferenceJobs` and `StopRxNormInferenceJob`, at the end of this file).
 //!
 //! The rule under test is that the answer is computed from the SUBMITTED TEXT: every
 //! reported entity is a stretch of that text, its offsets delimit exactly the characters
@@ -2091,5 +2091,255 @@ async fn a_list_of_rx_norm_jobs_outside_a_modelled_bound_is_refused() {
                 "case {case:?}: an accepted request lists the family's jobs, got {answer}"
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `StopRxNormInferenceJob`: the stop of a job of THIS family, which depends only on
+// whether the job it names has finished — a job still running is asked to stop and ends
+// `STOPPED`, a job that already reached a terminal status has nothing left to stop, and an
+// id this family holds no job for resolves to nothing at all.
+
+/// The whole sentence a stop naming a job that has already finished is refused with: fixed
+/// text that echoes nothing of the request.
+const JOB_ALREADY_TERMINAL: &str = "Job is already in terminal state.";
+
+/// The whole sentence a request naming a job this family holds no record of is refused
+/// with, as the describe tests above assert for the same lookup.
+const JOB_NOT_FOUND: &str = "Could not find specified job.";
+
+/// Stage one document under `s3://{bucket}/in/` so a submission has an input folder to
+/// resolve, and answer with a start body naming it.
+async fn stop_case_body(emulator: &Batch, case: &str, bucket: &str) -> Value {
+    emulator.create_bucket(case, bucket).await;
+    emulator
+        .put_object(
+            case,
+            bucket,
+            "in/note.txt",
+            b"Patient takes metformin 500 mg po BID and aspirin 81 mg daily.",
+        )
+        .await;
+    start_body(
+        json!({"S3Bucket": bucket, "S3Key": "in/"}),
+        json!({"S3Bucket": bucket, "S3Key": "out/"}),
+        vec![("JobName", json!(job_name(case)))],
+    )
+}
+
+/// Ask `job_id` to stop and answer with the status and body.
+async fn stop_job(emulator: &Batch, job_id: &str) -> (u16, Value) {
+    emulator
+        .call("StopRxNormInferenceJob", &json!({"JobId": job_id}))
+        .await
+}
+
+/// Start a job with `body` and ask it to stop, answering with the id of a job whose stop
+/// was ACCEPTED.
+///
+/// A start is answered before the job's own spans elapse, so the stop normally arrives
+/// while the job is still running; on a host slow enough that the job finished first the
+/// stop is refused, and this looks again with a fresh job rather than asserting on how fast
+/// the host ran. The deadline is only here so a wedged run fails instead of hanging.
+async fn job_whose_stop_was_accepted(emulator: &Batch, case: &str, body: &Value) -> String {
+    let started = std::time::Instant::now();
+    loop {
+        let job_id = emulator.start_job(case, body).await;
+        let (status, answer) = stop_job(emulator, &job_id).await;
+        if status == 200 {
+            assert_eq!(
+                answer["JobId"].as_str(),
+                Some(job_id.as_str()),
+                "case {case:?}: an accepted stop answers with the job it stopped, got {answer}"
+            );
+            return job_id;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a stop is either accepted or refused as a client error, got {status} \
+             {answer}"
+        );
+        assert_eq!(
+            answer["Message"].as_str(),
+            Some(JOB_ALREADY_TERMINAL),
+            "case {case:?}: only a finished job is refused, got {answer}"
+        );
+        assert!(
+            started.elapsed() < TERMINAL_DEADLINE,
+            "case {case:?}: no job of this family could be stopped before it finished"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// RULE: a stop of a job that has not finished is accepted and WRITTEN — the job leaves the
+/// run it was in and the clock owes it `STOPPED`, never the status it would have reached on
+/// its own — and a stop repeated while that first one is still pending is the same request
+/// again, so it is accepted and changes nothing.
+#[tokio::test]
+async fn a_stop_of_an_unfinished_rx_norm_job_ends_it_stopped() {
+    let emulator = Batch::new();
+    let case = "a job asked to stop while it runs";
+    let body = stop_case_body(&emulator, case, "rxnorm-stop-running").await;
+
+    let job_id = job_whose_stop_was_accepted(&emulator, case, &body).await;
+
+    // The stop is already recorded when it is answered: the job reports a status its own
+    // stop produced, not one of the statuses a job left alone reaches.
+    let pending = emulator.describe_job(case, &job_id).await;
+    let reported = pending["JobStatus"].as_str().unwrap_or_default();
+    assert!(
+        reported == "STOP_REQUESTED" || reported == "STOPPED",
+        "case {case:?}: an accepted stop takes effect at once, got {pending}"
+    );
+
+    // Asking the same job to stop again is the same request, so it is accepted while the
+    // first stop is still pending and refused once the job has reached `STOPPED`.
+    let (status, answer) = stop_job(&emulator, &job_id).await;
+    if status == 200 {
+        assert_eq!(
+            answer["JobId"].as_str(),
+            Some(job_id.as_str()),
+            "case {case:?}: a repeated stop answers with the same job, got {answer}"
+        );
+    } else {
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a repeated stop is accepted or refused as a client error, got \
+             {status} {answer}"
+        );
+        assert_eq!(
+            answer["Message"].as_str(),
+            Some(JOB_ALREADY_TERMINAL),
+            "case {case:?}: a repeat is only refused once the job finished, got {answer}"
+        );
+    }
+
+    let settled = emulator.poll_until_terminal(case, &job_id).await;
+    assert_eq!(
+        settled["JobStatus"].as_str(),
+        Some("STOPPED"),
+        "case {case:?}: a job whose stop was accepted must end STOPPED, got {settled}"
+    );
+    // What the stop recorded is what every later reader of this family sees, the listing
+    // included — the stop wrote to the one store the family reports from.
+    let listed = list_rx_norm_jobs(&emulator, case, &json!({})).await;
+    let stopped = listed_jobs(&listed)
+        .into_iter()
+        .find(|job| job["JobId"].as_str() == Some(job_id.as_str()))
+        .unwrap_or_else(|| panic!("case {case:?}: expected {job_id} in the listing, got {listed}"));
+    assert_eq!(
+        stopped["JobStatus"].as_str(),
+        Some("STOPPED"),
+        "case {case:?}: the listing reports the stop too, got {stopped}"
+    );
+}
+
+/// RULE: only a job that has not finished has a stop to request, so a stop naming a job in
+/// ANY terminal status is refused with this service's modelled client error and leaves the
+/// job exactly as it was.
+///
+/// The rows span how the job reached its terminal status — it ran to the end on its own, or
+/// an earlier stop of this same operation ended it — which is what the rule generalises
+/// over.
+#[tokio::test]
+async fn a_stop_of_a_finished_rx_norm_job_is_refused_and_changes_nothing() {
+    let emulator = Batch::new();
+
+    let completed_case = "a job that ran to the end";
+    let completed_body = stop_case_body(&emulator, completed_case, "rxnorm-stop-completed").await;
+    let completed = emulator.start_job(completed_case, &completed_body).await;
+
+    let stopped_case = "a job an earlier stop ended";
+    let stopped_body = stop_case_body(&emulator, stopped_case, "rxnorm-stop-stopped").await;
+    let stopped = job_whose_stop_was_accepted(&emulator, stopped_case, &stopped_body).await;
+
+    // (case, the job, the terminal status it must have reached)
+    let rows: Vec<(&str, String, &str)> = vec![
+        (completed_case, completed, "COMPLETED"),
+        (stopped_case, stopped, "STOPPED"),
+    ];
+    for (case, job_id, expected_status) in rows {
+        let before = emulator.poll_until_terminal(case, &job_id).await;
+        assert_eq!(
+            before["JobStatus"].as_str(),
+            Some(expected_status),
+            "case {case:?}: expected the job to reach {expected_status}, got {before}"
+        );
+
+        let (status, answer) = stop_job(&emulator, &job_id).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: stopping a finished job is refused, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some("InvalidRequestException"),
+            "case {case:?}: expected the modelled client error, got {answer}"
+        );
+        assert_eq!(
+            answer["Message"].as_str(),
+            Some(JOB_ALREADY_TERMINAL),
+            "case {case:?}: expected {JOB_ALREADY_TERMINAL:?}, got {answer}"
+        );
+
+        let after = emulator.describe_job(case, &job_id).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused stop changes nothing about the job, got {after}"
+        );
+    }
+}
+
+/// RULE: a `JobId` resolves within the family whose start operation minted it, so a stop
+/// naming an id this family holds no job for — never minted, or minted by another family —
+/// is refused as a not-found resource with the service's own fixed sentence, which echoes
+/// nothing of the request.
+///
+/// The rows span what the member's modelled constraints admit (`JobId`, length 1..32,
+/// pattern `^([\p{L}\p{Z}\p{N}_.:/=+\-%@]*)$`,
+/// `smithy_query(query="operation",operation="StopRxNormInferenceJob")`), both ends of that
+/// length included.
+#[tokio::test]
+async fn a_stop_naming_no_rx_norm_job_is_refused_as_not_found() {
+    let emulator = Batch::new();
+    let case = "a job of another family";
+    let body = stop_case_body(&emulator, case, "rxnorm-stop-absent").await;
+    let (status, answer) = emulator.call("StartSNOMEDCTInferenceJob", &body).await;
+    assert_eq!(
+        status, 200,
+        "setup: the other family's job must start, got {status} {answer}"
+    );
+    let other_family = answer["JobId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: expected a JobId, got {answer}"))
+        .to_string();
+
+    let rows: Vec<(&str, String)> = vec![
+        ("an id nothing ever minted", "no-such-job".to_string()),
+        ("an id at the modelled length minimum", "j".to_string()),
+        ("an id at the modelled length maximum", "0".repeat(32)),
+        (
+            "an id of the characters the pattern admits",
+            "a.b_c:d/e=f+g%h@i 1".to_string(),
+        ),
+        ("an id another family minted", other_family),
+    ];
+    for (case, job_id) in &rows {
+        let (status, answer) = stop_job(&emulator, job_id).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: an id this family holds no job for is refused, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected the modelled not-found error, got {answer}"
+        );
+        assert_eq!(
+            answer["Message"].as_str(),
+            Some(JOB_NOT_FOUND),
+            "case {case:?}: expected {JOB_NOT_FOUND:?} and nothing of the request, got {answer}"
+        );
     }
 }
