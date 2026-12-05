@@ -11,7 +11,9 @@
 //!    refused `400 ValidationException` with `Reason` `FIELD_VALIDATION_FAILED`, the class
 //!    sentence in `Message` and ONE `Fields` entry naming the member that carried the
 //!    repeat, by both operations that record an answer. A request naming each choice once is
-//!    served, so the refusal is the repetition.
+//!    served, so the refusal is the repetition. How that one entry WORDS the fault, and the
+//!    choice ids a per-choice update of an already-selected choice is refused with, are
+//!    pinned in `super::already_selected_choice_updates`.
 //! 2. A refused write records NOTHING: the answer still stands as the last ACCEPTED write
 //!    left it, and the read derives `SelectedChoices` from the choices whose status is
 //!    `SELECTED`, in the question's own choice order.
@@ -55,6 +57,17 @@ const CHOICE_UPDATES: &str = "ChoiceUpdates";
 /// text over the member the list arrived in, with no value from the request in it.
 fn duplicate_choices_finding(member_name: &str) -> String {
     format!("{member_name} contains duplicate choices.")
+}
+
+/// The finding this service states for `ChoiceUpdates` entries naming choices the same
+/// request's `SelectedChoices` already marks as selected: fixed text over the ids of exactly
+/// those choices. Pinned over a table of its own in
+/// `super::already_selected_choice_updates`.
+fn already_selected_finding(choice_ids: &[&str]) -> String {
+    format!(
+        "contains choices that are already marked as selected: [{}].",
+        choice_ids.join(", ")
+    )
 }
 
 /// `UpdateAnswer`: `PATCH /workloads/{WorkloadId}/lensReviews/{LensAlias}/answers/{QuestionId}`.
@@ -230,12 +243,13 @@ async fn a_request_naming_one_choice_twice_is_refused() {
         let expected_statuses: Vec<(String, String)> =
             vec![(in_place.clone(), SELECTED.to_string())];
 
-        // (case, the body the row sends, the member the finding must name).
-        let mut rows: Vec<(String, Value, &str)> = vec![
+        // (case, the body the row sends, the member the finding must name, the finding).
+        let mut rows: Vec<(String, Value, &str, String)> = vec![
             (
                 format!("{question_id}/the-same-choice-twice"),
                 json!({ "SelectedChoices": [offered[1].clone(), offered[1].clone()] }),
                 SELECTED_CHOICES,
+                duplicate_choices_finding(SELECTED_CHOICES),
             ),
             (
                 format!("{question_id}/a-repeat-beside-another-choice"),
@@ -247,6 +261,7 @@ async fn a_request_naming_one_choice_twice_is_refused() {
                     ],
                 }),
                 SELECTED_CHOICES,
+                duplicate_choices_finding(SELECTED_CHOICES),
             ),
             (
                 format!("{question_id}/the-same-choice-three-times"),
@@ -258,10 +273,11 @@ async fn a_request_naming_one_choice_twice_is_refused() {
                     ],
                 }),
                 SELECTED_CHOICES,
+                duplicate_choices_finding(SELECTED_CHOICES),
             ),
             // A choice named by BOTH members: the list says it is in place and the update
             // records an answer for it, which is two answers for one choice. The finding
-            // names the member that carried the repeat.
+            // names the member that carried the repeat and the choice it is about.
             (
                 format!("{question_id}/selected-and-updated"),
                 json!({
@@ -271,6 +287,7 @@ async fn a_request_naming_one_choice_twice_is_refused() {
                     },
                 }),
                 CHOICE_UPDATES,
+                already_selected_finding(&[&offered[0]]),
             ),
             (
                 format!("{question_id}/updated-and-selected-among-others"),
@@ -281,6 +298,7 @@ async fn a_request_naming_one_choice_twice_is_refused() {
                     },
                 }),
                 CHOICE_UPDATES,
+                already_selected_finding(&[&offered[1]]),
             ),
         ];
         // The whole catalog with its last entry repeated: a list every entry of which names
@@ -291,12 +309,13 @@ async fn a_request_naming_one_choice_twice_is_refused() {
             format!("{question_id}/the-whole-catalog-with-a-repeat"),
             json!({ "SelectedChoices": whole }),
             SELECTED_CHOICES,
+            duplicate_choices_finding(SELECTED_CHOICES),
         ));
 
-        for (case, body, named) in rows {
+        for (case, body, named, finding) in rows {
             let refused =
                 update_answer(&client, &workload_id, FRAMEWORK_LENS, question_id, body).await;
-            assert_fields_failed(&case, &refused, named, &duplicate_choices_finding(named));
+            assert_fields_failed(&case, &refused, named, &finding);
 
             // Rule 2: the refused write recorded nothing, so the read reports the answer the
             // accepted write left — read back through `GetAnswer`.
@@ -407,12 +426,13 @@ async fn a_review_template_answer_refuses_a_repeated_choice() {
         "the question must offer at least two choices, got {offered:?}"
     );
 
-    // (case, the body the row sends, the member the finding must name).
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // (case, the body the row sends, the member the finding must name, the finding).
+    let rows: Vec<(&str, Value, &str, String)> = vec![
         (
             "the-same-choice-twice",
             json!({ "SelectedChoices": [offered[0].clone(), offered[0].clone()] }),
             SELECTED_CHOICES,
+            duplicate_choices_finding(SELECTED_CHOICES),
         ),
         (
             "a-repeat-beside-another-choice",
@@ -424,6 +444,7 @@ async fn a_review_template_answer_refuses_a_repeated_choice() {
                 ],
             }),
             SELECTED_CHOICES,
+            duplicate_choices_finding(SELECTED_CHOICES),
         ),
         (
             "selected-and-updated",
@@ -434,14 +455,15 @@ async fn a_review_template_answer_refuses_a_repeated_choice() {
                 },
             }),
             CHOICE_UPDATES,
+            already_selected_finding(&[&offered[0]]),
         ),
     ];
 
-    for (case, body, named) in rows {
+    for (case, body, named, finding) in rows {
         let refused = client
             .update_review_template_answer(&template_arn, FRAMEWORK_LENS, question_id, body)
             .await;
-        assert_fields_failed(case, &refused, named, &duplicate_choices_finding(named));
+        assert_fields_failed(case, &refused, named, &finding);
 
         // Nothing was recorded: no choice of the question is in place.
         let read = client

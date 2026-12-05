@@ -296,7 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `SelectedChoices` entries and its `ChoiceUpdates` keys — name each choice once: a
         // choice named twice describes no answer and is refused rather than stored, through
         // the one place this service words that refusal, shared with `UpdateAnswer`.
-        if let Some(exception) = crate::service::lens_content_validation::duplicate_choices(
+        if let Some(exception) = crate::service::lens_content_validation::conflicting_choices(
             input.selected_choices.as_deref(),
             input.choice_updates.as_ref(),
         ) {

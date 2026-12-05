@@ -41,11 +41,12 @@
 //! A BODY member carrying a LIST of values the service judges for the question being
 //! answered — the choices an answer puts in place, whether one of them names no choice of
 //! that question ([`undefined_choices`]) or the same choice is named twice
-//! ([`duplicate_choices`]) — is the one class worded the other way round
+//! ([`conflicting_choices`]) — is the one class worded the other way round
 //! ([`fields_failed`]): `Message` states only the class of the failure, and the `Fields`
 //! entry carries the rule the value broke, together with the values that content DOES
 //! define where they are what the caller needs to repair the request and are not
-//! discoverable from the refusal otherwise.
+//! discoverable from the refusal otherwise — the ids of the choices the finding is about
+//! among them, because they are what a caller drops from the request to repair it.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -263,11 +264,19 @@ fn invalid_choices(member: &str, question: &state::ReviewQuestion) -> Validation
 ///
 /// The finding names the member that carried the REPEAT, which is the one a caller has to
 /// fix: the members are judged in a fixed order — the list of choices in place, then the
-/// per-choice updates — so the member a refusal names does not depend on the request map's
-/// iteration order.
+/// per-choice updates — so neither the member a refusal names nor what it says depends on
+/// the request map's iteration order.
+///
+/// How the refusal is WORDED follows which member repeated the choice. A choice repeated
+/// inside `SelectedChoices` is a list naming one of its entries twice, and the finding
+/// states that rule over the member alone ([`repeated_choices`]). A choice carried by BOTH
+/// members is a per-choice update of a choice the SAME request's selection already marks as
+/// selected, and the finding states THAT — naming the choices it is about
+/// ([`already_selected_choices`]), which are the entries a caller drops from `ChoiceUpdates`
+/// to repair the request and are not discoverable from the refusal otherwise.
 ///
 /// Shared by both operations that record an answer, so they cannot word it differently.
-pub fn duplicate_choices(
+pub fn conflicting_choices(
     selected_choices: Option<&[String]>,
     choice_updates: Option<&HashMap<String, ChoiceUpdate>>,
 ) -> Option<ValidationException> {
@@ -280,25 +289,46 @@ pub fn duplicate_choices(
             return Some(repeated_choices(state::SELECTED_CHOICES_MEMBER));
         }
     }
-    // A map keys each choice once, so an update can only repeat a choice the list above
-    // already named. Every entry is walked rather than the walk stopping at the first, so
-    // the answer does not depend on the order the map's entries are visited in.
-    let mut repeated = false;
-    for choice_id in choice_updates
-        .into_iter()
-        .flat_map(|updates| updates.keys())
-    {
-        repeated |= !named.insert(choice_id.as_str());
-    }
-    repeated.then(|| repeated_choices(state::CHOICE_UPDATES_MEMBER))
+    // A map keys each choice once, so a per-choice update can only speak about a choice the
+    // selection above already marks as selected. The offenders are collected by walking the
+    // SELECTION — the only one of the two members whose order the request states — so the
+    // list a refusal reports is the same whatever order the map's entries are visited in,
+    // and every one of them is reported rather than the walk stopping at the first.
+    let already_selected: Vec<&str> = selected_choices
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .filter(|choice_id| {
+            choice_updates.is_some_and(|updates| updates.contains_key(*choice_id))
+        })
+        .collect();
+    (!already_selected.is_empty()).then(|| already_selected_choices(&already_selected))
 }
 
-/// The finding [`duplicate_choices`] reports: the member that carried the REPEAT, and the
-/// rule it broke. The sentence carries NO value from the request — the ids the caller sent
-/// are what it already has — so it has no variable part beyond the member's own name, which
-/// is how this service's recorded refusal of a repeated choice words it.
+/// The finding [`conflicting_choices`] reports for a choice repeated INSIDE one list: the
+/// member that carried the repeat, and the rule it broke. The sentence carries no value from
+/// the request — the list the caller sent is what it already has — so it has no variable
+/// part beyond the member's own name, which is how this service's recorded refusal of a
+/// repeated entry words it.
 fn repeated_choices(member: &str) -> ValidationException {
     fields_failed(member, format!("{member} contains duplicate choices."))
+}
+
+/// The finding [`conflicting_choices`] reports for per-choice updates of choices the same
+/// request's selection already marks as selected: the member the updates arrived in, and the
+/// ids of exactly those choices, bracketed and comma separated in the selection's own order.
+///
+/// The ids are the variable part — what the caller has to drop from `ChoiceUpdates` for the
+/// request to record one answer per choice — and the rest of the sentence is fixed, which is
+/// how this service's recorded refusal of this class words it.
+fn already_selected_choices(choice_ids: &[&str]) -> ValidationException {
+    fields_failed(
+        state::CHOICE_UPDATES_MEMBER,
+        format!(
+            "contains choices that are already marked as selected: [{}].",
+            choice_ids.join(", ")
+        ),
+    )
 }
 
 /// The envelope a BODY member carrying a LIST of values matched against lens content and
