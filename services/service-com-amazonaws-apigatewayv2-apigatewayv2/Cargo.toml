@@ -39,6 +39,12 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # `src/state/acm_certificate_issuance.rs` asks the owner of certificates rather than
 # deciding it here.
 aws-sdk-acm = { version = "1", default-features = false }
+# The AWS SDK for Elastic Load Balancing v2, driven over the same in-process callback: a
+# PRIVATE integration's `IntegrationUri` names a load balancer LISTENER by ARN, and where that
+# listener is reached — the address its load balancer publishes — is that service's fact, so
+# `src/service/invoke/private_integration.rs` asks the owner of load balancers rather than
+# deciding it here.
+aws-sdk-elasticloadbalancingv2 = { version = "1", default-features = false }
 # The AWS SDK for Lambda, driven over the same in-process callback: an `AWS_PROXY` route
 # and a `REQUEST` authorizer are answered by the function they name, which lives in the
 # Lambda service, so `src/service/invoke/` asks Lambda to run it rather than deciding the

@@ -191,6 +191,10 @@ pub(super) mod custom_domain_arrival;
 /// integration resolved, and the redirect that sends the caller there instead for an upstream
 /// this emulator serves nothing at.
 mod http_proxy;
+/// What a PRIVATE integration of an `HTTP_PROXY` route DELIVERS: the backend behind the VPC
+/// link its `ConnectionId` names, resolved through the service that owns the listener its
+/// `IntegrationUri` names, and the answer that backend gave the request carried to it.
+mod private_integration;
 /// Whether IAM lets an `AWS_IAM` route's caller INVOKE it: `execute-api:Invoke` on that
 /// route's own `execute-api` ARN, decided for the principal the presented credential speaks
 /// for. `pub(crate)` because the WEBSOCKET plane's `$connect` route asks the same question of
@@ -878,7 +882,7 @@ pub async fn serve<Eng: Send + Sync + 'static>(
     req: &RtRequest,
     ctx: &OperationContext<'_>,
 ) -> RtResponse {
-    served(engine, req, ctx, FIRST_HOP).await
+    served(engine, req, ctx, forwarded_hops(ctx.parts())).await
 }
 
 /// How many `HTTP_PROXY` integrations of this plane's own endpoints a request a CLIENT made
@@ -886,6 +890,31 @@ pub async fn serve<Eng: Send + Sync + 'static>(
 /// its own carries one more than the request it was forwarded from
 /// ([`dispatch::MAX_FORWARDED_HOPS`] bounds the chain).
 pub(super) const FIRST_HOP: u8 = 0;
+
+/// How many integrations of this emulator's own endpoints a request has already been
+/// forwarded through, carried as a request EXTENSION so the count survives a DELIVERY this
+/// plane makes over the in-process transport ([`private_integration::delivered`]).
+///
+/// An open hop needs no carrier: it hands the request back to this plane's own serving with
+/// the count as an argument ([`served_hop`]). A PRIVATE integration is delivered to the
+/// address another service published for its own resource, so the request leaves this plane
+/// and may reach it again — and then the chain has to arrive carrying what it has already
+/// been through, or nothing would ever cut a circle. An extension is the one carrier a CLIENT
+/// cannot write: it is no part of an HTTP message, so only this process can put a count
+/// there, and the core's own re-entrancy guard rides the same mechanism
+/// (`::smithy_server_runtime::CallbackRecursionDepth`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ForwardedHops(pub u8);
+
+/// How many forwards the request arriving here has already been through: the count a DELIVERY
+/// of this plane stamped on it ([`ForwardedHops`]), and [`FIRST_HOP`] for a request a client
+/// made — which is every request that carries no such count.
+fn forwarded_hops(parts: &http::request::Parts) -> u8 {
+    parts
+        .extensions
+        .get::<ForwardedHops>()
+        .map_or(FIRST_HOP, |hops| hops.0)
+}
 
 /// [`serve`] as the HOP an `HTTP_PROXY` integration of this plane's own endpoints makes: the
 /// request that integration forwards, served against the stage it addresses, with `hop`
@@ -2842,5 +2871,48 @@ mod tests {
         assert_eq!(split_first_segment("abc/x"), Some(("abc", "/x")));
         assert_eq!(split_first_segment("/"), None);
         assert_eq!(split_first_segment(""), None);
+    }
+
+    /// RULE: a request arriving here is served as the hop a DELIVERY of this plane stamped on
+    /// it ([`ForwardedHops`]), and as the FIRST hop when it carries no such count — which is
+    /// every request a client made, since the count travels in an extension no HTTP message
+    /// can carry. That is what makes [`dispatch::MAX_FORWARDED_HOPS`] cut a chain that leaves
+    /// this plane and comes back to it.
+    ///
+    /// The rows span what the reading generalises over: no count at all, the first hop, a hop
+    /// inside the bound, the bound itself and one past it.
+    #[test]
+    fn a_delivered_request_is_served_as_the_hop_it_arrives_carrying() {
+        let cases: &[(&str, Option<u8>, u8)] = &[
+            ("a request a client made", None, FIRST_HOP),
+            ("a delivery of the first hop", Some(FIRST_HOP), FIRST_HOP),
+            ("a delivery inside the bound", Some(2), 2),
+            (
+                "a delivery at the bound",
+                Some(dispatch::MAX_FORWARDED_HOPS),
+                dispatch::MAX_FORWARDED_HOPS,
+            ),
+            (
+                "a delivery past the bound",
+                Some(dispatch::MAX_FORWARDED_HOPS.saturating_add(1)),
+                dispatch::MAX_FORWARDED_HOPS.saturating_add(1),
+            ),
+        ];
+        for (case, stamped, expected) in cases {
+            let mut request = ::http::Request::builder()
+                .method("GET")
+                .uri("https://abc1230000.execute-api.us-west-2.amazonaws.com/prod/orders")
+                .body(())
+                .expect("a well-formed request");
+            if let Some(hops) = stamped {
+                request.extensions_mut().insert(ForwardedHops(*hops));
+            }
+            let (parts, ()) = request.into_parts();
+            let read = forwarded_hops(&parts);
+            assert_eq!(
+                read, *expected,
+                "case {case:?}: expected the request to be served as hop {expected}, got {read}"
+            );
+        }
     }
 }

@@ -301,9 +301,9 @@ impl PayloadRow {
 
 /// A `PayloadFormatVersion` the integration type does not support is refused on the create
 /// AND on the update, with the sentence the refusal is ABOUT: the operation an integration
-/// naming an `IntegrationSubtype` asked for, and otherwise the member and the value the
-/// request sent for it. The rows span the integration type, the protocol of the api that
-/// holds it, and the version asked for.
+/// naming an `IntegrationSubtype` asked for, and otherwise the member, the value the request
+/// sent for it and the integration type that does not support it. The rows span the
+/// integration type, the protocol of the api that holds it, and the version asked for.
 #[tokio::test]
 async fn an_unsupported_payload_format_version_is_refused_naming_the_operation_or_the_version() {
     let rows = [
@@ -379,7 +379,10 @@ async fn an_unsupported_payload_format_version_is_refused_naming_the_operation_o
             // those operations has behaviour for any payload but 1.0, so the refusal is
             // about the operation rather than the version.
             Some(subtype) => unsupported_subtype_operation_message(subtype),
-            None => format!("Unsupported PayloadFormatVersion: {}", row.version),
+            None => format!(
+                "PayloadFormatVersion {} is not supported for integration of type {}",
+                row.version, row.integration_type
+            ),
         };
 
         // The create leg: the refused version never reaches the store.

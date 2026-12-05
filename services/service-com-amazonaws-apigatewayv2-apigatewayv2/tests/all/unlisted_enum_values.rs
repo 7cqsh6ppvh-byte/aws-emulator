@@ -27,7 +27,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, call, carries_nothing, emulator, error_code};
+use crate::api_lifecycle::{as_str, call, carries_nothing, emulator, error_code, REGION};
 use service_com_amazonaws_apigatewayv2_apigatewayv2::ops::types::{
     AUTHORIZATION_TYPE_VALUES, CONNECTION_TYPE_VALUES, IP_ADDRESS_TYPE_VALUES,
     LOGGING_LEVEL_VALUES, PASSTHROUGH_BEHAVIOR_VALUES,
@@ -296,17 +296,45 @@ async fn an_unlisted_connection_type_or_passthrough_behavior_takes_the_supplied_
 
     // And every listed `ConnectionType`, on the protocol that supports it: a private
     // connection is made over a VPC link, which is "Supported only for HTTP APIs"
-    // (`CreateIntegration$ConnectionId`).
+    // (`CreateIntegration$ConnectionId`). A PRIVATE connection resolves what it names — the
+    // link has to be one the account holds and the URI has to name the endpoint it reaches
+    // (`crate::state::private_integration_uri`) — so the row that names one creates the link
+    // here and addresses a listener, while the public one carries the URL such an integration
+    // takes.
     let http_id = create_api(&emulator, "an HTTP api", &http_api("listed-connection")).await;
+    let (status, link) = call(
+        &emulator,
+        "POST",
+        "/v2/vpclinks",
+        Some(json!({ "name": "listed-connection-link",
+                     "subnetIds": ["subnet-0123456789abcdef0"] })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case \"the private connection's link\": expected 201 from CreateVpcLink, got {status} \
+         {link}"
+    );
+    let vpc_link_id = as_str(&link, "vpcLinkId");
+    let listener = format!(
+        "arn:aws:elasticloadbalancing:{REGION}:{}:listener/app/private/\
+         0123456789abcdef/0123456789abcdef",
+        engine::emulator_account_id()
+    );
     for connection_type in CONNECTION_TYPE_VALUES {
+        let private = *connection_type != DEFAULT_CONNECTION_TYPE;
+        let upstream = match private {
+            true => listener.clone(),
+            false => "https://example.com/upstream".to_string(),
+        };
         let mut request = json!({
             "integrationType": "HTTP_PROXY",
-            "integrationUri": "https://example.com/upstream",
+            "integrationUri": upstream,
             "payloadFormatVersion": "1.0",
             "connectionType": connection_type
         });
-        if *connection_type != DEFAULT_CONNECTION_TYPE {
-            request["connectionId"] = json!("abc123");
+        if private {
+            request["connectionId"] = json!(vpc_link_id);
         }
         let (status, created) = call(
             &emulator,

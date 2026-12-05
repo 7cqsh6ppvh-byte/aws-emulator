@@ -377,6 +377,21 @@ pub const APIGATEWAYV2_MODEL: &str = "AWS::ApiGatewayV2::Model";
 /// [`identity_is_service_assigned`] names this type.
 pub const APIGATEWAYV2_ROUTING_RULE: &str = "AWS::ApiGatewayV2::RoutingRule";
 
+/// The Amazon API Gateway v2 resource type that is a record of the ACCOUNT rather than of an
+/// api: the VPC link a PRIVATE integration of an HTTP api reaches a VPC through.
+///
+/// `AWS::ApiGatewayV2::VpcLink`: "Ref returns the VPC link ID", and `Fn::GetAtt` reads
+/// `VpcLinkId`. API Gateway v2 MINTS that id (`CreateVpcLink` takes the link's name, its
+/// subnets and its security groups and answers the `VpcLinkId` it assigned), which is why
+/// [`identity_is_service_assigned`] names this type — and every call on a link takes it
+/// (`GetVpcLink$VpcLinkId`, `DeleteVpcLink$VpcLinkId`), as does the integration that reaches a
+/// VPC through it (`CreateIntegration$ConnectionId`).
+pub const APIGATEWAYV2_VPC_LINK: &str = "AWS::ApiGatewayV2::VpcLink";
+
+/// The salt the stand-in for that minted id is drawn under, kept apart from every other
+/// API-Gateway-assigned id's so two resources of one stack cannot be given the same stand-in.
+pub(crate) const APIGATEWAYV2_VPC_LINK_ID_SALT: &str = "apigatewayv2/vpc-link-id";
+
 /// How many characters follow the `E` of a CloudFront-assigned identifier.
 ///
 /// CloudFront mints a distribution id, an origin access control id and an origin access

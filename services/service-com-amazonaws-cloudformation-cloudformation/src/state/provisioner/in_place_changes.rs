@@ -941,6 +941,17 @@ impl Provisioner {
                 .await
                 .map(Some)
             }
+            // `UpdateVpcLink` is the one call that changes a VPC link that exists, and the one
+            // member it takes besides the id is the link's name — so a changed name is applied
+            // to the link the stack created, which keeps the id API Gateway v2 minted, rather
+            // than replacing it. Every other property of the type is create-only
+            // (`crate::state::template::replacement_properties`). Boxed for the reason the arms
+            // above are.
+            Self::ApiGatewayV2VpcLink => {
+                Box::pin(update_apigatewayv2_vpc_link(ctx, region, resource, declared))
+                    .await
+                    .map(Some)
+            }
             // Each `Update…` takes the entity's whole declared configuration by the id Amplify
             // UI Builder minted for it, in the app environment that is fixed when the entity
             // is made — a declaration restating either replaces the resource instead — so a

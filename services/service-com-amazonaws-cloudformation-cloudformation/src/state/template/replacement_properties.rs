@@ -928,6 +928,13 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `PutRoutingRule`, so stating one differently is a change to the rule the stack
         // already has (`crate::state::provisioner::update_apigatewayv2_routing_rule`).
         APIGATEWAYV2_ROUTING_RULE => &[crate::state::provisioner::ROUTING_RULE_DOMAIN_NAME_ARN],
+        // A VPC LINK's network interfaces sit in the subnets it was created in, governed by
+        // the security groups it was created with, and API Gateway v2 publishes no call that
+        // moves one: `UpdateVpcLink` takes the link's name alone. So a declaration stating
+        // other subnets or other groups asks for a different link, which is what both
+        // properties' "Update requires: Replacement" says
+        // (`crate::state::provisioner::update_apigatewayv2_vpc_link` applies the name).
+        APIGATEWAYV2_VPC_LINK => &["SecurityGroupIds", "SubnetIds"],
         // An AppSync custom domain is served with the certificate it was created with:
         // `certificateArn` is a member of `CreateDomainName`, `UpdateDomainName` takes the
         // description alone, and no other call of that service re-certifies a domain — so a

@@ -335,6 +335,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // Which VPC links the account HOLDS, read before an api record is borrowed out of the
+        // store: the `ConnectionId` a private integration names has to resolve to one of them
+        // ([`crate::state::private_integration_uri`]).
+        let held_links = crate::state::private_integration_uri::held_vpc_links(&store);
+
         let Some(api) = store.apis.get_mut(&input.api_id) else {
             return Err(CreateIntegrationErrorModeled::NotFoundException(
                 NotFoundException {
@@ -445,6 +450,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.connection_id.as_deref(),
             input.template_selection_expression.as_deref(),
         ) {
+            return Err(bad_request(&message));
+        }
+        if let Err(message) = crate::state::private_integration_uri::validate_private_connection(
+            &held_links,
+            input
+                .connection_type
+                .as_deref()
+                .unwrap_or(crate::state::DEFAULT_CONNECTION_TYPE),
+            input.connection_id.as_deref(),
+        ) {
+            // A `ConnectionId` that names no VPC link of the account is a value the request
+            // got wrong — "the request is not valid, for example, the input is incomplete or
+            // incorrect" — so it is the modelled bad request, like every other reference of an
+            // integration this service cannot resolve, and nothing is written for it.
             return Err(bad_request(&message));
         }
         // "Specifies the format of the payload sent to an integration. Required for HTTP

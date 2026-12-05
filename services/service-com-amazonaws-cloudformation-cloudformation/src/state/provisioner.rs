@@ -487,6 +487,7 @@ use super::template::{
     APIGATEWAYV2_DOMAIN_NAME, APIGATEWAYV2_INTEGRATION, APIGATEWAYV2_INTEGRATION_RESPONSE,
     APIGATEWAYV2_MODEL, APIGATEWAYV2_ROUTE, APIGATEWAYV2_ROUTE_RESPONSE,
     APIGATEWAYV2_ROUTING_RULE,
+    APIGATEWAYV2_VPC_LINK,
     APIGATEWAYV2_STAGE, APPLICATION_INSIGHTS_APPLICATION, APPLICATION_INSIGHTS_APPLICATION_PATH,
     APPLICATION_SIGNALS_GROUPING_CONFIGURATION,
     APPLICATION_SIGNALS_INSTRUMENTATION_CONFIG, APPLICATION_SIGNALS_SERVICE_LEVEL_OBJECTIVE,
@@ -1483,6 +1484,13 @@ pub(super) enum Provisioner {
     /// create's own answer and the ARN — the type's primary identifier — is the identity a
     /// `Ref` resolves to ([`apigatewayv2_routing_rules`]).
     ApiGatewayV2RoutingRule,
+    /// `AWS::ApiGatewayV2::VpcLink`: the VPC link a PRIVATE integration of an HTTP api reaches
+    /// a VPC through, which `CreateVpcLink` creates, `UpdateVpcLink` renames and
+    /// `DeleteVpcLink` removes. That service MINTS the `VpcLinkId` the type publishes and
+    /// answers the link still coming up, so the id is read off that create's own answer and
+    /// the resource's creation is held open until the link is available
+    /// ([`apigatewayv2_vpc_links`]).
+    ApiGatewayV2VpcLink,
     CodeCommitRepository,
     /// `AWS::CodeArtifact::Domain`: a CodeArtifact domain, which `CreateDomain` creates
     /// under the name the template states and `DeleteDomain` removes.
@@ -2431,6 +2439,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         APIGATEWAYV2_ROUTE_RESPONSE => Some(Provisioner::ApiGatewayV2RouteResponse),
         APIGATEWAYV2_MODEL => Some(Provisioner::ApiGatewayV2Model),
         APIGATEWAYV2_ROUTING_RULE => Some(Provisioner::ApiGatewayV2RoutingRule),
+        APIGATEWAYV2_VPC_LINK => Some(Provisioner::ApiGatewayV2VpcLink),
         CODECOMMIT_REPOSITORY => Some(Provisioner::CodeCommitRepository),
         CODEARTIFACT_DOMAIN => Some(Provisioner::CodeArtifactDomain),
         CODEARTIFACT_REPOSITORY => Some(Provisioner::CodeArtifactRepository),
@@ -3452,6 +3461,11 @@ impl Provisioner {
             // the custom domain name the rule lives on and the rule's own id.
             Self::ApiGatewayV2RoutingRule => {
                 delete_apigatewayv2_routing_rule(ctx, region, resource).await
+            }
+            // A link is addressed by the id API Gateway v2 minted for it, which is this
+            // resource's physical id and the one label that delete takes.
+            Self::ApiGatewayV2VpcLink => {
+                delete_apigatewayv2_vpc_link(ctx, region, physical_resource_id).await
             }
             Self::CodeCommitRepository => {
                 delete_codecommit_repository(ctx, region, physical_resource_id).await
@@ -4603,6 +4617,14 @@ use emr_resources::*;
 /// declaration's domain-name ARN through the same reading these arms address the rule by.
 pub(in crate::state) mod apigatewayv2_routing_rules;
 pub(in crate::state) use apigatewayv2_routing_rules::*;
+
+/// The Amazon API Gateway v2 VPC LINK arms: the link an `AWS::ApiGatewayV2::VpcLink` declares,
+/// created in that service so a client's own `GetVpcLink` resolves the identity the stack
+/// publishes and a private integration naming it really reaches the subnets behind it. Visible
+/// to the rest of this service's state because the return-value catalogue names the one
+/// attribute this type publishes through the same constant these arms answer it under.
+pub(in crate::state) mod apigatewayv2_vpc_links;
+pub(in crate::state) use apigatewayv2_vpc_links::*;
 
 /// The AWS Client VPN family of Amazon EC2 — the endpoint and the ingress authorization rule
 /// of one — whose arms are [`client_vpn`]'s. Visible to the rest of this service's state

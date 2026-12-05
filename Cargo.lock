@@ -11116,6 +11116,7 @@ dependencies = [
  "aws-sdk-acm",
  "aws-sdk-appconfig",
  "aws-sdk-ec2",
+ "aws-sdk-elasticloadbalancingv2",
  "aws-sdk-eventbridge",
  "aws-sdk-kinesis",
  "aws-sdk-lambda",

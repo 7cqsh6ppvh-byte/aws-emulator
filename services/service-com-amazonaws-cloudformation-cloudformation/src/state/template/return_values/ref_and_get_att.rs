@@ -878,6 +878,19 @@ pub(crate) fn return_values(
             );
             (id, attributes)
         }
+        // "Ref returns the VPC link ID"; Fn::GetAtt: VpcLinkId. API Gateway v2 ASSIGNS the id
+        // — a template names the link, its subnets and its security groups but not its
+        // identifier — so the stand-in takes the same shape and is REPLACED by the id
+        // `CreateVpcLink` really minted, which is what [`identity_is_service_assigned`] names
+        // this type for.
+        APIGATEWAYV2_VPC_LINK => {
+            let id = api_gateway_assigned_id(APIGATEWAYV2_VPC_LINK_ID_SALT, name);
+            attributes.insert(
+                crate::state::provisioner::APIGATEWAYV2_VPC_LINK_ID_ATTRIBUTE.to_string(),
+                id.clone(),
+            );
+            (id, attributes)
+        }
         // "Ref returns the API mapping ID"; Fn::GetAtt: ApiMappingId. The same
         // service-assigned shape, replaced by the id `CreateApiMapping` mints.
         APIGATEWAYV2_API_MAPPING => {

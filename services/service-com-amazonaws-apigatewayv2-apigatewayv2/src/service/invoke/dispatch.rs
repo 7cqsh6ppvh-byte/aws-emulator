@@ -113,7 +113,7 @@ use super::request_authorizer::{self, Outcome};
 use super::request_parameters;
 use super::response_parameters;
 use super::service_action::{self, Unperformed};
-use super::{http_proxy, INTERNAL_MESSAGE};
+use super::{http_proxy, private_integration, INTERNAL_MESSAGE};
 use crate::state::route_throttle::Limits;
 use crate::state::{Authorizer, Integration};
 
@@ -495,6 +495,16 @@ async fn http_proxy_hop<Eng: Send + Sync + 'static>(
     hop: u8,
     reported: &mut Reported,
 ) -> RtResponse {
+    // A PRIVATE integration is not an open hop at all: what it names is a resource of this
+    // account behind a VPC link, so the request is DELIVERED to the address the service that
+    // owns that resource publishes for it and the backend's own answer is what the caller
+    // reads ([`private_integration`]).
+    if private_integration::is_private(integration) {
+        return private_delivery(
+            engine, ctx, dispatch, integration, upstream, mapped_path, hop, reported,
+        )
+        .await;
+    }
     let Some(forwarded) =
         http_proxy::forwarded_request(&dispatch.request, integration, upstream, mapped_path)
             .filter(|forwarded| super::serves_this_plane(engine, forwarded))
@@ -544,6 +554,103 @@ async fn http_proxy_hop<Eng: Send + Sync + 'static>(
     // integration's own `ResponseParameters` transform it: the integration's status is the
     // answer that endpoint gave this gateway, and the id it named its own request by is the
     // id of the call this integration made.
+    reported.integration_status = Some(answered.status().as_u16());
+    reported.integration_request_id = answered
+        .headers()
+        .get(super::GATEWAY_REQUEST_ID_HEADER)
+        .map(str::to_string);
+    response_parameters::transformed(
+        answered,
+        &integration.response_parameters,
+        &response_parameters::Call {
+            request: &dispatch.request,
+            invocation: &dispatch.invocation,
+        },
+    )
+}
+
+/// Serve the route with its PRIVATE integration: the client's message delivered through the
+/// VPC link its `ConnectionId` names to the backend its `IntegrationUri` names, and that
+/// backend's own answer out.
+///
+/// `ConnectionType` `VPC_LINK` is "for private connections between API Gateway and resources
+/// in a VPC", and an `HTTP_PROXY` integration passes "the client request … through as-is" and
+/// answers with the endpoint's own response — so such a route is a DELIVERY: where the backend
+/// is reached is resolved through the service that owns the resource the URI names
+/// ([`private_integration::backend_url`]), the message the gateway would forward is carried
+/// there over the in-process transport, and the status, headers and body the caller reads are
+/// the backend's.
+///
+/// The three ways a delivery produces nothing are the classes every other integration of this
+/// plane has: a precondition the configuration does not satisfy — a link the account does not
+/// hold, one that carries no traffic yet, a listener nothing resolves — and a backend that
+/// answered nothing at all are the "produced no response" class; one that had not answered
+/// when the integration's own `TimeoutInMillis` elapsed is the timeout.
+///
+/// `hop` counts the forwards this request has already been through, and the delivery is bound
+/// by the same [`MAX_FORWARDED_HOPS`] an open hop is: a backend of this emulator that led back
+/// to an api of this plane would otherwise re-enter its serving with nothing counting the
+/// circle.
+#[allow(clippy::too_many_arguments)]
+async fn private_delivery<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    dispatch: &Dispatch,
+    integration: &Integration,
+    upstream: &str,
+    mapped_path: Option<&str>,
+    hop: u8,
+    reported: &mut Reported,
+) -> RtResponse {
+    if hop >= MAX_FORWARDED_HOPS {
+        ::tracing::warn!(
+            api_id = %dispatch.request.api_id,
+            stage = %dispatch.request.stage_name,
+            route_key = %dispatch.route_key,
+            hops = MAX_FORWARDED_HOPS,
+            "this request has been forwarded through as many integrations of this emulator's \
+             own endpoints as one invoke may be, so it is not delivered further"
+        );
+        return json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None);
+    }
+    let backend =
+        private_integration::backend_url(engine, ctx, &dispatch.request, integration, upstream)
+            .await;
+    let Some(forwarded) = backend.as_deref().and_then(|backend| {
+        http_proxy::forwarded_request(&dispatch.request, integration, backend, mapped_path)
+    }) else {
+        ::tracing::warn!(
+            api_id = %dispatch.request.api_id,
+            stage = %dispatch.request.stage_name,
+            route_key = %dispatch.route_key,
+            "this route's private integration reaches no backend, so the request is answered \
+             as an integration that produced no response"
+        );
+        return json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None);
+    };
+    // MEASURED from the delivery being made, exactly as every other backend of this plane is.
+    let relayed = ::std::time::Instant::now();
+    let answered = ::tokio::time::timeout(
+        deadline(integration),
+        private_integration::delivered(ctx, forwarded, hop.saturating_add(1)),
+    )
+    .await;
+    let Ok(answered) = answered else {
+        ::tracing::info!(
+            api_id = %dispatch.request.api_id,
+            stage = %dispatch.request.stage_name,
+            route_key = %dispatch.route_key,
+            "refusing an invoke: this route's private integration did not answer within the \
+             integration's timeout"
+        );
+        return json_response(UNAVAILABLE_STATUS, UNAVAILABLE_MESSAGE, None);
+    };
+    let Some(answered) = answered else {
+        return json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None);
+    };
+    reported.integration_latency = Some(relayed.elapsed());
+    // The status the BACKEND answered the delivered request with, read before the
+    // integration's own `ResponseParameters` transform it.
     reported.integration_status = Some(answered.status().as_u16());
     reported.integration_request_id = answered
         .headers()

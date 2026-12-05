@@ -923,6 +923,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         APIGATEWAY_ACCOUNT | APIGATEWAY_USAGE_PLAN | APIGATEWAY_USAGE_PLAN_KEY => &["Id"],
         APIGATEWAYV2_API => &["ApiEndpoint", "ApiId", "ExecuteApiArn"],
         APIGATEWAYV2_API_MAPPING => &["ApiMappingId"],
+        // The VPC link of the account publishes the one id API Gateway v2 mints for it, which
+        // these naming rules compute a stand-in for before the link exists.
+        APIGATEWAYV2_VPC_LINK => {
+            &[crate::state::provisioner::APIGATEWAYV2_VPC_LINK_ID_ATTRIBUTE]
+        }
         APIGATEWAYV2_DOMAIN_NAME => &["DomainNameArn", "RegionalDomainName"],
         // A routing rule of such a domain name publishes the ARN API Gateway v2 built for it
         // and the id inside that ARN, both of which these naming rules compute a stand-in for
@@ -1233,6 +1238,12 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // the handle `GetRoutingRule`, `PutRoutingRule` and `DeleteRoutingRule` address one
         // by.
         || resource_type == APIGATEWAYV2_ROUTING_RULE
+        // A VPC LINK of the account is one more: `CreateVpcLink` takes the link's name, its
+        // subnets and its security groups and no identifier at all, and answers the
+        // `VpcLinkId` API Gateway v2 minted — the handle `GetVpcLink`, `UpdateVpcLink` and
+        // `DeleteVpcLink` address one by, and the value a private integration's
+        // `ConnectionId` names it with.
+        || resource_type == APIGATEWAYV2_VPC_LINK
         // An Amazon SNS subscription's identity is the ARN `Subscribe` answers with: it
         // carries an id SNS mints per subscription, which no naming rule could compute.
         || resource_type == SNS_SUBSCRIPTION

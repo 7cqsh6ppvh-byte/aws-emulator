@@ -48,6 +48,7 @@ pub mod paging;
 pub mod parameter_mapping;
 pub mod patch;
 pub mod portal_transport;
+pub mod private_integration_uri;
 pub mod route_authorization;
 pub mod route_key;
 pub mod route_request_parameters;
@@ -2203,7 +2204,7 @@ pub use cors::{validate_cors_configuration, validate_cors_protocol, CORS_WILDCAR
 /// behaviour for a payload other than 1.0, so API Gateway refuses the operation rather than
 /// the version ([`integration_subtype::unsupported_subtype_operation_message`]); for every
 /// other integration the version member itself is what is unsupported, and the sentence
-/// names it.
+/// names it together with the `IntegrationType` that does not support it.
 pub fn validate_payload_format_version(
     integration_type: &str,
     integration_subtype: Option<&str>,
@@ -2223,10 +2224,15 @@ pub fn validate_payload_format_version(
                 subtype,
             ));
         }
-        // API Gateway's own sentence for this refusal: fixed text naming the member, and
-        // the value the request sent for it. The TYPE it is unsupported for is not in the
-        // sentence, so the one wording serves every type that names no operation.
-        return Err(format!("Unsupported PayloadFormatVersion: {version}"));
+        // API Gateway's own sentence for this refusal. The FIXED text is
+        // "PayloadFormatVersion " … " is not supported for integration of type "; the two
+        // variable parts are the value the request sent for the member and the
+        // `IntegrationType` that makes it unsupported, so the sentence names both halves of
+        // what was rejected.
+        return Err(format!(
+            "PayloadFormatVersion {version} is not supported for integration of type \
+             {integration_type}"
+        ));
     }
     Ok(())
 }
@@ -2300,7 +2306,8 @@ pub fn validate_integration_type_for_protocol(
 /// * the payload format version is the one the type supports (see
 ///   [`validate_payload_format_version`]);
 /// * "The ID of the VPC link for a private integration" is what a `VPC_LINK` connection
-///   connects through, and it means nothing without one;
+///   connects through, and it means nothing without one; what such a connection DELIVERS to
+///   is an endpoint of the account (see [`private_integration_uri`]);
 /// * a template selection expression names only variables the service evaluates (see
 ///   [`validate_selection_expression`]).
 pub fn validate_integration(
@@ -2340,6 +2347,9 @@ pub fn validate_integration(
             "ConnectionId must be set to vpcLinkId for ConnectionType {VPC_LINK_CONNECTION_TYPE}"
         ));
     }
+    // ...and what such a connection DELIVERS to is an endpoint of the account rather than an
+    // address: an ELB listener or an AWS Cloud Map service ([`private_integration_uri`]).
+    private_integration_uri::validate_private_integration_uri(connection_type, integration_uri)?;
     if let Some(expression) = template_selection_expression {
         validate_selection_expression(expression)?;
     }

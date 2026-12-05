@@ -2938,6 +2938,11 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             | BEDROCK_FLOW
             | APIGATEWAYV2_API
             | APIGATEWAYV2_AUTHORIZER
+            // An API Gateway v2 VPC LINK is one more: `UpdateVpcLink` takes a `VpcLinkId`
+            // together with a new `Name` — the link being identified by the id that service
+            // minted for it, which is what this type's `Ref` returns — so renaming one is a
+            // modification of the link rather than another link.
+            | APIGATEWAYV2_VPC_LINK
             | APIGATEWAY_REST_API
             | APIGATEWAY_AUTHORIZER
             // An AWS Amplify app and the three Amplify UI Builder entities of an app
@@ -3170,6 +3175,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The ROUTING RULE of such a domain name, publishing the two values API Gateway v2 mints
     // for one: the ARN that identifies the rule and the id inside it.
     APIGATEWAYV2_ROUTING_RULE,
+    // The VPC LINK of the account, publishing the one id API Gateway v2 mints for one: the
+    // handle a private integration's `ConnectionId` names the link by.
+    APIGATEWAYV2_VPC_LINK,
     // The three CloudWatch Application Signals types, publishing the read-only values that
     // service reports for each: the objective's ARN and the values it settles, the one instant
     // the account's grouping configuration carries, and the ARN, instant and location hash of

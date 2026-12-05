@@ -804,6 +804,10 @@ impl Provisioner {
             Self::ApiGatewayV2RoutingRule => {
                 describe_apigatewayv2_routing_rule(ctx, region, resource).await
             }
+            // Read back by the same id the delete addresses the VPC link by.
+            Self::ApiGatewayV2VpcLink => {
+                describe_apigatewayv2_vpc_link(ctx, region, physical_resource_id).await
+            }
             Self::CodeCommitRepository => {
                 describe_codecommit_repository(ctx, region, physical_resource_id).await
             }

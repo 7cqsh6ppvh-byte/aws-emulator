@@ -335,6 +335,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // Which VPC links the account HOLDS, read before an api record is borrowed out of the
+        // store, for the same reason the create reads them
+        // ([`crate::state::private_integration_uri`]).
+        let held_links = crate::state::private_integration_uri::held_vpc_links(&store);
+
         let Some(api) = store.apis.get_mut(&input.api_id) else {
             return Err(UpdateIntegrationErrorModeled::NotFoundException(
                 NotFoundException {
@@ -520,6 +525,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &updated.connection_type,
             updated.connection_id.as_deref(),
             updated.template_selection_expression.as_deref(),
+        ) {
+            return Err(bad_request(&message));
+        }
+
+        // And the VPC link the MERGED record's private connection names: a patch that points
+        // the integration at a link the account does not hold asks for a connection that could
+        // never deliver, so the reference is resolved here exactly as the create resolves it
+        // ([`crate::state::private_integration_uri`]) and earns the same bad request.
+        if let Err(message) = crate::state::private_integration_uri::validate_private_connection(
+            &held_links,
+            &updated.connection_type,
+            updated.connection_id.as_deref(),
         ) {
             return Err(bad_request(&message));
         }

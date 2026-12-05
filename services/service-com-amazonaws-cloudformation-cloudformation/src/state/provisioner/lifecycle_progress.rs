@@ -112,6 +112,18 @@ impl Provisioner {
             Self::ApiGatewayDomainName => {
                 domain_name_readiness(ctx, region, physical_resource_id).await
             }
+            // `CreateVpcLink` answers the link `PENDING` — its network interfaces are not
+            // attached yet — and no private integration carries traffic through a link that is
+            // not `AVAILABLE`, so the resource's creation is finished once API Gateway v2
+            // reports it there ([`super::apigatewayv2_vpc_links`]).
+            Self::ApiGatewayV2VpcLink => {
+                Box::pin(apigatewayv2_vpc_link_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // "A status of `available` means the proxy is ready to handle requests. Other
             // values indicate that you must wait for the proxy to be ready, or take some
             // action to resolve an issue" (`DBProxy$Status`), so a proxy the create has

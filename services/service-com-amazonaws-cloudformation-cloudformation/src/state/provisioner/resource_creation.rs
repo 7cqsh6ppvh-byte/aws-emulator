@@ -1052,6 +1052,12 @@ impl Provisioner {
             Self::ApiGatewayV2RoutingRule => {
                 create_apigatewayv2_routing_rule(ctx, region, resource).await
             }
+            // `AWS::ApiGatewayV2::VpcLink` publishes `Name`, `SecurityGroupIds`, `SubnetIds`
+            // and `Tags`, and `CreateVpcLink` takes a tag map of its own, so a link a stack
+            // creates carries the tags CloudFormation gives it beside the declared ones.
+            Self::ApiGatewayV2VpcLink => {
+                create_apigatewayv2_vpc_link(ctx, region, resource, propagated).await
+            }
             Self::CodeCommitRepository => {
                 create_codecommit_repository(ctx, region, resource, propagated).await
             }
