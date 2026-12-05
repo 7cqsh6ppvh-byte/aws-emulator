@@ -1063,8 +1063,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                 if !bucket_record.is_directory() {
                     return Err(PutObjectErrorModeled::InvalidRequest(InvalidRequest {}).into());
                 }
-                let held = bucket_record
-                    .object(&input.key)
+                let held_object = bucket_record.object(&input.key);
+                let held = held_object
                     .map(|object| object.body.clone())
                     .unwrap_or_default();
                 if offset != i64::try_from(held.len()).unwrap_or(i64::MAX) {
@@ -1072,6 +1072,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                         InvalidWriteOffset {},
                     )
                     .into());
+                }
+                // An append EXTENDS the object that is already there, so it is served only
+                // where the encryption its bytes would be stored under is the one that object
+                // is stored under: nothing here re-encrypts what is already stored. The
+                // configuration this write settled on is `encryption` above — the request's
+                // own members, the session's, or the bucket's DEFAULT for a write that named
+                // none — so an append made after that default changed asks for an object
+                // encrypted one way to be extended under another, which is the modelled
+                // `InvalidRequest` ([`crate::service::object_write::append_extends_its_encryption`]
+                // carries the rule). Judged before any byte is taken, so the refused append
+                // leaves the object exactly as it was.
+                //
+                // The refusal travels on the MODELLED channel, so what it states is the
+                // shape's own `@httpError 400` and the sentence that shape publishes — the
+                // same answer the append a general purpose bucket cannot serve gets, a few
+                // lines above. No sentence is written here for this condition, because none
+                // of this service's sources states one: nothing plausible is invented in
+                // place of wording this emulator does not hold.
+                if held_object.is_some_and(|object| {
+                    !crate::service::object_write::append_extends_its_encryption(
+                        &object.encryption,
+                        &encryption,
+                    )
+                }) {
+                    return Err(PutObjectErrorModeled::InvalidRequest(InvalidRequest {}).into());
                 }
                 [held, ::std::mem::take(&mut input.body)].concat()
             }
@@ -1204,12 +1229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             content_language: input.content_language.clone(),
             expires: input.expires.clone(),
             website_redirect_location: input.website_redirect_location.clone(),
-            metadata: input
-                .metadata
-                .clone()
-                .unwrap_or_default()
-                .into_iter()
-                .collect(),
+            // The user-defined metadata this write carried, as the object stores it: the TEXT
+            // each `x-amz-meta-` header value states, which for a value written as an RFC 2047
+            // encoded word is the text it encodes rather than the spelling
+            // ([`crate::state::stored_user_metadata`]).
+            metadata: crate::state::stored_user_metadata(input.metadata.as_ref()),
             // A write REPLACES the whole object, so the object it replaces takes its tag
             // set with it: what the key carries afterwards is the tag set THIS request's
             // `x-amz-tagging` header named, and nothing of the one before it — a write

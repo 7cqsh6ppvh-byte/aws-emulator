@@ -289,6 +289,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // NEITHER KEY this rename names may end in the DELIMITER a directory bucket's keys
+        // are organised by: a rename gives an existing object "the new name of the object as
+        // the destination within the same directory bucket" (this operation's own
+        // documentation), and a key ending in the delimiter names a DIRECTORY rather than an
+        // object — so neither the object a rename moves nor the name it moves it to can be
+        // written that way, which is what the refusal naming both members states. Judged after
+        // the bucket's own class, so a general purpose bucket keeps the one answer every
+        // rename addressed to it earns, and before anything is read about the objects, so a
+        // rename refused for either key moves nothing.
+        if input.key.ends_with(DIRECTORY_DELIMITER) || source_key.ends_with(DIRECTORY_DELIMITER) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                DELIMITER_TERMINATED_KEY_MESSAGE,
+            ));
+        }
+
         // The CLIENT TOKEN, before anything is read about the objects: "if you retry a
         // request that completed successfully using the same client token and the same
         // parameters, the retry succeeds without performing any further actions. If you retry
@@ -578,6 +595,32 @@ const DESTINATION_CONDITION_HEADERS: ConditionHeaders = &[
 /// The status S3 answers [`crate::state::NO_SUCH_BUCKET_CODE`] with: 404, the one every
 /// bucket-scoped operation of this crate answers a bucket this emulator does not hold with.
 const NO_SUCH_BUCKET_STATUS: u16 = 404;
+
+/// The DELIMITER a directory bucket's keys are organised by, and the character a key ending in
+/// it names a DIRECTORY of rather than an object with.
+///
+/// A directory bucket "organizes keys hierarchically into directories instead of storing them
+/// flat" (`CreateBucket`'s own documentation of the directory bucket class), with `/` the
+/// separator between the directories of a key — so a key ending in it addresses the directory
+/// and not any object inside it.
+const DIRECTORY_DELIMITER: char = '/';
+
+/// The sentence S3 refuses a rename either of whose keys ends in [`DIRECTORY_DELIMITER`] with
+/// ([`crate::state::INVALID_REQUEST_CODE`], HTTP 400): "Both Key and SourceKey must not end in
+/// the delimiter".
+///
+/// A rename gives an existing object "the new name of the object as the destination within the
+/// same directory bucket" (this operation's own documentation), and a key ending in the
+/// delimiter names a DIRECTORY — so neither the object a rename moves nor the name it moves it
+/// to can be written that way. Fixed text naming the two members by the names the API gives
+/// them rather than either key, so nothing in it is derived from the request.
+///
+/// Recorded behaviour: the sentence is the one S3 answers this condition with, which is why it
+/// names `SourceKey` — the name the API gives the member this model binds as `RenameSource`
+/// (`smithy_query(query="operation",operation="RenameObject")`) — rather than the modelled
+/// member name.
+const DELIMITER_TERMINATED_KEY_MESSAGE: &str =
+    "Both Key and SourceKey must not end in the delimiter";
 
 /// The wire error code a retry under a client token with other parameters earns: "the retry
 /// fails and an `IdempotentParameterMismatch` error is returned"

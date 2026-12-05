@@ -555,6 +555,38 @@ pub fn session_encryption_refusal(
     })
 }
 
+/// Whether an APPENDING write (`PutObjectRequest$WriteOffsetBytes`) settling on the encryption
+/// `writing` may extend an object `stored` under the encryption it carries.
+///
+/// An append EXTENDS the object that is already there — "the offset must be equal to the size
+/// of the existing object being appended to" (that member's own documentation) — and an object
+/// is stored under ONE server-side encryption: "the server-side encryption algorithm that was
+/// used when you store this object" (`PutObjectOutput$ServerSideEncryption`), which every
+/// later reader of the object reports. So the bytes an append adds are only stored where the
+/// encryption the write settles on is the object's own; nothing here re-encrypts what is
+/// already stored. A write naming no encryption member takes the bucket's DEFAULT
+/// configuration, so an append made after that default changed asks for an object encrypted
+/// one way to be extended under another, which is a parameter of the request that is not valid
+/// for it — the modelled `InvalidRequest` (HTTP 400) `PutObject` declares, the refusal the
+/// append this operation cannot serve at all is answered with too.
+///
+/// What is compared is the ALGORITHM each names, which is what the encryption of a stored
+/// object IS on the wire: an object whose record names none at all is stored under the base
+/// default every bucket starts on ([`state::DEFAULT_SSE_ALGORITHM`]), so a write that settles
+/// on that same algorithm extends it.
+pub fn append_extends_its_encryption(
+    stored: &state::ObjectEncryption,
+    writing: &state::ObjectEncryption,
+) -> bool {
+    fn algorithm(encryption: &state::ObjectEncryption) -> &str {
+        encryption
+            .sse_algorithm
+            .as_deref()
+            .unwrap_or(state::DEFAULT_SSE_ALGORITHM)
+    }
+    algorithm(stored) == algorithm(writing)
+}
+
 /// The `ObjectCannedACL` values that are a BUCKET OWNER FULL CONTROL ACL: they give the
 /// bucket owner `FULL_CONTROL` of the object and give nobody else anything.
 ///

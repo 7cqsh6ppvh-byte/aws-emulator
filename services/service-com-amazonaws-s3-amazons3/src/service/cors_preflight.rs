@@ -64,6 +64,13 @@ const EXPOSE_HEADERS_HEADER: &str = "access-control-expose-headers";
 /// The header saying a browser may send the request's credentials, and the value S3 answers a
 /// matched preflight with: a cross-origin call a bucket's cors configuration admits may carry
 /// the caller's own credential, which is what a presigned or signed browser upload does.
+///
+/// Answered only for a rule that names the ORIGIN it shares with, never for one that shares
+/// with every origin: a credentialed cross-origin request is admitted against a single named
+/// origin, so an answer reporting the wildcard as the origin it admits cannot also admit
+/// credentials — a browser rejects that pair outright (Fetch, *CORS protocol*: a response
+/// whose `Access-Control-Allow-Credentials` is `true` must name a single origin), which is why
+/// the wildcard answer a browser caches for every origin carries no such header at all.
 const ALLOW_CREDENTIALS_HEADER: &str = "access-control-allow-credentials";
 /// See [`ALLOW_CREDENTIALS_HEADER`].
 const ALLOW_CREDENTIALS: &str = "true";
@@ -302,9 +309,10 @@ fn matches_pattern(pattern: &str, value: &str, case_sensitive: bool) -> bool {
 ///
 /// The ORIGIN reported back is the request's own unless the rule shares with every origin, in
 /// which case it is the wildcard the rule states — which is what lets a browser cache one
-/// answer for a resource open to all. The HEADERS reported back are the ones the request said
-/// it would send: the rule may allow more (or allow them by wildcard), and what the browser
-/// needs told is that the ones it asked about are admitted.
+/// answer for a resource open to all, and which is also why such an answer admits NO
+/// credentials ([`ALLOW_CREDENTIALS_HEADER`]). The HEADERS reported back are the ones the
+/// request said it would send: the rule may allow more (or allow them by wildcard), and what
+/// the browser needs told is that the ones it asked about are admitted.
 fn allowed(rule: &crate::state::BucketCorsRule, origin: &str, headers: &[&str]) -> RtResponse {
     let shares_with_every_origin = rule
         .allowed_origins
@@ -325,7 +333,9 @@ fn allowed(rule: &crate::state::BucketCorsRule, origin: &str, headers: &[&str]) 
         ALLOW_METHODS_HEADER,
         &rule.allowed_methods.join(", "),
     );
-    insert_header(&mut response, ALLOW_CREDENTIALS_HEADER, ALLOW_CREDENTIALS);
+    if !shares_with_every_origin {
+        insert_header(&mut response, ALLOW_CREDENTIALS_HEADER, ALLOW_CREDENTIALS);
+    }
     if !headers.is_empty() {
         insert_header(&mut response, ALLOW_HEADERS_HEADER, &headers.join(", "));
     }

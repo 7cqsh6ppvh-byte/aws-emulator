@@ -130,6 +130,12 @@ unicode-properties = { version = "0.1", default-features = false, features = [
 # (`state::metadata_table_provisioning`).
 service-com-amazonaws-s3tables-s3tablebuckets = { workspace = true }
 
+# `mailparse`: the ONE reading of a header field's value this crate performs — a user-defined
+# metadata value written as an RFC 2047 encoded word (`=?UTF-8?Q?…?=` / `=?UTF-8?B?…?=`) states
+# the text it encodes, and the encodings, the charsets and the folding rules are that crate's
+# own rather than a second copy of them here (`state::user_metadata`).
+mailparse = "0.16"
+
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 

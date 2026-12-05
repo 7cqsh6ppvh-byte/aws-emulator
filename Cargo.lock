@@ -21996,6 +21996,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http",
+ "mailparse",
  "md-5 0.10.6",
  "multer",
  "percent-encoding",

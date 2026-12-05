@@ -4831,6 +4831,9 @@ pub mod stated_referer;
 // Who named the tag keys one request carries, which is what decides whether a key in the
 // namespace AWS keeps for its own tags may be stored.
 mod tag_key_origin;
+// The user-defined metadata a write carries, as the object stores it: the text each
+// `x-amz-meta-` header value states.
+mod user_metadata;
 // A multipart upload in progress, with the integrity checks and minted ids it shares.
 mod uploads;
 // A bucket's website configuration, and the schema its document has to validate against.
@@ -4870,6 +4873,7 @@ pub use source_address::*;
 pub use store::*;
 pub use tag_key_origin::*;
 pub use uploads::*;
+pub use user_metadata::*;
 pub use website::*;
 
 #[cfg(test)]

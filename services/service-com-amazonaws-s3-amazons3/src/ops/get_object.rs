@@ -869,13 +869,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // storage class objects" (`GetObjectOutput$StorageClass`).
             storage_class: Some(object.storage_class.clone())
                 .filter(|class| class != crate::state::DEFAULT_STORAGE_CLASS),
-            metadata: Some(
-                object
-                    .metadata
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            ),
+            // The user-defined metadata the object holds, as a header field states each
+            // value: the text itself while it is US-ASCII, and the RFC 2047 encoded word that
+            // states text outside it ([`crate::state::reported_user_metadata`]).
+            metadata: Some(crate::state::reported_user_metadata(&object.metadata)),
             content_type: input
                 .response_content_type
                 .or_else(|| object.content_type.clone()),

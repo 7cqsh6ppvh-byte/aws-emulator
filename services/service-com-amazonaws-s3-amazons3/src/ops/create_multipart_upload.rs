@@ -940,12 +940,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             content_language: input.content_language.clone(),
             expires: input.expires.clone(),
             website_redirect_location: input.website_redirect_location.clone(),
-            metadata: input
-                .metadata
-                .clone()
-                .unwrap_or_default()
-                .into_iter()
-                .collect(),
+            // The user-defined metadata this initiation carried, as the object the completion
+            // writes stores it ([`crate::state::stored_user_metadata`]).
+            metadata: crate::state::stored_user_metadata(input.metadata.as_ref()),
             tags,
             encryption: encryption.clone(),
             checksum_algorithm: input.checksum_algorithm.clone(),

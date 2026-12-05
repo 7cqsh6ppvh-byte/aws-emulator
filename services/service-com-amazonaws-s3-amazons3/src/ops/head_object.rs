@@ -781,13 +781,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             expires: crate::service::wire::response_expires_as_sent(ctx.parts())
                 .or_else(|| object.expires.clone()),
             website_redirect_location: object.website_redirect_location.clone(),
-            metadata: Some(
-                object
-                    .metadata
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            ),
+            // The user-defined metadata the object holds, as a header field states each
+            // value: the text itself while it is US-ASCII, and the RFC 2047 encoded word that
+            // states text outside it ([`crate::state::reported_user_metadata`]).
+            metadata: Some(crate::state::reported_user_metadata(&object.metadata)),
             // "Amazon S3 returns this header for all objects except for S3 Standard
             // storage class objects" (`HeadObjectOutput$StorageClass`), so the commonest
             // class is reported by the ABSENCE of the header rather than by its value — the
