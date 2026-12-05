@@ -82,7 +82,11 @@ struct Row {
 }
 
 /// `Parameters.member.<n>` as an SDK spells a parameter list on the wire.
-fn parameter_members(parameters: &[(&str, &str)]) -> Vec<(String, String)> {
+///
+/// `pub(crate)` because the sibling suite that submits the same plans through the same
+/// `CREATE` change set spells a parameter list the same way: one spelling of it, so the two
+/// cannot drift.
+pub(crate) fn parameter_members(parameters: &[(&str, &str)]) -> Vec<(String, String)> {
     parameters
         .iter()
         .enumerate()

@@ -96,7 +96,10 @@ fn wire_list(xml: &str, tag: &str) -> Vec<String> {
 }
 
 /// `GetTemplateSummary` over the body a request carries.
-async fn summarise_body(router: &MultiServiceRouter, template_body: &str) -> (u16, String) {
+pub(crate) async fn summarise_body(
+    router: &MultiServiceRouter,
+    template_body: &str,
+) -> (u16, String) {
     call(
         router,
         "GetTemplateSummary",
@@ -106,7 +109,10 @@ async fn summarise_body(router: &MultiServiceRouter, template_body: &str) -> (u1
 }
 
 /// `GetTemplateSummary` for a stack, by name or by stack id.
-async fn summarise_stack(router: &MultiServiceRouter, name_or_id: &str) -> (u16, String) {
+pub(crate) async fn summarise_stack(
+    router: &MultiServiceRouter,
+    name_or_id: &str,
+) -> (u16, String) {
     call(
         router,
         "GetTemplateSummary",
@@ -117,7 +123,7 @@ async fn summarise_stack(router: &MultiServiceRouter, name_or_id: &str) -> (u16,
 
 /// The response with its request id removed: two reads of the same template must answer the
 /// same summary, and the id names the REQUEST rather than the summary.
-fn without_request_id(xml: &str) -> String {
+pub(crate) fn without_request_id(xml: &str) -> String {
     let open = "<RequestId>";
     let close = "</RequestId>";
     match (xml.find(open), xml.find(close)) {

@@ -14,7 +14,11 @@
 //! resource types reported for a stack are the types that stack's resources have.
 //! "GetTemplateSummary returns the template information for up to 90 days after the stack
 //! has been deleted", which is as long as this store keeps a deleted stack at all, and "if
-//! the template doesn't exist, a ValidationError is returned".
+//! the template doesn't exist, a ValidationError is returned". A stack that holds no body
+//! of its own but carries the change set that registered it is summarised from THAT
+//! change set's template, the document it would be deployed from — the one choice every
+//! read of a stack's template makes ([`crate::state::served_stack_template`]), so this
+//! operation and `GetTemplate` cannot answer from two different documents.
 //!
 //! One part of the surface is reported from what the template's TYPES are identified by:
 //! `ResourceIdentifierSummaries`, whose entries are the import identifier sets each resource
@@ -423,28 +427,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 })?;
                 // The stage CloudFormation DEPLOYED, so the types this summary reports are
-                // the types the stack's resources have. A stack a `CREATE` change set
-                // created carries no template at all, and one whose transforms this service
-                // cannot apply has no processed stage — the condition `GetTemplate` answers
-                // 501 for, for the same reason: there is no processed document to report on.
-                match (stack.processed_stage_body(), &stack.template_body) {
+                // the types the stack's resources have. WHICH document that is for a stack
+                // that holds no body of its own — one a `CREATE` change set registered,
+                // which carries the change set whose template it would be deployed from —
+                // is decided where every read of a stack's template decides it
+                // (`crate::state::served_stack_template`), so this summary and `GetTemplate`
+                // cannot answer from two different documents. A stack whose transforms this
+                // service cannot apply has no processed stage — the condition `GetTemplate`
+                // answers 501 for, for the same reason: there is no processed document to
+                // report on.
+                match store.served_stack_template(&region, stack) {
                     // The text a read of a STORED template serves is ASCII, exactly as
                     // `GetTemplate` serves it (`crate::state::stored_template_body`), so the
                     // description and the metadata summarised below are the stored
                     // template's own text rather than the codepoints the request carried.
-                    (Some(body), _) => crate::state::stored_template_body(body),
-                    (None, Some(_)) => {
-                        let reason = stack
-                            .processed_template
-                            .unavailable_reason()
-                            .unwrap_or_default()
-                            .to_string();
-                        return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                            "GetTemplateSummary for a stack whose template cannot be \
-                             processed here: {reason}"
-                        )));
-                    }
-                    (None, None) => {
+                    Some(served) => match served.processed {
+                        crate::state::ProcessedStage::Available(body) => {
+                            crate::state::stored_template_body(&body)
+                        }
+                        crate::state::ProcessedStage::Unavailable(reason) => {
+                            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                                &format!(
+                                    "GetTemplateSummary for a stack whose template cannot be \
+                                     processed here: {reason}"
+                                ),
+                            ));
+                        }
+                    },
+                    None => {
                         return Err(crate::scaffolded::Scaffolded::validation_error(
                             crate::state::template_does_not_exist(name_or_id, &stack.status),
                         ))

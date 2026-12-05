@@ -10,7 +10,10 @@
 //! read ([`crate::state::include`]) — the declared transforms were applied to that spliced
 //! body, so a template naming both kinds of macro reports both expansions. A request naming
 //! a `ChangeSetName` instead answers the template that change set would put on the stack,
-//! with the stages the change set's own creation has reached.
+//! with the stages the change set's own creation has reached. A stack that holds no body of
+//! its own but carries the change set that registered it serves THAT change set's template
+//! — the document the stack would be deployed from — which is the one choice every read of
+//! a stack's template makes ([`crate::state::served_stack_template`]).
 //!
 //! ## Shape of an operation
 //!
@@ -288,36 +291,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
         let stack_status = stack.status.clone();
-        // A stack a `CREATE` change set created carries no template of its own until that
-        // change set is executed ("CloudFormation creates a stack with a unique stack ID,
-        // but no template or resources") — but it does carry the change set that created it
-        // (`Stack$ChangeSetId`), and that change set's template IS the document the stack
-        // would be deployed from, which is what a read of its template serves while it is in
-        // review. Only a stack with no such change set either has no template at all, and
-        // "if the template doesn't exist, a ValidationError is returned".
-        let stack_template = stack
-            .template_body
-            .is_some()
-            .then(|| (stack.processed_stage_body().map(str::to_string), None))
-            .or_else(|| {
-                let change_set = store.resolve_change_set(
-                    &region,
-                    stack.change_set_id.as_deref()?,
-                    None,
-                )?;
-                Some((
-                    change_set.processed_template_body().map(str::to_string),
-                    Some(change_set.template_body.clone()),
-                ))
-            });
-        let Some((serveable_processed, change_set_body)) = stack_template else {
+        // WHICH document a read of a stack's template answers is decided once, for every
+        // operation that reads one (`crate::state::served_stack_template`): a stack a
+        // `CREATE` change set created carries no template of its own until that change set is
+        // executed ("CloudFormation creates a stack with a unique stack ID, but no template
+        // or resources"), but it does carry the change set that created it
+        // (`Stack$ChangeSetId`), whose template IS the document the stack would be deployed
+        // from. Only a stack with neither has no template at all, and "if the template
+        // doesn't exist, a ValidationError is returned".
+        let Some(served) = store.served_stack_template(&region, stack) else {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 crate::state::template_does_not_exist(name_or_id, &stack_status),
             ));
-        };
-        let template_body = match change_set_body {
-            Some(body) => body,
-            None => stack.template_body.clone().unwrap_or_default(),
         };
 
         // "For stacks, the Original and Processed templates are always available" — except
@@ -325,7 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is answered 501 below: a stage the read cannot serve is not advertised as
         // available.
         let mut stages_available = vec![TEMPLATE_STAGE_ORIGINAL.to_string()];
-        if serveable_processed.is_some() {
+        if served.processed.is_available() {
             stages_available.push(TEMPLATE_STAGE_PROCESSED.to_string());
         }
 
@@ -338,23 +323,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .unwrap_or(TEMPLATE_STAGE_PROCESSED);
         let template_body = if stage == TEMPLATE_STAGE_ORIGINAL {
-            template_body
+            served.original
         } else {
             // A transform this emulator cannot apply leaves the stack with no processed
             // stage: answered 501, never with the unprocessed body passed off as
             // processed.
-            let Some(processed) = serveable_processed else {
-                let reason = stack
-                    .processed_template
-                    .unavailable_reason()
-                    .unwrap_or_default()
-                    .to_string();
-                return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                    "GetTemplate(TemplateStage={TEMPLATE_STAGE_PROCESSED}) for a stack whose \
-                     template cannot be processed here: {reason}"
-                )));
-            };
-            processed
+            match served.processed {
+                crate::state::ProcessedStage::Available(processed) => processed,
+                crate::state::ProcessedStage::Unavailable(reason) => {
+                    return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                        "GetTemplate(TemplateStage={TEMPLATE_STAGE_PROCESSED}) for a stack whose \
+                         template cannot be processed here: {reason}"
+                    )))
+                }
+            }
         };
 
         Ok(GetTemplateOutput {

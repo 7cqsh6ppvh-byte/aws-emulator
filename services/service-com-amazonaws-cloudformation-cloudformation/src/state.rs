@@ -4757,3 +4757,8 @@ pub use drift_views::*;
 /// ([`not_found`]).
 mod not_found;
 pub use not_found::*;
+
+/// WHICH document a read of a stack's template answers, and at which stages
+/// ([`served_template`]).
+mod served_template;
+pub use served_template::*;
