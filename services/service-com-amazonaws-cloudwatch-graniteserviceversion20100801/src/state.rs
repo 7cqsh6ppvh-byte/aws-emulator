@@ -1228,42 +1228,42 @@ pub fn retention_secs_at_period(period: i32) -> f64 {
 /// the read run in whole periods FROM that instant: the first of them covers the span from it,
 /// so it is answered by every observation inside it rather than by the part of it that happens
 /// to follow the instant the caller wrote. That is what the rounding means to a client: a start
-/// moved inside one window answers the same window, with the same datapoints in it. A datapoint
-/// stamped before the rounded start, or at or after the end of the range, is no datapoint of
-/// that range, whatever span it is STORED in.
+/// moved inside one window answers the same window, with the same datapoints in it.
 ///
-/// The window a selected datapoint is reported in is still the one its STORED instant falls in
-/// ([`StoredDatum::aggregated_instant`]): a regular-resolution datapoint is stored at 1-minute
-/// resolution, so it is reported under the whole minute it was published in — which may be an
-/// instant before the range's own start, that minute having no other instant to be reported at.
+/// A stored datapoint is not one observation but the AGGREGATE of the span its own
+/// `StorageResolution` stores it in — its own second for a high-resolution datapoint, the whole
+/// minute it was published in for a regular-resolution one: "Setting this to 1 specifies this
+/// metric as a high-resolution metric, so that CloudWatch stores the metric with sub-minute
+/// resolution down to one second. Setting this to 60 specifies this metric as a
+/// regular-resolution metric, which CloudWatch stores at 1-minute resolution."
+/// (`MetricDatum$StorageResolution`). The instant that span begins at
+/// ([`StoredDatum::aggregated_instant`]) is where the datapoint is REPORTED, being the only
+/// instant the span has a value at, and the window it is reported in is the one of this read's
+/// grid that instant falls in.
 ///
-/// The two halves therefore read DIFFERENT instants of one datapoint, deliberately: what the two
-/// range members are documented against is the datapoint's own time stamp ("results include data
-/// points with the specified time stamp"), while what `StorageResolution` is documented to decide
-/// is the granularity CloudWatch STORES the observation at, which is the only instant there is to
-/// report it at. Selecting on the stored instant instead would drop an observation from the range
-/// its publisher stamped it inside — a datapoint published 50 seconds into a minute would answer no
-/// read that opens after that minute began — and the suite that tables this pair asserts exactly
-/// the split (`tests/all/metric_range_selection.rs`:
-/// `a_read_selects_by_the_publish_instant_and_reports_at_the_stored_bucket` beside
-/// `a_range_the_publish_instant_falls_outside_selects_nothing`).
+/// A period FINER than that span resolves nothing inside it: such a read can only answer the whole
+/// aggregate of the span, so it answers that datapoint only where the range the request NAMED
+/// holds the whole span ([`StoredDatum::aggregated_span`]). A range reaching part of a minute holds
+/// no datapoint of that minute — the aggregate's value is over observations the range does not
+/// reach, and the instant it would be reported at can lie outside the range altogether — while a
+/// range reaching both ends of the minute answers that aggregate, stamped on the minute. A period
+/// at or above the span aggregates by its own windows instead, each taking the datapoints whose
+/// stored instant falls in it, and the ends of the range clip those windows as the two range
+/// members document.
 ///
-/// A period FINER than the span a datapoint is stored at still sees that datapoint, in the window
-/// its STORED instant falls in: what a datapoint's `StorageResolution` decides is the granularity
-/// it is aggregated at — "Setting this to 1 specifies this metric as a high-resolution metric, so
-/// that CloudWatch stores the metric with sub-minute resolution down to one second. Setting this
-/// to 60 specifies this metric as regular resolution, which CloudWatch stores at 1-minute
-/// resolution." (`MetricDatum$StorageResolution`) — and not whether a read can retrieve it. So a
-/// read at a sub-minute period over a regular-resolution series answers with that series' whole
-/// minutes, each datapoint reported at the minute it is stored in, while the same read over a
-/// high-resolution series answers with the second each datapoint was published at. That is what
-/// tells the two storage classes apart to a client: WHERE a datapoint is placed, not whether it
-/// appears — the same rule the alarm evaluation grades such a series by
+/// So what tells the two storage classes apart to a client is WHERE a datapoint is placed and which
+/// reads can see it. A high-resolution series is stored second by second, so the half-minute window
+/// around an observation answers it at the second it was published at; a regular-resolution series
+/// holds one aggregate per whole minute, so the same window answers NOTHING of it at a sub-minute
+/// period, while a window holding that whole minute answers it on the minute — at a one-second
+/// period as much as at the minute's own, "the period can be 1, 5, 10, 20, 30, 60, or any multiple
+/// of 60" (`GetMetricStatisticsInput$Period`) being legal against either class and no read being
+/// refused. It is the same rule the alarm evaluation grades such a series by
 /// ([`alarm_evaluation`]).
 ///
-/// A span the clock has not yet LEFT withholds nothing, though: a read answers from the aggregate
-/// the store holds at the instant it is served, and a later observation published into the same
-/// span is answered by a later read.
+/// A span the clock has not yet LEFT holds back nothing of what it has: a read whose range reaches
+/// the end of that span answers from the aggregate the store holds at the instant it is served,
+/// and a later observation published into the same span is answered by a later read.
 ///
 /// A window holding no datapoint is never inserted, so what this allocates is bounded by the
 /// datapoints the series holds in the range rather than by the range the request spans. A
@@ -1304,9 +1304,7 @@ pub fn windows_by_unit<'a>(
     for datum in data {
         // Whether this observation is IN the range: its own time stamp against the two ends of
         // the range the read answers — the rounded start inclusive, since that is where the first
-        // window of the grid opens, and the requested end exclusive. The span it is stored in says
-        // where it is REPORTED (below), not whether the read answers it — an observation taken
-        // outside the window a caller asked about is none of that window's.
+        // window of the grid opens, and the requested end exclusive.
         if datum.timestamp_secs < grid || datum.timestamp_secs >= end {
             continue;
         }
@@ -1318,22 +1316,30 @@ pub fn windows_by_unit<'a>(
         if !retained_at_period(datum.timestamp_secs, period, now) {
             continue;
         }
-        // The window the STORED instant falls in, which is where the datapoint is REPORTED. A
-        // selected datapoint is stamped at or after the instant the range opens at, so its own
-        // window is one of the grid's; the SPAN it is stored in can still begin earlier than that
-        // instant — a regular-resolution datapoint read at a sub-minute period is aggregated in a
-        // whole minute, which precedes a grid rounded onto a 10-, 20- or 30-second division of one
-        // — and such a datapoint is reported in the window its stored span begins in, whose stamp
-        // then precedes the instant the range opens at. A period finer than the datapoint's own
-        // storage resolution reports it at that stored instant all the same — the whole minute a
-        // regular-resolution datapoint is aggregated in, and the second a high-resolution one was
-        // published at: "Setting this to 1 specifies this
-        // metric as a high-resolution metric, so that CloudWatch stores the metric with
-        // sub-minute resolution down to one second. Setting this to 60 specifies this metric as
-        // regular resolution, which CloudWatch stores at 1-minute resolution."
-        // (`MetricDatum$StorageResolution`).
+        // The instant the datapoint is STORED at, and the span it is stored as: its own second
+        // for a high-resolution datapoint and the whole minute it was published in for a
+        // regular-resolution one — "Setting this to 1 specifies this metric as a high-resolution
+        // metric, so that CloudWatch stores the metric with sub-minute resolution down to one
+        // second. Setting this to 60 specifies this metric as a regular-resolution metric, which
+        // CloudWatch stores at 1-minute resolution." (`MetricDatum$StorageResolution`). The
+        // instant is where the datapoint is REPORTED, because it is the only instant that span
+        // has a value at.
+        let at = datum.aggregated_instant();
+        let stored_span = datum.aggregated_span();
+        // A period FINER than that span resolves nothing inside it: such a read can only answer
+        // the whole aggregate of the span, over every observation stamped in it, so it answers it
+        // only where the range the request named holds that whole span. A range reaching part of a
+        // minute holds no datapoint of that minute: the aggregate's value is over observations the
+        // range does not reach, and the instant it would be reported at can lie outside the range
+        // altogether. A period at or above the span has no such problem — it aggregates by its own
+        // windows, each taking the datapoints whose stored instant falls in it, and the ends of the
+        // range clip those windows as the two range members document.
+        if stored_span > span && (at < start || at + stored_span > end) {
+            continue;
+        }
+        // The window the stored instant falls in, which is where the datapoint is reported.
         #[allow(clippy::cast_possible_truncation)]
-        let index = ((datum.aggregated_instant() - grid) / span).floor() as i64;
+        let index = ((at - grid) / span).floor() as i64;
         windows.entry((index, datum.unit())).or_default().push(datum);
     }
     // A window is a span of SAMPLES, and every statistic over one is a statistic OF the

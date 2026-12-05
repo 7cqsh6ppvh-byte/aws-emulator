@@ -18,7 +18,10 @@
 //! A read at a granularity finer than the series is stored at is neither refused nor empty: it
 //! answers from the only instants that series holds, its whole minutes, which is what makes the
 //! two storage classes distinguishable to a client. `StorageResolution` is optional and "if you
-//! omit this, the default of 60 is used", so an omitted member reads exactly like 60.
+//! omit this, the default of 60 is used", so an omitted member reads exactly like 60. Those whole
+//! minutes are windows of the READ as much as of the series, so a read whose own range opens after
+//! a minute began has no window for that minute and answers nothing for it (the suite's second
+//! test, and `metric_range_selection`).
 //!
 //! The rows differ along what the rule generalises over: the resolution the series was published
 //! at (1, 60, and omitted), the period the read asks for (1, 5, 10, 20 and 30 seconds — every
@@ -364,9 +367,13 @@ async fn a_range_inside_one_minute_is_judged_against_the_span_the_datapoint_is_s
     // series, and the minute it is stored in for a regular-resolution one. What the resolution
     // decides beside that is WHERE the datapoint is reported: the sub-minute period
     // reads the second the observation was published at where that detail is stored, and the
-    // start of the minute where it is not — an instant that may precede the range's own start,
-    // that minute having no other instant to be reported at. Every span here is one the clock has
-    // left, so each is complete.
+    // start of the minute where it is not. That minute is reported only where it is a window of
+    // the read itself — the windows run in whole periods from the instant the read's grid opens
+    // at, which for a sub-minute period is that period's own division of a minute — so a
+    // sub-minute read opening after the minute began answers no window at all, while the same
+    // read at the minute's own period opens ON that minute ("Round down to the nearest whole
+    // minute", `GetMetricStatisticsInput$StartTime`) and answers it. Every span here is one the
+    // clock has left, so each is complete.
     let router = build_router();
     let base = base_time();
 
@@ -376,10 +383,18 @@ async fn a_range_inside_one_minute_is_judged_against_the_span_the_datapoint_is_s
     for (case, resolution, period, from, reported_at) in [
         ("high resolution read at ten seconds", 1, 10, 40.0, Some(50.0)),
         (
-            "regular resolution read at ten seconds",
+            "regular resolution read at ten seconds, over a range opening after the stored \
+             minute began",
             60,
             10,
             40.0,
+            None,
+        ),
+        (
+            "regular resolution read at ten seconds, over a range opening on the stored minute",
+            60,
+            10,
+            0.0,
             Some(0.0),
         ),
         (

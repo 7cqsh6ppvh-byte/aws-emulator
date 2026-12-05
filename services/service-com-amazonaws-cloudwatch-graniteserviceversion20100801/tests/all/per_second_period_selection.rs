@@ -19,6 +19,12 @@
 //! `PutMetricData` are answered at different instants by one read, which is the recorded shape
 //! this suite opens with.
 //!
+//! Every range here HOLDS the whole span each datum is stored in — a regular-resolution datum is
+//! the aggregate of its whole minute, and a read at a finer period can only answer that aggregate
+//! where it holds the whole minute, so each row publishes at the middle of a minute and reads the
+//! half-minute either side, which is exactly that minute. What a range holding only PART of the
+//! minute answers is the `sub_minute_window_selection` suite's half of the same rule.
+//!
 //! The rows differ along what the rule generalises over: the storage class published (1, 60, and
 //! the omitted member that is documented to read as 60), the period the read asks for (every
 //! sub-minute value `MetricStat$Period` admits, the minute itself and a multiple of it), and where
@@ -204,10 +210,12 @@ async fn a_per_second_read_answers_from_either_class_at_the_span_it_stores_it_in
     let router = build_router();
     let this_minute = window_of(now_secs(), MINUTE);
 
-    // (case, the instant the data is published at) — this instant, the minute that closed well
-    // before this run, and a minute still ahead of it.
+    // (case, the instant the data is published at) — the middle of the minute this run is in, of
+    // the minute that closed well before it, and of a minute still ahead of it. The middle, so the
+    // half-minute window each row reads over is that whole minute: the span a regular-resolution
+    // datum is stored as.
     let instants: [(&str, f64); 3] = [
-        ("published at this instant", now_secs()),
+        ("published in the minute this read runs in", this_minute + 30.0),
         (
             "published in a minute that has closed",
             this_minute - DISPLACEMENT_MINUTES * MINUTE + 30.0,
@@ -287,7 +295,8 @@ async fn a_per_second_read_answers_from_either_class_at_the_span_it_stores_it_in
 #[tokio::test]
 async fn one_call_can_publish_data_of_both_classes_and_a_per_second_read_places_each_at_its_span() {
     let router = build_router();
-    let stamped = now_secs();
+    // The middle of the minute this run is in, so the window read below is that whole minute.
+    let stamped = window_of(now_secs(), MINUTE) + 30.0;
     let prefix = "Pair";
     publish_one_of_each_class(&router, prefix, stamped).await;
     let (start, end) = (stamped - HALF_WINDOW, stamped + HALF_WINDOW);
