@@ -163,11 +163,33 @@ impl Emulator {
         headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> Answer {
+        self.send_in_region(REGION, signing_name, method, uri, headers, body)
+            .await
+    }
+
+    /// The same dispatch, signed for — and addressed to the endpoint host of — `region`, which
+    /// is what a client configured for another Region makes: the Region travels in the
+    /// credential scope, and it is what names the Region this service serves the call in
+    /// (`crate::state::request_region`).
+    ///
+    /// `pub(crate)`: the regional half of the creation-reason rule
+    /// ([`super::object_event_reason_routing_across_regions`]) drives a bucket, its Region's bus
+    /// and its queues one Region at a time through this one dispatch rather than assembling a
+    /// second router of its own.
+    pub(crate) async fn send_in_region(
+        &self,
+        region: &str,
+        signing_name: &str,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Answer {
         let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential=emulator-test-key/20260101/{REGION}/{signing_name}/\
+            "AWS4-HMAC-SHA256 Credential=emulator-test-key/20260101/{region}/{signing_name}/\
              aws4_request, SignedHeaders=host, Signature=not-verified"
         );
-        let host = format!("{signing_name}.{REGION}.amazonaws.com");
+        let host = format!("{signing_name}.{region}.amazonaws.com");
         let mut builder = http::Request::builder()
             .method(method)
             .uri(format!("https://{host}{uri}"))

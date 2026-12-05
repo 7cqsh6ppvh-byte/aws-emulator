@@ -46,3 +46,45 @@ Actual (emulator): the check is terminated at the 60s harness cap with none of 1
 6. Build a POST Object form: base64 policy with conditions [{bucket}, ["starts-with","$key","nd-post/"], {x-amz-algorithm: AWS4-HMAC-SHA256}, {x-amz-credential: <ak>/<yyyymmdd>/<region>/s3/aws4_request}, {x-amz-date: <amzdate>}, {success_action_status: "201"}, ["content-length-range",1,65536]] (+ {x-amz-security-token} when the credentials are temporary), signed with the SigV4 signing key; send it as multipart/form-data to the bucket endpoint with `key` before `file`, following any 307 <Endpoint>. Expect HTTP 201, then s3.HeadObject on that key reporting the posted ContentLength.
 7. Poll POST: expect one envelope with detail.reason == "POST Object". Then hold max(3L, 15s) on PUT: expect no message and GetQueueAttributes ApproximateNumberOfMessages/NotVisible/Delayed summing to 0.
 8. Note which of steps 5, 6 or 7 blocks: that identifies whether no creation event is emitted at all, the form POST is never answered, or every creation is labelled `PutObject`.
+
+## Resolution
+
+Each of the three hypotheses this report names was checked against this checkout rather than
+assumed, and none of them holds: a creation IS published, the form POST IS answered, and the
+two creation paths carry DIFFERENT reasons.
+
+* `PUT /<bucket>?notification` records the `EventBridgeConfiguration` and the `GET` reports it;
+* the `PUT` of an object publishes ONE envelope onto the default bus of the bucket's own Region
+  with `source` `aws.s3`, `detail-type` `Object Created`, the raw key and `detail.reason`
+  `PutObject`, which the rule pinning that reason receives and the rule pinning `POST Object`
+  does not;
+* the `multipart/form-data` POST addressed to the bucket — path-style and virtual-hosted, with
+  no `Authorization` header and under a `policy` signed for the bucket's Region — answers the
+  `success_action_status` the form asked for, stores the object (`HEAD` reports the posted
+  length) and publishes ONE envelope whose `detail.reason` is `POST Object`, which only the rule
+  pinning that reason receives;
+* each drained queue then reports all three depth attributes as 0, and a further `PUT` still
+  reaches the `PutObject`-scoped queue carrying only the new key.
+
+What the replayed check diverges on is its OWN wall clock, as the two earlier reports of this
+same unit also found. Its `_drain` helper polls with `WaitTimeSeconds=5`, and the polls that are
+empty by construction — the queue each positive beat drains before and after its envelope, plus
+the two negative windows, which are empty against AWS too — are about 60 s of waiting the
+service is obliged to honour ("the duration (in seconds) for which the call waits for a message
+to arrive in the queue before returning", `ReceiveMessageRequest$WaitTimeSeconds`) against the
+replay harness's 60 s cap, while the check's own declared budget is 900 s. Measured here: the
+whole S3 -> EventBridge -> SQS hand-over arrives in about 12 ms, so the FIRST long poll after a
+creation is handed the envelope, and an empty `WaitTimeSeconds=5` poll returns in 5.002 s and
+not longer. Nothing the emulator answers shortens those windows.
+
+What this fix commits is the coverage that was missing for the configuration this report's own
+steps describe: its REGION. Step 1 creates the bucket with
+`CreateBucketConfiguration.LocationConstraint` naming a Region outside us-east-1, while every
+existing suite of this rule drove it in us-east-1 alone, so nothing pinned that a creation is
+published onto the bus of the bucket's OWN Region.
+`services/service-com-amazonaws-s3-amazons3/tests/all/object_event_reason_routing_across_regions.rs`
+drives both creation paths of one EventBridge-enabled bucket over three ways a create names the
+Region it lives in (an absent constraint, the Region named by the constraint itself, and the
+legacy `EU` alias), each row waiting on ONE consumer long poll per delivery and carrying a
+sentinel — the same reason-scoped rule and queue on ANOTHER Region's bus — which stays empty
+throughout.
