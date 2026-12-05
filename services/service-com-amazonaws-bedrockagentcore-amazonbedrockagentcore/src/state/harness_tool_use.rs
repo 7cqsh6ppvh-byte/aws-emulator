@@ -172,6 +172,64 @@ fn mint_tool_use_id(seq: u64) -> String {
     format!("tooluse_{seq:016x}")
 }
 
+/// `HarnessToolUseStatus` for a tool call that produced no result of the tool's own
+/// (source: `smithy_query(query="shape", shape="HarnessToolUseStatus")`, values
+/// `success | error`).
+pub const HARNESS_TOOL_RESULT_STATUS_ERROR: &str = "error";
+
+/// The tool RESULT the agent loop itself feeds back for a proposed call that was NOT
+/// carried out.
+///
+/// A proposed tool call that a hook of the call denies is not dropped: the loop owes the
+/// model a result for every request it made, so it synthesises this one for the id the
+/// request was issued under and continues ([`crate::ops::invoke_harness`]). It reports what
+/// really happened — that the tool was not invoked, and what withheld it — and never a
+/// value invented for the tool's own output.
+#[derive(Debug, Clone)]
+pub struct SkippedToolResult {
+    /// The request this result answers: the `toolUseId` the loop issued it under.
+    pub tool_use_id: String,
+    /// How the call ended, as `HarnessToolUseStatus` spells it: nothing ran, so the call
+    /// produced no successful result.
+    pub status: String,
+    /// The text of the result: that the tool was not invoked, and what withheld it.
+    pub text: String,
+}
+
+/// The result the loop feeds back for `tool` when the decisions `applied` to the call
+/// include a deny.
+///
+/// The text names the tool the request was for and every hook that denied it, so a model
+/// handed this result learns the call was refused rather than that it returned nothing.
+pub fn skipped_tool_result(
+    tool: &RequestedTool,
+    applied: &[super::AppliedHookDecision],
+) -> SkippedToolResult {
+    let denied_by: Vec<&super::AppliedHookDecision> = applied
+        .iter()
+        .filter(|decision| decision.denies())
+        .collect();
+    let named = denied_by
+        .iter()
+        .map(|decision| format!("{:?}", decision.name))
+        .collect::<Vec<String>>()
+        .join(", ");
+    let withheld = match denied_by.split_first() {
+        Some((first, [])) => {
+            format!("the {} hook {named} denied the call", first.event)
+        }
+        Some((first, _)) => format!("the {} hooks {named} denied the call", first.event),
+        // Composed only for a call something denied, so there is always at least one; a
+        // caller that asks otherwise gets the fact and no invented denier.
+        None => "the call was not carried out".to_string(),
+    };
+    SkippedToolResult {
+        tool_use_id: tool.tool_use_id.clone(),
+        status: HARNESS_TOOL_RESULT_STATUS_ERROR.to_string(),
+        text: format!("The tool {:?} was not invoked: {withheld}.", tool.name),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +350,91 @@ mod tests {
             requested.is_none(),
             "case \"a harness with no tools\": expected no tool request, got {requested:?}"
         );
+    }
+
+    /// RULE: the result the loop feeds back for a denied call answers the request it was
+    /// composed for — the same `toolUseId`, the status of a call that produced nothing of
+    /// the tool's own — and states the tool that was not invoked and every hook that
+    /// withheld it, whatever the decisions around them were.
+    #[test]
+    fn the_result_fed_back_answers_the_request_it_was_denied_for() {
+        let requested = RequestedTool {
+            tool_use_id: "tooluse_000000000000002a".to_string(),
+            name: "lookup_code".to_string(),
+            tool_type: "inline_function".to_string(),
+            input: ::aws_smithy_types::Document::Object(Default::default()),
+        };
+        let decision = |name: &str, decision: &str| super::super::AppliedHookDecision {
+            hook_event_id: format!("{name}-id"),
+            name: name.to_string(),
+            event: super::super::HOOK_EVENT_BEFORE_TOOL_CALL,
+            decision: decision.to_string(),
+            reason: None,
+        };
+        // One row per shape the decisions of one point can take around a deny.
+        let rows: Vec<(&str, Vec<super::super::AppliedHookDecision>, Vec<&str>)> = vec![
+            (
+                "one hook denying",
+                vec![decision("guard", "deny")],
+                vec!["guard"],
+            ),
+            (
+                "a deny among allows",
+                vec![
+                    decision("first", "allow"),
+                    decision("second", "deny"),
+                    decision("third", "allow"),
+                ],
+                vec!["second"],
+            ),
+            (
+                "two hooks denying the one call",
+                vec![decision("first", "deny"), decision("second", "deny")],
+                vec!["first", "second"],
+            ),
+        ];
+        for (case, applied, deniers) in rows {
+            let result = skipped_tool_result(&requested, &applied);
+            assert_eq!(
+                (result.tool_use_id.as_str(), result.status.as_str()),
+                (
+                    requested.tool_use_id.as_str(),
+                    HARNESS_TOOL_RESULT_STATUS_ERROR
+                ),
+                "case {case:?}: expected the result to answer the request under its own id, \
+                 got {result:?}"
+            );
+            assert!(
+                result.text.contains(&requested.name),
+                "case {case:?}: expected the result to name the tool, got {:?}",
+                result.text
+            );
+            assert!(
+                result.text.contains(super::super::HOOK_EVENT_BEFORE_TOOL_CALL),
+                "case {case:?}: expected the result to name the point the denial came from, \
+                 got {:?}",
+                result.text
+            );
+            for denier in &deniers {
+                assert!(
+                    result.text.contains(denier),
+                    "case {case:?}: expected the result to name the hook {denier:?}, got {:?}",
+                    result.text
+                );
+            }
+            for allowed in applied
+                .iter()
+                .filter(|applied| !applied.denies())
+                .map(|applied| applied.name.as_str())
+            {
+                assert!(
+                    !result.text.contains(allowed),
+                    "case {case:?}: expected only the hooks that denied the call to be named, \
+                     got {:?}",
+                    result.text
+                );
+            }
+        }
     }
 
     /// RULE: the KIND the harness configured a tool as is what the loop reads for it, for

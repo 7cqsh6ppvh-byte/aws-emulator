@@ -223,21 +223,23 @@ pub struct HarnessContentBlockDeltaEvent {
 
 /// `HarnessContentBlockDelta`: what one increment carries.
 ///
-/// Two members are declared: the `text` of an assistant message, and the `toolUse` input a
-/// turn that requests a tool carries ([`crate::state::tool_request_for_turn`]). The other
-/// three are increments of a tool RESULT and of model reasoning — a tool result is the
-/// CALLER's side of a tool request and reaches a harness in the conversation rather than in
-/// this stream, and no reasoning is served — so they are not modelled rather than declared
-/// and never written.
+/// Three members are declared: the `text` of an assistant message, the `toolUse` input a
+/// turn that requests a tool carries ([`crate::state::tool_request_for_turn`]), and the
+/// `toolResult` the agent loop itself feeds back for a proposed call that was not carried
+/// out ([`crate::state::skipped_tool_result`]). The remaining two are increments of model
+/// reasoning and of a tool result's metadata — no reasoning is served and nothing here
+/// produces tool-result metadata — so they are not modelled rather than declared and never
+/// written.
 #[smithy_macros::smithy(
     union_for = "com.amazonaws.bedrockagentcore#HarnessContentBlockDelta",
-    unsupported = ["toolResult", "reasoningContent", "toolResultMetadata"]
+    unsupported = ["reasoningContent", "toolResultMetadata"]
 )]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum HarnessContentBlockDelta {
     Text(String),
     toolUse(HarnessToolUseBlockDelta),
+    toolResult(Vec<HarnessToolResultBlockDelta>),
 }
 
 /// `HarnessToolUseBlockDelta`: one increment of the argument document a tool request
@@ -246,6 +248,17 @@ pub enum HarnessContentBlockDelta {
 #[derive(Debug, Clone, Default)]
 pub struct HarnessToolUseBlockDelta {
     pub input: String,
+}
+
+/// `HarnessToolResultBlockDelta`: one increment of a tool result, as text or as a document.
+#[smithy_macros::smithy(
+    union_for = "com.amazonaws.bedrockagentcore#HarnessToolResultBlockDelta"
+)]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum HarnessToolResultBlockDelta {
+    Text(String),
+    Json(::aws_smithy_types::Document),
 }
 
 /// The `contentBlockStart` member: the content block at `contentBlockIndex` opens, and
@@ -259,17 +272,17 @@ pub struct HarnessContentBlockStartEvent {
 
 /// `HarnessContentBlockStart`: which kind of block opened.
 ///
-/// Only `toolUse` is declared: a block this stream opens is the tool request a turn of the
-/// agent loop made, and a tool RESULT is the caller's side of such a request, which reaches
-/// a harness in the conversation of the next invocation rather than in this stream.
-#[smithy_macros::smithy(
-    union_for = "com.amazonaws.bedrockagentcore#HarnessContentBlockStart",
-    unsupported = ["toolResult"]
-)]
+/// Both members are declared: a block this stream opens is either the tool request a turn
+/// of the agent loop made, or the tool RESULT the loop feeds back into the conversation for
+/// a proposed call that was not carried out ([`crate::state::skipped_tool_result`]). A
+/// result the caller itself produced for a request that stands reaches a harness in the
+/// conversation of the next invocation rather than in this stream.
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#HarnessContentBlockStart")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum HarnessContentBlockStart {
     toolUse(HarnessToolUseBlockStart),
+    toolResult(HarnessToolResultBlockStart),
 }
 
 /// `HarnessToolUseBlockStart`: the id a tool request is issued under and the tool it is
@@ -281,6 +294,15 @@ pub struct HarnessToolUseBlockStart {
     pub name: String,
     pub r#type: Option<String>,
     pub server_name: Option<String>,
+}
+
+/// `HarnessToolResultBlockStart`: the id of the tool request this result answers, and how
+/// the tool call it answers ended.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessToolResultBlockStart")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessToolResultBlockStart {
+    pub tool_use_id: String,
+    pub status: Option<String>,
 }
 
 /// The `hookEvent` member: one decision a lifecycle hook of the harness applied during

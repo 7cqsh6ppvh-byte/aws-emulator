@@ -61,6 +61,8 @@ pub(crate) const STOP_END_TURN: &str = "end_turn";
 /// See [`STOP_END_TURN`].
 pub(crate) const STOP_TOOL_USE: &str = "tool_use";
 /// See [`STOP_END_TURN`].
+pub(crate) const STOP_TOOL_RESULT: &str = "tool_result";
+/// See [`STOP_END_TURN`].
 pub(crate) const STOP_HOOK_STOPPED: &str = "hook_stopped";
 
 /// The reason reported for a decision a target's `failureMode` settled rather than the
@@ -328,7 +330,7 @@ pub(crate) fn registered_tool() -> Value {
 /// One tool a harness registers: the KIND it is (`HarnessTool$type`, a `HarnessToolType`
 /// member), the name it is registered under, and the configuration
 /// `HarnessToolConfiguration` holds for that kind.
-fn registered_tool_of(tool_type: &str, name: &str) -> Value {
+pub(crate) fn registered_tool_of(tool_type: &str, name: &str) -> Value {
     let config = match tool_type {
         // `HarnessInlineFunctionConfig`, whose `description` and `inputSchema` are both
         // `@required`; the schema is what a request's arguments instantiate.
@@ -500,7 +502,9 @@ pub(crate) fn event_kinds(frames: &[Frame]) -> Vec<String> {
 fn requested_tool_use(frames: &[Frame]) -> Value {
     frames
         .iter()
-        .find(|(event_type, _)| event_type == "contentBlockStart")
+        .find(|(event_type, payload)| {
+            event_type == "contentBlockStart" && !payload["start"]["toolUse"].is_null()
+        })
         .map(|(_, payload)| payload["start"]["toolUse"].clone())
         .unwrap_or(Value::Null)
 }
@@ -710,7 +714,7 @@ async fn the_tool_a_turn_asks_for_is_decided_by_the_before_tool_call_hooks() {
             "the call denied",
             json!([hook("beforeToolCall", "guard", lambda_target(&denying, None))]),
             "deny",
-            vec![STOP_TOOL_USE, STOP_END_TURN],
+            vec![STOP_TOOL_USE, STOP_TOOL_RESULT, STOP_END_TURN],
         ),
         (
             "the call allowed",
@@ -730,11 +734,14 @@ async fn the_tool_a_turn_asks_for_is_decided_by_the_before_tool_call_hooks() {
         let frames = invoke_harness(&router, case, &harness, conversation()).await;
         let kinds = event_kinds(&frames);
 
-        // The turn ASKS for the registered tool: the block that opens carries the tool's
-        // own name under the id the request is issued with.
+        // The turn ASKS for the registered tool: the block that opens as a tool USE carries
+        // the tool's own name under the id the request is issued with. (A denied call opens
+        // a second block, for the tool RESULT the loop feeds back, which names no tool.)
         let asked: Vec<String> = frames
             .iter()
-            .filter(|(event_type, _)| event_type == "contentBlockStart")
+            .filter(|(event_type, payload)| {
+                event_type == "contentBlockStart" && !payload["start"]["toolUse"].is_null()
+            })
             .map(|(_, payload)| {
                 payload["start"]["toolUse"]["name"]
                     .as_str()

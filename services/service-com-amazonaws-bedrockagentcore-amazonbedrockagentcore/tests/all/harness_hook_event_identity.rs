@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use crate::harness_lambda_hooks::{
     conversation, create_function, create_harness, event_kinds, hook, hook_events, invoke_harness,
     lambda_target, registered_tool, router, stop_reasons, PROMPT, STOP_END_TURN,
-    STOP_HOOK_STOPPED, STOP_TOOL_USE,
+    STOP_HOOK_STOPPED, STOP_TOOL_RESULT, STOP_TOOL_USE,
 };
 
 /// A hook name of the longest form the member admits: `HarnessHookName` is `@length(1..64)`
@@ -205,7 +205,7 @@ async fn the_event_a_hook_target_receives_names_the_hook_being_asked() {
                 ("guard_call", "before_tool_call", "deny"),
                 ("audit_response", "after_invocation", "allow"),
             ],
-            vec![STOP_TOOL_USE, STOP_END_TURN],
+            vec![STOP_TOOL_USE, STOP_TOOL_RESULT, STOP_END_TURN],
         ),
     ];
 

@@ -35,7 +35,9 @@
 //!    they are attached to ([`crate::state::apply_hooks`]), and every decision they yield is
 //!    reported on the stream as a `hookEvent`: a `before_invocation` deny stops the turn,
 //!    and a `before_tool_call` deny skips the tool the turn asked for while the loop
-//!    continues.
+//!    continues — the request the loop made is answered with the result
+//!    [`crate::state::skipped_tool_result`] composes for a call that was not carried out,
+//!    fed back into the conversation before the turn ends.
 //! 6. The TURN is composed and framed: a turn offered tools requests one
 //!    ([`crate::state::tool_request_for_turn`]), and one that is not — or that is handed a
 //!    tool's result — carries one assistant text block, then the stop reason and the
@@ -55,9 +57,11 @@
 //! WHICH TOOL a turn asks for is not a model's choice here either: it is taken from the
 //! state of the conversation, by the one rule this emulator's inference plane already
 //! applies to a request that offers tools ([`crate::state::tool_request_for_turn`]). The
-//! arguments are the instantiation of the schema the tool was DECLARED with, and the tool
-//! request is handed to the CALLER, which answers it with a `toolResult` in the
-//! conversation of the next invocation: nothing here reports a tool as having run.
+//! arguments are the instantiation of the schema the tool was DECLARED with, and a request
+//! that STANDS is handed to the CALLER, which answers it with a `toolResult` in the
+//! conversation of the next invocation: nothing here reports a tool as having run. A request
+//! a hook of the call denied is answered by the loop itself, with a result stating that the
+//! tool was not invoked and what withheld it — never with output invented for the tool.
 //!
 //! ## Input
 //!
@@ -310,7 +314,7 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
         .await;
         stream.hook_events(&before_invocation)?;
         if crate::state::any_hook_denies(&before_invocation) {
-            stream.message_start()?;
+            stream.message_start(crate::state::HARNESS_ROLE_ASSISTANT)?;
             stream.message_stop(crate::state::HARNESS_STOP_HOOK_STOPPED)?;
             return self.answer(stream, input_tokens, started);
         }
@@ -332,7 +336,7 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
             // A turn with no tool to ask for answers in text.
             let turn = Self::compose_text_turn(&model_id, message_count, input_tokens, max_output_tokens)
                 .await?;
-            stream.message_start()?;
+            stream.message_start(crate::state::HARNESS_ROLE_ASSISTANT)?;
             stream.text_block(&turn.text)?;
             stream.message_stop(&turn.stop_reason)?;
             let after = crate::state::apply_hooks(
@@ -350,7 +354,7 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
 
         // The turn asks for the tool, and the hooks attached to a tool call then decide
         // whether the loop carries it out.
-        stream.message_start()?;
+        stream.message_start(crate::state::HARNESS_ROLE_ASSISTANT)?;
         stream.tool_request(&tool)?;
         stream.message_stop(crate::state::HARNESS_STOP_TOOL_USE)?;
         let hook_call = crate::state::HookToolCall {
@@ -370,11 +374,29 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
         .await;
         stream.hook_events(&before_tool_call)?;
         if crate::state::any_hook_denies(&before_tool_call) {
-            // The tool is SKIPPED, and the loop goes on: the next message of the turn is
-            // the one the model serves without the tool's result.
-            let turn = Self::compose_text_turn(&model_id, message_count, input_tokens, max_output_tokens)
-                .await?;
-            stream.message_start()?;
+            // The tool is SKIPPED, and the loop GOES ON. A request the loop made is owed a
+            // result, so the one the model is handed for the call that was not carried out
+            // is composed and fed back into the conversation under the very id the request
+            // was issued with ([`crate::state::skipped_tool_result`]) — which is what lets
+            // the model answer another way instead of the turn ending on a request nothing
+            // ever answered.
+            let skipped = crate::state::skipped_tool_result(&tool, &before_tool_call);
+            stream.message_start(crate::state::HARNESS_ROLE_USER)?;
+            stream.tool_result(&skipped)?;
+            stream.message_stop(crate::state::HARNESS_STOP_TOOL_RESULT)?;
+            // That result is input the model had not been given when the conversation was
+            // counted, and the conversation it answers over is one message longer, so both
+            // are counted rather than reported as they stood before the loop continued.
+            let fed_back =
+                input_tokens.saturating_add(crate::state::harness_text_tokens(&skipped.text));
+            let turn = Self::compose_text_turn(
+                &model_id,
+                message_count.saturating_add(1),
+                fed_back,
+                max_output_tokens,
+            )
+            .await?;
+            stream.message_start(crate::state::HARNESS_ROLE_ASSISTANT)?;
             stream.text_block(&turn.text)?;
             stream.message_stop(&turn.stop_reason)?;
             let after = crate::state::apply_hooks(
@@ -387,6 +409,7 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
             )
             .await;
             stream.hook_events(&after)?;
+            return self.answer(stream, fed_back, started);
         }
         // Nothing denied the call: the request stands, and the CALLER answers it with the
         // `toolResult` of the next invocation. The invocation is not complete, so the hooks
@@ -470,13 +493,12 @@ impl<'p> ServedStream<'p> {
         Ok(())
     }
 
-    /// The start of one assistant message of the turn.
-    fn message_start(&mut self) -> Result<(), InvokeHarnessErrorModeled> {
+    /// The start of one message of the turn, on the side of the conversation `role` names.
+    fn message_start(&mut self, role: &str) -> Result<(), InvokeHarnessErrorModeled> {
         self.framed(
             EVENT_MESSAGE_START,
             &HarnessMessageStartEvent {
-                // A served turn is the assistant's side of the conversation.
-                role: crate::state::HARNESS_ROLE_ASSISTANT.to_string(),
+                role: role.to_string(),
             },
             &HarnessMessageStartEvent::SCHEMA,
         )
@@ -552,7 +574,48 @@ impl<'p> ServedStream<'p> {
         )
     }
 
-    /// The end of one assistant message, and why it ended.
+    /// The one tool-result block of the message the loop feeds back for a proposed call it
+    /// did not carry out: the block opening under the id of the request it answers and the
+    /// status that call ended in, the text of the result, and the block's end.
+    ///
+    /// Its text is INPUT the model is given rather than output a message produced, so it is
+    /// not counted among the tokens this stream carried out; the invocation counts it with
+    /// the rest of what went in ([`crate::ops::invoke_harness`]).
+    fn tool_result(
+        &mut self,
+        result: &crate::state::SkippedToolResult,
+    ) -> Result<(), InvokeHarnessErrorModeled> {
+        self.framed(
+            EVENT_CONTENT_BLOCK_START,
+            &HarnessContentBlockStartEvent {
+                content_block_index: FIRST_CONTENT_BLOCK,
+                start: HarnessContentBlockStart::toolResult(HarnessToolResultBlockStart {
+                    tool_use_id: result.tool_use_id.clone(),
+                    status: Some(result.status.clone()),
+                }),
+            },
+            &HarnessContentBlockStartEvent::SCHEMA,
+        )?;
+        self.framed(
+            EVENT_CONTENT_BLOCK_DELTA,
+            &HarnessContentBlockDeltaEvent {
+                content_block_index: FIRST_CONTENT_BLOCK,
+                delta: HarnessContentBlockDelta::toolResult(vec![
+                    HarnessToolResultBlockDelta::Text(result.text.clone()),
+                ]),
+            },
+            &HarnessContentBlockDeltaEvent::SCHEMA,
+        )?;
+        self.framed(
+            EVENT_CONTENT_BLOCK_STOP,
+            &HarnessContentBlockStopEvent {
+                content_block_index: FIRST_CONTENT_BLOCK,
+            },
+            &HarnessContentBlockStopEvent::SCHEMA,
+        )
+    }
+
+    /// The end of one message of the turn, and why it ended.
     fn message_stop(&mut self, stop_reason: &str) -> Result<(), InvokeHarnessErrorModeled> {
         self.framed(
             EVENT_MESSAGE_STOP,

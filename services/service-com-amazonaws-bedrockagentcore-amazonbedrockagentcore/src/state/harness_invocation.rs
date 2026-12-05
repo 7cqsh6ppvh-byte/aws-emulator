@@ -49,6 +49,11 @@ const HARNESS_ARN_RESOURCE: &str = "harness";
 /// user | assistant).
 pub const HARNESS_ROLE_ASSISTANT: &str = "assistant";
 
+/// `HarnessConversationRole` for the other side, from the same enum: the side a tool RESULT
+/// is fed back to the model on, as `HarnessContentBlock$toolResult` reaches a harness in the
+/// conversation.
+pub const HARNESS_ROLE_USER: &str = "user";
+
 /// `HarnessStopReason` for a turn that said everything it had to say (source:
 /// `smithy_query(query="shape", shape="HarnessStopReason")`).
 pub const HARNESS_STOP_END_TURN: &str = "end_turn";
@@ -60,6 +65,10 @@ pub const HARNESS_STOP_MAX_TOKENS: &str = "max_tokens";
 /// `HarnessStopReason` for a turn that requested a tool and is waiting for its result,
 /// from the same enum.
 pub const HARNESS_STOP_TOOL_USE: &str = "tool_use";
+
+/// `HarnessStopReason` for a message that carried a tool's RESULT back to the model, from
+/// the same enum.
+pub const HARNESS_STOP_TOOL_RESULT: &str = "tool_result";
 
 /// `HarnessStopReason` for a turn a hook's `deny` stopped, from the same enum.
 pub const HARNESS_STOP_HOOK_STOPPED: &str = "hook_stopped";
