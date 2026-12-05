@@ -59,6 +59,17 @@ const EXECUTE_SUCCESS: &str = "EXECUTE_SUCCESS";
 /// has not started" (`smithy_query query="shape" shape="RecordStatus"`).
 const CREATED: &str = "CREATED";
 
+/// The error code an execution of a plan that is in no state to be executed is refused
+/// with: the plan is a parameter of the request, so the state it is in makes that
+/// parameter invalid (`smithy_query query="operation"
+/// operation="ExecuteProvisionedProductPlan"` models InvalidParametersException,
+/// InvalidStateException and ResourceNotFoundException, all at HTTP 400).
+const INVALID_PARAMETERS: &str = "InvalidParametersException";
+
+/// The fixed text of that refusal's message, which the status the plan is in follows.
+const INVALID_PLAN_STATE_PREFIX: &str = "Cannot execute ProvisionProduct Plan. Plan is in \
+                                         Invalid State ";
+
 /// `RecordStatus`'s terminal value for an operation that completed.
 const SUCCEEDED: &str = "SUCCEEDED";
 
@@ -783,16 +794,13 @@ async fn a_plan_is_executed_once() {
     );
     assert_eq!(
         error_code(&refused),
-        "InvalidStateException",
-        "expected the state error for a plan that cannot be executed, got {refused}"
+        INVALID_PARAMETERS,
+        "expected the parameter error for a plan that cannot be executed, got {refused}"
     );
     assert_eq!(
         message(&refused),
-        format!(
-            "Plan {plan_id} cannot be executed in status {EXECUTE_SUCCESS}: the plan must be in \
-             status {CREATE_SUCCESS}."
-        ),
-        "expected the refusal to name the plan's status and the one it must be in, got {refused}"
+        format!("{INVALID_PLAN_STATE_PREFIX}{EXECUTE_SUCCESS}"),
+        "expected the refusal to name the state the plan is in, got {refused}"
     );
 }
 
@@ -852,16 +860,13 @@ async fn a_plan_that_was_not_created_cannot_be_executed() {
     );
     assert_eq!(
         error_code(&refused),
-        "InvalidStateException",
-        "expected the state error for a plan that was not created, got {refused}"
+        INVALID_PARAMETERS,
+        "expected the parameter error for a plan that was not created, got {refused}"
     );
     assert_eq!(
         message(&refused),
-        format!(
-            "Plan {plan_id} cannot be executed in status {CREATE_FAILED}: the plan must be in \
-             status {CREATE_SUCCESS}."
-        ),
-        "expected the refusal to name the plan's status and the one it must be in, got {refused}"
+        format!("{INVALID_PLAN_STATE_PREFIX}{CREATE_FAILED}"),
+        "expected the refusal to name the state the plan is in, got {refused}"
     );
 
     // Nothing was provisioned for it: the provisioned product the plan created is still

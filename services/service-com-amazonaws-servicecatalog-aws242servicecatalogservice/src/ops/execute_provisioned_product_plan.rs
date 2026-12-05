@@ -186,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let (status, _) = state
                     .executed_plan_status(plan, now)
                     .unwrap_or((crate::state::PLAN_STATUS_EXECUTE_SUCCESS, None));
-                return Err(invalid_state(not_executable(&input.plan_id, status)));
+                return Err(plan_in_invalid_state(status));
             }
 
             (plan.change_set.clone(), plan.region.clone())
@@ -209,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::PLAN_STATUS_CREATE_SUCCESS,
                 Some(crate::state::PlanChangeSet::Created(id)),
             ) => id.clone(),
-            (status, _) => return Err(invalid_state(not_executable(&input.plan_id, status))),
+            (status, _) => return Err(plan_in_invalid_state(status)),
         };
 
         // Everything this execution records is written under the lock, which is released
@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     let (status, _) = state
                         .executed_plan_status(plan, now)
                         .unwrap_or((crate::state::PLAN_STATUS_EXECUTE_SUCCESS, None));
-                    return Err(invalid_state(not_executable(&input.plan_id, status)));
+                    return Err(plan_in_invalid_state(status));
                 }
                 None => return Err(plan_not_found(&input.plan_id)),
             };
@@ -408,8 +408,9 @@ fn plan_not_found(plan_id: &str) -> ExecuteProvisionedProductPlanError {
     .into()
 }
 
-/// This operation's state error: the plan the request names exists, but not in a state
-/// this operation can act on.
+/// This operation's state error: the RESOURCE the planned change is carried out on — the
+/// provisioned product — is not in a state this operation can act on. The plan's own
+/// status is refused as a bad parameter instead ([`plan_in_invalid_state`]).
 fn invalid_state(message: String) -> ExecuteProvisionedProductPlanError {
     ExecuteProvisionedProductPlanErrorModeled::InvalidStateException(InvalidStateException {
         message: Some(message),
@@ -417,13 +418,24 @@ fn invalid_state(message: String) -> ExecuteProvisionedProductPlanError {
     .into()
 }
 
-/// The sentence this operation refuses a plan that is in no state to be executed with:
-/// the plan addressed, the status it is in, and the one status a plan can be executed
-/// from. A plan is executable once its change set has been computed and nothing has
-/// executed it, so every other `ProvisionedProductPlanStatus` is refused this way.
-fn not_executable(plan_id: &str, status: &str) -> String {
-    format!(
-        "Plan {plan_id} cannot be executed in status {status}: the plan must be in status {}.",
-        crate::state::PLAN_STATUS_CREATE_SUCCESS
+/// This operation's refusal of the plan `PlanId` names when that plan is in no state to
+/// be executed: a plan is executable once its change set has been computed and nothing
+/// has executed it, so every `ProvisionedProductPlanStatus` other than
+/// [`crate::state::PLAN_STATUS_CREATE_SUCCESS`] is refused this way.
+///
+/// The plan is a PARAMETER of this request, so the state it is in makes that parameter
+/// invalid: the refusal is `InvalidParametersException` — a permanent caller error — and
+/// not the state error, which the model words for a RESOURCE whose state the caller is
+/// told to check "before retrying the operation". The sentence is fixed text
+/// followed by the status the plan is in, read from this service's state; it addresses no
+/// plan id and ends with no period.
+fn plan_in_invalid_state(status: &str) -> ExecuteProvisionedProductPlanError {
+    ExecuteProvisionedProductPlanErrorModeled::InvalidParametersException(
+        InvalidParametersException {
+            message: Some(format!(
+                "Cannot execute ProvisionProduct Plan. Plan is in Invalid State {status}"
+            )),
+        },
     )
+    .into()
 }
