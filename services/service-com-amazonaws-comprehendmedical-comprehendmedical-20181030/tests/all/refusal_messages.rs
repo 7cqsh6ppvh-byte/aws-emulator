@@ -13,6 +13,10 @@
 //! * the error code is chosen per violation class: text past its modelled length maximum
 //!   is `TextSizeLimitExceededException`, every other bad value
 //!   `InvalidRequestException`;
+//! * the limit a submitted document is measured against is a number of CHARACTERS of that
+//!   document, one per Unicode code point, so a document of as many code points as the
+//!   limit allows is analysed however many bytes or UTF-16 code units encode it, and the
+//!   count an answer REPORTS is a separate quantity from it;
 //! * a data-access role ARN that was provided and does not fit the modelled IAM role ARN
 //!   shape is refused with the service's own reason tag, which is what tells a caller to
 //!   correct the string rather than the role;
@@ -707,6 +711,171 @@ async fn the_text_size_limit_counts_code_points_whatever_encodes_them() {
                 "case {case:?}: expected {expected:?}, got {answer}"
             );
         }
+    }
+}
+
+/// The characters a mixed-width document is built from, in rising encoded width: an ASCII
+/// letter (one byte, one UTF-16 code unit), a Latin letter carrying a diacritic (two bytes,
+/// one unit), a CJK ideograph (three bytes, one unit) and an astral symbol (four bytes, TWO
+/// units). A document cycling through them is one code point per character while being longer
+/// than that in both of the other two units.
+const MIXED_WIDTH_CHARACTERS: [char; 4] = ['a', '\u{e9}', '\u{4e2d}', '\u{1f489}'];
+
+/// How a row of the mixed-width table writes a document of a given number of code points.
+type WriteDocument = fn(usize) -> String;
+
+/// A document of exactly `code_points` Unicode code points whose characters differ in how
+/// many bytes and UTF-16 code units encode them.
+fn mixed_width_text(code_points: usize) -> String {
+    MIXED_WIDTH_CHARACTERS
+        .iter()
+        .cycle()
+        .take(code_points)
+        .collect()
+}
+
+/// A document of exactly `code_points` Unicode code points that is ASCII except for its last
+/// character, an astral symbol: exactly ONE UTF-16 code unit more than it has code points,
+/// which is the narrowest text a UTF-16 count refuses at a limit a code-point count admits.
+fn one_astral_character_text(code_points: usize) -> String {
+    let mut text = "a".repeat(code_points.saturating_sub(1));
+    text.push('\u{1f489}');
+    text
+}
+
+/// RULE: the text-size limit of an operation is a number of CHARACTERS of the submitted
+/// text, one per Unicode code point, so a document of as many code points as the limit
+/// allows is analysed however its characters are encoded — including text whose UTF-16
+/// encoding is LONGER than the limit — and only the code point past the limit is refused,
+/// with `TextSizeLimitExceededException` naming that operation's own limit.
+///
+/// The rows span the class the rule generalises over where the homogeneous rows above do
+/// not: documents MIXING characters of every encoded width (one, two, three and four bytes;
+/// one and two UTF-16 code units), a document that is a single astral character away from
+/// pure ASCII — one UTF-16 code unit past the limit, so the tightest discriminating case —
+/// and every synchronous text operation this emulator serves, each with its own published
+/// limit (20 000 characters for identifier detection, 10 000 for ontology linking against
+/// ICD-10-CM and against RxNorm, 5 000 for SNOMED CT) and each side of it.
+#[tokio::test]
+async fn the_text_size_limit_counts_code_points_of_mixed_width_text() {
+    // (case, how a document of a given number of code points is written)
+    let documents: [(&str, WriteDocument); 2] = [
+        ("characters of every encoded width", mixed_width_text),
+        ("one astral character in ASCII", one_astral_character_text),
+    ];
+    // (operation, the limit it publishes)
+    let operations: [(&str, usize); 4] = [
+        ("DetectPHI", 20_000),
+        ("InferICD10CM", 10_000),
+        ("InferRxNorm", 10_000),
+        ("InferSNOMEDCT", 5_000),
+    ];
+
+    let router = router();
+    for (document_case, write) in documents {
+        for (operation, limit) in operations {
+            let text = write(limit);
+            let code_points = text.chars().count();
+            let units = text.encode_utf16().count();
+            assert_eq!(
+                code_points, limit,
+                "case {operation} with {document_case}: the document must hold exactly {limit} \
+                 code points, got {code_points}"
+            );
+            assert!(
+                units > limit,
+                "case {operation} with {document_case}: the document must encode to more than \
+                 {limit} UTF-16 code units for the case to discriminate, got {units}"
+            );
+
+            // A document of exactly `limit` code points is analysed, whatever it encodes to.
+            let case = format!("{operation} at its limit in {document_case}");
+            let (status, answer) = call(&router, operation, &json!({"Text": text})).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200 for {code_points} code points ({units} UTF-16 \
+                 code units), got {status} {answer}"
+            );
+            assert!(
+                answer["Entities"].is_array(),
+                "case {case:?}: expected the analysed entities, got {answer}"
+            );
+            assert!(
+                answer["ModelVersion"]
+                    .as_str()
+                    .is_some_and(|version| !version.is_empty()),
+                "case {case:?}: expected a non-empty ModelVersion, got {answer}"
+            );
+
+            // One code point past it is refused, naming the limit of the operation asked.
+            let text = write(limit + 1);
+            let case = format!("{operation} one code point past its limit in {document_case}");
+            let (status, answer) = call(&router, operation, &json!({"Text": text})).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400 for {} code points, got {status} {answer}",
+                limit + 1
+            );
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some("TextSizeLimitExceededException"),
+                "case {case:?}: expected TextSizeLimitExceededException, got {answer}"
+            );
+            let expected = one_error(
+                "text",
+                &format!("Member must have length less than or equal to {limit}"),
+            );
+            assert_eq!(
+                error_message(&answer),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {answer}"
+            );
+        }
+    }
+}
+
+/// RULE: the character count an answer REPORTS is a separate quantity from the limit the
+/// request was measured against — `InferSNOMEDCT` reports the characters of the processed
+/// document in the UTF-16 code units its offsets are in
+/// (`smithy_query(query="shape",shape="Characters")`: `OriginalTextCharacters`), while the
+/// limit it admitted the document against is a number of code points — so a document at the
+/// limit is analysed AND reports a count above it.
+#[tokio::test]
+async fn the_reported_character_count_is_not_the_count_the_limit_is_measured_in() {
+    // (case, the document, the limit it is at, the UTF-16 count expected)
+    let rows: [(&str, String, usize); 3] = [
+        (
+            "an all-astral document at the limit",
+            "\u{1f489}".repeat(5_000),
+            5_000,
+        ),
+        (
+            "a mixed-width document at the limit",
+            mixed_width_text(5_000),
+            5_000,
+        ),
+        (
+            "an ASCII document at the limit",
+            "a".repeat(5_000),
+            5_000,
+        ),
+    ];
+
+    let router = router();
+    for (case, text, limit) in rows {
+        let units = text.encode_utf16().count();
+        let (status, answer) = call(&router, "InferSNOMEDCT", &json!({"Text": text})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 for a document of {limit} code points, got {status} \
+             {answer}"
+        );
+        let reported = answer["Characters"]["OriginalTextCharacters"].as_u64();
+        assert_eq!(
+            reported,
+            Some(u64::try_from(units).expect("a character count fits a u64")),
+            "case {case:?}: expected the {units} UTF-16 code units of the document, got {answer}"
+        );
     }
 }
 
