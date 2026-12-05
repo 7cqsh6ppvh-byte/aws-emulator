@@ -239,12 +239,6 @@ pub const MESSAGE_SESSION_NOT_FOUND: &str = "Session does not exist.";
 /// assistant does not hold. See [`MESSAGE_ASSISTANT_NOT_FOUND`].
 pub const MESSAGE_ASSOCIATION_NOT_FOUND: &str = "Assistant Association does not exist.";
 
-/// The fixed text for a read addressed to a message its named session does not hold. See
-/// [`MESSAGE_ASSISTANT_NOT_FOUND`], whose contract this follows: the sentence is fixed and the
-/// label the request named the message by travels in `ResourceNotFoundException`'s own
-/// `resourceName` member.
-pub const MESSAGE_MESSAGE_NOT_FOUND: &str = "Message does not exist.";
-
 /// The text a call that has to read the data an assistant is associated WITH, and finds no
 /// active association of the type it needs, is refused with — up to the `AssociationType`
 /// that completes it.
@@ -4536,10 +4530,28 @@ pub fn encode_cursor_in(sequence: &str, id: &str) -> String {
 /// carries, or `None` for any other value: a token this service did not mint, and a
 /// token it minted for another sequence.
 pub fn decode_cursor_in(sequence: &str, token: &str) -> Option<String> {
+    let (digest, id) = cursor_parts(token)?;
+    (digest == ::service_common::page_tokens::scope_digest(sequence)).then_some(id)
+}
+
+/// The key a cursor this service minted ADDRESSES, whatever sequence it was minted for, or
+/// `None` for a value this service did not mint at all.
+///
+/// A refusal of a cursor that cannot be resumed HERE still has to say which resource the
+/// caller asked for, and the only identifier the request carried for it is the one its token
+/// addresses; reading that out does not make the token resumable — [`decode_cursor_in`] is
+/// still the one reader that decides that, by comparing sequence digests.
+pub fn cursor_addressed_id(token: &str) -> Option<String> {
+    cursor_parts(token).map(|(_, id)| id)
+}
+
+/// The two fields a cursor minted by [`encode_cursor_in`] carries: the digest of the
+/// sequence it was minted for, and the key it addresses in that sequence.
+fn cursor_parts(token: &str) -> Option<(String, String)> {
     let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
     let scoped = decoded.strip_prefix(CURSOR_SCOPE)?;
     let (digest, id) = scoped.split_once('\u{1f}')?;
-    (digest == ::service_common::page_tokens::scope_digest(sequence)).then(|| id.to_string())
+    Some((digest.to_string(), id.to_string()))
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

@@ -13,7 +13,8 @@
 //! (`crate::state::next_message_token`): a token this service did not issue, one issued by
 //! another session, and one naming a turn this session no longer holds all name no message
 //! here, so they are refused with the modelled `ResourceNotFoundException` — the message they
-//! ask for is not there to be read — naming the token in the exception's `resourceName`,
+//! ask for is not there to be read — worded with the message the token addresses and the
+//! `sessionId` it was addressed under, and naming the token in the exception's `resourceName`,
 //! rather than answered with some other message. A token that does name a turn reports that
 //! turn's answer, and reporting it writes nothing: the same token answers alike however often
 //! it is read, because the submit recorded the answer.
@@ -210,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.next_message_token,
         )
         .and_then(|request_message_id| session.messages.turn(&request_message_id))
-        .ok_or_else(|| message_not_found(&input.next_message_token))?;
+        .ok_or_else(|| message_not_found(&input.next_message_token, &input.session_id))?;
 
         Ok(GetNextMessageOutput {
             r#type: turn.response.r#type.clone(),
@@ -247,9 +248,21 @@ fn not_found(message: &str, resource_name: &str) -> GetNextMessageError {
 
 /// The modelled `ResourceNotFoundException` (HTTP 404) a token that names no message of this
 /// session is refused with: the message it asked for is not there to be read, so the refusal is
-/// of that class, worded by this service's fixed sentence for a missing message and naming the
-/// token the request addressed it by — the only identifier the request carried for it — in the
-/// exception's own `resourceName` member.
-fn message_not_found(next_message_token: &str) -> GetNextMessageError {
-    not_found(crate::state::MESSAGE_MESSAGE_NOT_FOUND, next_message_token)
+/// of that class, worded by naming BOTH resources the read resolved — the message the token
+/// addresses and the session it was addressed under — and naming the token the request
+/// addressed the message by in the exception's own `resourceName` member.
+///
+/// The message identifier is the one the token addresses, which is what a token issued for
+/// another session of the same assistant still carries; a value this service never issued as a
+/// token addresses no message of any session, so the only identifier the request carried for
+/// the message is the token itself. The `sessionId` is the one the request's path carried,
+/// verbatim, so the refusal names the session the caller addressed rather than some resolved
+/// form of it.
+fn message_not_found(next_message_token: &str, session_id: &str) -> GetNextMessageError {
+    let message_id = crate::state::next_message_addressed_id(next_message_token)
+        .unwrap_or_else(|| next_message_token.to_string());
+    not_found(
+        &crate::state::message_message_not_found(&message_id, session_id),
+        next_message_token,
+    )
 }

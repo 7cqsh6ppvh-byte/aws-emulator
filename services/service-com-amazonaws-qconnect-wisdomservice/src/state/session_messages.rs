@@ -185,3 +185,27 @@ pub fn next_message_request_id(
 ) -> Option<String> {
     decode_cursor_in(&next_message_sequence(assistant_id, session_id), token)
 }
+
+/// The `messageId` a `nextMessageToken` ADDRESSES, whatever session issued it, or `None` for
+/// a value this service never issued as a token at all.
+///
+/// A token addresses one message of one session: it is READ back only in the session that
+/// issued it ([`next_message_request_id`]), and this is only the identifier a refusal names
+/// the message the caller asked for by.
+pub fn next_message_addressed_id(token: &str) -> Option<String> {
+    cursor_addressed_id(token)
+}
+
+/// The text a read addressed to a message its named session does not hold is refused with:
+/// which message was asked for, and which session it was not found under.
+///
+/// Unlike this service's resource-level not-found sentences, which are fixed
+/// ([`MESSAGE_SESSION_NOT_FOUND`]), the recorded wire answer of this read names BOTH resources
+/// it resolved: the message the request addressed and the session it was addressed under, so a
+/// caller fanning one assistant out over many sessions can tell which message and which
+/// session a refusal is about. The fixed text is "Message " and " not found under Session ";
+/// the variable parts come from the request — the identifier it addressed the message by and
+/// the `sessionId` of its path, verbatim.
+pub fn message_message_not_found(message_id: &str, session_id: &str) -> String {
+    format!("Message {message_id} not found under Session {session_id}")
+}

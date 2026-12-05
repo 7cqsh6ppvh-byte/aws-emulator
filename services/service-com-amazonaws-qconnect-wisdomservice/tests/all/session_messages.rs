@@ -108,7 +108,12 @@ const NOT_FOUND: &str = "ResourceNotFoundException";
 const CONFLICT: &str = "ConflictException";
 const MESSAGE_ASSISTANT_NOT_FOUND: &str = "Assistant does not exist.";
 const MESSAGE_SESSION_NOT_FOUND: &str = "Session does not exist.";
-const MESSAGE_MESSAGE_NOT_FOUND: &str = "Message does not exist.";
+/// The sentence a read of a message a session does not hold is refused with: fixed text
+/// "Message " and " not found under Session ", completed by the message the request addressed
+/// and the `sessionId` of its path.
+fn message_message_not_found(message_id: &str, session_id: &str) -> String {
+    format!("Message {message_id} not found under Session {session_id}")
+}
 const MESSAGE_AI_AGENT_NOT_FOUND: &str = "AI Agent does not exist.";
 const MESSAGE_NO_ASSOCIATION: &str = "Could not find Active Association of type KNOWLEDGE_BASE";
 const MESSAGE_DATA_NEEDS_ORCHESTRATION: &str =
@@ -1030,7 +1035,8 @@ async fn a_token_this_conversation_did_not_issue_is_refused() {
     let other_session = emulator.session(&fixture.assistant, "other-session").await;
 
     // Two turns per session, so each listing really hands a continuation token out.
-    let mut tokens: Vec<(String, String)> = Vec::new();
+    // (the session that issued it, the token, the message the token addresses)
+    let mut tokens: Vec<(String, String, String)> = Vec::new();
     for session in [&fixture.session, &other_session] {
         for index in 0..2 {
             let reply = emulator
@@ -1048,11 +1054,16 @@ async fn a_token_this_conversation_did_not_issue_is_refused() {
                 "case \"submit {index}\": expected HTTP 200, got {} with {}",
                 reply.status, reply.body
             );
-            tokens.push((session.clone(), reply.string("/nextMessageToken")));
+            tokens.push((
+                session.clone(),
+                reply.string("/nextMessageToken"),
+                reply.string("/requestMessageId"),
+            ));
         }
     }
     let own_token = tokens[0].1.clone();
     let other_token = tokens[2].1.clone();
+    let other_message = tokens[2].2.clone();
 
     // A `nextMessageToken` answers under the session that issued it, and nowhere else.
     let own = emulator
@@ -1069,8 +1080,14 @@ async fn a_token_this_conversation_did_not_issue_is_refused() {
         .await;
     assert_eq!(
         foreign.refusal(),
-        (404, NOT_FOUND.to_string(), MESSAGE_MESSAGE_NOT_FOUND.to_string()),
-        "case \"another session's nextMessageToken\": expected HTTP 404 {NOT_FOUND:?}, got {}",
+        (
+            404,
+            NOT_FOUND.to_string(),
+            message_message_not_found(&other_message, &fixture.session),
+        ),
+        "case \"another session's nextMessageToken\": expected HTTP 404 {NOT_FOUND:?} naming \
+         message {other_message:?} under session {:?}, got {}",
+        fixture.session,
         foreign.body
     );
     assert_eq!(
@@ -1084,9 +1101,14 @@ async fn a_token_this_conversation_did_not_issue_is_refused() {
         .await;
     assert_eq!(
         unissued.refusal(),
-        (404, NOT_FOUND.to_string(), MESSAGE_MESSAGE_NOT_FOUND.to_string()),
+        (
+            404,
+            NOT_FOUND.to_string(),
+            message_message_not_found("not-a-token-this-service-minted", &fixture.session),
+        ),
         "case \"a nextMessageToken this service never issued\": expected HTTP 404 \
-         {NOT_FOUND:?}, got {}",
+         {NOT_FOUND:?} naming the token under session {:?}, got {}",
+        fixture.session,
         unissued.body
     );
 
