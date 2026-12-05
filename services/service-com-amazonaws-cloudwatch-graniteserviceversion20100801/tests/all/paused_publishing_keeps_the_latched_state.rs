@@ -32,7 +32,9 @@
 //!
 //! Nothing here waits out a span of the clock: each row stamps its datapoints in the windows its
 //! own alarm grades ([`crate::harness::graded_window_stamp`]), which is how a pause of any length
-//! is driven without sleeping through it.
+//! is driven without sleeping through it — and the whole drive is asked for a window with room
+//! left ([`ROOM_FOR_THE_EVALUATION`]), so the window a row measured against is the window its
+//! reading counts back from.
 
 use serde_json::{json, Value};
 
