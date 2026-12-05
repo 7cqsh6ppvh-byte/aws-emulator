@@ -565,8 +565,9 @@ pub struct Registry {
 
 impl Registry {
     /// This registry's discoverable records, in no order a caller may rely on: a read
-    /// that answers them in a particular order puts them in it itself
-    /// ([`record_page::in_record_id_order`]).
+    /// that answers them in a particular order puts them in it itself — the paginated
+    /// listing in ascending record id ([`record_page::in_record_id_order`]), a search in
+    /// the order its ranking of the query puts them in.
     pub fn discoverable_records(&self) -> impl Iterator<Item = &RegistryRecord> {
         self.records
             .values()

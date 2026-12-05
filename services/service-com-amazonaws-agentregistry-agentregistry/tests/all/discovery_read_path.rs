@@ -4345,3 +4345,310 @@ fn descriptor_text_reads_every_descriptor_entry_the_model_declares() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The order a search serves records its ranking does not separate.
+//
+// RULE: a search answers "ordered by relevance", and where its ranking separates two
+// matching records by neither band nor similarity, the more recently updated record comes
+// first — `SearchDiscoverableRegistryRecordsRequest$searchQuery` states it for the query
+// that separates nothing at all ("If you specify an empty string, the operation returns the
+// records that match the `filters`, most recently updated first, up to the result limit for
+// the `searchType`", `smithy_query(query="doc",
+// shape="SearchDiscoverableRegistryRecordsRequest", member="searchQuery")`), and a query
+// carrying no term is exactly a ranking in which every record ties. The record id settles a
+// remaining tie, so the order is total: a page bounded by `maxResults` carries the FIRST
+// records of it — the most recently updated ones, not the lowest record ids — and a walk
+// over the pages of one search serves every result once in it.
+//
+// The rows span the ranking method (every member `SearchType` declares and the absent
+// member), the query that ranks nothing (the empty string and one carrying only
+// separators), how recency relates to record-id order (its reverse, equal instants, and
+// instants apart only in their sub-second part), the page size (one result per page up to
+// one past the result set) and a query whose ranking DOES separate the records.
+// ---------------------------------------------------------------------------
+
+/// The registry whose records' recency order is the REVERSE of their record-id order, so an
+/// answer in record-id order and an answer in recency order cannot be confused.
+const RECENCY_REGISTRY: &str = "recency00001";
+
+/// The records of [`RECENCY_REGISTRY`], in ascending record-id order, each with how many
+/// seconds after [`CREATED_AT_SECS`] it was last updated.
+const RECENCY_RECORDS: [(&str, i64); 5] = [
+    ("rcy000000001", 400),
+    ("rcy000000002", 300),
+    ("rcy000000003", 200),
+    ("rcy000000004", 100),
+    ("rcy000000005", 0),
+];
+
+/// The registry whose records were all last updated at the SAME instant, so nothing but the
+/// record id can order them.
+const TIED_REGISTRY: &str = "tiedreg00001";
+
+/// The registry whose records were last updated inside one second, apart only in the
+/// sub-second part of the instant — which is part of the instant, and so part of the order.
+const SUBSECOND_REGISTRY: &str = "subsecreg001";
+
+/// The registry whose records a query really does rank: one carrying the term in its name
+/// and three carrying it in the same description text, which is what makes relevance and
+/// recency pull in different directions.
+const RANKED_REGISTRY: &str = "rankedreg001";
+
+/// The term the ranked rows query for, carried by the name of one record and the
+/// description of the others.
+const RANKED_TERM: &str = "widget";
+
+/// The queries that rank nothing: the empty string the member's own doc speaks about, and
+/// one carrying only separators, which carries no term either.
+const UNRANKING_QUERIES: [&str; 2] = ["", " \t "];
+
+/// Every ranking method a request may ask for: the members `SearchType` declares, and the
+/// absent member a request may carry none of.
+fn every_search_type() -> Vec<Option<&'static str>> {
+    let mut requested: Vec<Option<&str>> = SEARCH_TYPE_VALUES.iter().copied().map(Some).collect();
+    requested.push(None);
+    requested
+}
+
+/// An `APPROVED` (so discoverable) record last updated at `updated_at`, carrying `name`
+/// and, where the row gives one, `description`. Its name carries no repeated separator, so a
+/// query of separators alone scores against it exactly as the empty query does: not at all.
+fn recency_record(
+    record_id: &str,
+    name: &str,
+    description: Option<&str>,
+    updated_at: DateTime,
+) -> Seeded {
+    let seeded = Seeded::new(
+        record_id,
+        name,
+        "CUSTOM",
+        "1.0",
+        "APPROVED",
+        DateTime::from_secs(CREATED_AT_SECS),
+    )
+    .with_updated_at(updated_at);
+    match description {
+        Some(description) => seeded.with_description(description),
+        None => seeded,
+    }
+}
+
+/// The order a search must serve [`RECENCY_REGISTRY`]'s records in: most recently updated
+/// first, which is the reverse of their record-id order.
+fn recency_order() -> Vec<String> {
+    let mut ordered: Vec<(&str, i64)> = RECENCY_RECORDS.to_vec();
+    ordered.sort_by_key(|(_, after)| -*after);
+    ordered
+        .into_iter()
+        .map(|(record_id, _)| record_id.to_string())
+        .collect()
+}
+
+/// A router over a store holding the three registries the rows below read: the one whose
+/// recency order reverses its record-id order, the one whose records share an update
+/// instant, and the one whose records are apart only inside a second.
+fn recency_router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    for (record_id, after) in RECENCY_RECORDS {
+        seed_record(
+            &engine,
+            RECENCY_REGISTRY,
+            recency_record(
+                record_id,
+                &format!("service-{record_id}"),
+                None,
+                DateTime::from_secs(CREATED_AT_SECS + after),
+            ),
+        );
+    }
+    // Seeded in an order that is neither the record-id order nor any recency order, so
+    // nothing about the answer can come from the order the store was written in.
+    for record_id in ["tie000000003", "tie000000001", "tie000000002"] {
+        seed_record(
+            &engine,
+            TIED_REGISTRY,
+            recency_record(
+                record_id,
+                &format!("service-{record_id}"),
+                None,
+                DateTime::from_secs(CREATED_AT_SECS + 500),
+            ),
+        );
+    }
+    // Ascending record id with DESCENDING sub-second parts, so the two orders stay
+    // distinguishable.
+    for (record_id, nanos) in [
+        ("sub000000001", 125_000_000_u32),
+        ("sub000000002", 875_000_000),
+    ] {
+        seed_record(
+            &engine,
+            SUBSECOND_REGISTRY,
+            recency_record(
+                record_id,
+                &format!("service-{record_id}"),
+                None,
+                DateTime::from_secs_and_nanos(CREATED_AT_SECS + 500, nanos),
+            ),
+        );
+    }
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(engine));
+    router
+}
+
+/// The record ids ONE search answers with, asserting the search was served.
+async fn searched_ids(router: &MultiServiceRouter, case: &str, body: &Value) -> Vec<String> {
+    let (status, response) = post(router, SEARCH_PATH, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: a well-formed search is served, got {status}: {response}"
+    );
+    record_ids(case, &response)
+}
+
+#[tokio::test]
+async fn a_query_that_ranks_nothing_is_answered_most_recently_updated_first() {
+    let router = recency_router();
+    let expected = recency_order();
+    for search_type in every_search_type() {
+        for query in UNRANKING_QUERIES {
+            let case = format!("searchType={search_type:?} over query {query:?}");
+            let mut body = search_body(RECENCY_REGISTRY, query, search_type);
+            // 20 results: inside the page every method admits, and above the number of
+            // records the registry holds, so one page carries the whole order.
+            body["maxResults"] = json!(20);
+            let found = searched_ids(&router, &case, &body).await;
+            assert_eq!(
+                found, expected,
+                "case {case:?}: expected the records most recently updated first, got {found:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_a_query_that_ranks_nothing_carries_the_most_recently_updated_records() {
+    let router = recency_router();
+    let expected = recency_order();
+    for search_type in every_search_type() {
+        for max_results in 1..=(RECENCY_RECORDS.len() + 1) {
+            let case = format!("searchType={search_type:?} at maxResults={max_results}");
+            let mut body = search_body(RECENCY_REGISTRY, "", search_type);
+            body["maxResults"] = json!(max_results);
+            let found = searched_ids(&router, &case, &body).await;
+            let wanted: Vec<String> = expected.iter().take(max_results).cloned().collect();
+            assert_eq!(
+                found, wanted,
+                "case {case:?}: expected the first {max_results} records of the recency order, \
+                 got {found:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_page_of_a_query_that_ranks_nothing_walks_the_recency_order_once() {
+    let router = recency_router();
+    let expected = recency_order();
+    // The methods whose result set the query decides are walked a page at a time; the
+    // similarity-only method answers one page of at most `maxResults` results and carries no
+    // token, which the page table above pins.
+    for search_type in TERM_RANKED_SEARCH_TYPES {
+        for max_results in [1_i64, 2, 3, 5, 6] {
+            let case = format!("searchType={search_type:?} paged at maxResults={max_results}");
+            let mut body = search_body(RECENCY_REGISTRY, "", search_type);
+            body["maxResults"] = json!(max_results);
+            let collected = search_every_page(&router, &case, &body).await;
+            assert_eq!(
+                collected, expected,
+                "case {case:?}: expected every record once in the recency order, got \
+                 {collected:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn records_an_update_instant_does_not_separate_keep_record_id_order() {
+    let router = recency_router();
+    // (the registry, what its records' update instants leave to decide the order, the order
+    // a search must answer in)
+    let rows: [(&str, &str, Vec<&str>); 2] = [
+        (
+            TIED_REGISTRY,
+            "equal update instants, so the record id decides",
+            vec!["tie000000001", "tie000000002", "tie000000003"],
+        ),
+        (
+            SUBSECOND_REGISTRY,
+            "update instants apart only in their sub-second part",
+            vec!["sub000000002", "sub000000001"],
+        ),
+    ];
+    for (registry, rule, expected) in rows {
+        for search_type in every_search_type() {
+            let case = format!("{rule} under searchType={search_type:?}");
+            let mut body = search_body(registry, "", search_type);
+            body["maxResults"] = json!(20);
+            let found = searched_ids(&router, &case, &body).await;
+            assert_eq!(
+                found, expected,
+                "case {case:?}: expected {expected:?}, got {found:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn relevance_decides_before_recency_and_recency_breaks_a_tie_inside_a_band() {
+    // One record carries the term in its NAME and was updated longest ago; the other three
+    // carry it in the same description text, so the ranking separates them from the first
+    // record but not from each other. Their record-id order is neither the recency order nor
+    // the order the answer must be in.
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    for (record_id, name, description, after) in [
+        ("rlv000000001", "alpha-widget", None, 0_i64),
+        ("rlv000000002", "beta-service", Some("a widget helper"), 100),
+        ("rlv000000003", "delta-service", Some("a widget helper"), 300),
+        ("rlv000000004", "zulu-service", Some("a widget helper"), 200),
+    ] {
+        seed_record(
+            &engine,
+            RANKED_REGISTRY,
+            recency_record(
+                record_id,
+                name,
+                description,
+                DateTime::from_secs(CREATED_AT_SECS + after),
+            ),
+        );
+    }
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(engine));
+
+    let expected = vec![
+        // The name is the more specific field, so the oldest record is still first.
+        "rlv000000001",
+        // Then the three the query matches in their description alone, most recently
+        // updated first.
+        "rlv000000003",
+        "rlv000000004",
+        "rlv000000002",
+    ];
+    for search_type in TERM_RANKED_SEARCH_TYPES {
+        let case = format!("searchType={search_type:?} over query {RANKED_TERM:?}");
+        let mut body = search_body(RANKED_REGISTRY, RANKED_TERM, search_type);
+        body["maxResults"] = json!(20);
+        let found = searched_ids(&router, &case, &body).await;
+        assert_eq!(
+            found, expected,
+            "case {case:?}: expected the keyword band to decide first and recency inside it, \
+             got {found:?}"
+        );
+    }
+}
+

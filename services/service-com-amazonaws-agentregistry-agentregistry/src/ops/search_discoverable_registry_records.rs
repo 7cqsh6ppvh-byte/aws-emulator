@@ -285,13 +285,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for registry_id in &input.registry_ids {
             let registry =
                 crate::state::owner::resolve::<_, Self::Error>(&*self.engine, registry_id)?;
-            // Ranked in the one order this service orders a registry's records in
-            // ([`crate::state::record_page`]), so the stable sort below leaves records
-            // this method ranks equally in it rather than in whatever order the container
-            // holding them yields.
-            for record in crate::state::record_page::in_record_id_order(
-                registry.discoverable_records(),
-            ) {
+            // Ranked in whatever order the container holding them yields: the order the
+            // ANSWER is in is established by the total order the sort below applies, down
+            // to the record id, so no record's position depends on when it was ranked.
+            for record in registry.discoverable_records() {
                 read = read.saturating_add(1);
                 if read.is_multiple_of(RECORDS_PER_YIELD) {
                     ::tokio::task::yield_now().await;
@@ -308,14 +305,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "ordered by relevance": the most specific field the query matched first, then
-        // the closest to the query. The sort is stable, so records a method ranks equally
-        // keep the record-id order they were ranked in above — which is what lets a page
-        // resume exactly where the previous one stopped, and what makes a repeated search
-        // answer in the same order.
+        // the closest to the query — and, where the ranking separates two records by
+        // neither, the more recently updated record first, because what the query cannot
+        // order the record's own currency does: `searchQuery` states it for the query that
+        // ranks nothing at all ("If you specify an empty string, the operation returns the
+        // records that match the `filters`, most recently updated first, up to the result
+        // limit for the `searchType`"), and a query carrying no term is exactly a ranking
+        // in which every record ties. The record id settles the last tie, so the order is
+        // TOTAL whatever the records carry — which is what lets a page resume exactly where
+        // the previous one stopped, and what makes a repeated search answer in the same
+        // order.
         ranked.sort_by(|left, right| {
             left.rank
                 .cmp(&right.rank)
                 .then_with(|| right.similarity.total_cmp(&left.similarity))
+                .then_with(|| right.updated_at.cmp(&left.updated_at))
+                .then_with(|| left.record.record_id.cmp(&right.record.record_id))
         });
 
         // What one search of this method HAS as results, however many records its ranking
@@ -477,6 +482,7 @@ impl SearchMode {
         Some(Ranked {
             rank,
             similarity,
+            updated_at: last_updated(record),
             record: record.search_summary(),
         })
     }
@@ -490,7 +496,16 @@ struct Ranked {
     rank: usize,
     /// How similar the record's text is to the query, higher being more similar.
     similarity: f64,
+    /// When the record was last updated ([`last_updated`]), later being more recent: what
+    /// orders the records a ranking separates by neither band nor similarity.
+    updated_at: (i64, u32),
     record: RegistryRecordSummary,
+}
+
+/// When `record` was last updated, as a value that can be ORDERED: an instant is a second
+/// and a sub-second part of it, and `DateTime` carries no total order of its own.
+fn last_updated(record: &RegistryRecord) -> (i64, u32) {
+    (record.updated_at.secs(), record.updated_at.subsec_nanos())
 }
 
 /// The single band a similarity-only ranking puts every record in, so the ordering within
@@ -749,7 +764,8 @@ fn in_key_order(entries: &HashMap<String, Document>) -> Vec<(&str, &Document)> {
 /// tool name, an API name) matches the record carrying it. The rank is the position of the
 /// most specific field a term occurs in, most specific first: `name`, then `displayName`,
 /// then `description`, then the descriptors, then the custom-metadata text. A query with
-/// no terms matches every discoverable record, all at the same rank.
+/// no terms matches every discoverable record, all at the same rank, so what orders those
+/// is what orders any records a ranking does not separate: the more recently updated first.
 fn keyword_rank(searchable: &[Vec<String>; SEARCHABLE_FIELDS], terms: &[String]) -> Option<usize> {
     if terms.is_empty() {
         return Some(0);
