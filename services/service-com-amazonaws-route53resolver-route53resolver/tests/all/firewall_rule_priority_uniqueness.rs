@@ -46,7 +46,11 @@ use super::harness::{call, emulator, error_type, ok, string_member};
 /// pins: the service error code in square brackets, the fault sentence with the
 /// rule group double-quoted inside it, and the sentence that states what to send
 /// instead. What follows it is the trace clause ([`assert_refusal_message`]).
-fn expected_message(firewall_rule_group_id: &str) -> String {
+///
+/// Shared with the suite that pins the CLAUSE of this same refusal
+/// ([`super::firewall_rule_priority_clash_trace_clause`]), so the wording is
+/// written out once and the two cannot drift apart.
+pub(super) fn expected_message(firewall_rule_group_id: &str) -> String {
     format!(
         "[RSLVR-02203] The DNS Firewall rule group already has a rule associated with the same \
          priority: \"{firewall_rule_group_id}\". Provide another priority."

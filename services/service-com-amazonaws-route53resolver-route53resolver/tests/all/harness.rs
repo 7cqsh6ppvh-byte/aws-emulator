@@ -535,6 +535,22 @@ pub fn emulator_with_profiles_on(engine: Arc<engine::InMemoryEngine>) -> Emulato
     Emulator { router, engine }
 }
 
+/// The same emulator with the account's own CloudWatch Logs service mounted
+/// beside this one, on an engine the caller keeps a handle to.
+///
+/// A record of a query asked inside a VPC is DELIVERED into the log group a
+/// query logging configuration's `DestinationArn` names
+/// (`state::query_log_delivery`), which is a record of that service's own store
+/// — so a suite that asserts what was delivered reads it back through that
+/// service's own API, over the wire exactly as an account does, and the two
+/// services read the one store because they share the engine.
+pub fn emulator_with_logs_on(engine: Arc<engine::InMemoryEngine>) -> Emulator {
+    let mut router = MultiServiceRouter::new();
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(logs::EmulatedService::new(Arc::clone(&engine)));
+    Emulator { router, engine }
+}
+
 /// A fresh emulator with this service AND the account's own AWS Outposts
 /// service on ONE shared engine.
 ///
