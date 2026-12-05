@@ -205,21 +205,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The modeled `len 2..2` is refused at the boundary; this keeps an
-        // in-process caller to the same contract instead of guessing a position.
-        let Some(query_position) = crate::state::position(&input.query_position) else {
-            return Err(SearchNearbyErrorModeled::ValidationException(
-                crate::state::validation_exception(
-                    crate::state::REASON_FIELD_VALIDATION_FAILED,
-                    "QueryPosition",
-                    crate::state::must_be_length(
-                        "QueryPosition",
-                        input.query_position.len(),
-                        2,
-                    ),
-                ),
-            )
-            .into());
-        };
+        // in-process caller to the same contract instead of guessing a position,
+        // and holds the pair to the WGS 84 range the member documents.
+        let query_position =
+            match crate::state::check_position("QueryPosition", &input.query_position) {
+                Ok(query_position) => query_position,
+                Err(invalid) => {
+                    return Err(SearchNearbyErrorModeled::ValidationException(invalid).into())
+                }
+            };
 
         // With a radius, every place within it; without one, no distance bound — so
         // the nearest places, up to `MaxResults`.
@@ -227,19 +221,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let filter = input.filter.as_ref();
         if let Some(values) = filter.and_then(|filter| filter.bounding_box.as_deref()) {
-            let Some(area) = crate::state::bounding_box(values) else {
-                return Err(SearchNearbyErrorModeled::ValidationException(
-                    crate::state::validation_exception(
-                        crate::state::REASON_FIELD_VALIDATION_FAILED,
-                        "Filter.BoundingBox",
-                        crate::state::must_be_length(
-                            "Filter.BoundingBox",
-                            values.len(),
-                            4,
-                        ),
-                    ),
-                )
-                .into());
+            // A box's corners are coordinates, held to the contract every other
+            // coordinate member is held to.
+            let area = match crate::state::check_bounding_box("Filter.BoundingBox", values) {
+                Ok(area) => area,
+                Err(invalid) => {
+                    return Err(SearchNearbyErrorModeled::ValidationException(invalid).into())
+                }
             };
             candidates.retain(|candidate| state.places[candidate.index].within_bounding_box(area));
         }

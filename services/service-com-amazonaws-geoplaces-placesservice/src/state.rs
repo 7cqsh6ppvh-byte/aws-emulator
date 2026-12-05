@@ -330,10 +330,24 @@ pub fn position(values: &[f64]) -> Option<[f64; 2]> {
 }
 
 /// A `[west, south, east, north]` box taken from a modeled `BoundingBox` list, or
-/// `None` when the list is not exactly four elements (modeled `len 4..4`).
+/// `None` when the list is not exactly four elements (modeled `len 4..4`) or one
+/// of the two corners it spells is no coordinate.
+///
+/// A box is two coordinates — `[west, south]` and `[east, north]`, each a
+/// `[longitude, latitude]` pair, as `BoundingBox` documents ("a set 4
+/// coordinates: `[{westward lng}, {southern lat}, {eastward lng}, {northern
+/// lat}]`") — written as one list, so each corner is held to the same WGS 84
+/// contract [`position`] holds a `Position` to: a corner outside that range, or a
+/// non-finite one, is no coordinate and so names no area to search in.
+///
+/// A box whose west lies EAST of its east is an area all the same — one that
+/// crosses the antimeridian (see [`box_contains`]) — so the corners bound each
+/// other in nothing but the WGS 84 range.
 pub fn bounding_box(values: &[f64]) -> Option<[f64; 4]> {
     match values {
-        [west, south, east, north] => Some([*west, *south, *east, *north]),
+        [west, south, east, north] if is_wgs84([*west, *south]) && is_wgs84([*east, *north]) => {
+            Some([*west, *south, *east, *north])
+        }
         _ => None,
     }
 }
@@ -382,14 +396,53 @@ const POINT_EXTENT_M: f64 = 150.0;
 // Positions a caller supplies
 // ---------------------------------------------------------------------------
 
+/// The inclusive bounds, in degrees, of a World Geodetic System (WGS 84)
+/// longitude: the meridians either side of the antimeridian.
+pub const LONGITUDE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+
+/// The inclusive bounds, in degrees, of a WGS 84 latitude: the two poles.
+pub const LATITUDE_RANGE: std::ops::RangeInclusive<f64> = -90.0..=90.0;
+
 /// Is `[longitude, latitude]` a position in the World Geodetic System (WGS 84)
 /// range the modeled `Position` documents?
 pub fn is_wgs84(position: [f64; 2]) -> bool {
     let [longitude, latitude] = position;
     longitude.is_finite()
         && latitude.is_finite()
-        && (-180.0..=180.0).contains(&longitude)
-        && (-90.0..=90.0).contains(&latitude)
+        && LONGITUDE_RANGE.contains(&longitude)
+        && LATITUDE_RANGE.contains(&latitude)
+}
+
+/// The refusal a caller-supplied coordinate member earns: a list of the wrong
+/// length broke the member's modeled `@length`, and a list of the right length
+/// broke the coordinate contract itself, so the message states the rule the value
+/// actually broke.
+fn coordinate_exception(member: &str, length: usize, required: usize) -> ValidationException {
+    let message = if length == required {
+        must_be_wgs84(member)
+    } else {
+        must_be_length(member, length, required)
+    };
+    validation_exception(REASON_FIELD_VALIDATION_FAILED, member, message)
+}
+
+/// The `[longitude, latitude]` pair a caller supplied on a `Position` member, or
+/// the `ValidationException` the request is refused with.
+///
+/// `member` is the MODEL's spelling of the member the pair arrived on, which is
+/// how the message and the `FieldList` entry name it. Every caller-supplied
+/// position goes through here, so one contract — [`position`]'s — answers a
+/// `QueryPosition`, a `BiasPosition` and a filter circle's centre alike.
+pub fn check_position(member: &str, values: &[f64]) -> Result<[f64; 2], ValidationException> {
+    position(values).ok_or_else(|| coordinate_exception(member, values.len(), 2))
+}
+
+/// As [`check_position`] for a `BoundingBox` member: the `[west, south, east,
+/// north]` box a caller supplied, with each of its two corners held to the same
+/// coordinate contract (see [`bounding_box`]), or the `ValidationException` the
+/// request is refused with.
+pub fn check_bounding_box(member: &str, values: &[f64]) -> Result<[f64; 4], ValidationException> {
+    bounding_box(values).ok_or_else(|| coordinate_exception(member, values.len(), 4))
 }
 
 // ---------------------------------------------------------------------------
@@ -2519,6 +2572,24 @@ pub fn must_be_length(member: &str, length: usize, required: usize) -> String {
     } else {
         must_be_at_most_long(member, required as i64)
     }
+}
+
+/// A coordinate outside the World Geodetic System (WGS 84) range every
+/// coordinate the model carries is documented in, or a non-finite one. The rule
+/// is worded as the RANGE the value had to be in, because that — and not the
+/// length of the list it was written as — is what such a value breaks.
+pub fn must_be_wgs84(member: &str) -> String {
+    member_rule(
+        member,
+        &format!(
+            "must be in World Geodetic System (WGS 84) format: longitude within \
+             [{}, {}] and latitude within [{}, {}]",
+            LONGITUDE_RANGE.start(),
+            LONGITUDE_RANGE.end(),
+            LATITUDE_RANGE.start(),
+            LATITUDE_RANGE.end(),
+        ),
+    )
 }
 
 /// An opaque identifier this service never issued, so it names nothing.
@@ -4725,234 +4796,4 @@ fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every handle the catalog hands out is indexed, and no two attributions
-    /// share one: GetPlace resolves what the search operations hand out, for the
-    /// default attribution of every record and for each political view that
-    /// reattributes one.
-    #[test]
-    fn every_seeded_place_is_indexed_under_a_unique_id() {
-        let state = ComAmazonawsGeoplacesPlacesserviceState::default();
-        let handles: usize = state
-            .places
-            .iter()
-            .map(|place| 1 + place.political_attributions.len())
-            .sum();
-        assert_eq!(
-            state.place_index.len(),
-            handles,
-            "case index-size: expected one index entry per attribution, got {} for \
-             {handles} attributions of {} places",
-            state.place_index.len(),
-            state.places.len()
-        );
-        for place in &state.places {
-            let found = state.place(&place.place_id);
-            assert!(
-                found.is_some_and(|record| record.title == place.title),
-                "case {}: the index must resolve a place's own id back to it, got {:?}",
-                place.title,
-                found.map(|record| record.title.clone())
-            );
-        }
-        // A view handle resolves back to the attribution it names, not merely to
-        // the record: that is the round trip a client makes with a handle it
-        // captured from a result served under a political view.
-        for place in &state.places {
-            for (view, attribution) in &place.political_attributions {
-                let found = state.resolve_place(&attribution.place_id);
-                assert!(
-                    found.is_some_and(|(record, resolved)| record.title == place.title
-                        && resolved == Some(view.as_str())),
-                    "case {}-{view}: expected the view's handle to resolve to that \
-                     view's attribution of the place, got {:?}",
-                    place.title,
-                    found.map(|(record, resolved)| (
-                        record.title.clone(),
-                        resolved.map(str::to_string)
-                    ))
-                );
-            }
-        }
-    }
-
-    /// Every seeded record's handle is place data: the one its row names where the
-    /// data names one, the derived one where it does not, both in a single token
-    /// class, and each resolvable back to its own record.
-    ///
-    /// The rows are the whole seeded catalog, so the rule is asserted over every
-    /// record rather than over the two the recorded fixtures reach.
-    #[test]
-    fn every_seeded_record_carries_the_handle_its_place_data_names() {
-        let state = ComAmazonawsGeoplacesPlacesserviceState::default();
-        let prefix = place_id_token(&PLACE_ID_VERSION);
-        let mut named = Vec::new();
-        let mut derived = 0_usize;
-        for place in &state.places {
-            let would_derive = synthesize_place_id(&place.title, place.position);
-            // One token class, whichever source the handle came from: the service's
-            // version prefix and the length a derived handle carries.
-            assert!(
-                place.place_id.starts_with(&prefix)
-                    && place.place_id.len() == would_derive.len(),
-                "case {}: expected a handle of one token class ({prefix}, {} \
-                 characters), got {:?}",
-                place.title,
-                would_derive.len(),
-                place.place_id
-            );
-            if place.place_id == would_derive {
-                derived += 1;
-            } else {
-                named.push(place.title.clone());
-            }
-            assert!(
-                state
-                    .place(&place.place_id)
-                    .is_some_and(|record| record.title == place.title),
-                "case {}: a record's handle resolves back to that record, got {:?}",
-                place.title,
-                state.place(&place.place_id).map(|record| record.title.clone())
-            );
-        }
-        assert!(
-            !named.is_empty(),
-            "case named: the catalog carries the handles its place data names, so \
-             some record's handle is not the one derived from its own text"
-        );
-        assert!(
-            derived > 0,
-            "case derived: a record whose row names no handle keeps the derived one, \
-             got {derived} of {} records",
-            state.places.len()
-        );
-    }
-
-    /// A distance is symmetric, zero at the same point, and correct to within a
-    /// percent on a known separation.
-    #[test]
-    fn distances_are_symmetric_and_calibrated() {
-        let white_house = [-77.036_560, 38.897_957];
-        let lincoln_memorial = [-77.050_143, 38.889_248];
-        let there = distance_metres(white_house, lincoln_memorial);
-        let back = distance_metres(lincoln_memorial, white_house);
-        assert_eq!(
-            there, back,
-            "case symmetry: expected equal distances, got {there} and {back}"
-        );
-        assert_eq!(
-            distance_metres(white_house, white_house),
-            0,
-            "case identity: a point is zero metres from itself"
-        );
-        // One degree of latitude is ~111.2 km on the sphere used above.
-        let degree = distance_metres([0.0, 0.0], [0.0, 1.0]);
-        assert!(
-            (111_000..=111_400).contains(&degree),
-            "case one-degree-of-latitude: expected ~111.2 km, got {degree} m"
-        );
-    }
-
-    /// Every entry of the hand-carried ISO 3166-1 register is well formed, listed
-    /// once, and resolvable from either of its forms; a code the register assigns
-    /// to no country resolves to nothing.
-    ///
-    /// The checked entries are ones no request in this service's issues names, so
-    /// the table is a register and not a list fitted to a recorded value.
-    #[test]
-    fn the_country_code_register_is_well_formed() {
-        let mut alpha2: Vec<&str> = ISO_3166_1_COUNTRIES.iter().map(|(code, _)| *code).collect();
-        let mut alpha3: Vec<&str> = ISO_3166_1_COUNTRIES.iter().map(|(_, code)| *code).collect();
-        for (code, length) in [(&mut alpha2, 2_usize), (&mut alpha3, 3)] {
-            for entry in code.iter() {
-                assert!(
-                    entry.len() == length
-                        && entry.chars().all(|character| character.is_ascii_uppercase()),
-                    "case {entry}: every code is {length} uppercase ASCII letters"
-                );
-            }
-            let listed = code.len();
-            code.sort_unstable();
-            code.dedup();
-            assert_eq!(
-                code.len(),
-                listed,
-                "case duplicates: a country is listed once, got {listed} entries and \
-                 {} distinct codes",
-                code.len()
-            );
-        }
-
-        for (alpha2, alpha3) in [("NZ", "NZL"), ("MA", "MAR"), ("IN", "IND"), ("KM", "COM")] {
-            assert_eq!(
-                (country_alpha3(alpha2), country_alpha3(alpha3)),
-                (Some(alpha3), Some(alpha3)),
-                "case {alpha2}: both forms of a country resolve to its alpha-3 code"
-            );
-        }
-        for unassigned in ["ZZ", "ZZZ", "XX", "QQQ"] {
-            assert!(
-                country_alpha3(unassigned).is_none(),
-                "case {unassigned}: a code the register assigns to no country resolves \
-                 to nothing, got {:?}",
-                country_alpha3(unassigned)
-            );
-        }
-    }
-
-    /// A position outside the World Geodetic System range the modeled `Position`
-    /// documents is no position at all, whatever its length.
-    #[test]
-    fn a_position_outside_the_wgs84_range_is_not_a_position() {
-        for inside in [
-            [0.0, 0.0],
-            [180.0, 90.0],
-            [-180.0, -90.0],
-            [33.859_39, 45.714_2],
-        ] {
-            assert!(
-                is_wgs84(inside),
-                "case {inside:?}: a position on or inside the published bounds is one"
-            );
-        }
-        for outside in [
-            [180.000_001, 0.0],
-            [-180.000_001, 0.0],
-            [0.0, 90.000_001],
-            [0.0, -90.000_001],
-            [1.0e9, 0.0],
-            [f64::NAN, 0.0],
-            [0.0, f64::INFINITY],
-        ] {
-            assert!(
-                !is_wgs84(outside),
-                "case {outside:?}: a pair outside the WGS 84 range is no position"
-            );
-        }
-    }
-
-    /// A page token resumes only the operation and query that issued it.
-    #[test]
-    fn a_page_token_is_bound_to_its_operation_and_query() {
-        let token = encode_page_token("SearchText", "fingerprint", 3);
-        assert_eq!(
-            decode_page_token(&token, "SearchText", "fingerprint"),
-            Some(3),
-            "case own-token: a token must resume at the offset it carries"
-        );
-        assert!(
-            decode_page_token(&token, "SearchNearby", "fingerprint").is_none(),
-            "case foreign-operation: a SearchText token must not resume SearchNearby"
-        );
-        assert!(
-            decode_page_token(&token, "SearchText", "other").is_none(),
-            "case foreign-query: a token must not resume a different query"
-        );
-        assert!(
-            decode_page_token("not-a-token", "SearchText", "fingerprint").is_none(),
-            "case garbage: an unparseable token must be refused"
-        );
-    }
-}
+mod tests;

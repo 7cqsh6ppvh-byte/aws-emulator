@@ -377,17 +377,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A bias that is not a WGS 84 two-element position is refused, not ignored.
         let bias = match input.bias_position.as_deref() {
             None => None,
-            Some(values) => match crate::state::position(values) {
-                Some(bias) => Some(bias),
-                None => {
-                    return Err(SearchTextErrorModeled::ValidationException(
-                        crate::state::validation_exception(
-                            crate::state::REASON_FIELD_VALIDATION_FAILED,
-                            "BiasPosition",
-                            crate::state::must_be_length("BiasPosition", values.len(), 2),
-                        ),
-                    )
-                    .into())
+            Some(values) => match crate::state::check_position("BiasPosition", values) {
+                Ok(bias) => Some(bias),
+                Err(invalid) => {
+                    return Err(SearchTextErrorModeled::ValidationException(invalid).into())
                 }
             },
         };
@@ -400,37 +393,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             candidates.retain(|candidate| state.places[candidate.index].in_countries(countries));
         }
         if let Some(values) = bounding_box {
-            let Some(area) = crate::state::bounding_box(values) else {
-                return Err(SearchTextErrorModeled::ValidationException(
-                    crate::state::validation_exception(
-                        crate::state::REASON_FIELD_VALIDATION_FAILED,
-                        "Filter.BoundingBox",
-                        crate::state::must_be_length(
-                            "Filter.BoundingBox",
-                            values.len(),
-                            4,
-                        ),
-                    ),
-                )
-                .into());
+            // A box's corners are coordinates, held to the contract every other
+            // coordinate member is held to.
+            let area = match crate::state::check_bounding_box("Filter.BoundingBox", values) {
+                Ok(area) => area,
+                Err(invalid) => {
+                    return Err(SearchTextErrorModeled::ValidationException(invalid).into())
+                }
             };
             candidates.retain(|candidate| state.places[candidate.index].within_bounding_box(area));
         }
         if let Some(circle) = circle {
-            let Some(center) = crate::state::position(&circle.center) else {
-                return Err(SearchTextErrorModeled::ValidationException(
-                    crate::state::validation_exception(
-                        crate::state::REASON_FIELD_VALIDATION_FAILED,
-                        "Filter.Circle.Center",
-                        crate::state::must_be_length(
-                            "Filter.Circle.Center",
-                            circle.center.len(),
-                            2,
-                        ),
-                    ),
-                )
-                .into());
-            };
+            let center =
+                match crate::state::check_position("Filter.Circle.Center", &circle.center) {
+                    Ok(center) => center,
+                    Err(invalid) => {
+                        return Err(SearchTextErrorModeled::ValidationException(invalid).into())
+                    }
+                };
             candidates.retain(|candidate| {
                 crate::state::distance_metres(center, state.places[candidate.index].position)
                     <= circle.radius

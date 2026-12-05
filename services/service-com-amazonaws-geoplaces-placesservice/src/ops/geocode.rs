@@ -298,17 +298,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A bias that is not a WGS 84 two-element position is refused, not ignored.
         let bias = match input.bias_position.as_deref() {
             None => None,
-            Some(values) => match crate::state::position(values) {
-                Some(bias) => Some(bias),
-                None => {
-                    return Err(GeocodeErrorModeled::ValidationException(
-                        crate::state::validation_exception(
-                            crate::state::REASON_FIELD_VALIDATION_FAILED,
-                            "BiasPosition",
-                            crate::state::must_be_length("BiasPosition", values.len(), 2),
-                        ),
-                    )
-                    .into())
+            Some(values) => match crate::state::check_position("BiasPosition", values) {
+                Ok(bias) => Some(bias),
+                Err(invalid) => {
+                    return Err(GeocodeErrorModeled::ValidationException(invalid).into())
                 }
             },
         };

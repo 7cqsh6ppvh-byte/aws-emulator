@@ -217,21 +217,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The modeled `len 2..2` is refused at the boundary; this keeps an
         // in-process caller to the same contract instead of guessing a position.
-        // `position` also holds the pair to the WGS 84 range the member documents.
-        let Some(query_position) = crate::state::position(&input.query_position) else {
-            return Err(ReverseGeocodeErrorModeled::ValidationException(
-                crate::state::validation_exception(
-                    crate::state::REASON_FIELD_VALIDATION_FAILED,
-                    "QueryPosition",
-                    crate::state::must_be_length(
-                        "QueryPosition",
-                        input.query_position.len(),
-                        2,
-                    ),
-                ),
-            )
-            .into());
-        };
+        // The pair is also held to the WGS 84 range the member documents.
+        let query_position =
+            match crate::state::check_position("QueryPosition", &input.query_position) {
+                Ok(query_position) => query_position,
+                Err(invalid) => {
+                    return Err(ReverseGeocodeErrorModeled::ValidationException(invalid).into())
+                }
+            };
 
         // With a radius, every place within it; without one, the places that
         // COVER the queried position — resolving a position answers out of the
