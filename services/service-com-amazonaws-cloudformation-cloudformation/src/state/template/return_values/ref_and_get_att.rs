@@ -56,6 +56,10 @@ use crate::state::provisioner::neptune_relational;
 // which live beside the arms that provision those types, so the identity this catalogue
 // computes for one of them and the one those arms address it by cannot be built differently.
 use crate::state::provisioner::sagemaker_resources as sagemaker;
+// AWS Resource Access Manager's own type names, ARN forms and permission defaults, which live
+// beside the arms that provision those types, so the identity this catalogue computes for one
+// of them and the one those arms address it by cannot be built differently.
+use crate::state::provisioner::ram_resource_sharing as ram;
 
 /// What `Ref` returns for a resource of this type, and what `Fn::GetAtt` reads off it.
 ///
@@ -3779,6 +3783,56 @@ pub(crate) fn return_values(
                 "LockState".to_string(),
                 crate::state::provisioner::rbin_rules::declared_lock_state(properties)
                     .to_string(),
+            );
+            (arn, attributes)
+        }
+        // AWS Resource Access Manager's own control plane: the resource share an
+        // `AWS::RAM::ResourceShare` declares and the customer managed permission an
+        // `AWS::RAM::Permission` declares. "Ref returns the resource share ARN" and "Ref
+        // returns the permission ARN" (each type's primary identifier), with `Fn::GetAtt`
+        // reading the attributes [`RAM_RESOURCE_SHARE_ATTRIBUTES`] and
+        // [`RAM_PERMISSION_ATTRIBUTES`] name. The share's ARN carries an id that service MINTS
+        // — `CreateResourceShare` takes none and answers the `resource-share/<uuid>` ARN it
+        // built — so the value here is a STAND-IN of that form, which `super::provisioning`
+        // re-points at what the create really answered
+        // ([`super::provisioner::Provisioner::RamResourceShare`]). A permission's ARN carries
+        // the NAME the declaration states, which is how RAM keys one ("the name must be unique
+        // within the Amazon Web Services Region", `CreatePermission$name`), so this is the ARN
+        // that service mints; the version, the kind and the resource-type-default flag follow
+        // from what a create of a customer managed permission answers, which the deployment
+        // then re-points at that service's own report.
+        ram::RAM_RESOURCE_SHARE => {
+            let arn = ::emulator_server::emulator_arn(
+                ram::RAM_ARN_NAMESPACE,
+                region,
+                &format!(
+                    "{}/{}",
+                    ram::RAM_RESOURCE_SHARE_ARN_PATH,
+                    generated_uuid(resource_type, name)
+                ),
+            );
+            attributes.insert(ram::ARN_ATTRIBUTE.to_string(), arn.clone());
+            (arn, attributes)
+        }
+        ram::RAM_PERMISSION => {
+            let permission_name = declared_or(properties, "Name", name, scope, budget);
+            let arn = ::emulator_server::emulator_arn(
+                ram::RAM_ARN_NAMESPACE,
+                region,
+                &format!("{}/{permission_name}", ram::RAM_PERMISSION_ARN_PATH),
+            );
+            attributes.insert(ram::ARN_ATTRIBUTE.to_string(), arn.clone());
+            attributes.insert(
+                ram::VERSION_ATTRIBUTE.to_string(),
+                ram::RAM_FIRST_PERMISSION_VERSION.to_string(),
+            );
+            attributes.insert(
+                ram::PERMISSION_TYPE_ATTRIBUTE.to_string(),
+                ram::RAM_PERMISSION_TYPE_CUSTOMER_MANAGED.to_string(),
+            );
+            attributes.insert(
+                ram::IS_RESOURCE_TYPE_DEFAULT_ATTRIBUTE.to_string(),
+                ram::RAM_PERMISSION_NOT_RESOURCE_TYPE_DEFAULT.to_string(),
             );
             (arn, attributes)
         }

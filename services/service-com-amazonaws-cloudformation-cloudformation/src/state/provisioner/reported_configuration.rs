@@ -1336,6 +1336,19 @@ impl Provisioner {
             Self::LocationTrackerConsumer => {
                 describe_tracker_consumer(ctx, region, resource).await
             }
+            // RAM's own reads of the three resources a stack declares in it: the share by the
+            // ARN that service minted for it, the permission by the ARN it built, and an
+            // ATTACHMENT out of the associations it reports for the permission the declaration
+            // names.
+            Self::RamResourceShare => {
+                describe_ram_resource_share(ctx, region, physical_resource_id).await
+            }
+            Self::RamPermission => {
+                describe_ram_permission(ctx, region, physical_resource_id).await
+            }
+            Self::RamPermissionAssociation => {
+                describe_ram_share_permission(ctx, region, resource).await
+            }
         }
     }
 }

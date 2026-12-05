@@ -1491,6 +1491,20 @@ impl Provisioner {
             // own, so a retention rule a stack creates carries the tags CloudFormation gives
             // it beside the ones the declaration asks for.
             Self::RbinRule => create_rbin_rule(ctx, region, resource, propagated).await,
+            // Each RAM type is created by that service's own call: the share and the customer
+            // managed permission each carry the declaration's tags beside the ones
+            // CloudFormation propagates, both of their creates taking a `tags` list of their
+            // own, while an ATTACHMENT publishes no `Tags` property and its attach takes none —
+            // so no tags are propagated to one.
+            Self::RamResourceShare => {
+                create_ram_resource_share(ctx, region, resource, propagated).await
+            }
+            Self::RamPermission => {
+                create_ram_permission(ctx, region, resource, propagated).await
+            }
+            Self::RamPermissionAssociation => {
+                associate_ram_share_permission(ctx, region, resource).await
+            }
             // Both `AWS::KinesisVideo::*` types publish `Tags`, and each create takes a tag set
             // of its own — a stream's as the `ResourceTags` map, a channel's as the
             // `TagOnCreateList` — so a stream and a channel a stack creates each carry the tags
@@ -1824,6 +1838,13 @@ impl Provisioner {
                 // one check its own crate's tag validation makes — so a retention rule carries
                 // the stack's own tags without the three.
                 | Self::RbinRule
+                // RAM refuses a tag key in the reserved namespace on every call that takes
+                // tags — the `tags` list of each create and `TagResource` alike, in the one
+                // check its own crate's tag validation makes — so a resource share and a
+                // customer managed permission each carry the stack's own tags without the
+                // three.
+                | Self::RamResourceShare
+                | Self::RamPermission
                 // Amazon Data Lifecycle Manager refuses a tag key in the reserved namespace on
                 // every call that takes tags — `CreateLifecyclePolicy`'s own `Tags` map and
                 // `TagResource` alike, in the one check its own crate's tag validation makes — so

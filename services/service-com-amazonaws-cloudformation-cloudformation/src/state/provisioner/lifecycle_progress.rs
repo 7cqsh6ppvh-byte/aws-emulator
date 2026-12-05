@@ -1100,6 +1100,16 @@ impl Provisioner {
             Self::EcsClusterCapacityProviderAssociations => {
                 cluster_capacity_providers_removal(ctx, region, physical_resource_id).await
             }
+            // `DeletePermission` answers with the managed permission still reported, in the
+            // status it is being deleted in — that call's own `permissionStatus` is what it
+            // answers — so the permission is still there when the delete answers and the
+            // deletion is finished once RAM reports it out of that status
+            // ([`ram_resource_sharing::ram_permission_removal`]). The share beside it is not
+            // one of these: `DeleteResourceShare` leaves the share reported as deleted
+            // straight away.
+            Self::RamPermission => {
+                ram_permission_removal(ctx, region, physical_resource_id).await
+            }
             _ => Ok(Removal::Gone),
         }
     }

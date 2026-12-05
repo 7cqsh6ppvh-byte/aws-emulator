@@ -311,6 +311,13 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
     router.register_service(
         service_com_amazonaws_rbin_amazonrecyclebin::EmulatedService::new(Arc::clone(&engine)),
     );
+    // AWS Resource Access Manager, for the `AWS::RAM::ResourceShare`, the
+    // `AWS::RAM::Permission` and the `AWS::RAM::PermissionAssociation` a stack really creates
+    // there, so a suite that deploys one reads the share, the managed permission and the
+    // attachment back through that service's own wire by the ARNs the stack publishes.
+    router.register_service(
+        service_com_amazonaws_ram_amazonresourcesharing::EmulatedService::new(Arc::clone(&engine)),
+    );
     // IAM Access Analyzer, for the `AWS::AccessAnalyzer::Analyzer` and the
     // `AWS::AccessAnalyzer::ArchiveRule` of one a stack really creates there, so a suite that
     // deploys one reads the analyzer and its archive rules back through that service's own wire

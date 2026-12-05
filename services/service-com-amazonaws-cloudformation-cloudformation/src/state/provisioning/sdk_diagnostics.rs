@@ -594,6 +594,21 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // emulator provisions over this signing name is that service's
     // ([`crate::state::provisioner::polly_lexicons`]).
     ("polly", "Polly", SdkDiagnostic::Operation),
+    // AWS Resource Access Manager's SDK names it `Ram` — that model's own `sdkId` (`RAM`)
+    // written with the initial capitalised, exactly as Amazon RDS's below is — and words the
+    // ATTEMPT-counting shape, as the recorded `ResourceStatusReason` of an `AWS::RAM::Permission`
+    // whose declared resource type takes no customer managed permission carries it (in the
+    // behavioral corpus `simparity-behavioral-aws-v1`, check `cloudformation__ram.deploy-ram-\
+    // permission-resource-type-rejected`, whose reason reads `Resource handler returned message:
+    // "<the service's sentence> (Service: Ram, Status Code: 400, Request ID: …) (SDK Attempt
+    // Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The three resource types
+    // this emulator provisions over this signing name are all that service's
+    // ([`crate::state::provisioner::ram_resource_sharing`]).
+    (
+        crate::state::provisioner::ram_resource_sharing::RAM_SIGNING_NAME,
+        "Ram",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon RDS's SDK names it by that model's own `sdkId` (`RDS`) written as one word with
     // a capital initial, and words the ATTEMPT-counting shape — the envelope and then how many
     // attempts the SDK made at the call — which is what the recorded `ResourceStatusReason` of

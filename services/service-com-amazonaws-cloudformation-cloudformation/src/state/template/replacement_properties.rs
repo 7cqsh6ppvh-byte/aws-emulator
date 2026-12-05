@@ -626,6 +626,22 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // "currently not supported. You can't update a retention rule's resource type after
         // creation" — so a declaration naming another type asks for a different rule.
         RBIN_RULE => &["ResourceType"],
+        // A customer managed permission keeps the NAME it was created under and the ONE
+        // resource type it applies to: both are members of `CreatePermission` and of no member
+        // of `CreatePermissionVersion`, which takes the permission's ARN and the policy
+        // template alone (`smithy_query(query="operation",operation="CreatePermission,\
+        // CreatePermissionVersion")` on RAM's model) — so a declaration naming another name or
+        // another resource type asks for a different permission.
+        crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION => {
+            &["Name", "ResourceType"]
+        }
+        // An attachment of a managed permission to a share IS the pair it binds: RAM publishes
+        // no call that re-points one at another share or another permission — an attach makes a
+        // new attachment and a detach takes one away — so a declaration naming another member
+        // of the pair asks for a different attachment.
+        crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION_ASSOCIATION => {
+            crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION_ASSOCIATION_IDENTITY
+        }
         // A lifecycle policy keeps the KIND of default policy it was created as: `DefaultPolicy`
         // is a member of `CreateLifecyclePolicy` ("Specify the type of default policy to
         // create") and of no member of `UpdateLifecyclePolicy`, whose `PolicyDetails` is

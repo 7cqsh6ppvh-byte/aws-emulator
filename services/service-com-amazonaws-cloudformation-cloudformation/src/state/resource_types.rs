@@ -1111,8 +1111,13 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::QuickSight::DataSource",
     "AWS::QuickSight::Template",
     "AWS::QuickSight::Theme",
-    // AWS Resource Access Manager
-    "AWS::RAM::ResourceShare",
+    // AWS Resource Access Manager. The resource share, the customer managed permission and
+    // the attachment of one to the other are all created in the owning service
+    // (`super::provisioner`), through that service's own `CreateResourceShare`,
+    // `CreatePermission` and `AssociateResourceSharePermission`.
+    crate::state::provisioner::ram_resource_sharing::RAM_RESOURCE_SHARE,
+    crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION,
+    crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION_ASSOCIATION,
     // Amazon RDS
     "AWS::RDS::ClusterSnapshot",
     "AWS::RDS::DBCluster",

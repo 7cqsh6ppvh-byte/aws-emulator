@@ -3302,6 +3302,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Recycle Bin retention rule, publishing the ARN and the identifier that service
     // mints for it and the lock state it keeps.
     RBIN_RULE,
+    // The two named AWS Resource Access Manager resources: the resource share, publishing the
+    // ARN that service mints for it, and the customer managed permission, publishing that ARN
+    // beside the version in force, the kind of managed permission it is and whether it is its
+    // resource type's default. (The ATTACHMENT of one to the other has no entry: it publishes
+    // no attribute at all, its `Ref` returning the pair its declaration states.)
+    crate::state::provisioner::ram_resource_sharing::RAM_RESOURCE_SHARE,
+    crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION,
     // The Amazon Data Lifecycle Manager lifecycle policy, publishing the ARN that service
     // builds around the policy id it mints.
     DLM_LIFECYCLE_POLICY,

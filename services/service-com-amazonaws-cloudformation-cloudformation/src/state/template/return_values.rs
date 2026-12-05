@@ -726,6 +726,16 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // the lock state it keeps, all three of which these naming rules compute a stand-in
         // for before the rule exists.
         RBIN_RULE => RBIN_RULE_ATTRIBUTES,
+        // A RAM resource share publishes the ARN that service minted for it, and a customer
+        // managed permission that ARN beside the version in force, the kind of managed
+        // permission it is and whether it is its resource type's default — each of which these
+        // naming rules compute a stand-in for before the resource exists.
+        crate::state::provisioner::ram_resource_sharing::RAM_RESOURCE_SHARE => {
+            crate::state::provisioner::ram_resource_sharing::RAM_RESOURCE_SHARE_ATTRIBUTES
+        }
+        crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION => {
+            crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION_ATTRIBUTES
+        }
         // A lifecycle policy publishes the ARN Amazon Data Lifecycle Manager built around the
         // id it minted, which these naming rules compute a stand-in for before the policy
         // exists.
@@ -1721,6 +1731,18 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // `UpdateRule` and `DeleteRule` each address a rule by. A name CloudFormation decides
         // satisfies neither, so the identity in force is the one that service answered.
         || resource_type == RBIN_RULE
+        // The two named RAM resources are two more: `CreateResourceShare` takes no identifier
+        // for the share — the declaration states its name, what it shares and with whom — and
+        // answers the `resourceShareArn` that service minted, whose resource path carries a
+        // uuid of its own, while `CreatePermission` answers the `permission/<name>` ARN RAM
+        // built in the Region the call was made in. Each is what that type's `Ref` returns and
+        // what every later call of that service on the resource takes, and no name
+        // CloudFormation decides is either, so the identity in force is the one that service
+        // answered. (An `AWS::RAM::PermissionAssociation` is NOT one of them: RAM mints no
+        // identifier for an attachment, so every part of its identity is a value its own
+        // declaration states and [`composite_identity`] computes it.)
+        || resource_type == crate::state::provisioner::ram_resource_sharing::RAM_RESOURCE_SHARE
+        || resource_type == crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION
         // An AMAZON DATA LIFECYCLE MANAGER lifecycle policy is one more:
         // `CreateLifecyclePolicy` takes no identifier for the policy — the declaration states the
         // role it runs under, its activation state and the configuration it runs — and answers
@@ -2299,6 +2321,14 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // identifier for one, every call on it naming the tracker and the geofence collection
         // it binds — and the type declares no name of its own.
         LOCATION_TRACKER_CONSUMER => LOCATION_TRACKER_CONSUMER_IDENTITY,
+        // An `AWS::RAM::PermissionAssociation` is `<PermissionArn>|<ResourceShareArn>`: the
+        // attachment is no resource of RAM's own — that service mints no identifier for one,
+        // `AssociateResourceSharePermission` and `DisassociateResourceSharePermission` each
+        // naming the permission and the share it binds — and the type declares no name of its
+        // own.
+        crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION_ASSOCIATION => {
+            crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION_ASSOCIATION_IDENTITY
+        }
         // An `AWS::AppStream::StackFleetAssociation` is `<FleetName>|<StackName>`: the
         // association is no resource of Amazon AppStream 2.0's own — that service mints no
         // identifier for one, `AssociateFleet` and `DisassociateFleet` naming the fleet and the

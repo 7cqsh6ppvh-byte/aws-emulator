@@ -1011,6 +1011,20 @@ impl Provisioner {
             Self::RbinRule => update_rbin_rule(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // `UpdateResourceShare` reconfigures the share the stack created, by the ARN RAM
+            // minted for it, taking its name and whether external principals may be
+            // associated with it; what the share SHARES and the permissions attached to it
+            // travel on that service's own associate and disassociate calls, which the same
+            // arm makes. Its tags travel separately ([`Self::retag`]).
+            Self::RamResourceShare => update_ram_resource_share(ctx, region, resource, declared)
+                .await
+                .map(Some),
+            // `CreatePermissionVersion` writes the policy the template now declares as the
+            // permission's new DEFAULT version, which is how RAM changes the policy a managed
+            // permission that exists carries. Its tags travel separately ([`Self::retag`]).
+            Self::RamPermission => update_ram_permission(ctx, region, resource, declared)
+                .await
+                .map(Some),
             // What the calls Amazon Kinesis Video Streams publishes for a resource that EXISTS
             // can change reaches it: a stream's retention window through `UpdateDataRetention`
             // and a channel's message retention window through `UpdateSignalingChannel`, each
@@ -1416,6 +1430,17 @@ impl Provisioner {
             // up carrying is reconciled.
             Self::RbinRule => {
                 retag_rbin_rule(ctx, region, resource, declared, propagated).await
+            }
+            // A share's and a permission's tags are RAM's own `TagResource` and
+            // `UntagResource`: each create's `tags` list applies to the resource that call
+            // creates, and neither `UpdateResourceShare` nor `CreatePermissionVersion` carries
+            // a tag at all, so this is where the set either resource is to end up carrying is
+            // reconciled.
+            Self::RamResourceShare => {
+                retag_ram_resource_share(ctx, region, resource, declared, propagated).await
+            }
+            Self::RamPermission => {
+                retag_ram_permission(ctx, region, resource, declared, propagated).await
             }
             // A stream's tags are Amazon Kinesis Video Streams' own `TagStream`/`UntagStream`
             // and a channel's that service's generic `TagResource`/`UntagResource`: each

@@ -292,6 +292,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // identifier it minted ("Ref returns the rule ARN") — the type declares no name a
         // client could name one by.
         RBIN_RULE => "Arn",
+        // A RAM resource share and a customer managed permission are each identified by the
+        // ARN that service minted for it ("Ref returns the resource share ARN", "Ref returns
+        // the permission ARN") — the one handle every later call of that service on the
+        // resource takes. Either type's own `Name` is only what the resource is called, and a
+        // share's can be changed on a share that exists.
+        crate::state::provisioner::ram_resource_sharing::RAM_RESOURCE_SHARE
+        | crate::state::provisioner::ram_resource_sharing::RAM_PERMISSION => "Arn",
         // An Amazon Detective behavior graph, identified by the ARN that service drew for it
         // ("Ref returns the ARN of the behavior graph") — the `GraphArn` every call on a graph
         // takes. The type declares no name at all: an account administers one graph per

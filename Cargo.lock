@@ -13118,6 +13118,7 @@ dependencies = [
  "service-com-amazonaws-networksecuritymanager-piccolocustomerapiservice",
  "service-com-amazonaws-omics-omics",
  "service-com-amazonaws-organizations-awsorganizationsv20161128",
+ "service-com-amazonaws-ram-amazonresourcesharing",
  "service-com-amazonaws-rbin-amazonrecyclebin",
  "service-com-amazonaws-rds-amazonrdsv19",
  "service-com-amazonaws-redshiftserverless-redshiftserverless",

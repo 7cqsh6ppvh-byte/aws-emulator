@@ -2159,12 +2159,31 @@ pub(super) enum Provisioner {
     /// identity is the pair it binds and nothing of the call's answer replaces it
     /// ([`location_resources::associate_tracker_consumer`]).
     LocationTrackerConsumer,
+    /// `AWS::RAM::ResourceShare`: the resource share AWS Resource Access Manager's own
+    /// `CreateResourceShare` creates, `UpdateResourceShare` reconfigures and
+    /// `DeleteResourceShare` removes, addressed by the ARN that service minted for it
+    /// ([`ram_resource_sharing`]).
+    RamResourceShare,
+    /// `AWS::RAM::Permission`: the CUSTOMER MANAGED permission that service's own
+    /// `CreatePermission` mints, `CreatePermissionVersion` writes a new default version of and
+    /// `DeletePermission` removes, addressed by the `permission/<name>` ARN it built.
+    RamPermission,
+    /// `AWS::RAM::PermissionAssociation`: the ATTACHMENT of one managed permission to one
+    /// resource share, which that service's own `AssociateResourceSharePermission` makes and
+    /// `DisassociateResourceSharePermission` removes. It declares no resource of its own, so
+    /// its identity is the pair it binds and nothing of the call's answer replaces it.
+    RamPermissionAssociation,
 }
 
 /// The provisioner that owns a template resource type, or `None` for a type this emulator
 /// leaves declared-only.
 pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
     match resource_type {
+        ram_resource_sharing::RAM_RESOURCE_SHARE => Some(Provisioner::RamResourceShare),
+        ram_resource_sharing::RAM_PERMISSION => Some(Provisioner::RamPermission),
+        ram_resource_sharing::RAM_PERMISSION_ASSOCIATION => {
+            Some(Provisioner::RamPermissionAssociation)
+        }
         FIREHOSE_DELIVERY_STREAM => Some(Provisioner::FirehoseDeliveryStream),
         KINESIS_STREAM => Some(Provisioner::KinesisStream),
         KINESIS_CHANNEL => Some(Provisioner::KinesisChannel),
@@ -3918,6 +3937,18 @@ impl Provisioner {
             Self::LocationTrackerConsumer => {
                 disassociate_tracker_consumer(ctx, region, resource).await
             }
+            // The share and the permission are each addressed by the ARN RAM minted for it,
+            // which is this resource's physical id and the one handle each delete takes; an
+            // ATTACHMENT is taken away by the PAIR it binds, which its own declaration states.
+            Self::RamResourceShare => {
+                delete_ram_resource_share(ctx, region, physical_resource_id).await
+            }
+            Self::RamPermission => {
+                delete_ram_permission(ctx, region, physical_resource_id).await
+            }
+            Self::RamPermissionAssociation => {
+                disassociate_ram_share_permission(ctx, region, resource).await
+            }
         }
     }
 
@@ -4663,6 +4694,21 @@ pub(in crate::state) mod location_resources;
 use location_resources::{
     associate_tracker_consumer, create_location_resource, delete_location_resource,
     describe_location_resource, describe_tracker_consumer, disassociate_tracker_consumer,
+};
+
+/// The AWS Resource Access Manager family — the resource share a template declares, the
+/// customer managed permission it declares and the attachment of one to the other — whose arms
+/// are [`ram_resource_sharing`]'s. Visible to the rest of this service's state because that
+/// module names the three types it serves, the ARN forms they publish and the attributes each
+/// of them publishes, which the catalogue of declarable types, the return-value catalogue and
+/// the primary-identifier table each key an entry by.
+pub(in crate::state) mod ram_resource_sharing;
+use ram_resource_sharing::{
+    associate_ram_share_permission, create_ram_permission, create_ram_resource_share,
+    delete_ram_permission, delete_ram_resource_share, describe_ram_permission,
+    describe_ram_resource_share, describe_ram_share_permission,
+    disassociate_ram_share_permission, ram_permission_removal, retag_ram_permission,
+    retag_ram_resource_share, update_ram_permission, update_ram_resource_share,
 };
 
 /// What the owning service says about a resource's LIFECYCLE PROGRESS — whether a created

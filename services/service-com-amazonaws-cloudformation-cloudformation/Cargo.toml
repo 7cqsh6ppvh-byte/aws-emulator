@@ -287,6 +287,13 @@ service-com-amazonaws-customerprofiles-customerprofiles-20200815 = { workspace =
 # mounted beside CloudFormation, or the create is refused and the stack fails — and the
 # retention rule the stack published is read back through that service's own wire.
 service-com-amazonaws-rbin-amazonrecyclebin = { workspace = true }
+# AWS Resource Access Manager, for the `AWS::RAM::ResourceShare`, `AWS::RAM::Permission` and
+# `AWS::RAM::PermissionAssociation` a stack really creates there
+# (`state::provisioner::ram_resource_sharing`): a suite that deploys one must have its owning
+# service mounted beside CloudFormation, or the create is refused and the stack fails — and the
+# share, the managed permission and the attachment the stack published are read back through
+# that service's own wire.
+service-com-amazonaws-ram-amazonresourcesharing = { workspace = true }
 # AWS HealthOmics, for the `AWS::Omics::RunGroup` a stack really creates there
 # (`state::provisioner::omics_run_groups`): a suite that deploys one must have its owning
 # service mounted beside CloudFormation, or the create is refused and the stack fails — and the
