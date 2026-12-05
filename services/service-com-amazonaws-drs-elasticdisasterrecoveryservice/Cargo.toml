@@ -30,6 +30,10 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # The tree's shared reading of a Region label, used before a caller-supplied Region
 # reaches an endpoint URL's authority.
 service-common = { path = "../common" }
+# Draws the opaque bits behind every id this service mints, so a resource's id is the
+# store's own and not a value derived from how many ids were handed out before it
+# (`state::ComAmazonawsDrsElasticdisasterrecoveryserviceState::next_id`).
+rand = "0.9"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

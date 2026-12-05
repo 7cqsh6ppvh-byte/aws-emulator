@@ -73,8 +73,11 @@ pub struct ComAmazonawsDrsElasticdisasterrecoveryserviceState {
     /// agent, which this emulator does not model yet, so the map is empty — but
     /// `DescribeSourceServers` reads it rather than returning a canned empty list.
     pub source_servers: BTreeMap<String, SourceServerRecord>,
-    /// Mints the suffix of every id this service hands out (see [`Self::next_id`]).
-    pub id_counter: u64,
+    /// The value the id this store minted LAST renders, and what the next one is
+    /// drawn above (see [`Self::next_id`]). Zero until the store mints its first id,
+    /// which is drawn rather than fixed, so no id of this store is a value anything
+    /// can state before the store hands it out.
+    pub id_cursor: u128,
 }
 
 /// A stored replication configuration template: every member
@@ -256,6 +259,36 @@ const ID_ALPHABET: [u8; 62] = *b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk
 /// `ReplicationConfigurationTemplateID` (`rct-` + 17).
 const ID_SUFFIX_LEN: usize = 17;
 
+/// One past the greatest value an [`ID_SUFFIX_LEN`]-character base-62 suffix renders.
+const ID_CEILING: u128 = 62u128.pow(17);
+
+/// The least value such a suffix renders: a value below it would render narrower than
+/// [`ID_SUFFIX_LEN`] once the leading zeroes are read as filler, and two ids of
+/// different widths no longer compare numerically.
+const ID_FLOOR: u128 = ID_CEILING / 62;
+
+// `ID_CEILING` is `62` raised to the suffix width, which a literal exponent states;
+// this is what ties the two together, so a changed width cannot leave the bounds
+// standing for another one.
+const _: () = assert!(
+    ID_SUFFIX_LEN == 17,
+    "the id bounds are 62 raised to the suffix width"
+);
+
+/// The greatest distance one mint moves the id cursor by, so that the id handed out
+/// after a given one is not the one character following it.
+const ID_STEP_CEILING: u128 = 1_000_000_007;
+
+/// How many mints the range above a store's first id is kept wide enough for: every
+/// store of one emulator run mints far fewer ids than this, each at most
+/// [`ID_STEP_CEILING`] past the last, so no id of a run can leave the width
+/// [`ID_FLOOR`] and [`ID_CEILING`] bound.
+const ID_MINTS_RESERVED: u128 = 1 << 32;
+
+/// The part of the range a store's FIRST id is drawn from: everything the reserve
+/// above leaves, which is all but a vanishing fraction of it.
+const ID_ORIGIN_SPAN: u128 = ID_CEILING - ID_FLOOR - ID_STEP_CEILING * ID_MINTS_RESERVED;
+
 /// The region used when a request carries no SigV4 credential scope to read one
 /// from — the default `emulator_arn` documents for generated emulators.
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -387,30 +420,35 @@ pub fn replication_configuration_template_not_found(id: &str) -> ResourceNotFoun
     }
 }
 
+/// 128 drawn bits, from the maintained generator's thread-local source — the one this
+/// workspace draws opaque values from, so nothing here spells out a generator of its
+/// own.
+fn drawn_bits() -> u128 {
+    ::rand::Rng::random(&mut ::rand::rng())
+}
+
 impl ComAmazonawsDrsElasticdisasterrecoveryserviceState {
     /// Mint a fresh id of the form `<prefix>-<17 base-62 characters>`.
     ///
-    /// The suffix is the base-62 rendering of `BASE + counter * STRIDE`. That map
-    /// is strictly increasing in the counter, so no two calls can collide AND a
-    /// later id sorts after an earlier one — the order a store keyed by these ids
-    /// pages in. `BASE` keeps the rendering a full 17 characters wide, so every
-    /// character is significant (never a run of filler zeroes) and the widths
-    /// cannot differ, which is what lets the comparison stay numeric.
+    /// The suffix is the base-62 rendering of [`Self::id_cursor`], which every mint
+    /// moves FORWARD by a drawn distance (see [`Self::next_id_value`]): the ids one
+    /// store hands out therefore ascend with creation, so no two of them can collide
+    /// AND a later id sorts after an earlier one — the order a store keyed by these
+    /// ids pages in. The cursor stays within [`ID_FLOOR`]`..`[`ID_CEILING`], so the
+    /// rendering is always a full [`ID_SUFFIX_LEN`] characters wide and two widths
+    /// cannot differ, which is what lets that comparison stay numeric.
+    ///
+    /// What identifies a resource is the id and nothing else, so an id is OPAQUE:
+    /// neither the first id a store mints nor the one after a given id is a value a
+    /// caller can state in advance, and two independently booted stores do not hand
+    /// one id to two distinct resources. Truncated to this width it is opaque rather
+    /// than unguessable: nothing may authenticate on it.
     pub fn next_id(&mut self, prefix: &str) -> String {
-        /// Keeps the rendering a full 17 characters wide.
-        const BASE: u128 = 62u128.pow(16);
-        /// Spaces the ids out, so consecutive calls do not hand out ids differing
-        /// in one character. Uniqueness does not rest on this: it follows from
-        /// `BASE + counter * STRIDE` being strictly increasing within the width the
-        /// `debug_assert` below guards.
-        const STRIDE: u128 = 1_000_000_007;
-
-        let mut value = BASE + u128::from(self.id_counter) * STRIDE;
+        let mut value = self.next_id_value();
         debug_assert!(
-            value < 62u128.pow(17),
-            "the id counter has run past the 17-character width the model allows"
+            (ID_FLOOR..ID_CEILING).contains(&value),
+            "a minted id has run past the 17-character width the model allows"
         );
-        self.id_counter += 1;
 
         let mut suffix = ['0'; ID_SUFFIX_LEN];
         for slot in suffix.iter_mut().rev() {
@@ -419,6 +457,23 @@ impl ComAmazonawsDrsElasticdisasterrecoveryserviceState {
         }
         let suffix: String = suffix.iter().collect();
         format!("{prefix}-{suffix}")
+    }
+
+    /// Move [`Self::id_cursor`] to the value the next id renders, and answer it.
+    ///
+    /// A store's FIRST id is drawn from [`ID_ORIGIN_SPAN`] — the whole width the
+    /// model's id leaves, less the reserve [`ID_MINTS_RESERVED`] keeps above it — so
+    /// two stores starting from nothing (two boots of the emulator, two independently
+    /// stated runs) begin at points of a 30-digit range rather than at one and the
+    /// same value. Every later id is a drawn distance of at most
+    /// [`ID_STEP_CEILING`] PAST the last, which is strictly forward: the ascending
+    /// order the store's paging rests on holds however the distances fall.
+    fn next_id_value(&mut self) -> u128 {
+        self.id_cursor = match self.id_cursor {
+            0 => ID_FLOOR + drawn_bits() % ID_ORIGIN_SPAN,
+            minted => minted + 1 + drawn_bits() % ID_STEP_CEILING,
+        };
+        self.id_cursor
     }
 }
 
