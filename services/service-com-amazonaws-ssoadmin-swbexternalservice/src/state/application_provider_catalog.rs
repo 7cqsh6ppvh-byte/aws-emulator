@@ -53,10 +53,11 @@ pub struct BuiltInApplicationProvider {
     /// one IAM Identity Center publishes, and `None` for an entry it does not.
     ///
     /// Per-entry published data: the asset id belongs to the catalog entry, not to the
-    /// provider's id or display name, so it cannot be read off either. An entry this catalog
-    /// records none for is published under the asset id its own id derives
-    /// ([`Self::icon_asset_id`]) — every entry of the catalog has a portal icon, so none is
-    /// reported without one.
+    /// provider's id or display name, so it cannot be read off either. `DisplayData$IconUrl`
+    /// is an OPTIONAL member, so an entry this catalog records no asset id for is reported
+    /// with no `IconUrl` at all ([`Self::icon_url`]): the member's presence is itself data —
+    /// it says the provider publishes an icon — so an address no record carries is left out
+    /// rather than composed from the entry.
     pub published_icon_asset_id: Option<&'static str>,
 }
 
@@ -72,6 +73,16 @@ pub struct BuiltInAccessScope {
     /// as the consent text of the scope names it — the one variable part of that text
     /// ([`Self::detailed_title`], [`Self::long_description`]).
     pub service: &'static str,
+    /// The consent text IAM Identity Center publishes for THIS scope —
+    /// `(DetailedTitle, LongDescription)` — where this catalog records it, and `None` for a
+    /// scope it does not.
+    ///
+    /// Per-scope published data: a scope's consent text is what the service shows a user
+    /// consenting to it, so it belongs to the scope record and cannot be read off the scope
+    /// name. A scope this catalog records none for is a trusted identity propagation
+    /// consent, stated by the one sentence pair every such scope is stated by
+    /// ([`SCOPE_TITLE_PREFIX`], [`SCOPE_DESCRIPTION_PREFIX`]).
+    pub published_consent_text: Option<(&'static str, &'static str)>,
 }
 
 /// The fixed text of a propagation scope's `ResourceServerScopeDetails$DetailedTitle` —
@@ -91,17 +102,25 @@ const SCOPE_TITLE_PREFIX: &str = "Permission to propagate trusted user-identity 
 const SCOPE_DESCRIPTION_PREFIX: &str = "Enable trusted-identity propagation support in";
 
 impl BuiltInAccessScope {
-    /// This scope's `DetailedTitle`: [`SCOPE_TITLE_PREFIX`] followed by the service the
-    /// scope propagates an identity into. Truncated on a character boundary to the modelled
-    /// `Description` ceiling of 128, which is the bound both members carry.
+    /// This scope's `DetailedTitle`: the title this catalog records for the scope
+    /// ([`Self::published_consent_text`]), and otherwise [`SCOPE_TITLE_PREFIX`] followed by
+    /// the service the scope propagates an identity into. Truncated on a character boundary
+    /// to the modelled `Description` ceiling of 128, which is the bound both members carry.
     pub fn detailed_title(&self) -> String {
-        truncate_chars(&format!("{SCOPE_TITLE_PREFIX} {}", self.service), 128)
+        match self.published_consent_text {
+            Some((detailed_title, _)) => truncate_chars(detailed_title, 128),
+            None => truncate_chars(&format!("{SCOPE_TITLE_PREFIX} {}", self.service), 128),
+        }
     }
 
-    /// This scope's `LongDescription`: [`SCOPE_DESCRIPTION_PREFIX`] followed by the same
-    /// service, bounded as [`Self::detailed_title`] is.
+    /// This scope's `LongDescription`: the description this catalog records for the scope,
+    /// and otherwise [`SCOPE_DESCRIPTION_PREFIX`] followed by the same service, bounded as
+    /// [`Self::detailed_title`] is.
     pub fn long_description(&self) -> String {
-        truncate_chars(&format!("{SCOPE_DESCRIPTION_PREFIX} {}", self.service), 128)
+        match self.published_consent_text {
+            Some((_, long_description)) => truncate_chars(long_description, 128),
+            None => truncate_chars(&format!("{SCOPE_DESCRIPTION_PREFIX} {}", self.service), 128),
+        }
     }
 
     /// This scope as the modeled `ResourceServerScopeDetails` shape.
@@ -134,30 +153,25 @@ pub const FEDERATION_SAML: &str = "SAML";
 pub const FEDERATION_OAUTH: &str = "OAUTH";
 
 impl BuiltInApplicationProvider {
-    /// The asset id this entry's portal icon is published under: the one this catalog
-    /// records for the entry ([`Self::published_icon_asset_id`]), and otherwise the id the
-    /// entry's own id derives ([`provider_icon_asset_id`]) — stable across reads and its
-    /// own per entry, which is what an address has to be.
-    pub fn icon_asset_id(&self) -> String {
-        match self.published_icon_asset_id {
-            Some(asset_id) => asset_id.to_string(),
-            None => provider_icon_asset_id(self.id),
-        }
-    }
-
-    /// This provider's `DisplayData$IconUrl`: its portal icon on the static asset host IAM
-    /// Identity Center publishes every catalog provider's icon from ([`provider_icon_url`]),
-    /// under this entry's own asset id.
-    pub fn icon_url(&self) -> String {
-        provider_icon_url(&self.icon_asset_id())
+    /// This provider's `DisplayData$IconUrl`, or `None` when this catalog records no asset
+    /// id for the entry: the icon of the entry's OWN asset
+    /// ([`Self::published_icon_asset_id`]) on the static asset host IAM Identity Center
+    /// publishes a catalog provider's icon from ([`provider_icon_url`]).
+    ///
+    /// The member is optional, and its presence is data — it says the provider publishes a
+    /// portal icon — so an entry whose published asset id this catalog does not record is
+    /// reported WITHOUT it rather than under an address derived from the entry's id or
+    /// display name: such an address names the asset of no provider.
+    pub fn icon_url(&self) -> Option<String> {
+        self.published_icon_asset_id.map(provider_icon_url)
     }
 
     /// This provider's `DisplayData`: the display name from the record, the description
-    /// composed from it, and the entry's published portal icon.
+    /// composed from it, and the entry's published portal icon where the record carries one.
     pub fn display_data(&self) -> DisplayData {
         DisplayData {
             display_name: Some(self.display_name.to_string()),
-            icon_url: Some(self.icon_url()),
+            icon_url: self.icon_url(),
             description: Some(self.description()),
         }
     }
@@ -321,7 +335,27 @@ const fn published_icon(
 /// propagates an identity into as its consent text names it
 /// ([`BuiltInAccessScope::detailed_title`]).
 const fn propagation_scope(name: &'static str, service: &'static str) -> BuiltInAccessScope {
-    BuiltInAccessScope { name, service }
+    BuiltInAccessScope {
+        name,
+        service,
+        published_consent_text: None,
+    }
+}
+
+/// `scope` with the consent text IAM Identity Center publishes for it — its
+/// `DetailedTitle` and its `LongDescription` — for a scope this catalog records that text
+/// for ([`BuiltInAccessScope::published_consent_text`]), because the scope grants something
+/// other than a trusted identity propagation and the propagation sentence does not state
+/// it.
+const fn published_consent_text(
+    scope: BuiltInAccessScope,
+    detailed_title: &'static str,
+    long_description: &'static str,
+) -> BuiltInAccessScope {
+    BuiltInAccessScope {
+        published_consent_text: Some((detailed_title, long_description)),
+        ..scope
+    }
 }
 
 /// The built-in application providers of IAM Identity Center.
@@ -349,28 +383,31 @@ const fn propagation_scope(name: &'static str, service: &'static str) -> BuiltIn
 /// catalog's order is its own data, which is why no read of it sorts. The order written
 /// here leads with the entries the recorded catalog publishes first
 /// (`catalog/Statuspage`, `catalog/DuoNetworkGateway`, `catalog/DruvaInSync`, the Glue
-/// provider, then `catalog/AdobeConnect` and `catalog/CMNTY`), so the first page a client
-/// sees is the published one; the entries after them are the ones this emulator publishes,
-/// in the order written here, which is not the published order of any larger catalog.
+/// provider, `catalog/AdobeConnect`, `catalog/CMNTY`, `catalog/Dmarcian`,
+/// `catalog/Buildkite` and the Athena provider), so the first page a client sees is the
+/// published one; the entries after them are the ones this emulator publishes, in the order
+/// written here, which is not the published order of any larger catalog.
 /// What IS a rule — every entry carries a `DisplayData` whose `Description` is its display
 /// name as an application ([`BuiltInApplicationProvider::description`]) and whose `IconUrl`
-/// is its portal icon on the static asset host every catalog provider's icon is published
-/// from, under the entry's own asset id ([`BuiltInApplicationProvider::icon_url`]); an id of
-/// one of the two forms above; and a `ResourceServerConfig` exactly when it publishes
-/// access scopes, each scope's consent text naming the service it propagates an identity
-/// into ([`BuiltInAccessScope::detailed_title`]) — holds for every entry here, and for any
-/// entry added to it.
+/// is the icon of the entry's own published asset, reported only for an entry this catalog
+/// records that asset id for ([`BuiltInApplicationProvider::icon_url`]); an id of one of the
+/// two forms above; and a `ResourceServerConfig` exactly when it publishes access scopes,
+/// each scope reported with the consent text the catalog records for it, or the trusted
+/// identity propagation sentence naming the service it propagates an identity into
+/// ([`BuiltInAccessScope::detailed_title`]) — holds for every entry here, and for any entry
+/// added to it.
 ///
 /// A provider exists in every partition the ARN pattern admits, so the lookup
 /// ([`built_in_application_provider`]) matches on the id and not on the whole ARN.
 pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     // ---- The head of the published catalog --------------------------------------------
     // The entries the recorded catalog publishes first, in the order it publishes them.
-    // SOURCE for the two asset ids written out here: the recorded catalog publishes the
-    // Statuspage entry's icon under `app-d77638588eff9057` and the Glue provider's under
-    // `app-f6f06139684c6ff5`; every other entry's asset id is this catalog's own
-    // ([`BuiltInApplicationProvider::icon_asset_id`]), since an asset id is per-entry data
-    // no rule derives from the entry.
+    // SOURCE for the asset ids written out here: the recorded catalog publishes the
+    // Statuspage entry's icon under `app-d77638588eff9057`, the Glue provider's under
+    // `app-f6f06139684c6ff5`, the Dmarcian entry's under `app-e033e0abe6cf11d2`, the Athena
+    // provider's under `app-ef2b73498322a6ec` and the custom provider's under
+    // `app-efbe0dd582ec4f87`. An asset id is per-entry data no rule derives from the entry,
+    // so an entry this catalog records none for is reported with no `IconUrl` at all.
     published_icon(
         catalog_application("catalog/Statuspage", "Statuspage"),
         "d77638588eff9057",
@@ -387,8 +424,28 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     ),
     catalog_application("catalog/AdobeConnect", "Adobe Connect"),
     catalog_application("catalog/CMNTY", "CMNTY"),
+    published_icon(
+        catalog_application("catalog/Dmarcian", "Dmarcian"),
+        "e033e0abe6cf11d2",
+    ),
+    catalog_application("catalog/Buildkite", "Buildkite"),
+    // The Athena provider is the next entry the recorded catalog publishes, and it publishes
+    // the access scope of its WorkGroup resource server with the consent text written out
+    // here — recorded behavior, which the propagation sentence does not state because the
+    // scope grants a request on a WorkGroup rather than an identity propagation.
+    published_icon(
+        aws_managed_provider(
+            "athena",
+            "Amazon Athena",
+            &[published_consent_text(
+                propagation_scope("athena:workgroup:read_write", "Athena"),
+                "Details on make workgroup related request to Amazon Athena",
+                "Read/Write action to the Amazon Athena WorkGroup",
+            )],
+        ),
+        "ef2b73498322a6ec",
+    ),
     // ---- AWS managed providers -------------------------------------------------------
-    aws_managed_provider("athena", "Amazon Athena", &[]),
     aws_managed_provider("emr", "Amazon EMR", &[]),
     aws_managed_provider("emr-serverless", "Amazon EMR Serverless", &[]),
     aws_managed_provider(
@@ -408,7 +465,10 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
         &[propagation_scope("s3:access_grants:read_write", "S3")],
     ),
     // ---- The custom (customer managed) provider ---------------------------------------
-    customer_managed_provider("custom", "SSO Custom Application Provider", &[]),
+    published_icon(
+        customer_managed_provider("custom", "SSO Custom Application Provider", &[]),
+        "efbe0dd582ec4f87",
+    ),
     // ---- The application catalog -----------------------------------------------------
     catalog_application("catalog/15Five", "15Five"),
     catalog_application("catalog/AbsorbLMS", "Absorb LMS"),

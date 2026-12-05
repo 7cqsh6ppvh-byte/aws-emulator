@@ -11,8 +11,9 @@
 //!    whichever of the two id forms it carries (`catalog/<Name>` for a pre-integrated
 //!    application, a service slug for an Amazon Web Services managed one), and its
 //!    `DisplayData$IconUrl` is the published portal icon URL the entry carries
-//!    (`https://<asset host>/app-<asset id>/icons/default.png`), for every entry of the
-//!    catalog. `DescribeApplicationProvider` and
+//!    (`https://<asset host>/app-<asset id>/icons/default.png`), reported for the entries
+//!    whose published asset the catalog records and absent on the others.
+//!    `DescribeApplicationProvider` and
 //!    `ListApplicationProviders` compose both through the same builder, so they agree
 //!    member for member.
 //! 2. `DescribeApplicationProvider` reports the entry it resolved as a whole
@@ -113,7 +114,7 @@ async fn list_all(router: &MultiServiceRouter) -> Vec<Value> {
 }
 
 /// RULE 1 — a provider's `Description` is its `DisplayName` as an application, and its
-/// `IconUrl` is the published portal icon URL the entry carries. The
+/// `IconUrl` is the published portal icon URL the entry carries, where it carries one. The
 /// table is every entry of the catalog, asserted on BOTH reads of it.
 #[tokio::test]
 async fn every_provider_is_described_as_its_display_name_as_an_application() {

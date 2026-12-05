@@ -5,11 +5,13 @@
 //!
 //! `DisplayData$IconUrl` is "a URL that points to an icon that represents the application
 //! provider" — not a label, but an absolute address the client that read the entry fetches
-//! NEXT, to render the provider's portal tile. IAM Identity Center publishes every catalog
+//! NEXT, to render the provider's portal tile. IAM Identity Center publishes a catalog
 //! provider's icon as a STATIC ASSET of its own asset host, under the asset id the catalog
 //! entry carries: so that address is the entry's PUBLISHED DATA, and a read reports it
 //! ([`provider_icon_url`]) exactly as the service reports it, rather than an address derived
-//! from the listener a request happened to arrive on.
+//! from the entry or from the listener a request happened to arrive on. An entry whose asset
+//! id the catalog does not record is reported with no address at all — the member is
+//! optional, and its presence says the provider publishes an icon.
 //!
 //! What this emulator does with it is nothing: it opens no connection to the asset host, it
 //! holds no artwork for an AWS-published catalog entry, and it serves no asset route of its
@@ -18,17 +20,18 @@
 //! from the catalog entry — so the only thing a reported icon address can lead a client to is
 //! the published icon of the provider it read.
 
-/// The static asset host IAM Identity Center publishes every catalog provider's portal icon
+/// The static asset host IAM Identity Center publishes a catalog provider's portal icon
 /// from.
 ///
 /// SOURCE: recorded behavior — the model constrains `DisplayData$IconUrl` only to
 /// `^(http|https)://.*$` (`smithy_query(query="shape",shape="IconUrl")`), and the recorded
-/// catalog reports every entry's icon on this host.
+/// catalog reports the icon of every entry it publishes one for on this host.
 pub const PROVIDER_ICON_ASSET_HOST: &str = "static.global.sso.amazonaws.com";
 
 /// The first path segment of a published icon address: this prefix followed by the catalog
-/// entry's own asset id ([`crate::state::BuiltInApplicationProvider::icon_asset_id`]), which
-/// is the only part of the address that differs between two entries.
+/// entry's own asset id
+/// ([`crate::state::BuiltInApplicationProvider::published_icon_asset_id`]), which is the only
+/// part of the address that differs between two entries.
 const PROVIDER_ICON_ASSET_PREFIX: &str = "app-";
 
 /// Everything after the asset segment of a published icon address. The asset host serves one
@@ -53,18 +56,6 @@ pub fn provider_icon_url(asset_id: &str) -> String {
     )
 }
 
-/// The asset id the icon of the catalog entry `provider_id` is published under, for an entry
-/// whose published asset id the catalog does not record
-/// ([`crate::state::BuiltInApplicationProvider::icon_asset_id`]).
-///
-/// Derived from the entry's own id through this workspace's one stable mixing
-/// (`service_common::stable_hex_id`), which renders 16 hexadecimal digits — the width the
-/// published asset ids are written in — so the address of an entry is the same on every read
-/// and in every build, and no two entries are published under one asset.
-pub fn provider_icon_asset_id(provider_id: &str) -> String {
-    ::service_common::stable_hex_id(&[provider_id])
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::BUILT_IN_APPLICATION_PROVIDERS;
@@ -72,14 +63,18 @@ mod tests {
 
     #[test]
     fn a_published_icon_address_is_the_asset_host_and_the_entrys_own_asset_id() {
-        // The rows span what the addressing generalises over: an asset id the recorded
-        // catalog carries, and ids derived from both id forms an entry can have.
-        let cases: [&str; 4] = [
-            "d77638588eff9057",
-            &provider_icon_asset_id("glue"),
-            &provider_icon_asset_id("catalog/DuoNetworkGateway"),
-            &provider_icon_asset_id("custom"),
-        ];
+        // The rows are every asset id the catalog records, so they span both id forms an
+        // entry can have (`catalog/<Name>` and a service slug).
+        let cases: Vec<&'static str> = BUILT_IN_APPLICATION_PROVIDERS
+            .iter()
+            .filter_map(|provider| provider.published_icon_asset_id)
+            .collect();
+        assert!(
+            cases.len() > 1,
+            "the catalog must record more than one published asset id for this rule to be \
+             observable, got {}",
+            cases.len()
+        );
         for asset_id in cases {
             let url = provider_icon_url(asset_id);
             assert_eq!(
@@ -100,41 +95,54 @@ mod tests {
     }
 
     #[test]
-    fn a_derived_asset_id_is_sixteen_hexadecimal_digits_and_its_entrys_own() {
-        // Every entry of the catalog, so the width and the per-entry uniqueness of a derived
-        // asset id hold over the whole published set rather than over one row of it.
-        let mut asset_ids: Vec<String> = Vec::new();
+    fn an_entry_reports_an_icon_address_exactly_when_the_catalog_records_its_asset_id() {
+        // Every entry of the catalog, so the rule holds over the whole published set rather
+        // than over one row of it.
+        let mut recorded = 0usize;
+        let mut unrecorded = 0usize;
+        let mut addresses: Vec<String> = Vec::new();
         for provider in BUILT_IN_APPLICATION_PROVIDERS {
             let case = provider.id;
-            let asset_id = provider.icon_asset_id();
-            assert_eq!(
-                asset_id.len(),
-                16,
-                "case {case:?}: an asset id is written in 16 digits, got {asset_id:?}"
-            );
-            assert!(
-                asset_id
-                    .chars()
-                    .all(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_uppercase()),
-                "case {case:?}: an asset id is lowercase hexadecimal, got {asset_id:?}"
-            );
-            assert_eq!(
-                asset_id,
-                provider.icon_asset_id(),
-                "case {case:?}: an entry's asset id is the same on every read"
-            );
-            assert!(
-                !asset_ids.contains(&asset_id),
-                "case {case:?}: every entry is published under an asset of its own, got \
-                 {asset_id:?} twice"
-            );
-            asset_ids.push(asset_id);
+            match provider.published_icon_asset_id {
+                Some(asset_id) => {
+                    recorded += 1;
+                    let address = provider.icon_url();
+                    assert_eq!(
+                        address.as_deref(),
+                        Some(provider_icon_url(asset_id).as_str()),
+                        "case {case:?}: expected the recorded asset {asset_id:?} reported as \
+                         its published address, got {address:?}"
+                    );
+                    assert_eq!(
+                        address,
+                        provider.icon_url(),
+                        "case {case:?}: an entry's address is the same on every read"
+                    );
+                    let address = address.expect("the record carries an asset id");
+                    assert!(
+                        !addresses.contains(&address),
+                        "case {case:?}: every entry is published under an asset of its own, \
+                         got {address:?} twice"
+                    );
+                    addresses.push(address);
+                }
+                None => {
+                    unrecorded += 1;
+                    assert_eq!(
+                        provider.icon_url(),
+                        None,
+                        "case {case:?}: an entry whose asset id the catalog does not record \
+                         reports no address at all"
+                    );
+                }
+            }
         }
-        assert!(
-            asset_ids.len() > 1,
-            "the catalog must hold more than one entry for the per-entry rule to be \
-             observable, got {}",
-            asset_ids.len()
-        );
+        for (case, covered) in [("recorded", recorded), ("unrecorded", unrecorded)] {
+            assert!(
+                covered > 0,
+                "case {case:?}: the catalog must hold at least one such entry for the rule \
+                 to be observable, got {covered}"
+            );
+        }
     }
 }
