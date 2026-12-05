@@ -1596,9 +1596,10 @@ fn diagnose_named_values(
 }
 
 /// The fields the Amazon States Language declares as a REFERENCE PATH, which "is a Path
-/// with syntax limited so that it can identify only a single node in a JSON structure":
-/// `ResultPath`, which "tells the state where to place the result" — the one a state and
-/// one of its catchers each write.
+/// with syntax limited so that it can identify only a single node in a JSON structure",
+/// and whose PLACEMENT of a value is what that limit is read for: `ResultPath`, which
+/// "tells the state where to place the result" — the one a state and one of its catchers
+/// each write.
 ///
 /// A SUBSCRIPT of such a path names a member or a position and never a selector over the
 /// members of a value, so a definition writing one declares a placement no run could
@@ -1609,27 +1610,93 @@ const REFERENCE_PATH_FIELDS: &[&str] = &[RESULT_PATH_MEMBER];
 /// The field a state, and each of its catchers, places its result at.
 const RESULT_PATH_MEMBER: &str = "ResultPath";
 
+/// The two members the language declares as a PATH rather than as a reference path: "The
+/// value of 'InputPath' MUST be a Path" and the same for `OutputPath`, each of which
+/// selects the WHOLE document the state is handed or puts out — so a path that names many
+/// nodes is one they may carry, and what a value outside the shape of a path earns is the
+/// sentence the service words a malformed PATH with ([`NOT_A_JSONPATH_MESSAGE`]). Every
+/// other member of the family names ONE value, and is worded as the reference path it is
+/// ([`NOT_A_REFERENCE_PATH_MESSAGE`]).
+const PATH_FIELDS: &[&str] = &["InputPath", "OutputPath"];
+
+/// The two fields of a `Fail` state the language reads an INTRINSIC INVOCATION at beside
+/// a path: "ErrorPath" and "CausePath" each "can be a reference path or an intrinsic
+/// function", so a value written as a call of one of the language's functions
+/// ([`reads_as_an_expression`]) is a value such a field may carry.
+const INTRINSIC_PATH_FIELDS: &[&str] = &["CausePath", "ErrorPath"];
+
+/// What the language ends the name of a REFERENCE FIELD with, which is how a payload
+/// template says that the member it names is READ from the state's data rather than
+/// written as the literal it carries.
+const REFERENCE_FIELD_SUFFIX: &str = ".$";
+
+/// How a schema diagnostic about a value that is no REFERENCE PATH opens: that the value
+/// is not one, and then the reading's own diagnosis of it
+/// ([`reference_path_message`]).
+///
+/// RECORDED text. The submitted value is deliberately NOT quoted in it, exactly as it is
+/// not in the sentence a `Resource` outside the language's forms earns
+/// ([`NOT_A_RESOURCE_ARN_MESSAGE`]); WHICH field carried it is what the diagnostic's own
+/// location names.
+pub const NOT_A_REFERENCE_PATH_MESSAGE: &str = "Value is not a Reference Path";
+
+/// The diagnosis a reference path that does not begin at the data earns: a path is
+/// written from the data it selects in, and this one is not.
+///
+/// RECORDED text, word for word, and the counterpart of the SUBSCRIPT diagnosis
+/// ([`super::reference_path_subscript`]): that one is about the `[` that could not be
+/// read, this one about the path having no opening at all.
+pub const REFERENCE_PATH_ROOT_DIAGNOSIS: &str = "Reference path didn't start with '$'";
+
+/// What a schema diagnostic says about a member that takes a PATH ([`PATH_FIELDS`]) and
+/// carries a value that is not one.
+///
+/// RECORDED text, and the WHOLE sentence, the closing stop included: the service states
+/// what such a member must carry rather than diagnosing the value it was handed, so none
+/// of the submitted document reaches a caller through this refusal and WHICH member
+/// carried it is what the diagnostic's own location names.
+pub const NOT_A_JSONPATH_MESSAGE: &str = "Value must be a valid JSONPath.";
+
 /// What a schema diagnostic says about such a field whose value is not a reference path:
 /// that it is not one, and the reading's own diagnosis of it.
 ///
 /// RECORDED text — the sentence the refusal states around that diagnosis, word for word.
-/// The diagnosis is the reading of the path's subscripts
-/// ([`super::reference_path_subscript`]), so what the two say together is which character
-/// of the submitted path could not be read as part of one. WHICH field carried it is what
-/// the diagnostic's own location names.
+/// The diagnosis is the reading of the path itself: its opening
+/// ([`REFERENCE_PATH_ROOT_DIAGNOSIS`]) or its subscripts
+/// ([`super::reference_path_subscript`]), so what the two say together is what about the
+/// submitted path could not be read as part of one. WHICH field carried it is what the
+/// diagnostic's own location names.
 fn reference_path_message(diagnosis: &str) -> String {
-    format!("Value is not a Reference Path: {diagnosis}")
+    format!("{NOT_A_REFERENCE_PATH_MESSAGE}: {diagnosis}")
 }
 
-/// The REFERENCE-PATH rules of ONE object of the definition: each field it writes that
-/// the language declares as a reference path and whose value is not one, reported at the
-/// field itself.
+/// The PATH rules of ONE object of the definition: each field it writes whose value the
+/// language reads as a path and that is not written as one, reported at the field itself.
+///
+/// Two rules, read off the same fields:
+///
+/// * a path is written from the data it selects IN — "a Path is a string, beginning with
+///   `$`", and a path beginning `$$` is "evaluated against the Context Object" — so a
+///   value that starts at neither selects nothing for any execution's data, whatever that
+///   data turns out to be, and the definition is refused where it is submitted rather
+///   than mis-evaluated once per execution. It holds for every member the language READS
+///   a path at ([`reads_a_path`]: the `*Path` family and a `Choice` rule's `Variable`),
+///   which is the same reading the undefined-variable diagnostics are keyed on, so one
+///   statement of which members those are serves both. WHICH sentence it earns is what
+///   the language declares that member as: the two that take a whole document are worded
+///   as the PATH they take ([`PATH_FIELDS`]), and every other member names one value and
+///   is worded as the reference path it is;
+/// * the member a state PLACES its result through ([`REFERENCE_PATH_FIELDS`]) carries no
+///   SELECTOR over the members of a value either, because the path a value is written at
+///   "can identify only a single node"; a path the language READS may select many nodes,
+///   so the subscript rule is read only where a value is placed.
 ///
 /// A field is judged only where the object DECLARES it (`declared`, the object's own
 /// closed field set), exactly as a bounded figure and a named value are, so a field an
 /// object cannot carry is reported as the unsupported field it is rather than twice. A
 /// value that is not a string carries no path (a `ResultPath` of `null` is how the
-/// language says the result is DISCARDED).
+/// language says the result is DISCARDED, and an `InputPath` of `null` that the state is
+/// handed no input).
 fn diagnose_reference_paths(
     object: &Map<String, Value>,
     declared: &[&str],
@@ -1637,12 +1704,38 @@ fn diagnose_reference_paths(
     into: &mut Diagnosis,
 ) {
     for field in into.order().names(here, object) {
-        if !declared.contains(&field.as_str()) || !REFERENCE_PATH_FIELDS.contains(&field.as_str()) {
+        // A member whose name ends in `.$` is a REFERENCE FIELD, which the language reads
+        // as a path or as an intrinsic invocation and which has its own checker
+        // ([`diagnose_reference_fields`]): it is not judged here, so a value either of
+        // those two readings admits is not reported twice.
+        if !declared.contains(&field.as_str())
+            || field.ends_with(REFERENCE_FIELD_SUFFIX)
+            || !reads_a_path(field)
+        {
             continue;
         }
         let Some(written) = object.get(field).and_then(Value::as_str) else {
             continue;
         };
+        let at_field = nested_at(here, format_args!("/{}", echoed(field)));
+        if !looks_like_a_path(written) {
+            // The two fields that read an intrinsic invocation as readily as a path: a
+            // call of one of the language's own functions is a value they may carry.
+            if INTRINSIC_PATH_FIELDS.contains(&field.as_str())
+                && reads_as_an_expression(written)
+            {
+                continue;
+            }
+            let said = match PATH_FIELDS.contains(&field.as_str()) {
+                true => NOT_A_JSONPATH_MESSAGE.to_string(),
+                false => reference_path_message(REFERENCE_PATH_ROOT_DIAGNOSIS),
+            };
+            into.push(error(SCHEMA_VALIDATION_FAILED, at(&at_field, ""), said));
+            continue;
+        }
+        if !REFERENCE_PATH_FIELDS.contains(&field.as_str()) {
+            continue;
+        }
         // The ONE reading of a reference path's subscripts this service has
         // ([`super::reference_path_subscript`]), so the syntax judged here and the syntax
         // a run places a result through are one reading.
@@ -1651,7 +1744,7 @@ fn diagnose_reference_paths(
         };
         into.push(error(
             SCHEMA_VALIDATION_FAILED,
-            at(&nested_at(here, format_args!("/{}", echoed(field))), ""),
+            at(&at_field, ""),
             reference_path_message(diagnosis),
         ));
     }
@@ -2533,9 +2626,9 @@ fn diagnose_state<'a>(
         &here,
         into,
     );
-    // And the fields it writes that the language declares as a REFERENCE PATH, judged
-    // the same way: only where the state's own type declares the field
-    // ([`REFERENCE_PATH_FIELDS`]).
+    // And the fields it writes whose values the language reads as a PATH, judged the
+    // same way: only where the state's own type declares the field
+    // ([`diagnose_reference_paths`]).
     diagnose_reference_paths(state, state_fields(state_type), &here, into);
     // What a `Task` state's work IS, judged against the workflow type the definition
     // is being created as: an integration PATTERN this workflow type cannot perform is
@@ -2877,6 +2970,11 @@ fn diagnose_choice_rules(
                 diagnose_choice_rules(Some(value), &at_entry, field, false, depth, into);
             }
         }
+        // And the fields of the rule whose values the language reads as PATHS — the
+        // `Variable` a JSONPath rule names the value it tests with, and the `*Path` form
+        // of each comparator, which READS its operand from the state's input — judged by
+        // the one checker every path a definition writes is read by.
+        diagnose_reference_paths(entry, CHOICE_RULE_FIELDS, &at_entry, into);
     }
 }
 
@@ -2938,12 +3036,15 @@ fn diagnose_declared_objects(
             }
         }
         // And the values this object's own fields carry, where the language names the
-        // values one of them admits ([`NAMED_VALUE_FIELDS`]) or BOUNDS the figure one of
-        // them writes ([`object_figures`]) — each judged by the one checker that rule is
+        // values one of them admits ([`NAMED_VALUE_FIELDS`]), BOUNDS the figure one of
+        // them writes ([`object_figures`]) or READS one of them as a path
+        // ([`diagnose_reference_paths`]) — each judged by the one checker that rule is
         // read off anywhere in a definition, so a figure the language bounds is held to
-        // that bound wherever the schema declares it.
+        // that bound wherever the schema declares it, and a path is written from the
+        // data wherever the schema declares one.
         diagnose_named_values(members, fields, &at_object, into);
         diagnose_figures(members, object_figures(member), fields, &at_object, into);
+        diagnose_reference_paths(members, fields, &at_object, into);
     }
 }
 
@@ -3535,10 +3636,10 @@ fn diagnose_error_handlers(
             // ([`NAMED_VALUE_FIELDS`]) and only where the entry declares it — a catcher
             // declares none of these fields.
             diagnose_named_values(entry, fields, &at_entry, into);
-            // And the REFERENCE PATH a catcher places the error output at, judged by the
-            // one checker every such field of a definition is judged by
-            // ([`REFERENCE_PATH_FIELDS`]) and only where the entry declares it — a
-            // retrier declares none of these fields.
+            // And the PATHS the entry writes — the reference path a catcher places the
+            // error output at — judged by the one checker every path of a definition is
+            // judged by and only where the entry declares it: a retrier declares none of
+            // these fields.
             diagnose_reference_paths(entry, fields, &at_entry, into);
         }
     }

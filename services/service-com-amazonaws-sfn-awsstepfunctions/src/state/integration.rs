@@ -880,6 +880,16 @@ pub enum Body {
     /// document and a JSON string holds no other bytes; the datasets this emulator
     /// reads and writes are text ([`super::item_reader`], [`super::result_writer`]).
     Text(&'static str),
+    /// The same binding for a payload member the invoked model types as a BLOB whose
+    /// bytes the OPTIMIZED integration reads as the document they hold: Step Functions'
+    /// own `lambda:invoke` integration "parses the response payload" into the task's
+    /// result, so a definition reads `$.Payload` as the value the function returned,
+    /// while the AWS SDK family answers the SDK response as it stands — and that SDK
+    /// types the member as bytes, so there the member arrives as the TEXT it is and a
+    /// definition reads it with `States.StringToJson`. WHICH of the two readings is
+    /// taken is therefore the FAMILY's ([`super::Family`], handed to [`Rest::result`])
+    /// and not the operation's.
+    BlobMember(&'static str),
     /// The same binding again for a service whose REST protocol carries that payload
     /// member as an XML DOCUMENT (`restXml`): the member's own value is what the
     /// document describes, and the document is the body ([`xml_body`]).
@@ -970,7 +980,7 @@ const LAMBDA_REST: &[Rest] = &[
             ("ClientContext", "X-Amz-Client-Context"),
         ],
         query: &[("Qualifier", "Qualifier")],
-        response_body: Body::Member("Payload"),
+        response_body: Body::BlobMember("Payload"),
         response_status: "StatusCode",
         response_headers: &[
             ("ExecutedVersion", "X-Amz-Executed-Version"),
@@ -4063,7 +4073,9 @@ pub async fn call_api_as(
                 // A REST answer's members are spread over its status, its headers and
                 // its body, so the operation's own bindings are what reads it; a
                 // refusal is read the same way whichever protocol carried it.
-                Some(rest) if (200..300).contains(&answered.status) => Ok(rest.result(&answered)),
+                Some(rest) if (200..300).contains(&answered.status) => {
+                    Ok(rest.result(&answered, call.family))
+                }
                 _ => match api.wire {
                     // An `awsQuery` answer is an XML document wrapping the operation's
                     // own result, so the result is read out of that wrapper.
@@ -4216,8 +4228,17 @@ fn function_error(call: &Call, document: &Value, answered: &[u8]) -> Option<Fail
             .and_then(Rest::response_member)
             .unwrap_or(PAYLOAD_MEMBER),
     );
-    let error = payload
-        .and_then(|payload| payload.get(ERROR_TYPE_MEMBER))
+    // The error document the run produced, read out of whichever form the payload member
+    // carries it in: the AWS SDK family answers that member as the TEXT of the bytes the
+    // invocation came back with ([`Body::BlobMember`]), so the document is what that text
+    // holds, and the optimized integration answers the document itself.
+    let produced = match payload {
+        Some(Value::String(text)) => ::serde_json::from_str(text).ok(),
+        other => other.cloned(),
+    };
+    let error = produced
+        .as_ref()
+        .and_then(|produced| produced.get(ERROR_TYPE_MEMBER))
         .and_then(Value::as_str)
         .filter(|class| !class.is_empty())
         .unwrap_or(LAMBDA_UNKNOWN_ERROR)

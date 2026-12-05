@@ -439,7 +439,9 @@ impl Rest {
             // own document — because what the member carries is a value of that
             // document rather than bytes. A member handed bytes already rendered
             // carries them as they stand.
-            Body::Member(member) | Body::Text(member) => match document.get(member) {
+            Body::Member(member) | Body::Text(member) | Body::BlobMember(member) => match document
+                .get(member)
+            {
                 None | Some(Value::Null) => Vec::new(),
                 Some(Value::String(text)) if !payload_document => text.clone().into_bytes(),
                 Some(value) => ::serde_json::to_vec(value).map_err(|error| error.to_string())?,
@@ -492,6 +494,7 @@ impl Rest {
                 Body::Document
                 | Body::Member(_)
                 | Body::Text(_)
+                | Body::BlobMember(_)
                 | Body::XmlDocument { .. }
                 | Body::Empty => None,
             },
@@ -508,7 +511,11 @@ impl Rest {
     /// renders carries it for every answer the operation returns, holding whatever the
     /// body held — nothing, for an answer that carried no body at all. See
     /// [`Body::Member`] below.
-    pub(super) fn result(&self, answered: &Answered) -> Value {
+    ///
+    /// `family` is the integration family the `Resource` named this call by, which
+    /// decides the ONE reading that differs between them: a payload member the invoked
+    /// model types as a BLOB ([`Body::BlobMember`]).
+    pub(super) fn result(&self, answered: &Answered, family: super::Family) -> Value {
         let mut members = Map::new();
         if !self.response_status.is_empty() {
             members.insert(
@@ -529,6 +536,9 @@ impl Rest {
         // its own text rather than dropped.
         let payload = ::serde_json::from_slice::<Value>(&answered.payload)
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&answered.payload).to_string()));
+        // The bytes of the body as the TEXT they are, which is what a member the model
+        // types as a blob carries.
+        let text = || Value::String(String::from_utf8_lossy(&answered.payload).to_string());
         match self.response_body {
             // The member the operation binds its RESPONSE PAYLOAD to is reported for
             // every answer, because it is not a field read out of a body: it IS the
@@ -545,6 +555,20 @@ impl Rest {
                     },
                 );
             }
+            // A payload member the model types as a BLOB the OPTIMIZED integration reads
+            // as a document: that integration parses the bytes into the task's result,
+            // and the AWS SDK family answers the SDK response, which types the member as
+            // the bytes it is — so the same member is the document for the one family and
+            // its TEXT for the other ([`Body::BlobMember`]). Reported for every answer as
+            // [`Body::Member`] is.
+            Body::BlobMember(member) => {
+                let read = match (family, no_body) {
+                    (super::Family::AwsSdk, _) => text(),
+                    (_, true) => Value::Null,
+                    (_, false) => payload,
+                };
+                members.insert(member.to_string(), read);
+            }
             // A payload member the model types as a BLOB is the bytes themselves,
             // so it is reported as the TEXT it is even where those bytes parse as a
             // document: that is the string the integration answers, and the one a
@@ -552,10 +576,7 @@ impl Rest {
             // [`Body::Member`] is, with the bytes an answer that carried no body holds
             // — none — as its text.
             Body::Text(member) => {
-                members.insert(
-                    member.to_string(),
-                    Value::String(String::from_utf8_lossy(&answered.payload).to_string()),
-                );
+                members.insert(member.to_string(), text());
             }
             // The body IS the operation's output document, so the members it
             // holds are the answer's own: they are reported beside the ones the
@@ -640,9 +661,10 @@ impl Rest {
     /// itself or the answer carries none.
     pub(super) fn response_member(&self) -> Option<&'static str> {
         match self.response_body {
-            Body::Member(member) | Body::Text(member) | Body::XmlMember { member, .. } => {
-                Some(member)
-            }
+            Body::Member(member)
+            | Body::Text(member)
+            | Body::BlobMember(member)
+            | Body::XmlMember { member, .. } => Some(member),
             Body::Document | Body::XmlDocument { .. } | Body::Empty => None,
         }
     }

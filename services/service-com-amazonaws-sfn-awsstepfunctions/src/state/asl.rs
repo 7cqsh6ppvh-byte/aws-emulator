@@ -2375,9 +2375,11 @@ struct Branch {
 /// `Map` state — as the walk ran it, for [`Interpreter::abort_units`].
 struct Unit {
     /// WHERE this unit's own history events sit in the walk's list, in the order it
-    /// recorded them: one run of the list for a `Parallel` branch, which is walked to
-    /// its end in one go, and several for a `Map` iteration, whose events are
-    /// interleaved with its siblings' by the clock ([`map_items`]).
+    /// recorded them: the events of a unit of concurrent work are interleaved with its
+    /// siblings' by the clock — a `Map` iteration's as the chunk walks them
+    /// ([`map_items`]), a `Parallel` branch's as the state merges the runs its branches
+    /// recorded ([`Interpreter::interleave_branch_events`]) — so a unit's events are not
+    /// a run of the list.
     steps: Vec<usize>,
     /// Where the Map Runs this unit's work records begin in the walk's list of them,
     /// so a failure that stops these units judges only the Map Runs THEY started and

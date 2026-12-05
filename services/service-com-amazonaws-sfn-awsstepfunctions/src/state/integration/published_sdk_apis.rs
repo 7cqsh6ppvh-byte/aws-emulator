@@ -66,17 +66,78 @@ pub fn aws_sdk_pair(resource: &str) -> Option<(&str, &str)> {
 
 /// Whether `service` and `api` name an API of the AWS SDK integration family: a service
 /// spelled the way an AWS SDK names one and known to be a service at all, an action
-/// spelled the way an SDK names one, and — for a service whose APIs the tree states — an
-/// action that service's model declares.
+/// spelled the way an SDK names one, an action Amazon Web Services serves through this
+/// integration at all ([`UNSERVED_SDK_APIS`]), and — for a service whose APIs the tree
+/// states — an action that service's model declares.
 #[must_use]
 pub fn names_a_published_sdk_api(service: &str, api: &str) -> bool {
     is_sdk_service_id(service)
         && SDK_SERVICE_IDS.contains(&service)
         && !names_a_service_by_another_name(service)
         && is_sdk_api_name(api)
+        && !is_unserved_sdk_api(service, api)
         && ::service_common::universal_target_apis::apis_of(service)
             .is_none_or(|apis| apis.names(api))
 }
+
+/// Whether `service` and `api` name an operation this integration family does NOT serve
+/// ([`UNSERVED_SDK_APIS`]), compared the way every other name here is: the table holds
+/// the model's own spelling and a `Resource` writes the SDK's, so one entry answers for
+/// both.
+fn is_unserved_sdk_api(service: &str, api: &str) -> bool {
+    UNSERVED_SDK_APIS
+        .iter()
+        .any(|(named, action)| *named == service && action.eq_ignore_ascii_case(api))
+}
+
+/// The operations Amazon Web Services does not serve through the AWS SDK integration, so
+/// a `Resource` naming one names no API of the family.
+///
+/// The integration calls ONE operation with the request the state's payload template
+/// built and makes the document it answered the task's result, so an operation that
+/// cannot be called that way is outside the family however well its service and its
+/// action are spelled. Two facts of the CALLED operation's own model put it there, and
+/// each entry states the one that does:
+///
+/// * a payload bound as an EVENT STREAM (`streaming` over a union of framed events) is a
+///   sequence of messages exchanged while the call is open rather than one request
+///   document and one answer, so there is nothing for a template to build or for a result
+///   to carry;
+/// * an operation its own model marks `deprecated`, which the family does not carry.
+///
+/// A list rather than a rule for the reason the services themselves are one
+/// ([`SDK_SERVICE_IDS`]): both facts belong to the CALLED service's model, which no crate
+/// here can read at runtime, so each entry names the model member or trait it was read
+/// from. An operation with no entry is one nothing is claimed about, exactly as a service
+/// whose APIs the tree does not state is: AWS's integration spans thousands of operations,
+/// so a refusal is written only where the called model says the call cannot be made.
+const UNSERVED_SDK_APIS: &[(&str, &str)] = &[
+    // `InvokeModelWithResponseStream$body` and `ConverseStream$stream` are each
+    // `streaming` over that service's response-event union
+    // (`smithy_query(query="operation",operation="InvokeModelWithResponseStream,\
+    // ConverseStream")` on the Amazon Bedrock Runtime model).
+    ("bedrockruntime", "ConverseStream"),
+    ("bedrockruntime", "InvokeModelWithResponseStream"),
+    // `SubscribeToShardOutput$EventStream` is `streaming`
+    // (`smithy_query(query="operation",operation="SubscribeToShard")` on the Amazon
+    // Kinesis model).
+    ("kinesis", "SubscribeToShard"),
+    // `InvokeAsyncRequest` is `deprecated`, and its `InvokeArgs` is a `streaming` blob;
+    // `InvokeWithResponseStreamResponse$EventStream` is `streaming`
+    // (`smithy_query(query="operation",operation="InvokeAsync,InvokeWithResponseStream")`
+    // on the AWS Lambda model).
+    ("lambda", "InvokeAsync"),
+    ("lambda", "InvokeWithResponseStream"),
+    // `SelectObjectContentOutput$Payload` is `streaming`
+    // (`smithy_query(query="operation",operation="SelectObjectContent")` on the Amazon S3
+    // model).
+    ("s3", "SelectObjectContent"),
+    // `StartStreamTranscriptionRequest$AudioStream` and the response's
+    // `TranscriptResultStream` are both `streaming`
+    // (`smithy_query(query="operation",operation="StartStreamTranscription")` on the
+    // Amazon Transcribe Streaming model).
+    ("transcribestreaming", "StartStreamTranscription"),
+];
 
 /// Whether `service` is written the way an SDK service id is when this family names a
 /// service by it: that id lower-cased with its spaces dropped ([`Api::sdk_token`]), so
@@ -656,6 +717,39 @@ mod tests {
         }
     }
 
+    /// RULE: every operation the family excludes belongs to a service the family names,
+    /// is spelled as that service's model spells an operation, and the list is a sorted
+    /// set — so a lookup in it is a lookup of the pair a `Resource` writes.
+    #[test]
+    fn the_exclusions_are_a_sorted_set_of_named_services_operations() {
+        let mut sorted = UNSERVED_SDK_APIS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            UNSERVED_SDK_APIS.len(),
+            "the list must hold no operation twice"
+        );
+        assert_eq!(
+            sorted, UNSERVED_SDK_APIS,
+            "the list must be sorted, so a reader can find a pair in it"
+        );
+        for (service, action) in UNSERVED_SDK_APIS {
+            assert!(
+                SDK_SERVICE_IDS.contains(service),
+                "case {service}:{action}: the service must be one this family names"
+            );
+            assert!(
+                action
+                    .chars()
+                    .next()
+                    .is_some_and(|first| first.is_ascii_uppercase()),
+                "case {service}:{action}: the operation is spelled as the called model \
+                 spells it"
+            );
+        }
+    }
+
     /// RULE: a pair names an API of this family when the service is one of its services,
     /// the action is spelled as an SDK operation, and — where the tree states that
     /// service's APIs — the action is one of them.
@@ -676,6 +770,20 @@ mod tests {
             ("an action of a service this tree carries no model for", "qldb", "listLedgers", true),
             ("another such service", "robomaker", "listRobots", true),
             ("an action this emulator binds no request for", "s3", "getObjectTorrent", true),
+            ("an operation of the family's own exclusions", "lambda", "invokeAsync", false),
+            (
+                "another of them",
+                "lambda",
+                "invokeWithResponseStream",
+                false,
+            ),
+            (
+                "an exclusion of a service whose APIs are stated",
+                "s3",
+                "selectObjectContent",
+                false,
+            ),
+            ("the served operation beside them", "lambda", "invoke", true),
             ("a service no SDK names", "bogusservice", "someAction", false),
             ("a service named by its ARN namespace", "states", "listStateMachines", false),
             ("an action in the model's upper camel case", "dynamodb", "PutItem", false),

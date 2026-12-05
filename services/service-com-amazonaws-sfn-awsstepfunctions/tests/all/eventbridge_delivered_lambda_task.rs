@@ -377,11 +377,13 @@ async fn an_eventbridge_delivered_lambda_task_runs_on_the_document_the_target_ha
         );
 
         // An integration token's result is the `Invoke` response envelope, so the
-        // function's own answer sits under `Payload`; a function ARN's result is that
-        // answer alone.
+        // function's own answer sits under `Payload` — as the document the OPTIMIZED
+        // integration parses it into, and as the TEXT the AWS SDK family carries it as,
+        // that SDK typing the member as the bytes the invocation came back with. A
+        // function ARN's result is that answer alone.
         let output = output_of(case, &described);
         let answered = match row.work {
-            Work::Integration(_) => {
+            Work::Integration(resource) => {
                 assert_eq!(
                     output.get("StatusCode").and_then(Value::as_i64),
                     Some(200),
@@ -392,12 +394,21 @@ async fn an_eventbridge_delivered_lambda_task_runs_on_the_document_the_target_ha
                     Some("$LATEST"),
                     "case {case:?}: the envelope reports the version that ran, got {output}"
                 );
-                output
+                let payload = output
                     .get("Payload")
                     .unwrap_or_else(|| {
                         panic!("case {case:?}: the envelope carries a Payload, got {output}")
                     })
-                    .clone()
+                    .clone();
+                match payload.as_str() {
+                    Some(text) => serde_json::from_str(text).unwrap_or_else(|why| {
+                        panic!(
+                            "case {case:?}: {resource} carries the function's JSON as text: \
+                             {why}"
+                        )
+                    }),
+                    None => payload,
+                }
             }
             Work::FunctionArn => {
                 assert_eq!(

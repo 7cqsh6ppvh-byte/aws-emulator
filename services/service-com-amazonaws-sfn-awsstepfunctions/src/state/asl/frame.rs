@@ -298,6 +298,9 @@ impl Interpreter<'_> {
             }
         }
         self.cancel_after = enclosing_cancel;
+        // The branches ran CONCURRENTLY, so the events they recorded are interleaved in
+        // the history rather than blocked one branch at a time.
+        self.interleave_branch_events(&mut units);
         if let Some((failure, when)) = failed {
             // A branch of this state failed, so the state has failed — and a sibling
             // suspended at work of its own is not waited for any longer: the job it
@@ -351,5 +354,122 @@ impl Interpreter<'_> {
         }
         let results: Vec<Value> = done.into_iter().map(Option::unwrap_or_default).collect();
         (Ok(Value::Array(results)), end)
+    }
+
+    /// Put the events the branches of one `Parallel` state recorded in the order the
+    /// execution's history reports them: the branches "run concurrently", so one branch's
+    /// events are not a block of their own — they are INTERLEAVED with its siblings', by
+    /// the instant each event happened and, where two are due at the same instant, by how
+    /// far each branch has progressed.
+    ///
+    /// Entering the state starts every branch, so every branch's first state is entered,
+    /// and the work of every branch handed over, before any branch's work completes: the
+    /// fan-out a client reads out of the history is the one the definition asked for. It
+    /// also puts the list in CLOCK order across the branches, so a branch that waits does
+    /// not record events of its own ahead of a sibling's earlier ones. This is the
+    /// ordering a `Map` state's chunk already records, where the iteration that runs is
+    /// the one whose own clock is earliest and the position of the unit breaks a tie
+    /// ([`super::map_items`]) — one rule for both of the language's concurrent states.
+    ///
+    /// [`Interpreter::run_branches`] walks the branches one after another, so each
+    /// records its events in ONE run of this walk's list and the merge is what makes the
+    /// list read as the concurrent run it reports. Each unit's own positions move with
+    /// its events ([`Unit::steps`]), so a failure that cuts the branches back at the
+    /// instant one of them failed still names this branch's own events
+    /// ([`Interpreter::abort_units`]).
+    ///
+    /// NOTHING is reordered for a walk that applied a reply: such a walk reports only the
+    /// steps that FOLLOW the point the reply was applied at, which is a position in this
+    /// very list, and the events before it are already numbered in the history the call
+    /// that suspended the execution wrote. Nor is anything reordered where the branches
+    /// did not each record one run of the list, which is what makes this a merge of their
+    /// runs rather than a sort of the walk's.
+    fn interleave_branch_events(&mut self, units: &mut [Unit]) {
+        if self.resumed.is_some() {
+            return;
+        }
+        // The run of the list each branch recorded into: the unit it belongs to, and
+        // where it begins and ends. A branch that recorded nothing has no run and is
+        // skipped; one whose events are not a single run of the list leaves the whole of
+        // this state's record exactly as it stands.
+        let mut runs: Vec<(usize, usize, usize)> = Vec::with_capacity(units.len());
+        for (unit, recorded) in units.iter().enumerate() {
+            let (Some(&first), Some(&last)) = (recorded.steps.first(), recorded.steps.last())
+            else {
+                continue;
+            };
+            if last + 1 - first != recorded.steps.len() {
+                return;
+            }
+            runs.push((unit, first, last + 1));
+        }
+        let Some(&(_, start, _)) = runs.first() else {
+            return;
+        };
+        let end = self.steps.len();
+        // The runs are merged only where they are what this state recorded and all of
+        // it: adjacent, in the order the branches were walked, and reaching the end of
+        // the list — nothing else has recorded an event since the first branch began.
+        let covered: usize = runs.iter().map(|(_, from, to)| to - from).sum();
+        let adjacent = runs.windows(2).all(|pair| pair[0].2 == pair[1].1);
+        if runs.len() < 2 || !adjacent || covered != end - start {
+            return;
+        }
+        // The merge itself: the next event of each branch, in turn, taking the one due
+        // earliest and — where two are due together — the one of the branch that has
+        // progressed least, so the branches advance side by side. Taking each branch's
+        // events from the FRONT is what keeps the order within a branch the order it
+        // recorded them in.
+        let mut heads: Vec<usize> = runs.iter().map(|(_, from, _)| *from).collect();
+        let mut order: Vec<usize> = Vec::with_capacity(covered);
+        loop {
+            let mut taken: Option<usize> = None;
+            let mut earliest: Option<(Duration, usize)> = None;
+            for (slot, head) in heads.iter().copied().enumerate() {
+                let Some(&(_, from, to)) = runs.get(slot) else {
+                    continue;
+                };
+                if head >= to {
+                    continue;
+                }
+                let Some(step) = self.steps.get(head) else {
+                    continue;
+                };
+                let due = (step.after, head - from);
+                if earliest.is_none_or(|sibling| due < sibling) {
+                    earliest = Some(due);
+                    taken = Some(slot);
+                }
+            }
+            let Some(slot) = taken else {
+                break;
+            };
+            order.push(heads[slot]);
+            heads[slot] += 1;
+        }
+        if order.iter().copied().eq(start..end) {
+            return;
+        }
+        let mut recorded: Vec<Option<Step>> = self
+            .steps
+            .split_off(start)
+            .into_iter()
+            .map(Some)
+            .collect();
+        for index in &order {
+            if let Some(step) = recorded.get_mut(index - start).and_then(Option::take) {
+                self.steps.push(step);
+            }
+        }
+        // And where each branch's events now sit, which is what a cut of this unit names.
+        for (unit, from, to) in runs {
+            units[unit].steps = order
+                .iter()
+                .enumerate()
+                .filter_map(|(position, old)| {
+                    (from..to).contains(old).then_some(start + position)
+                })
+                .collect();
+        }
     }
 }

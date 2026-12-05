@@ -1068,13 +1068,6 @@ async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running
             "States.ResultPathMatchFailure",
         ),
         (
-            "a reference path that is not a path at all",
-            r#"{"StartAt":"A","States":{"A":{"Type":"Pass","Result":1,"ResultPath":"a.b","End":true}}}"#
-                .to_string(),
-            "{}".to_string(),
-            "States.ResultPathMatchFailure",
-        ),
-        (
             // The state the cycle ends at is reached from the `Choice` beside it, so
             // the only problem this definition carries is the one under test: a
             // state nothing reaches is an error of its own.

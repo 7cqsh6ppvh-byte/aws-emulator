@@ -1786,7 +1786,9 @@ fn a_request_target_component_escapes_what_it_cannot_carry() {
 }
 
 /// A 2xx answer to a REST call is read into the members that operation's output
-/// binds: the status, the headers and the body.
+/// binds: the status, the headers and the body — the body under the reading the
+/// integration FAMILY takes of it, which is what differs for a payload member the
+/// invoked model types as a BLOB ([`Body::BlobMember`]).
 #[test]
 fn a_rest_answer_is_read_into_the_members_its_output_binds() {
     let rest = LAMBDA_REST
@@ -1804,7 +1806,7 @@ fn a_rest_answer_is_read_into_the_members_its_output_binds() {
         ],
         payload: br#"{"ok":true}"#.to_vec(),
     };
-    let result = rest.result(&answered);
+    let result = rest.result(&answered, Family::Optimized);
     assert_eq!(
         result,
         ::serde_json::json!({
@@ -1815,6 +1817,21 @@ fn a_rest_answer_is_read_into_the_members_its_output_binds() {
         "case \"an invocation that returned a document\": got {result}"
     );
 
+    // The AWS SDK family answers the SDK response as it stands, and that SDK types the
+    // payload member as the BYTES the invocation came back with — so the same answer
+    // carries that member as the TEXT it is, which a definition reads with
+    // `States.StringToJson`.
+    let text = rest.result(&answered, Family::AwsSdk);
+    assert_eq!(
+        text,
+        ::serde_json::json!({
+            "StatusCode": 200,
+            "ExecutedVersion": "$LATEST",
+            "Payload": r#"{"ok":true}"#,
+        }),
+        "case \"the same invocation through the AWS SDK family\": got {text}"
+    );
+
     // A body that is not a document is reported as its own text, and a header the
     // answer did not carry is reported by nothing.
     let answered = Answered {
@@ -1823,7 +1840,7 @@ fn a_rest_answer_is_read_into_the_members_its_output_binds() {
         headers: Vec::new(),
         payload: b"not json".to_vec(),
     };
-    let result = rest.result(&answered);
+    let result = rest.result(&answered, Family::Optimized);
     assert_eq!(
         result,
         ::serde_json::json!({ "StatusCode": 202, "Payload": "not json" }),
@@ -1945,7 +1962,7 @@ fn a_rest_answer_with_no_payload_member_is_the_output_document() {
         headers: vec![("x-amzn-requestid".to_string(), "r-1".to_string())],
         payload: br#"{"BackupJobId":"job-1","IsParent":false,"CreationDate":1.5}"#.to_vec(),
     };
-    let result = rest.result(&answered);
+    let result = rest.result(&answered, Family::Optimized);
     assert_eq!(
         result,
         ::serde_json::json!({
@@ -1965,7 +1982,7 @@ fn a_rest_answer_with_no_payload_member_is_the_output_document() {
         headers: Vec::new(),
         payload: Vec::new(),
     };
-    let result = rest.result(&answered);
+    let result = rest.result(&answered, Family::Optimized);
     assert_eq!(
         result,
         ::serde_json::json!({}),
@@ -2060,7 +2077,7 @@ fn a_function_resource_carries_the_event_and_reports_what_the_function_returned(
         let document = call
             .rest
             .expect("the invocation carries its own bindings")
-            .result(&answered);
+            .result(&answered, call.family);
         let payload = invocation_payload(&call, &document);
         let reported = reported_result(&call, &payload);
         assert_eq!(

@@ -341,14 +341,28 @@ async fn submitted(chain: &Chain, case: &str, execution: &str) -> Value {
 }
 
 /// What the invocation answered, as the row's own form reports it: the function's return
-/// value itself where the `Resource` named the function, and under the `Payload` member of
-/// the invocation's answer for either integration family.
+/// value itself where the `Resource` named the function, the `Payload` member of the
+/// invocation's answer as the OPTIMIZED integration parses it, and the TEXT that member
+/// carries for the AWS SDK family — which answers the SDK response as it stands, and that
+/// SDK types the member as the bytes the invocation came back with.
 fn answered(form: Form, result: &Value, case: &str) -> Value {
+    let payload = || {
+        result.get("Payload").cloned().unwrap_or_else(|| {
+            panic!("case {case:?}: expected the invocation's Payload in {result}")
+        })
+    };
     match form {
         Form::FunctionArn => result.clone(),
-        Form::Optimized | Form::AwsSdk => result.get("Payload").cloned().unwrap_or_else(|| {
-            panic!("case {case:?}: expected the invocation's Payload in {result}")
-        }),
+        Form::Optimized => payload(),
+        Form::AwsSdk => {
+            let text = payload();
+            let text = text.as_str().unwrap_or_else(|| {
+                panic!("case {case:?}: expected the AWS SDK family's Payload as text, got {text}")
+            });
+            serde_json::from_str(text).unwrap_or_else(|why| {
+                panic!("case {case:?}: the text that member carries is the function's JSON: {why}")
+            })
+        }
     }
 }
 

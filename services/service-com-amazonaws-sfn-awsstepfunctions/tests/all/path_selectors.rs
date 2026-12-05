@@ -390,15 +390,16 @@ async fn a_selector_over_many_nodes_is_no_reference_path() {
 /// failure.
 ///
 /// The counterpart of the rule above, and the reason it is stated over the SUBSCRIPTS: the
-/// diagnosis is about the `[` that could not be read, so a text carrying none — one that
-/// is no path at all, a subscript nothing closes, the wildcard written in the dot form, the
-/// deep scan — says nothing to the schema and is reported by the run that could not place a
-/// result through it.
+/// diagnosis is about the `[` that could not be read, so a text carrying none — a
+/// subscript nothing closes, the wildcard written in the dot form, the deep scan — says
+/// nothing to the schema and is reported by the run that could not place a result through
+/// it. A text that is no PATH at all is a different rule: every member the language reads
+/// a path at is refused where it is submitted
+/// (`definition_path_root_marker.rs` pins that), so no such row belongs here.
 #[tokio::test]
 async fn a_result_path_carrying_no_such_subscript_fails_the_state_that_applies_it() {
     // (case, the ResultPath)
     let rows: &[(&str, &str)] = &[
-        ("text that does not begin at the root", "a.b"),
         ("a subscript nothing closes", "$.a[0"),
         ("the wildcard written in the dot form", "$.items.*"),
         ("the deep scan", "$..items"),
