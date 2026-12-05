@@ -41,11 +41,16 @@
 //! arrives during the pause.
 //!
 //! Nothing here waits out a span of the clock: a pause of any length is driven by stamping the
-//! row's datapoints in the windows its own alarm grades ([`crate::harness::graded_window_stamp`]).
+//! row's datapoints in the windows its own alarm grades ([`crate::harness::graded_window_stamp`]),
+//! and the one wait is for a CONDITION — that the window the rows are placed relative to has room
+//! left for the publishes and the reads that follow ([`crate::harness::wait_for_period_room`]), so
+//! no row's placement depends on the phase of the clock the suite starts in.
 
 use serde_json::{json, Value};
 
-use crate::harness::{build_router, graded_window_stamp, ok, wait_for_evaluation};
+use crate::harness::{
+    build_router, graded_window_stamp, ok, wait_for_evaluation, wait_for_period_room,
+};
 
 /// The customer namespace every row publishes into.
 const NAMESPACE: &str = "Custom/PauseOfMinutes";
@@ -100,6 +105,16 @@ struct Row {
 /// INSUFFICIENT_DATA" (`PutMetricAlarm`) — which is the state the `ignore` arm maintains for an
 /// evaluation that decides nothing.
 const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
+
+/// The finest `Period`, in seconds, any row below grades on — and the window whose boundaries
+/// this suite stays clear of while it places its datapoints: every coarser period here is a
+/// multiple of it, so a window of it with room to spare is a window of each of theirs too
+/// (checked against the rows themselves in the test).
+const FINEST_PERIOD: f64 = 10.0;
+
+/// How much of that window the suite claims before it stamps anything: longer than its publishes,
+/// the wait for the first evaluation and its reads take together, and shorter than the window.
+const ROOM_FOR_THE_READS: f64 = 6.0;
 
 const ROWS: &[Row] = &[
     // ---- a pause the range outlasts: what real data decided still stands ----
@@ -342,6 +357,27 @@ async fn publish(router: &::smithy_server_runtime::MultiServiceRouter, row: &Row
 #[tokio::test]
 async fn an_alarm_holds_what_real_data_decided_only_while_the_range_still_holds_it() {
     let router = build_router();
+
+    // Each row stamps its datapoints relative to the newest window its OWN alarm grades
+    // ([`graded_window_stamp`]), while the window an evaluation counts back from is the one that
+    // evaluation runs in — so a period boundary crossed between a row's publish and the read
+    // below moves its datapoints one window further back, which for a row whose datapoint sits in
+    // the oldest window of its evaluation range is the difference between grading it and not.
+    // The suite therefore claims as much of the window as its publishes, its wait for the first
+    // evaluation and its reads take, before it places anything: a CONDITION polled for by the
+    // harness, not a span waited out, so what each row grades is the series it meant whatever
+    // the phase of the clock the suite starts in.
+    assert!(
+        ROWS.iter().all(|row| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let finest = FINEST_PERIOD as i64;
+            row.period >= finest && row.period % finest == 0
+        }),
+        "every row's Period must be a multiple of the {FINEST_PERIOD} seconds the room is \
+         claimed of, or a boundary of its own could still fall inside that room"
+    );
+    wait_for_period_room(FINEST_PERIOD, ROOM_FOR_THE_READS).await;
+
     let mut names: Vec<String> = Vec::with_capacity(ROWS.len());
     for (index, row) in ROWS.iter().enumerate() {
         let name = format!("pause-{index}");

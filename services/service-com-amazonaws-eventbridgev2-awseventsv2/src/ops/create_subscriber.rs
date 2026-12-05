@@ -321,12 +321,10 @@ fn create(
         .into());
     }
 
-    // The create is not held to STATING the parameter it is idempotent on: the member is
-    // `@idempotencyToken` and not `@required`, which is why a code-generated client fills it
-    // in, so a request that omits it asks for the non-idempotent create it is and is served.
-    // A request that STATES the member with no value in it is the missing parameter, refused
-    // for it at this service's front door (`crate::service::validation`) — from the request
-    // alone, and so before the bus below is resolved.
+    // A request that states no usable value in the parameter this create is idempotent on —
+    // the member omitted, or stated with nothing in it — is the missing parameter, refused for
+    // it at this service's front door (`crate::service::validation`) — from the request alone,
+    // and so before the bus below is resolved.
 
     state.settle_lifecycles(now);
 
@@ -409,10 +407,9 @@ fn create(
     // one that is gone replays nothing and its name is free again. The lookup
     // is per region, because a subscriber belongs to the region of its bus.
     //
-    // A request that OMITS the member asks for a non-idempotent create, which
-    // replays nothing and so skips this lookup, and one that STATES it with no
-    // value in it was refused for that parameter before this handler ran: the
-    // lookup is what matches a retry stating a usable token to the record.
+    // A request that STATES no usable value in the member was refused for that
+    // parameter before this handler ran: the lookup is what matches a retry
+    // stating a usable token to the record.
     if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
         if let Some(subscriber) = state.subscriber_by_client_token(&region, token) {
             if !matches_stored(subscriber, input) {

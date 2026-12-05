@@ -444,8 +444,9 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that states no token at all, which the create of a BUS serves as the
-/// non-idempotent create it asks for (`crate::an_idempotency_token_is_required`).
+/// `None` is the request that OMITS the token, which states the parameter the create is
+/// idempotent on with nothing in it and is refused for it
+/// (`crate::an_idempotency_token_is_required`).
 pub(crate) fn create_bus(name: &str, client_token: Option<&str>) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
@@ -552,9 +553,10 @@ pub(crate) fn create_subscriber(
 /// A page size inside `MaxResults`' modelled `@range` that holds everything a case creates.
 pub(crate) const WHOLE_PAGE: i32 = 50;
 
-/// The whole `Message` of the refusal of a request that STATES the idempotency-token member
-/// with no value in it: the fixed text of the missing-parameter class, whose one variable part
-/// is the member name the model declares
+/// The whole `Message` of the refusal of a request that states NO usable value in the
+/// idempotency-token member — the member omitted, or stated with nothing in it: the fixed text
+/// of the missing-parameter class, whose one variable part is the member name the model
+/// declares
 /// (`smithy_query(query="shape", shape="CreateSubscriberRequest")`).
 pub(crate) const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
 
