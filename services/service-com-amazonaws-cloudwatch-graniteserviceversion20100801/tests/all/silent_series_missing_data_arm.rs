@@ -65,11 +65,12 @@ const BREACHING: f64 = 500.0;
 const MINUTE: f64 = 60.0;
 
 /// The span of clock the evaluation range reaches back over at the least, in seconds
-/// (`crate::state::alarm_evaluation::MINIMUM_EVALUATION_RANGE_SPAN_SECS`): three of the shortest
-/// regular periods. A row that has to be INSIDE the range publishes well under it, and one that
-/// has to be past it publishes well over it, so neither depends on where in a period the suite
-/// runs.
-const MINIMUM_EVALUATION_RANGE_SPAN_SECS: f64 = 180.0;
+/// (`crate::state::alarm_evaluation::minimum_evaluation_range_span_secs`): the span every alarm's
+/// range gets whatever its period and the resolution of its series, which for a regular-resolution
+/// series the storage-span term widens further. A row that has to be INSIDE the range publishes
+/// well under it, and one that has to be past it publishes well over it — past the widest range any
+/// row here searches — so neither depends on where in a period the suite runs.
+const MINIMUM_EVALUATION_RANGE_SPAN_SECS: f64 = 90.0;
 
 /// How the series a row's alarm watches is produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,13 +117,14 @@ const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 const CREATION_REASON: &str = "Unchecked: Initial alarm creation";
 
 /// How far before the newest graded window a row that must still be inside the range publishes,
-/// in minutes: a third of the minimum span, which is inside the range of every period here and
-/// lands in the middle of a window rather than on a boundary.
+/// in minutes: a third of the minimum span, which is inside the range of every period and
+/// resolution here and lands in the middle of a window rather than on a boundary.
 const INSIDE_THE_RANGE_MINUTES: f64 = MINIMUM_EVALUATION_RANGE_SPAN_SECS / 3.0 / MINUTE;
 
-/// How far before it a row that must be PAST the range publishes, in minutes: two and a half
-/// times the minimum span, which is past the range of every period here.
-const PAST_THE_RANGE_MINUTES: f64 = MINIMUM_EVALUATION_RANGE_SPAN_SECS * 2.5 / MINUTE;
+/// How far before it a row that must be PAST the range publishes, in minutes: five times the
+/// minimum span, which is past the range of every period and resolution here — the
+/// regular-resolution rows' storage spans included.
+const PAST_THE_RANGE_MINUTES: f64 = MINIMUM_EVALUATION_RANGE_SPAN_SECS * 5.0 / MINUTE;
 
 const ROWS: &[Row] = &[
     Row {
@@ -375,7 +377,7 @@ async fn awaited_state(router: &MultiServiceRouter, name: &str, wanted: &str) ->
 /// seconds apart rather than minutes.
 const TRANSITION_PERIOD_SECS: f64 = 10.0;
 
-/// How far before the newest graded window the transition rows publish, in seconds: one period
+/// How far before the newest graded window the transition rows publish, in seconds: three periods
 /// inside the oldest window the range still holds, so a boundary crossed between the publish and
 /// the first reading still leaves the datapoint in the range, and the next few carry it out.
 const AGE_NEAR_THE_END_OF_THE_RANGE: f64 =

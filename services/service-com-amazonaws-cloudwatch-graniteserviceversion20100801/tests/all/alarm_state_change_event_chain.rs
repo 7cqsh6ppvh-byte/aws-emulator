@@ -72,12 +72,13 @@ const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 
 /// How far back in its own series the row whose last link is decided by a window with NO datapoint
 /// publishes, in seconds: inside the evaluation range an alarm of [`PERIOD`] searches
-/// (`crate::state::alarm_evaluation::MINIMUM_EVALUATION_RANGE_SPAN_SECS`, the span of clock that
-/// range reaches back over) and close to its old end, so the clock carries the row's newest
-/// datapoint out of the range within seconds of the publishing stopping — with room left for the
-/// half-window the stamp this age is measured from already sits behind the clock
+/// (`crate::state::alarm_evaluation::minimum_evaluation_range_span_secs`, the span of clock that
+/// range reaches back over — 90 seconds for a high-resolution series, which is nine of these
+/// periods) and close to its old end, so the clock carries the row's newest datapoint out of the
+/// range within seconds of the publishing stopping — with room left for the half-window the stamp
+/// this age is measured from already sits behind the clock
 /// ([`crate::harness::graded_window_stamp`]).
-const AGE_NEAR_THE_END_OF_THE_RANGE: f64 = 150.0;
+const AGE_NEAR_THE_END_OF_THE_RANGE: f64 = 60.0;
 
 /// How long this suite waits for work the clock owes before giving up on it. Generous on
 /// purpose: nothing here is asserted about how fast the host runs, only about what eventually

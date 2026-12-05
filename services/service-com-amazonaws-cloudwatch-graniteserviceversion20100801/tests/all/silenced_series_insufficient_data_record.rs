@@ -92,12 +92,12 @@ const STORAGE_RESOLUTION: i64 = 1;
 /// How many periods back in its own series a row stamps its single datapoint.
 ///
 /// The evaluation range reaches back over a bounded span of clock
-/// (`crate::state::alarm_evaluation::MINIMUM_EVALUATION_RANGE_SPAN_SECS`, three of the shortest
-/// regular periods — 180 seconds, which is eighteen of the periods here), so this is three windows
-/// short of the oldest one that range still holds: the datapoint is INSIDE the range while the
-/// alarm is first evaluated, whatever boundary the clock crosses meanwhile, and the next few
-/// boundaries carry it out.
-const AGE_PERIODS_BACK: f64 = 15.0;
+/// (`crate::state::alarm_evaluation::minimum_evaluation_range_span_secs`, the span every alarm's
+/// range covers whatever its period and the resolution of its series — 90 seconds, which is nine of
+/// the periods here), so this is three windows short of the oldest one that range still holds: the
+/// datapoint is INSIDE the range while the alarm is first evaluated, whatever boundary the clock
+/// crosses meanwhile, and the next few boundaries carry it out.
+const AGE_PERIODS_BACK: f64 = 6.0;
 
 /// How far before the newest graded window a row publishes, in seconds.
 const AGE_SECS: f64 = AGE_PERIODS_BACK * PERIOD_SECS;

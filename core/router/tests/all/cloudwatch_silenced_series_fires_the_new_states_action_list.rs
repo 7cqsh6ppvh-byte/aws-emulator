@@ -105,9 +105,10 @@ const PERIOD_SECS: f64 = 10.0;
 const PERIOD: i64 = PERIOD_SECS as i64;
 
 /// The span of clock an evaluation reaches back over at the least, in seconds
-/// (`crate::state::alarm_evaluation`'s `MINIMUM_EVALUATION_RANGE_SPAN_SECS`): three of the
-/// shortest regular periods. A datapoint older than it decides nothing any more.
-const EVALUATION_RANGE_SPAN_SECS: f64 = 180.0;
+/// (`crate::state::alarm_evaluation`'s `minimum_evaluation_range_span_secs`): the span every
+/// alarm's range covers whatever its period and the resolution of its series, which is what these
+/// rows' high-resolution series gets. A datapoint older than it decides nothing any more.
+const EVALUATION_RANGE_SPAN_SECS: f64 = 90.0;
 
 /// How far before the newest window an evaluation grades the seeded datapoint is stamped, in
 /// seconds: it lands four and a half periods inside the oldest window the range still covers, so

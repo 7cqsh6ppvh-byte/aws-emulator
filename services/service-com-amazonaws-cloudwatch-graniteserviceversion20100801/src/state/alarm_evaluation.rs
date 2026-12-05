@@ -31,13 +31,13 @@
 //!   included in the evaluation", filling what is still missing with the missing-data
 //!   treatment "only as few times as possible" — and how many it attempts "depends on the
 //!   length of the alarm period and whether it is based on a metric with standard resolution or
-//!   high resolution", so the range reaches back over a SPAN of clock rather than over a
-//!   multiple of the period alone ([`MINIMUM_EVALUATION_RANGE_SPAN_SECS`]): an alarm whose
-//!   newest non-missing datapoint still breaches keeps `ALARM` across the gap between two
-//!   datapoints of a client publishing at the coarsest cadence this store aggregates, instead of
+//!   high resolution", so how far back the range reaches is a function of the alarm's own look-back
+//!   AND of the granularity the series it grades is stored at, over a bounded span of clock every
+//!   alarm gets ([`minimum_evaluation_range_span_secs`]): an alarm whose newest non-missing
+//!   datapoint still breaches keeps `ALARM` across a pause in its client's publishing, instead of
 //!   being moved by the absence of new data — while the range stays narrow enough that a series
-//!   that has really gone SILENT is reported by the alarm's missing-data treatment within a few
-//!   periods of the silence;
+//!   that has really gone SILENT is reported by the alarm's missing-data treatment inside the
+//!   window a client watching for that signal waits, a high-resolution alarm included;
 //! * a datapoint BREACHES when the comparison between it and `Threshold` holds;
 //! * an alarm whose statistic is a PERCENTILE may be configured to withhold its state while a
 //!   window is too thinly sampled for that percentile to mean anything — "If you specify
@@ -197,11 +197,11 @@ const MAX_EVALUATED_PERIODS: usize = 1_440;
 /// wider the range is depends on the period and the resolution and is not published as a
 /// number, so this factor is the emulator's own bounded choice: wide enough that a sparse
 /// series is evaluated on what it really published, and a fixed multiple of the look-back so
-/// the periods one evaluation folds stay bounded by it. Where the periods are finer than the
-/// granularity the series is STORED at, or finer than the shortest regular period, the width
-/// this factor gives is not enough on its own and the range covers one storage span, or one
-/// [`MINIMUM_EVALUATION_RANGE_SPAN_SECS`], instead ([`evaluation_range_periods`]) — each
-/// bounded too.
+/// the periods one evaluation folds stay bounded by it. Where the look-back spans less clock than
+/// the minimum span an evaluation range reaches back over, the width this factor gives is not
+/// enough on its own and the range covers the storage spans the look-back asks for datapoints over,
+/// or that minimum span ([`minimum_evaluation_range_span_secs`]), instead
+/// ([`evaluation_range_periods`]) — each bounded too.
 ///
 /// The periods are anchored on the grid the alarm's window lays and the newest of them is the one
 /// the end of the rolling range falls in ([`EvaluationGrid::newest_graded_period`]), so the range
@@ -209,14 +209,8 @@ const MAX_EVALUATED_PERIODS: usize = 1_440;
 /// factor leaves room for more periods than the look-back plus the sparse-series margin.
 const EVALUATION_RANGE_FACTOR: usize = 3;
 
-/// The shortest `Period` an alarm over a REGULAR-resolution metric is evaluated on: "Valid values
-/// are 10, 20, 30, and any multiple of 60" (`PutMetricAlarmInput$Period`), of which 60 is the
-/// shortest that is not a high-resolution period — "if you specify a period of 10, 20, or 30 for an
-/// alarm on a high-resolution metric, you create a high-resolution alarm".
-const SHORTEST_REGULAR_PERIOD_SECS: f64 = 60.0;
-
-/// How many of the shortest regular periods the minimum evaluation range spans
-/// ([`MINIMUM_EVALUATION_RANGE_SPAN_SECS`]).
+/// How many SPANS of the granularity a series is stored at the evaluation range over it reaches
+/// back at the least ([`minimum_evaluation_range_span_secs`]).
 ///
 /// How many datapoints CloudWatch attempts to retrieve "depends on the length of the alarm period
 /// and whether it is based on a metric with standard resolution or high resolution" and is not
@@ -226,11 +220,12 @@ const SHORTEST_REGULAR_PERIOD_SECS: f64 = 60.0;
 ///
 /// * the range has to outlast the PAUSE between two consecutive datapoints of a client that is
 ///   still publishing, or an alarm real data decided un-latches purely because the next datapoint
-///   has not landed yet. The coarsest cadence this store aggregates a series at is one minute
-///   ([`SHORTEST_REGULAR_PERIOD_SECS`], which is also what a regular-resolution series is stored
-///   at), and a client whose cadence is that coarse publishes a datapoint anywhere inside its
-///   span, so the newest one has to keep deciding the alarm for two further spans for every pause
-///   between two of its publishes to be outlasted;
+///   has not landed yet. How close together two datapoints of ONE series can be is the granularity
+///   that series is stored at ([`StoredDatum::aggregated_span`]) — a minute for a
+///   regular-resolution series, a second for a high-resolution one — and a client publishing at
+///   that cadence puts a datapoint anywhere inside the span it is aggregated into, so the newest
+///   one has to keep deciding the alarm for two further spans for every pause between two of its
+///   publishes to be outlasted;
 /// * and it has to be narrow enough that a series which has really gone silent is reported as
 ///   missing: a client watches for `INSUFFICIENT_DATA` (or for the arm it configured) to learn
 ///   that its publisher has stopped, and an alarm that holds its last data-driven state for a
@@ -239,29 +234,52 @@ const SHORTEST_REGULAR_PERIOD_SECS: f64 = 60.0;
 ///
 /// Three spans is the narrowest count that satisfies the first, and so the one that satisfies the
 /// second best.
-const MINIMUM_EVALUATION_RANGE_PERIODS: f64 = 3.0;
+const MINIMUM_EVALUATION_RANGE_SPANS: f64 = 3.0;
 
-/// The span of clock the EVALUATION RANGE reaches back over at the least, whatever the alarm's
-/// period, in seconds.
+/// The span of clock EVERY alarm's evaluation range reaches back over at the least, in seconds,
+/// however fine its period and however fine the granularity its series is stored at.
+///
+/// The count above sizes the range by the granularity the SERIES is stored at, which is what the
+/// pause between two consecutive datapoints of that series can be; this is the part of the span
+/// that belongs to the ALARM instead, and the recorded behaviour of an alarm whose publisher stops
+/// pins it from both sides:
+///
+/// * an alarm of a HIGH-RESOLUTION period whose newest datapoint still stands against its threshold
+///   keeps the state that datapoint decided across a pause of a minute in its client's publishing —
+///   so a sub-minute period does not buy the alarm a sub-minute memory of its series, and this span
+///   covers that minute with the grace a datapoint stored anywhere inside its own span needs;
+/// * and the four `TreatMissingData` arms of such an alarm DIVERGE over a hole a few of its own
+///   periods long — so the span is a minute and a half rather than the minutes a coarsely stored
+///   series needs: an alarm cannot be remembering a high-resolution series for several minutes and
+///   still report that series silent while a client is watching for it.
+///
+/// Both are requirements, and this is the span between them.
+const MINIMUM_EVALUATION_RANGE_CLOCK_SECS: f64 = 90.0;
+
+/// The span of clock the EVALUATION RANGE reaches back over at the least, in seconds, for a series
+/// whose datapoints are stored at a granularity of `stored_span` seconds.
 ///
 /// How many datapoints CloudWatch attempts to retrieve "depends on the length of the alarm period
-/// and whether it is based on a metric with standard resolution or high resolution", so the range
-/// is not a multiple of the period alone: a FINER period does not give an alarm a shorter memory
-/// of the series it watches. This is the width in TIME that an alarm at the shortest regular
-/// period gets ([`MINIMUM_EVALUATION_RANGE_PERIODS`] x [`SHORTEST_REGULAR_PERIOD_SECS`]), and an
-/// alarm whose periods are finer than that period reaches back over the same span in more,
-/// shorter windows ([`evaluation_range_periods`]).
+/// and whether it is based on a metric with standard resolution or high resolution", so the span
+/// has a term for each: [`MINIMUM_EVALUATION_RANGE_SPANS`] of the granularity the series is STORED
+/// at — a series stored at one-minute granularity holds one datapoint per minute however often its
+/// client publishes, so the range over it reaches back minutes — and the span every alarm gets
+/// whatever its resolution ([`MINIMUM_EVALUATION_RANGE_CLOCK_SECS`]), which is the one a
+/// high-resolution series is left with, since a datapoint of such a series can land in any second
+/// and no number of its spans would reach back over a client's pause.
 ///
 /// What it decides is what happens when a client STOPS publishing: the most recent real datapoint
 /// of the series keeps deciding the alarm for as long as it is inside the range ("all real data
 /// points in the evaluation range are included in the evaluation"), so an alarm whose newest
 /// non-missing datapoint still breaches holds `ALARM` across the gap between two publishes
 /// instead of being moved by the ABSENCE of new data one look-back after the last one. Past the
-/// span, the windows the range covers hold nothing and the alarm is decided by its
-/// `TreatMissingData` arm — `INSUFFICIENT_DATA` under the default — which is how a client learns
-/// that the series went silent.
-const MINIMUM_EVALUATION_RANGE_SPAN_SECS: f64 =
-    MINIMUM_EVALUATION_RANGE_PERIODS * SHORTEST_REGULAR_PERIOD_SECS;
+/// range, the windows it covers hold nothing and the alarm is decided by its `TreatMissingData`
+/// arm — `INSUFFICIENT_DATA` under the default — which is how a client learns that the series went
+/// silent.
+fn minimum_evaluation_range_span_secs(stored_span: f64) -> f64 {
+    (MINIMUM_EVALUATION_RANGE_SPANS * stored_span.max(0.0))
+        .max(MINIMUM_EVALUATION_RANGE_CLOCK_SECS)
+}
 
 /// The most action notifications the store holds waiting for delivery.
 ///
@@ -806,17 +824,16 @@ fn evaluated_periods(alarm: &MetricAlarm) -> Option<usize> {
 /// one whose newest datapoint was published late in its storage span would fall out of the range
 /// before any evaluation had graded it.
 ///
-/// The range also reaches back over at least one minimum SPAN of clock
-/// ([`MINIMUM_EVALUATION_RANGE_SPAN_SECS`]), in as many of this alarm's windows as that span
-/// takes: how far back the retrieval reaches depends on the length of the alarm's period, so an
-/// alarm whose periods are finer than the shortest regular one searches more of them rather than a
-/// shorter stretch of its series.
+/// The range also reaches back over at least the minimum SPAN of clock the alarm and that
+/// granularity ask for ([`minimum_evaluation_range_span_secs`]), in as many of this alarm's windows
+/// as that span takes: how far back the retrieval reaches depends on the resolution of the series
+/// as well as on the length of the alarm's period, so an alarm whose periods are finer than that
+/// span searches more of them rather than a shorter stretch of its series.
 ///
 /// Where the look-back's own multiple is already that wide the width is unchanged, which is
-/// every alarm whose period is no finer than the granularity its series is stored at and no finer
-/// than the shortest regular period. Each covering term carries the same capacity bound the
-/// look-back does ([`MAX_EVALUATED_PERIODS`]), so no term can size one evaluation's fold by more
-/// windows than this store ever grades.
+/// every alarm whose look-back spans that much clock on its own. Each covering term carries the
+/// same capacity bound the look-back does ([`MAX_EVALUATED_PERIODS`]), so no term can size one
+/// evaluation's fold by more windows than this store ever grades.
 fn evaluation_range_periods(
     evaluation_periods: usize,
     period: Option<f64>,
@@ -839,7 +856,7 @@ fn evaluation_range_periods(
     let covering_the_minimum_span = period
         .filter(|period| *period >= 1.0)
         .map_or(0, |period| {
-            covering(MINIMUM_EVALUATION_RANGE_SPAN_SECS / period)
+            covering(minimum_evaluation_range_span_secs(stored_span) / period)
         });
     evaluation_periods
         .saturating_mul(EVALUATION_RANGE_FACTOR)

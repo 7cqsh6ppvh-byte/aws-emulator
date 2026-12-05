@@ -82,8 +82,10 @@ const fn datum(value: f64, age_secs: f64) -> Datum {
 }
 
 /// How long a pause the rows drive, in seconds: a minute of silence (the span a client that stops
-/// publishing leaves behind), two minutes, and one long enough that the newest datapoint has left
-/// the evaluation range of every period below.
+/// publishing leaves behind, which every alarm's range reaches back over —
+/// `crate::state::alarm_evaluation::minimum_evaluation_range_span_secs`), two minutes (past that
+/// span for a high-resolution series, inside it for one stored by the minute), and one long enough
+/// that the newest datapoint has left the evaluation range of every period below.
 const ONE_MINUTE: f64 = 60.0;
 const TWO_MINUTES: f64 = 120.0;
 const PAST_THE_RANGE: f64 = 1_800.0;
@@ -108,13 +110,16 @@ const ROWS: &[Row] = &[
         expected: "ALARM",
     },
     Row {
+        // Two minutes of silence is PAST the span a high-resolution series' range reaches back
+        // over, so the windows it covers hold nothing and the arm decides: the same silence a
+        // minute shorter still leaves this alarm in ALARM (the row above).
         case: "nothing published for two minutes after the breach, on ten-second periods",
         period: 10,
         storage_resolution: 1,
         comparison: "LessThanThreshold",
         treat_missing: "notBreaching",
         data: &[datum(BELOW, TWO_MINUTES)],
-        expected: "ALARM",
+        expected: "OK",
     },
     Row {
         case: "the breach is older than the whole evaluation range, so notBreaching decides",

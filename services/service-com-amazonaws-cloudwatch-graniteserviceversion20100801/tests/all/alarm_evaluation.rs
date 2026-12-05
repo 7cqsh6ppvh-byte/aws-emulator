@@ -64,18 +64,21 @@ const SHORTEST_PERIOD_SECS: i32 = 10;
 const EVALUATION_RANGE_PERIODS: i32 = 3;
 
 /// The span of clock that range reaches back over at the least, in seconds
-/// (`crate::state::alarm_evaluation::MINIMUM_EVALUATION_RANGE_SPAN_SECS`): how many datapoints
+/// (`crate::state::alarm_evaluation::minimum_evaluation_range_span_secs`): how many datapoints
 /// CloudWatch attempts to retrieve depends on the LENGTH of the alarm's period as well as on its
-/// look-back, so an alarm whose periods are finer than the shortest regular one searches more of
-/// them rather than a shorter stretch of its series — which is what the rows below have to reach
-/// past to drive a datapoint out of the range. The span is three of the shortest regular periods:
-/// long enough to outlast the pause between two datapoints of a series stored at the coarsest
-/// granularity, short enough that a silent series is reported as missing within a few periods.
-const MINIMUM_EVALUATION_RANGE_SPAN_SECS: i32 = 180;
+/// look-back, so an alarm whose look-back spans less clock than this searches more of its own
+/// windows rather than a shorter stretch of its series — which is what the rows below have to reach
+/// past to drive a datapoint out of the range. The span is the one every alarm gets whatever its
+/// resolution: long enough that an alarm keeps what real data decided across a pause in a client's
+/// publishing, short enough that a silent series is reported as missing while a client is still
+/// watching for it. Every row here publishes at high resolution ([`Datum::rendered`]), whose
+/// storage spans add nothing above it.
+const MINIMUM_EVALUATION_RANGE_SPAN_SECS: i32 = 90;
 
 /// How many period windows the evaluation range of an alarm of `periods` evaluation periods on
-/// `period_secs`-second periods covers: the wider of the look-back's own multiple
-/// ([`EVALUATION_RANGE_PERIODS`]) and the windows one [`MINIMUM_EVALUATION_RANGE_SPAN_SECS`] takes.
+/// `period_secs`-second periods covers, over a high-resolution series: the wider of the look-back's
+/// own multiple ([`EVALUATION_RANGE_PERIODS`]) and the windows one
+/// [`MINIMUM_EVALUATION_RANGE_SPAN_SECS`] takes.
 fn evaluation_range_periods(periods: i32, period_secs: i32) -> i32 {
     // The ceiling of that division, written out: `i32::div_ceil` is unstable on this toolchain.
     let covering_the_minimum_span = MINIMUM_EVALUATION_RANGE_SPAN_SECS / period_secs
@@ -435,7 +438,7 @@ async fn an_alarms_state_is_evaluated_from_the_datapoints_it_watches() {
             json!({}),
             vec![datum(
                 42.0,
-                f64::from(MINIMUM_EVALUATION_RANGE_SPAN_SECS) + BASE_PERIOD_SECS,
+                f64::from(MINIMUM_EVALUATION_RANGE_SPAN_SECS) + 2.0 * BASE_PERIOD_SECS,
             )],
             "INSUFFICIENT_DATA",
         ),
