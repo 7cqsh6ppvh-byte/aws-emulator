@@ -175,13 +175,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports it in that status.
         state::ensure_deletable(record).map_err(DeleteClusterErrorModeled::ValidationException)?;
 
-        // The caller is told the cluster is going away; nothing settles it to ACTIVE
-        // again, because the record is removed in the same breath.
-        record.status = state::STATUS_DELETING.to_string();
-        record.change_in_flight_until = None;
-        for shard in &mut record.shards {
-            shard.status = state::STATUS_DELETING.to_string();
-        }
+        // The caller is told the cluster is going away, through the record's own transition
+        // writer: a status written on the cluster is written on every shard it owns, and
+        // this path writes it the same way every other lifecycle call does. The status it
+        // leads to is itself (`state::settled_status`), so this is also the last status
+        // this cluster has — and nothing looks again anyway, because the record is removed
+        // in the same breath.
+        record.begin_transition(state::STATUS_DELETING);
         let cluster = record.as_cluster();
         let cluster_name = record.cluster_name.clone();
         guard.clusters.remove(&input.cluster_arn);

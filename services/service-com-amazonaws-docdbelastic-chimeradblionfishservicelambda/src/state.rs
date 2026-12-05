@@ -261,6 +261,10 @@ impl ClusterRecord {
     /// `status` now, the settled status that transient one leads to ([`settled_status`])
     /// owed from the moment this call answers, and the change in flight for a further
     /// call that ACTS on the cluster until [`in_flight_until`].
+    ///
+    /// A transient status that settles in itself — [`STATUS_DELETING`], the status of a
+    /// cluster that is going away — is started through here too: the status this call
+    /// reports is then the last one the cluster carries, whoever looks next.
     pub fn begin_transition(&mut self, status: &str) {
         self.begin_transition_in_flight_until(status, in_flight_until());
     }
@@ -275,10 +279,21 @@ impl ClusterRecord {
     }
 
     /// The one writer of a transition: the transient status on the cluster and every
-    /// shard it owns, and how long the change stays in flight for a call that acts on it.
+    /// shard it owns ([`write_status`](Self::write_status)), and how long the change stays
+    /// in flight for a call that acts on it.
     fn begin_transition_in_flight_until(&mut self, status: &str, in_flight_until: Instant) {
-        self.status = status.to_string();
+        self.write_status(status);
         self.change_in_flight_until = Some(in_flight_until);
+    }
+
+    /// The one writer of a cluster's status: a status written on the cluster is written on
+    /// every shard it owns, so no caller can be answered a cluster whose shards report
+    /// something else. Both ends of a transition go through here — the transient status
+    /// ([`begin_transition_in_flight_until`](Self::begin_transition_in_flight_until)) and
+    /// the settled one ([`apply_settled`](Self::apply_settled)) — so a value the fan-out
+    /// grows is fanned out by every lifecycle path at once.
+    fn write_status(&mut self, status: &str) {
+        self.status = status.to_string();
         for shard in &mut self.shards {
             shard.status = status.to_string();
         }
@@ -322,10 +337,7 @@ impl ClusterRecord {
     fn apply_settled(&mut self) {
         let settled = settled_status(&self.status);
         self.change_in_flight_until = None;
-        self.status = settled.to_string();
-        for shard in &mut self.shards {
-            shard.status = settled.to_string();
-        }
+        self.write_status(settled);
     }
 
     /// Whether this cluster is in its settled available status, so a call that acts
