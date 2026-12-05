@@ -146,6 +146,19 @@ impl VideoJob {
         }
     }
 
+    /// The value the start stated for the member `member`, or `None` for one the request left
+    /// out.
+    ///
+    /// A member the request left out is left OFF the record ([`super::video_analysis`]), so this
+    /// answers what the caller asked for and never the value the analysis would apply for it:
+    /// the operation that reports the job is what knows that default.
+    pub fn stated(&self, member: &str) -> Option<&str> {
+        self.parameters
+            .iter()
+            .find(|(name, _)| name == member)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// The elements the start stated for the LIST member `member`, in the order it stated them.
     ///
     /// The inverse of [`list_members`], which is how a start records a list member: one

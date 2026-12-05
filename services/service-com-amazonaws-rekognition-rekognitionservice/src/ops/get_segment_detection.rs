@@ -9,15 +9,17 @@
 //! sequence is the one every `Get…` operation of this API runs, so it lives once in
 //! [`crate::state::video_report`]; this operation WRITES NOTHING.
 //!
-//! WHAT A FINISHED JOB REPORTS: where one shot of a video ends and the next begins, and whether
-//! a stretch of it is a technical cue of the production, are the judgements of the
-//! segment-detection MODEL — which is why each reported segment type carries the version of the
-//! model that detected it — and no such model runs in this process, so a finished job reports
-//! its segment array EMPTY rather than a segment nothing detected, and no model version for a
-//! type. What IS real is the job: that it exists, which analysis started it, on which video,
-//! under which tag, which kinds of segment it was asked for, where the clock has taken its
-//! status, and the properties of the media its own start MEASURED
-//! ([`crate::state::video_media`]).
+//! WHAT A FINISHED JOB REPORTS: the segments its own start MEASURED off the media
+//! ([`crate::state::video_media`], [`crate::state::video_segments`]) — the runs of frames that
+//! continue each other, which are its SHOTS, and the stretches whose own pixels are black,
+//! which are the one kind of TECHNICAL CUE a measurement of the pictures can tell — each
+//! carrying the version of the detector that measured it. The technical cues that are a trained
+//! classifier's judgement ABOUT the production (colour bars, a slate, a studio logo, opening or
+//! end credits) are made by no model in this process, so no segment is ever reported under one
+//! of them, and media whose pictures this process could not decode measured no segment at all.
+//! What is also real is the job: that it exists, which analysis started it, on which video,
+//! under which tag, which kinds of segment it was asked for, and where the clock has taken its
+//! status.
 //!
 //! ## Shape of an operation
 //!
@@ -152,6 +154,7 @@ use std::time::SystemTime;
 // carries its `Code` member beside its `Message`.
 use crate::state::modeled_error::ModeledError;
 use crate::state::video_jobs::JobStatus;
+use crate::state::video_segments::SegmentFilters;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -244,13 +247,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::video_report::report(&state, ANALYSIS, &input.job_id, SystemTime::now())
                 .map_err(not_reported)?;
 
-        // "An array of segments detected in a video" — which is the segment-detection model's
-        // judgement, and no such model runs in this process, so this analysis detected no
-        // segment and the array it reports is EMPTY rather than carrying one nothing detected.
-        // The page is still computed, because WHICH results a caller is served is the request's
-        // to say: a `NextToken` no page of this analysis minted is refused whatever the results
-        // hold.
-        let detected: Vec<SegmentDetection> = Vec::new();
+        // The segments this job's own analysis measured off the frames of its media: the kinds
+        // the start asked for, in the order it named them, each kind's segments in the order of
+        // the media's timeline, and each narrowed by the floor that start asked for. A job whose
+        // media this process could not decode measured none, and reports the empty array rather
+        // than a segment nothing measured. The page is computed whatever the results hold,
+        // because WHICH of them a caller is served is the request's to say: a `NextToken` no
+        // page of this analysis minted is refused either way.
+        let requested_types = reported
+            .job
+            .stated_list(crate::ops::start_segment_detection::SEGMENT_TYPES_MEMBER);
+        let detected: Vec<SegmentDetection> = reported
+            .job
+            .media
+            .as_ref()
+            .map(|media| {
+                crate::state::video_segments::detected_segments(
+                    media,
+                    &requested_types,
+                    requested_filters(&reported.job),
+                )
+            })
+            .unwrap_or_default();
         let page = crate::state::video_report::results_page(
             ANALYSIS,
             &detected,
@@ -292,16 +310,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             segments,
             // "An array containing the segment types requested in the call to
             // StartSegmentDetection" — the kinds of segment the job's own start recorded, in
-            // the order that request named them. The version of the model that detected a kind
-            // is left absent: no such model ran, so there is no version of one to report.
+            // the order that request named them, each with the version of the detector that
+            // measured its segments. Media this process could not read measured none of them, so
+            // for such a job the version stays absent rather than naming a detector that
+            // measured nothing.
             selected_segment_types: Some(
-                reported
-                    .job
-                    .stated_list(crate::ops::start_segment_detection::SEGMENT_TYPES_MEMBER)
-                    .into_iter()
+                requested_types
+                    .iter()
                     .map(|segment_type| SegmentTypeInfo {
-                        r#type: Some(segment_type.to_string()),
-                        model_version: None,
+                        r#type: Some((*segment_type).to_string()),
+                        model_version: measured.map(|_| {
+                            crate::state::video_segments::SEGMENT_MODEL_VERSION.to_string()
+                        }),
                     })
                     .collect(),
             ),
@@ -319,6 +339,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// (JobId)", so the jobs this operation can report are that operation's, and an identifier
 /// minted by another analysis of the family names none of them.
 const ANALYSIS: &str = "StartSegmentDetection";
+
+/// The narrowing the job's own start asked its segments to be reported under, as that start
+/// recorded it: a floor per kind of segment, and how much of a frame has to be black for it to
+/// be a black frame. A member the start left out is reported at the value AWS documents the
+/// analysis applies for it ([`crate::state::video_segments::SegmentFilters::default`]).
+fn requested_filters(job: &crate::state::video_jobs::VideoJob) -> SegmentFilters {
+    use crate::ops::start_segment_detection as start;
+
+    let defaults = SegmentFilters::default();
+    let stated = |member: &str| {
+        job.stated(member)
+            .and_then(|value| value.parse::<f32>().ok())
+    };
+    SegmentFilters {
+        shot_min_confidence: stated(start::SHOT_MIN_CONFIDENCE_MEMBER)
+            .unwrap_or(defaults.shot_min_confidence),
+        technical_cue_min_confidence: stated(start::TECHNICAL_CUE_MIN_CONFIDENCE_MEMBER)
+            .unwrap_or(defaults.technical_cue_min_confidence),
+        black_frame_min_coverage: stated(start::BLACK_FRAME_MIN_COVERAGE_MEMBER)
+            .unwrap_or(defaults.black_frame_min_coverage),
+    }
+}
 
 /// The modelled answer for a job this operation did not report: one modelled error per reason,
 /// each carrying the reason's own message.

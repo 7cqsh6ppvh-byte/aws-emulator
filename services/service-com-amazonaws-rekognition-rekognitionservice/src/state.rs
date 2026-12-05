@@ -68,7 +68,8 @@
 //! establishes with this emulator's own Amazon S3 that the object it was given is served and
 //! takes the media in ([`video_source`]), MEASURES it — the codec, the container, the geometry,
 //! the rate and the duration its own container declares, and, where the analysis has a detector
-//! in this process, the labels its decoded frames carry ([`video_media`]) — records the request
+//! in this process, the labels its decoded frames carry, the faces located in them, or how each
+//! of them is lit ([`video_media`]) — records the request
 //! and that measurement as a job of [`video_jobs`], and hands back the identifier the matching
 //! `Get…` operation reads that job by, with the job's status owed by the clock. That start is
 //! one sequence for the whole family, so it lives once in [`video_analysis`], and REPORTING the
@@ -77,7 +78,10 @@
 //! clock owes it and serves its results a page at a time. What those results hold is what was
 //! measured and nothing else: an analysis whose detections would be a trained classifier's
 //! judgement reports none, and media this process could not read leaves both the results and
-//! the media's own properties absent rather than invented.
+//! the media's own properties absent rather than invented. Where an analysis's detections ARE a
+//! measurement of the pictures, they are measured: a video's SHOTS are the runs of frames that
+//! continue each other and its black stretches are the frames whose own pixels are black, both
+//! in [`video_segments`].
 //!
 //! The one comparison this emulator can make about two STORED faces is IDENTITY:
 //! [`image_signature`] digests what an image is, so two indexed faces can be told to have
@@ -100,6 +104,7 @@ pub mod video_analysis;
 pub mod video_jobs;
 pub mod video_media;
 pub mod video_report;
+pub mod video_segments;
 pub mod video_source;
 
 use std::collections::BTreeMap;

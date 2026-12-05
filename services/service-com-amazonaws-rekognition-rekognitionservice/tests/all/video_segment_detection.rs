@@ -37,14 +37,14 @@
 //! an identifier fails to name a job, how a pagination token fails to name a position, and how
 //! an unreachable video is unreachable.
 //!
-//! WHAT A FINISHED JOB REPORTS: where one shot ends and the next begins, and whether a stretch
-//! of a video is a technical cue of the production, are the segment-detection model's
-//! judgements and no such model runs in this process, so a finished job reports its segment
-//! array EMPTY rather than a segment nothing detected and no `ModelVersion` for a selected
-//! type; no audio stream is measured either, so `AudioMetadata` stays absent. The media every
-//! row here stages is not a container this process reads, so `VideoMetadata` — a measurement OF
-//! the media — stays absent as well. The tests assert exactly that, so a later change that
-//! invents any of them is a failure.
+//! WHAT A FINISHED JOB REPORTS: the segments its own start MEASURED off the media — the runs of
+//! frames that go on looking the same, and the stretches whose own pixels are black. The media
+//! every row here stages is not a container this process reads, so nothing was measured off it:
+//! such a job reports its segment array EMPTY rather than a segment nothing measured, no
+//! `ModelVersion` for a selected type and no `VideoMetadata`, and no audio stream is measured
+//! either, so `AudioMetadata` stays absent. The tests assert exactly that, so a later change
+//! that invents any of them is a failure; what a job over media this process DOES decode
+//! measures is the business of the `video_measured_segment_detection` suite.
 //!
 //! The wire tests wait for the CONDITION and never for an elapsed time: a job is polled until
 //! it reports its terminal status, under a deadline generous enough that a loaded host still
@@ -435,7 +435,7 @@ async fn a_started_segment_detection_job_is_reported_until_it_is_finished() {
 
         // "An array containing the segment types requested in the call to
         // StartSegmentDetection": the kinds that start named, in the order it named them, and no
-        // version of a model for any of them.
+        // version of a detector that measured nothing.
         let selected: Vec<Value> = case
             .segment_types
             .iter()
@@ -449,8 +449,8 @@ async fn a_started_segment_detection_job_is_reported_until_it_is_finished() {
             finished.field("SelectedSegmentTypes")
         );
 
-        // The results of a finished analysis: an EMPTY array, because no segment-detection model
-        // runs in this process, and no cursor into results there are none of.
+        // The results of a finished analysis over media nothing was measured off: an EMPTY
+        // array, and no cursor into results there are none of.
         let segments = finished.list("Segments");
         assert!(
             finished.field("Segments").is_some() && segments.is_empty(),

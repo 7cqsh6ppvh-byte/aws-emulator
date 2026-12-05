@@ -26,14 +26,17 @@
 //!    the entities in them ([`super::label_detection::labels_in_decoded_frame`]) and the faces
 //!    located in them ([`super::face_detection::faces_in_decoded_image`]). A label or a face
 //!    reported for a frame of a video is therefore the one that frame would be reported with
-//!    as an image. Each sampled frame keeps the moment of the media it was taken at, which is
-//!    what a reported detection's `Timestamp` is.
+//!    as an image. An analysis of the video's own SEGMENTS measures how each sampled frame is
+//!    LIT instead ([`super::video_segments::appearance_of_decoded_frame`]), which is what the
+//!    runs of frames continuing each other and the black stretches are read off. Each sampled
+//!    frame keeps the moment of the media it was taken at, which is what a reported detection's
+//!    `Timestamp` is.
 //!
 //! Each analysis asks for the measurement its own results ARE ([`Measurement`]): a label
-//! analysis for the labels, a face analysis for the faces, and an analysis whose detections
-//! would be a trained classifier's judgement for neither, since no such classifier runs in
-//! this process — that one measures the media's properties and reports no detection nothing
-//! measured.
+//! analysis for the labels, a face analysis for the faces, a segment analysis for how the
+//! frames are lit, and an analysis whose detections would be a trained classifier's judgement
+//! for none of them, since no such classifier runs in this process — that one measures the
+//! media's properties and reports no detection nothing measured.
 //!
 //! ## What one start may cost
 //!
@@ -126,6 +129,14 @@ pub enum Measurement {
     /// The media's properties and the FACES located in its sampled frames, as the geometric
     /// detector behind `DetectFaces` measures one.
     Faces,
+    /// The media's properties and how each of its sampled frames is LIT, which is what a
+    /// segment analysis reads its shots and its black stretches off
+    /// ([`super::video_segments`]).
+    Segments {
+        /// `Filters.TechnicalCueFilter.BlackFrame.MaxPixelThreshold`, when the start stated
+        /// one: the share of the luminance range a pixel of this analysis is black below.
+        max_pixel_threshold: Option<f32>,
+    },
 }
 
 impl Measurement {
@@ -138,31 +149,39 @@ impl Measurement {
     /// What one decoded frame carries, as this measurement reads it, at the moment `at` of the
     /// media's own timeline.
     fn in_frame(&self, frame: &::image::DynamicImage, at: i64) -> MeasuredFrame {
-        let (labels, faces) = match self {
+        let mut measured = MeasuredFrame {
+            timestamp_millis: at,
+            labels: Vec::new(),
+            faces: Vec::new(),
+            appearance: None,
+        };
+        match self {
             // Nothing of a frame is read for this measurement, and no frame is decoded for it.
-            Self::Properties => (Vec::new(), Vec::new()),
+            Self::Properties => {}
             Self::Labels {
                 min_confidence,
                 settings,
-            } => (
-                super::label_detection::narrowed(
+            } => {
+                measured.labels = super::label_detection::narrowed(
                     super::label_detection::labels_in_decoded_frame(frame),
                     settings.as_ref(),
                     Some(min_confidence.unwrap_or(DEFAULT_VIDEO_MIN_CONFIDENCE)),
                     None,
-                ),
-                Vec::new(),
-            ),
-            Self::Faces => (
-                Vec::new(),
-                super::face_detection::faces_in_decoded_image(frame),
-            ),
-        };
-        MeasuredFrame {
-            timestamp_millis: at,
-            labels,
-            faces,
+                );
+            }
+            Self::Faces => {
+                measured.faces = super::face_detection::faces_in_decoded_image(frame);
+            }
+            Self::Segments {
+                max_pixel_threshold,
+            } => {
+                measured.appearance = Some(super::video_segments::appearance_of_decoded_frame(
+                    frame,
+                    super::video_segments::black_level(*max_pixel_threshold),
+                ));
+            }
         }
+        measured
     }
 }
 
@@ -188,6 +207,9 @@ pub struct MeasuredFrame {
     /// The faces located in this frame, as `DetectFaces` reports them for a still image.
     /// Empty for an analysis that measures something else off a frame.
     pub faces: Vec<FaceDetail>,
+    /// How this frame is LIT, for the analysis that reads a video's segments off its pictures.
+    /// `None` for an analysis that measures something else off a frame.
+    pub appearance: Option<super::video_segments::FrameAppearance>,
 }
 
 /// What the media a start was given carries, measured OFF the async worker.

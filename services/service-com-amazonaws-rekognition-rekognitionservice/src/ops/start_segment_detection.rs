@@ -239,12 +239,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_request_token: input.client_request_token.as_deref(),
                 job_tag: input.job_tag.as_deref(),
                 notification_channel: input.notification_channel.as_ref(),
-                // Where one shot of a video ends and the next begins, and whether a stretch of
-                // it is a technical cue of the production, are the judgements of the
-                // segment-detection MODEL — which is why a reported segment type carries the
-                // version of the model that detected it — and no such model runs in this
-                // process, so what the start measures off the media is its own properties.
-                measurement: crate::state::video_media::Measurement::Properties,
+                // Where one shot of a video ends and the next begins, and which stretches of
+                // it are black, are MEASUREMENTS of its own pictures
+                // ([`crate::state::video_segments`]), so what this start measures off the media
+                // is how each of its sampled frames is lit, beside the media's own properties.
+                // The black level that measurement reads a pixel against is the one this
+                // request's own filter puts it at.
+                measurement: crate::state::video_media::Measurement::Segments {
+                    max_pixel_threshold: black_frame_filter(&input)
+                        .and_then(|frame| frame.max_pixel_threshold),
+                },
                 parameters: analysis_parameters(&input),
             },
         )
@@ -262,6 +266,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `SegmentTypes`, as the job records it and as `GetSegmentDetection` reads it back to report
 /// the kinds of segment this start was asked for.
 pub const SEGMENT_TYPES_MEMBER: &str = "SegmentTypes";
+
+/// The members of `Filters` this start records, by their modelled paths, and as
+/// `GetSegmentDetection` reads them back to report its segments under the narrowing this start
+/// asked for.
+pub const SHOT_MIN_CONFIDENCE_MEMBER: &str = "Filters.ShotFilter.MinSegmentConfidence";
+pub const TECHNICAL_CUE_MIN_CONFIDENCE_MEMBER: &str =
+    "Filters.TechnicalCueFilter.MinSegmentConfidence";
+pub const BLACK_FRAME_MAX_PIXEL_THRESHOLD_MEMBER: &str =
+    "Filters.TechnicalCueFilter.BlackFrame.MaxPixelThreshold";
+pub const BLACK_FRAME_MIN_COVERAGE_MEMBER: &str =
+    "Filters.TechnicalCueFilter.BlackFrame.MinCoveragePercentage";
+
+/// `Filters.TechnicalCueFilter.BlackFrame`, when the request carried one: the black levels the
+/// black-frame measurement reads a pixel against.
+fn black_frame_filter(input: &StartSegmentDetectionInput) -> Option<&BlackFrame> {
+    input
+        .filters
+        .as_ref()
+        .and_then(|filters| filters.technical_cue_filter.as_ref())
+        .and_then(|filter| filter.black_frame.as_ref())
+}
 
 /// Whether `segment_types` names one kind of segment more than once.
 ///
@@ -300,28 +325,28 @@ fn analysis_parameters(
         .filters
         .as_ref()
         .and_then(|filters| filters.technical_cue_filter.as_ref());
-    let black_frame = technical_cue_filter.and_then(|filter| filter.black_frame.as_ref());
+    let black_frame = black_frame_filter(input);
     let mut parameters = vec![
         (
-            "Filters.ShotFilter.MinSegmentConfidence".to_string(),
+            SHOT_MIN_CONFIDENCE_MEMBER.to_string(),
             shot_filter
                 .and_then(|filter| filter.min_segment_confidence)
                 .map(|confidence| confidence.to_string()),
         ),
         (
-            "Filters.TechnicalCueFilter.MinSegmentConfidence".to_string(),
+            TECHNICAL_CUE_MIN_CONFIDENCE_MEMBER.to_string(),
             technical_cue_filter
                 .and_then(|filter| filter.min_segment_confidence)
                 .map(|confidence| confidence.to_string()),
         ),
         (
-            "Filters.TechnicalCueFilter.BlackFrame.MaxPixelThreshold".to_string(),
+            BLACK_FRAME_MAX_PIXEL_THRESHOLD_MEMBER.to_string(),
             black_frame
                 .and_then(|frame| frame.max_pixel_threshold)
                 .map(|threshold| threshold.to_string()),
         ),
         (
-            "Filters.TechnicalCueFilter.BlackFrame.MinCoveragePercentage".to_string(),
+            BLACK_FRAME_MIN_COVERAGE_MEMBER.to_string(),
             black_frame
                 .and_then(|frame| frame.min_coverage_percentage)
                 .map(|percentage| percentage.to_string()),
