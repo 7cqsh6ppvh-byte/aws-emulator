@@ -37,10 +37,10 @@ const REGION: &str = "us-east-1";
 const ACCOUNT: &str = "000000000000";
 
 /// The tag key a listed entry's own build version ARN travels under.
-const RESOURCE_ARN_TAG: &str = "resourceArn";
+pub(crate) const RESOURCE_ARN_TAG: &str = "resourceArn";
 
 /// The tag key the identifier this service assigned the build version travels under.
-const INTERNAL_ID_TAG: &str = "internalId";
+pub(crate) const INTERNAL_ID_TAG: &str = "internalId";
 
 /// A workflow document whose single step is one this service accepts.
 fn document(step: &str) -> String {
@@ -51,7 +51,7 @@ fn document(step: &str) -> String {
 }
 
 /// One emulator, mounted exactly as the router mounts it.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -62,7 +62,7 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// Status and parsed body of one call signed for [`REGION`].
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -100,7 +100,7 @@ async fn call(
 }
 
 /// The version ARN of one stage, name and version pattern in [`REGION`].
-fn version_arn(stage: &str, name: &str, version: &str) -> String {
+pub(crate) fn version_arn(stage: &str, name: &str, version: &str) -> String {
     format!("arn:aws:imagebuilder:{REGION}:{ACCOUNT}:workflow/{stage}/{name}/{version}")
 }
 
@@ -110,7 +110,7 @@ fn version_arn(stage: &str, name: &str, version: &str) -> String {
 /// well: two creates of one name+version pair have to differ in their configuration, since "if
 /// the configuration is identical to the latest build version, the request fails because that
 /// workflow configuration already exists" (`CreateWorkflow`'s own documentation).
-async fn given_workflow(
+pub(crate) async fn given_workflow(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -143,7 +143,7 @@ async fn given_workflow(
 }
 
 /// The entries one `ListWorkflowBuildVersions` call reports, and the token it answered.
-async fn listed(
+pub(crate) async fn listed(
     router: &MultiServiceRouter,
     case: &str,
     body: &Value,
@@ -176,7 +176,7 @@ fn tag(case: &str, entry: &Value, key: &str) -> String {
 }
 
 /// The ARN a listed entry reports for itself.
-fn listed_arn(case: &str, entry: &Value) -> String {
+pub(crate) fn listed_arn(case: &str, entry: &Value) -> String {
     entry
         .get("arn")
         .and_then(Value::as_str)
