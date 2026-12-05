@@ -3772,6 +3772,17 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// gives an `organizationScope` outside that rule type
     /// ([`preview_selection_violation`]) — so this standing check never decides
     /// what happens to it.
+    ///
+    /// Which ids the configuration EXCLUDES is read from the same scope the
+    /// crate decides where a rule applies with ([`AccountScope::excludes_account`]
+    /// for an included account, [`AccountScope::excludes_node`] for an included
+    /// OU or organization root, both of them the exclusion half of
+    /// [`AccountScope::covers`]), because "Exclusions take precedence over
+    /// inclusions" — so an id an inclusion list and an exclusion list both name,
+    /// or one the configuration reaches through an included node and excludes
+    /// through an excluded one, scopes the rule nowhere and no standing is
+    /// demanded for it. Each included id is judged in ONE pass, which walks the
+    /// exclusions and not the inclusion list it came from.
     pub fn may_scope_rule_to(
         &self,
         hierarchy: &OrganizationHierarchy,
@@ -3786,11 +3797,13 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
             .account_ids
             .iter()
             .flatten()
+            .filter(|account_id| !scope.excludes_account(hierarchy, account_id))
             .all(|account_id| self.may_initiate_in(hierarchy, account_id))
             && scope
                 .organizational_unit_ids
                 .iter()
                 .flatten()
+                .filter(|node_id| !scope.excludes_node(hierarchy, node_id))
                 .all(|node_id| {
                     self.effective_rule_mode_for_node(hierarchy, node_id).mode
                         == ORGANIZATION_RULE_MODE_ANY_ALLOWED

@@ -387,6 +387,12 @@ impl OrganizationHierarchy {
     /// (`smithy_query(query="doc",shape="OrganizationConfiguration",member="organizationalUnitIds")`),
     /// and the listings that filter by OU say the same. An account this
     /// hierarchy does not hold sits in no OU, so no id reaches it.
+    ///
+    /// `account_id` may name an OU or the organization root as well — the
+    /// ancestors of any id this hierarchy holds are resolved the same way
+    /// ([`Self::ancestors_of`]) — which is how a reader asks whether a NODE sits
+    /// under one of a set of nodes, and therefore whether that set's reach
+    /// covers everything beneath it.
     pub fn account_is_under_any(&self, account_id: &str, node_ids: &[String]) -> bool {
         self.ancestors_of(account_id)
             .iter()
@@ -459,15 +465,43 @@ impl AccountScope {
         if !(self.includes_everything() || named_directly || under_included_unit) {
             return false;
         }
-        if self
-            .excluded_account_ids
-            .iter()
-            .any(|id| id == account_id)
-            || hierarchy.account_is_under_any(account_id, &self.excluded_organizational_unit_ids)
-        {
+        if self.excludes_account(hierarchy, account_id) {
             return false;
         }
         !(under_included_unit && !named_directly && hierarchy.is_management_account(account_id))
+    }
+
+    /// Does this scope EXCLUDE `account_id`, whatever includes it?
+    ///
+    /// The exclusion half of [`Self::covers`], asked on its own by a reader that
+    /// already knows an inclusion names the account and only needs to know
+    /// whether the exclusions take it back out: "Exclusions take precedence over
+    /// inclusions. An account that is in an included OU and is also excluded is
+    /// excluded.", and an excluded OU or organization root reaches the accounts
+    /// beneath it the way an included one does.
+    ///
+    /// One pass over the two exclusion lists and none over the inclusions, so a
+    /// caller walking an inclusion list through this never rescans that list per
+    /// id.
+    pub fn excludes_account(&self, hierarchy: &OrganizationHierarchy, account_id: &str) -> bool {
+        self.excluded_account_ids.iter().any(|id| id == account_id)
+            || hierarchy.account_is_under_any(account_id, &self.excluded_organizational_unit_ids)
+    }
+
+    /// Does this scope EXCLUDE the included OU or organization root `node_id`,
+    /// so that it covers no account beneath it?
+    ///
+    /// An exclusion reaches as far as an inclusion does — "The rule doesn't
+    /// apply to accounts in the specified OUs or their child OUs"
+    /// (`smithy_query(query="doc",shape="OrganizationConfiguration",member="excludedOrganizationalUnitIds")`)
+    /// — and exclusions "take precedence over inclusions", so a node this scope
+    /// excludes itself, or that sits under one it excludes, carries no account
+    /// this scope covers ([`Self::covers`] answers false for every one of them).
+    pub fn excludes_node(&self, hierarchy: &OrganizationHierarchy, node_id: &str) -> bool {
+        self.excluded_organizational_unit_ids
+            .iter()
+            .any(|id| id == node_id)
+            || hierarchy.account_is_under_any(node_id, &self.excluded_organizational_unit_ids)
     }
 
     /// The scope as the page token of a paginated selection digests it: every
