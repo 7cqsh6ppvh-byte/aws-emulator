@@ -406,13 +406,19 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
     /// it.
     ///
     /// `respond` is handed the turn's index and answers the response body and
-    /// its `Content-Type`; it runs BEFORE the turn is recorded, so what the
+    /// its `Content-Type`, or [`ResponseBodyFailure`] when it could not render
+    /// that body WHOLE; it runs BEFORE the turn is recorded, so what the
     /// caller is served and what the trajectory holds are the same bytes, and
     /// before the store-wide byte ceiling is checked, so the check can measure
     /// the whole turn it admits. It renders a body and writes nothing, so a turn
     /// refused after it ran leaves the store exactly as it was. The answer is
     /// the [`ServedTurn`] — the response alone, never a copy of the caller's own
     /// payload, which is retained exactly once.
+    ///
+    /// A body that could not be rendered whole captures NOTHING: there is no
+    /// complete answer to serve, so a partial one is neither answered nor
+    /// retained, and the caller is reported the failure
+    /// ([`TurnNotCaptured::BodyNotRendered`]) instead of a success.
     ///
     /// `respond` runs while the store this method writes is LOCKED (the guard
     /// [`serve_sampling_turn`] takes), so it renders its bytes from what it was
@@ -428,9 +434,9 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
         &mut self,
         request: &TurnRequest<'_>,
         respond: F,
-    ) -> Result<ServedTurn, AppendRefusal>
+    ) -> Result<ServedTurn, TurnNotCaptured>
     where
-        F: FnOnce(usize) -> (Vec<u8>, String),
+        F: FnOnce(usize) -> Result<(Vec<u8>, String), ResponseBodyFailure>,
     {
         // The job a call names is the job its caller is running under, created in the
         // SageMaker control plane and resolved by the handler against the shared job
@@ -439,17 +445,18 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
         // (`trajectory_key`), and created on that pair's first turn.
         let key = trajectory_key(request.job_arn, request.trajectory_id);
         if !self.trajectories.contains_key(&key) && self.trajectories.len() >= MAX_TRAJECTORIES {
-            return Err(AppendRefusal::TrajectoryQuota);
+            return Err(AppendRefusal::TrajectoryQuota.into());
         }
         if let Some(existing) = self.trajectories.get(&key) {
             if existing.status != TrajectoryStatus::InProgress {
                 return Err(AppendRefusal::Sealed {
                     status: existing.status,
                     completion_status: existing.completion_status,
-                });
+                }
+                .into());
             }
             if existing.turns.len() >= MAX_TURNS_PER_TRAJECTORY {
-                return Err(AppendRefusal::TurnQuota);
+                return Err(AppendRefusal::TurnQuota.into());
             }
         }
         // The caller's payload is retained for the life of the process, so its
@@ -460,7 +467,8 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
         if request_bytes > MAX_TURN_BODY_BYTES {
             return Err(AppendRefusal::BodyTooLarge {
                 bytes: request_bytes,
-            });
+            }
+            .into());
         }
         // The position the turn would take is what `respond` is handed, and it is
         // known before anything is written — the turns the trajectory already holds —
@@ -469,7 +477,12 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
             .trajectories
             .get(&key)
             .map_or(0, |trajectory| trajectory.turns.len());
-        let (response_body, response_content_type) = respond(index);
+        // A response body the emulator could not render WHOLE is reported, never
+        // served: the turn is not captured and nothing is written for it, so no
+        // caller is answered a success for a body known to be incomplete and no
+        // trajectory retains one.
+        let (response_body, response_content_type) =
+            respond(index).map_err(TurnNotCaptured::BodyNotRendered)?;
         // A captured turn retains BOTH halves, and both are what the counter below is
         // advanced by, so both are what the ceiling is measured against: a turn whose
         // request half alone would fit is still refused when the pair would pass the
@@ -480,7 +493,8 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
             return Err(AppendRefusal::RetainedBytesQuota {
                 bytes: turn_bytes,
                 retained: retained_before,
-            });
+            }
+            .into());
         }
         let served = ServedTurn {
             body: response_body.clone(),
@@ -560,6 +574,70 @@ pub struct ServedTurn {
     pub content_type: String,
     /// The turn's zero-based position in the trajectory.
     pub index: usize,
+}
+
+/// Why the emulator could not render the response body of a turn WHOLE, carrying
+/// the sentence it is reported with.
+///
+/// Rendering the answer is the emulator's own work and no part of it is the
+/// caller's choice, so a failure of it is not a refusal of the request: it is
+/// reported as the calling operation's modelled server error
+/// ([`SamplingRefusal::into_modelled_error`]), and the turn it was rendered for is
+/// not captured. An incomplete body is never served and never retained — a client
+/// that concatenates the chunks of a streamed completion would otherwise
+/// reconstruct text with a piece missing, under a `usage` describing text the
+/// stream did not deliver, and the stored turn would hold the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseBodyFailure {
+    message: String,
+}
+
+impl ResponseBodyFailure {
+    /// A failure reported with `message`.
+    #[must_use]
+    pub const fn new(message: String) -> Self {
+        Self { message }
+    }
+
+    /// The sentence this failure is reported with, consuming it.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        self.message
+    }
+
+    /// The sentence this failure is reported with.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// Why [`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::append_turn`]
+/// captured no turn: the trajectory's own state or an emulator bound refused it, or
+/// the response body it would have been served could not be rendered whole.
+///
+/// The two are different KINDS of answer — one is about the call, the other about
+/// this emulator — and each sampling operation reports them through different
+/// modelled errors, so they travel apart rather than as one worded sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnNotCaptured {
+    /// The trajectory's state, or an emulator bound, refused the turn.
+    Refused(AppendRefusal),
+    /// The response body could not be rendered whole, so there was nothing
+    /// complete to serve or to retain.
+    BodyNotRendered(ResponseBodyFailure),
+}
+
+impl From<AppendRefusal> for TurnNotCaptured {
+    fn from(refusal: AppendRefusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl From<ResponseBodyFailure> for TurnNotCaptured {
+    fn from(failure: ResponseBodyFailure) -> Self {
+        Self::BodyNotRendered(failure)
+    }
 }
 
 /// Why [`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::append_turn`]
@@ -939,18 +1017,31 @@ where
 pub const EMPTY_BODY_MESSAGE: &str = "Body must carry the inference request payload; it was empty.";
 
 /// Why a sampling call was not served, in the only terms the two sampling
-/// operations differ on when they report it: whether a quota was reached, and
-/// the sentence to report.
+/// operations differ on when they report it: WHICH class of their modelled
+/// errors the answer belongs to, and the sentence to report.
 ///
 /// Each operation renders this as one of its OWN modelled errors — a quota as
-/// its `ServiceQuotaExceededException`, anything else as its
-/// `ValidationException` — through [`SamplingRefusal::into_modelled_error`], the
-/// one place that branch is written: the decision lives here, beside the flag it
+/// its `ServiceQuotaExceededException`, a call this emulator could not serve as
+/// its `InternalServiceError`, anything else as its `ValidationException` —
+/// through [`SamplingRefusal::into_modelled_error`], the
+/// one place that branch is written: the decision lives here, beside the value it
 /// reads, and only the error enum is named at the handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SamplingRefusal {
     message: String,
-    quota: bool,
+    kind: SamplingRefusalKind,
+}
+
+/// Which class of a sampling operation's modelled errors a [`SamplingRefusal`]
+/// belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SamplingRefusalKind {
+    /// The request itself, or what it conflicts with.
+    Invalid,
+    /// A bound was reached.
+    Quota,
+    /// This EMULATOR could not serve the call; nothing about the request is wrong.
+    Internal,
 }
 
 impl SamplingRefusal {
@@ -958,7 +1049,7 @@ impl SamplingRefusal {
     fn invalid(message: String) -> Self {
         Self {
             message,
-            quota: false,
+            kind: SamplingRefusalKind::Invalid,
         }
     }
 
@@ -966,7 +1057,16 @@ impl SamplingRefusal {
     fn quota(message: String) -> Self {
         Self {
             message,
-            quota: true,
+            kind: SamplingRefusalKind::Quota,
+        }
+    }
+
+    /// A call this emulator could not serve — a failure of the server, not of the
+    /// request.
+    fn internal(message: String) -> Self {
+        Self {
+            message,
+            kind: SamplingRefusalKind::Internal,
         }
     }
 
@@ -974,7 +1074,14 @@ impl SamplingRefusal {
     /// conflicting with the trajectory's state.
     #[must_use]
     pub const fn is_quota(&self) -> bool {
-        self.quota
+        matches!(self.kind, SamplingRefusalKind::Quota)
+    }
+
+    /// Whether this is a failure of the EMULATOR rather than anything about the
+    /// request, which is what makes it a server error.
+    #[must_use]
+    pub const fn is_internal(&self) -> bool {
+        matches!(self.kind, SamplingRefusalKind::Internal)
     }
 
     /// The sentence this refusal is reported with, consuming the refusal.
@@ -984,31 +1091,33 @@ impl SamplingRefusal {
     }
 
     /// Report this refusal as one of the calling operation's OWN modelled
-    /// errors: a quota through `quota`, anything else through `invalid`, each
-    /// handed the sentence to report.
+    /// errors: a quota through `quota`, a call this emulator could not serve
+    /// through `internal`, anything else through `invalid`, each handed the
+    /// sentence to report.
     ///
-    /// The branch itself lives HERE, beside the flag that decides it, so a
-    /// sampling operation hands this its two error constructors and names
-    /// nothing but its own enum — neither of them can come to report a
-    /// non-quota refusal as something else while this module still owns which
-    /// refusal is which.
+    /// The branch itself lives HERE, beside the value that decides it, so a
+    /// sampling operation hands this its error constructors and names
+    /// nothing but its own enum — none of them can come to report a
+    /// non-quota refusal as something else, or a failure of this emulator as a
+    /// bad request, while this module still owns which refusal is which.
     #[must_use]
     pub fn into_modelled_error<E>(
         self,
         quota: impl FnOnce(String) -> E,
         invalid: impl FnOnce(String) -> E,
+        internal: impl FnOnce(String) -> E,
     ) -> E {
-        if self.quota {
-            quota(self.message)
-        } else {
-            invalid(self.message)
+        match self.kind {
+            SamplingRefusalKind::Quota => quota(self.message),
+            SamplingRefusalKind::Invalid => invalid(self.message),
+            SamplingRefusalKind::Internal => internal(self.message),
         }
     }
 }
 
 /// Serve one sampling call: the pre-flight and the capture that `Sample` and
 /// `SampleWithResponseStream` share, answering what was served or why it was
-/// refused.
+/// refused, or why this emulator could not serve it.
 ///
 /// The two operations reach the SAME state through this, so one trajectory can
 /// mix turns served by either of them and neither can drift from the other on
@@ -1034,6 +1143,12 @@ impl SamplingRefusal {
 /// [`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::append_turn`]
 /// refusing it — writing nothing — on the trajectory's own state and the
 /// emulator's bounds.
+///
+/// A `respond` that could not render the whole body is the one answer here that is
+/// about this EMULATOR rather than about the call
+/// ([`TurnNotCaptured::BodyNotRendered`]): it captures nothing and is reported as
+/// the calling operation's modelled server error, so an incomplete body is never
+/// answered as a success.
 pub fn serve_sampling_turn<Eng, F>(
     engine: &Eng,
     state: &::engine::ServiceState<ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState>,
@@ -1042,7 +1157,7 @@ pub fn serve_sampling_turn<Eng, F>(
 ) -> Result<ServedTurn, SamplingRefusal>
 where
     Eng: Send + Sync + 'static,
-    F: FnOnce(usize) -> (Vec<u8>, String),
+    F: FnOnce(usize) -> Result<(Vec<u8>, String), ResponseBodyFailure>,
 {
     if request.request_body.is_empty() {
         return Err(SamplingRefusal::invalid(EMPTY_BODY_MESSAGE.to_string()));
@@ -1055,15 +1170,23 @@ where
     state
         .lock()
         .append_turn(request, respond)
-        .map_err(|refusal| {
-            let message = refusal.message(request.trajectory_id);
-            if refusal.is_quota() {
-                SamplingRefusal::quota(message)
-            } else {
-                // Neither sampling operation models a `ConflictException`, so a
-                // request that conflicts with the trajectory's sealed state is
-                // refused with the client error they do model.
-                SamplingRefusal::invalid(message)
+        .map_err(|not_captured| match not_captured {
+            TurnNotCaptured::Refused(refusal) => {
+                let message = refusal.message(request.trajectory_id);
+                if refusal.is_quota() {
+                    SamplingRefusal::quota(message)
+                } else {
+                    // Neither sampling operation models a `ConflictException`, so a
+                    // request that conflicts with the trajectory's sealed state is
+                    // refused with the client error they do model.
+                    SamplingRefusal::invalid(message)
+                }
+            }
+            // Nothing the caller sent decides this one: the emulator undertook to
+            // serve a body and could not render it whole, which is the server's
+            // failure and is reported as one.
+            TurnNotCaptured::BodyNotRendered(failure) => {
+                SamplingRefusal::internal(failure.into_message())
             }
         })
 }
@@ -1385,54 +1508,106 @@ pub fn stream_chunk_documents(
     documents
 }
 
-/// The non-streaming response body for one captured turn.
+/// The sentence a sampling call is reported with when this emulator could not render
+/// the response body it undertook to serve.
+///
+/// It names WHICH part of the body could not be rendered and what the rendering said
+/// about it, and nothing the caller sent, because the condition is a property of this
+/// emulator's own rendering and of no value in the request — the same reason
+/// [`NO_STATE_STORE_MESSAGE`] names the emulator.
 #[must_use]
+pub fn unrendered_body_message(part: &str, cause: &str) -> String {
+    format!(
+        "the AgenticRFT runtime emulator could not render {part} of the inference response for \
+         this turn: {cause}"
+    )
+}
+
+/// How the non-streaming body's one document is named in [`unrendered_body_message`].
+const COMPLETION_DOCUMENT_PART: &str = "the completion document";
+
+/// One document of an inference response, encoded as the bytes it travels as, or why
+/// it could not be ([`unrendered_body_message`]).
+fn encode_document(
+    part: &str,
+    document: &serde_json::Value,
+) -> Result<Vec<u8>, ResponseBodyFailure> {
+    serde_json::to_vec(document).map_err(|error| {
+        ResponseBodyFailure::new(unrendered_body_message(part, &error.to_string()))
+    })
+}
+
+/// The frames the chunk documents of ONE streamed turn are delivered as: one
+/// [`PAYLOAD_PART_EVENT`] event per chunk, concatenated in order.
+///
+/// The frames are written by the shared seam every streaming data plane of this
+/// project frames an event body with
+/// (`service_common::event_stream::frame_payload_event`), so one chunk is one frame,
+/// announcing the media type that chunk is in ([`JSON_CONTENT_TYPE`]).
+///
+/// A chunk that cannot be encoded or framed stops the whole body: the frames before it
+/// are NOT answered, because a stream missing one chunk delivers text a client's
+/// concatenation of the deltas cannot reconstruct, under totals describing text it
+/// never received. The failure is reported instead ([`ResponseBodyFailure`]), and it
+/// names which chunk of how many it was.
+pub fn frame_stream_chunks(
+    documents: &[serde_json::Value],
+) -> Result<Vec<u8>, ResponseBodyFailure> {
+    let total = documents.len();
+    let mut body = Vec::new();
+    for (position, document) in documents.iter().enumerate() {
+        let part = format!("chunk {} of {total}", position + 1);
+        let payload = encode_document(&part, document)?;
+        let frame = ::service_common::event_stream::frame_payload_event(
+            PAYLOAD_PART_EVENT,
+            JSON_CONTENT_TYPE,
+            payload,
+        )
+        .map_err(|error| {
+            ResponseBodyFailure::new(unrendered_body_message(&part, &error.to_string()))
+        })?;
+        body.extend_from_slice(&frame);
+    }
+    Ok(body)
+}
+
+/// The non-streaming response body for one captured turn, or why it could not be
+/// rendered ([`ResponseBodyFailure`]).
 pub fn sample_response_body(
     job_arn: &str,
     trajectory_id: &str,
     index: usize,
     prompt: &[u8],
     created: SystemTime,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, ResponseBodyFailure> {
     let envelope = completion_envelope(job_arn, trajectory_id, index, prompt, created);
-    serde_json::to_vec(&envelope).unwrap_or_default()
+    encode_document(COMPLETION_DOCUMENT_PART, &envelope)
 }
 
 /// The streamed response body for one captured turn: the successive chunks of the
 /// same completion ([`stream_chunk_documents`]), each delivered as ONE
-/// [`PAYLOAD_PART_EVENT`] event of an event-stream body.
+/// [`PAYLOAD_PART_EVENT`] event of an event-stream body ([`frame_stream_chunks`]).
 ///
 /// That is the delivery the model documents for this member — "a series of PayloadPart
-/// events" — and the frames are written by the shared seam every streaming data plane
-/// of this project frames an event body with
-/// (`service_common::event_stream::frame_payload_event`), so one chunk is one frame,
-/// announcing the media type that chunk is in ([`JSON_CONTENT_TYPE`]) while the body as
-/// a whole carries the media type of an event-delivered body
-/// ([`EVENT_STREAM_CONTENT_TYPE`]).
-#[must_use]
+/// events" — under the media type an event-delivered body carries
+/// ([`EVENT_STREAM_CONTENT_TYPE`]), while each frame announces the media type its own
+/// chunk is in ([`JSON_CONTENT_TYPE`]).
+///
+/// `Err` when any chunk could not be rendered, so the caller of this is never handed a
+/// body with a chunk missing to serve as a success.
 pub fn sample_stream_response_body(
     job_arn: &str,
     trajectory_id: &str,
     index: usize,
     prompt: &[u8],
     created: SystemTime,
-) -> Vec<u8> {
-    let mut body = Vec::new();
-    for document in stream_chunk_documents(job_arn, trajectory_id, index, prompt, created) {
-        let payload = serde_json::to_vec(&document).unwrap_or_default();
-        match ::service_common::event_stream::frame_payload_event(
-            PAYLOAD_PART_EVENT,
-            JSON_CONTENT_TYPE,
-            payload,
-        ) {
-            Ok(frame) => body.extend_from_slice(&frame),
-            // Unreachable for the documents above — each a few hundred bytes, far
-            // inside the framing's own size limits — and a handler must not panic, so a
-            // frame that could not be encoded is traced rather than served half-written.
-            Err(error) => {
-                ::tracing::warn!(%error, "a streamed inference chunk could not be framed");
-            }
-        }
-    }
-    body
+) -> Result<Vec<u8>, ResponseBodyFailure> {
+    frame_stream_chunks(&stream_chunk_documents(
+        job_arn,
+        trajectory_id,
+        index,
+        prompt,
+        created,
+    ))
 }
+

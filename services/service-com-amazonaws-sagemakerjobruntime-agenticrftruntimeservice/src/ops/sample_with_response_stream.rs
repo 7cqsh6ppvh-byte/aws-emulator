@@ -128,7 +128,10 @@ fn quota_exceeded(message: String) -> SampleWithResponseStreamError {
 }
 
 /// This operation's own modelled 500 `InternalServiceError`, which is how it reports a
-/// store that answers nothing (`crate::state::require_service_state`).
+/// store that answers nothing (`crate::state::require_service_state`) and a chunk of
+/// the streamed body this emulator could not render or frame
+/// (`crate::state::ResponseBodyFailure`) — the two conditions that are failures of the
+/// emulator rather than of the request.
 fn internal_service_error(message: String) -> SampleWithResponseStreamError {
     SampleWithResponseStreamErrorModeled::InternalServiceError(InternalServiceError { message })
         .into()
@@ -207,23 +210,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 at: now,
             },
             |index| {
-                (
-                    crate::state::sample_stream_response_body(
-                        &job_arn,
-                        &trajectory_id,
-                        index,
-                        &prompt,
-                        now,
-                    ),
-                    crate::state::EVENT_STREAM_CONTENT_TYPE.to_string(),
+                crate::state::sample_stream_response_body(
+                    &job_arn,
+                    &trajectory_id,
+                    index,
+                    &prompt,
+                    now,
                 )
+                .map(|body| {
+                    (
+                        body,
+                        crate::state::EVENT_STREAM_CONTENT_TYPE.to_string(),
+                    )
+                })
             },
         )
         // The SAME decision `Sample` reports a refusal through — whether a
-        // refusal is a quota is settled once, beside the flag, by
+        // refusal is a quota, and whether it is this emulator's own failure
+        // rather than anything about the call, is settled once, beside the value
+        // that decides it, by
         // `crate::state::SamplingRefusal::into_modelled_error` — so all this
-        // operation adds is the pair of its OWN modelled errors.
-        .map_err(|refusal| refusal.into_modelled_error(quota_exceeded, validation))?;
+        // operation adds is the three of its OWN modelled errors. A chunk of the
+        // stream that could not be framed arrives here, and is reported as the
+        // modelled server error rather than served as a body with a chunk
+        // missing.
+        .map_err(|refusal| {
+            refusal.into_modelled_error(quota_exceeded, validation, internal_service_error)
+        })?;
 
         Ok(SampleWithResponseStreamOutput {
             content_type: Some(turn.content_type),

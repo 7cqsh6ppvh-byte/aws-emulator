@@ -126,7 +126,10 @@ fn quota_exceeded(message: String) -> SampleError {
 }
 
 /// This operation's own modelled 500 `InternalServiceError`, which is how it reports a
-/// store that answers nothing (`crate::state::require_service_state`).
+/// store that answers nothing (`crate::state::require_service_state`) and a response
+/// body this emulator could not render whole
+/// (`crate::state::ResponseBodyFailure`) — the two conditions that are failures of the
+/// emulator rather than of the request.
 fn internal_service_error(message: String) -> SampleError {
     SampleErrorModeled::InternalServiceError(InternalServiceError { message }).into()
 }
@@ -203,23 +206,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 at: now,
             },
             |index| {
-                (
-                    crate::state::sample_response_body(
-                        &job_arn,
-                        &trajectory_id,
-                        index,
-                        &prompt,
-                        now,
-                    ),
-                    crate::state::JSON_CONTENT_TYPE.to_string(),
-                )
+                crate::state::sample_response_body(&job_arn, &trajectory_id, index, &prompt, now)
+                    .map(|body| (body, crate::state::JSON_CONTENT_TYPE.to_string()))
             },
         )
-        // WHICH refusal is a quota is decided once, by the shared path that
-        // answers it (`crate::state::SamplingRefusal::into_modelled_error`); all
-        // this operation adds is the pair of its OWN modelled errors the
-        // sentence is reported through.
-        .map_err(|refusal| refusal.into_modelled_error(quota_exceeded, validation))?;
+        // WHICH refusal is a quota, and which answer is this emulator's own
+        // failure rather than anything about the call, is decided once, by the
+        // shared path that answers it
+        // (`crate::state::SamplingRefusal::into_modelled_error`); all
+        // this operation adds is the three of its OWN modelled errors the
+        // sentence is reported through — including the server error a body this
+        // emulator could not render whole is reported as, rather than serving an
+        // incomplete one.
+        .map_err(|refusal| {
+            refusal.into_modelled_error(quota_exceeded, validation, internal_service_error)
+        })?;
 
         Ok(SampleOutput {
             content_type: Some(turn.content_type),

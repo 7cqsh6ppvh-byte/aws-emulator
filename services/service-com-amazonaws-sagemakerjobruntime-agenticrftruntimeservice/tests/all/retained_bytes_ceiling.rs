@@ -78,7 +78,7 @@ fn retain_until_room_is(state: &mut ServiceState, job_arn: &str, room: usize) {
                     streamed: false,
                     at: SystemTime::now(),
                 },
-                |_| (vec![b'r'; add - 1], state::JSON_CONTENT_TYPE.to_string()),
+                |_| Ok((vec![b'r'; add - 1], state::JSON_CONTENT_TYPE.to_string())),
             )
             .expect("a seeding turn under the ceiling is captured");
     }
@@ -96,7 +96,7 @@ fn retain_until_room_is(state: &mut ServiceState, job_arn: &str, room: usize) {
 fn append_turn_with_room(
     request_bytes: usize,
     response_bytes: usize,
-) -> (ServiceState, Result<usize, state::AppendRefusal>) {
+) -> (ServiceState, Result<usize, state::TurnNotCaptured>) {
     let job_arn = minted_job_arn("AgentRFT", "retain-run");
     let mut store = ServiceState::default();
     retain_until_room_is(&mut store, &job_arn, ROOM);
@@ -113,10 +113,10 @@ fn append_turn_with_room(
                 at: SystemTime::now(),
             },
             |_| {
-                (
+                Ok((
                     vec![b's'; response_bytes],
                     state::JSON_CONTENT_TYPE.to_string(),
-                )
+                ))
             },
         )
         .map(|served| served.body.len());
@@ -179,14 +179,14 @@ fn the_ceiling_is_measured_against_both_halves_of_the_turn() {
             );
         } else {
             let expected = if request_bytes > state::MAX_TURN_BODY_BYTES {
-                state::AppendRefusal::BodyTooLarge {
+                state::TurnNotCaptured::Refused(state::AppendRefusal::BodyTooLarge {
                     bytes: request_bytes,
-                }
+                })
             } else {
-                state::AppendRefusal::RetainedBytesQuota {
+                state::TurnNotCaptured::Refused(state::AppendRefusal::RetainedBytesQuota {
                     bytes: turn_bytes,
                     retained: retained_before,
-                }
+                })
             };
             assert_eq!(
                 answer.as_ref().err(),

@@ -108,6 +108,13 @@ Do not add a second engine crate — the router and every service must share
 one `InMemoryEngine` type or the engine the router injects cannot be handed to this
 service's operations.
 
+A sampling call's response body is rendered by this crate, and a body it could not
+render WHOLE is reported as the calling operation's own modelled
+`500 InternalServiceError` (`state::ResponseBodyFailure`), with nothing captured: a
+client that concatenates the chunks of a streamed completion reconstructs exactly the
+text the one-document framing reports, so a body with a chunk missing is neither served
+as a success nor retained on the trajectory.
+
 ## Job resolution
 
 This service is a DATA plane: it serves the rollouts of an AgenticRFT job that is
