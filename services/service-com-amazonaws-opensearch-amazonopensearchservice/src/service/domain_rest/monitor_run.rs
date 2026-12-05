@@ -543,6 +543,8 @@ fn searched(
         searches: ::std::cell::Cell::new(0),
         notifications: ::std::cell::RefCell::new(Vec::new()),
         pending_run: ::std::cell::RefCell::new(None),
+        // A search names no ingest pipeline, so its own engine is one nothing stands up.
+        scripts: ::std::cell::RefCell::new(super::pipeline::Run::new()),
         // Nor any repository work: a search plans none.
         pending_snapshot: ::std::cell::RefCell::new(None),
         // A search owes no notification, so whether one could be handed over says nothing

@@ -232,6 +232,9 @@ pub mod dynamic_mapping;
 pub mod index_refresh;
 /// The blocks an index's own settings put on it, and what each of them refuses.
 pub mod index_blocks;
+/// The indexes the index-management plugin manages: the policy each was attached to, and
+/// the state machine the plugin runs over it.
+pub mod ism;
 /// Which CLUSTER properties a managed domain lets a client write.
 mod managed_cluster_settings;
 /// The by-query writes a cluster runs in the background — the task a `_delete_by_query` a

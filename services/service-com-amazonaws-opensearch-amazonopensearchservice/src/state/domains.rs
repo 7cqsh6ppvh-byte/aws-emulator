@@ -137,6 +137,14 @@ pub struct Domain {
     /// The index-management policies this domain holds, keyed by their policy id —
     /// unique on the cluster, so the id IS the key. See [`IsmPolicy`].
     pub ism_policies: BTreeMap<String, IsmPolicy>,
+    /// The indexes the index-management plugin MANAGES on this domain, keyed by the index
+    /// each manages — one policy per index, so the index's name IS the key. The plugin's
+    /// add API attaches one, its explain API reports it, its remove API detaches it, and the
+    /// CLOCK runs the policy's state machine over it
+    /// ([`Self::settle_managed_indexes`]) — all from THIS one record, so what the plugin
+    /// reports and what the index really carries cannot disagree. Bounded by the indexes one
+    /// domain may hold ([`INDEX_QUOTA`]), since a managed index is one of them.
+    pub managed_indexes: BTreeMap<String, ism::ManagedIndex>,
     /// What the ALERTING plugin holds on this domain: its monitors, the legacy destinations
     /// their actions can address, and the alerts their triggers left behind. Written and
     /// reported by that plugin's own API ([`crate::service::domain_rest`]), and run by
@@ -861,6 +869,13 @@ impl Domain {
         for index in self.indexes.values_mut() {
             index.settle_refresh(now);
         }
+        // And an index the index-management plugin MANAGES is owed the next run of its
+        // policy by that same clock: the plugin runs its job on its own schedule, so the
+        // state a policy has moved an index to — and the write block its `read_only` action
+        // put on it — are in place whether or not anybody looked
+        // ([`ism`]). Carried out after the refresh above, since what a
+        // transition's conditions read is what the index holds.
+        self.settle_managed_indexes(now);
         // An engine version upgrade is owed its completion by the same clock, on the
         // span the call that started it recorded: once that has passed the domain runs
         // the version it was upgraded to, and the advanced options that upgrade carried

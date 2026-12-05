@@ -125,7 +125,9 @@
 //! text produces through that chain
 //! ([`analyze`]), index templates and the component templates they are composed of
 //! ([`component_templates`]), ingest pipelines (declared, simulated and applied to a write
-//! that names one), the index-management plugin's policy API, the security plugin's
+//! that names one or whose target index names one of its own, [`write_pipelines`]),
+//! the index-management plugin's policy API and the MANAGED INDEXES a
+//! policy is attached to ([`ism`], [`state::ism`]), the security plugin's
 //! role and role-mapping API ([`security_records`]), its internal user database and account
 //! API ([`internal_users`]), its AUDIT CONFIGURATION — which of the decisions this plane
 //! takes about a request leave a record in the log group the domain publishes `AUDIT_LOGS`
@@ -1127,6 +1129,7 @@ fn answered<Eng: Send + Sync + 'static>(engine: &Eng, incoming: &Incoming<'_>) -
         searches: ::std::cell::Cell::new(0),
         notifications: ::std::cell::RefCell::new(Vec::new()),
         pending_run: ::std::cell::RefCell::new(None),
+        scripts: ::std::cell::RefCell::new(pipeline::Run::new()),
         pending_snapshot: ::std::cell::RefCell::new(None),
         can_notify: incoming.can_notify,
         internal_user,
@@ -1555,6 +1558,12 @@ struct Request<'a> {
     /// worker, and the report it answers replaces the placeholder the planning route
     /// returned ([`monitor_run`]). `None` for every request but an alerting execute.
     pending_run: ::std::cell::RefCell<Option<monitor_run::PendingRun>>,
+    /// The script engine THIS request's ingest pipelines compile into and run in: one
+    /// engine, one budget and one set of compiled programs for the whole request, so the
+    /// work a request's ingest scripts can do together is bounded whatever its body carries
+    /// ([`pipeline::Run`]). Stood up on the first script the request meets, so a request
+    /// whose pipelines declare none stands up none.
+    scripts: ::std::cell::RefCell<pipeline::Run>,
     /// The repository work this request PLANNED, for the step that performs it against the
     /// object store: it is performed once this service's store is released, because no call
     /// holds two service stores at once, and what it comes to REPLACES the placeholder the
@@ -1933,6 +1942,17 @@ fn serve_resolved(
             _ => wrong_method(request, "GET, POST"),
         },
         ["_plugins", "_ism", "policies", id] => ism_policy_request(domain, request, id, now),
+        // The plugin's MANAGED-INDEX routes: attaching a stored policy to an index,
+        // detaching it, and reading what the plugin has done with it. Each comes before the
+        // index-level arms below, and the reserved first segment keeps them out of the index
+        // name space either way.
+        ["_plugins", "_ism", "add", named] => ism::ism_add_request(domain, request, named, now),
+        ["_plugins", "_ism", "remove", named] => {
+            ism::ism_remove_request(domain, request, named)
+        }
+        ["_plugins", "_ism", "explain", named] => {
+            ism::ism_explain_request(domain, request, named)
+        }
         // The ALERTING plugin: the monitors a client writes, the runs of one, the alerts
         // they left, and the plugin's own legacy destinations. The reserved sub-paths come
         // before the arm that reads the segment as a monitor id, so neither is read as one.
@@ -2386,7 +2406,12 @@ fn write_conflict(
 /// bulk item are preprocessed by the same processors and refused by the same sentences. A
 /// pipeline the cluster does not hold, or a processor that cannot act on this document,
 /// refuses the write rather than storing the document unprocessed.
-fn apply_pipeline(domain: &Domain, id: &str, source: &mut Value) -> Result<(), Refusal> {
+fn apply_pipeline(
+    domain: &Domain,
+    request: &Request<'_>,
+    id: &str,
+    source: &mut Value,
+) -> Result<(), Refusal> {
     let Some(pipeline) = domain.ingest_pipelines.get(id) else {
         return Err(Refusal {
             status: 404,
@@ -2399,9 +2424,12 @@ fn apply_pipeline(domain: &Domain, id: &str, source: &mut Value) -> Result<(), R
         error_type: failed.error_type.to_string(),
         reason: failed.reason,
     };
-    let processors = pipeline::parse(&pipeline.definition).map_err(failed)?;
+    // The REQUEST's own script engine, so a pipeline carrying a `script` processor is
+    // compiled once and run under one budget however many documents this request pipelines.
+    let mut run = request.scripts.borrow_mut();
+    let processors = pipeline::parse(&pipeline.definition, &mut run).map_err(failed)?;
     for processor in &processors {
-        processor.apply(source).map_err(failed)?;
+        processor.apply(source, &mut run).map_err(failed)?;
     }
     Ok(())
 }
@@ -3013,7 +3041,7 @@ fn write_pipeline(domain: &mut Domain, request: &Request<'_>, id: &str) -> RtRes
         }
         Err(refusal) => return *refusal,
     };
-    if let Err(failed) = pipeline::parse(&definition) {
+    if let Err(failed) = pipeline::parse(&definition, &mut request.scripts.borrow_mut()) {
         return error(400, failed.error_type, &failed.reason);
     }
     if !domain.ingest_pipelines.contains_key(id)
@@ -3068,7 +3096,8 @@ fn simulate_pipeline(
     let Some(pipeline) = domain.ingest_pipelines.get(id) else {
         return pipeline_missing(id);
     };
-    let processors = match pipeline::parse(&pipeline.definition) {
+    let mut run = request.scripts.borrow_mut();
+    let processors = match pipeline::parse(&pipeline.definition, &mut run) {
         Ok(processors) => processors,
         Err(failed) => return error(400, failed.error_type, &failed.reason),
     };
@@ -3127,7 +3156,7 @@ fn simulate_pipeline(
         let mut steps = Vec::new();
         let mut failed = None;
         for processor in &processors {
-            match processor.apply(&mut source) {
+            match processor.apply(&mut source, &mut run) {
                 Ok(()) => {
                     // The document a processor LEFT is bounded by what an index takes, the
                     // same bound the write path applies to a pipelined document.
@@ -3704,17 +3733,21 @@ fn authorized_document_write(
         return refusal.response();
     }
     let address = domain.arn.clone();
-    // "pipeline: The pipeline ID for preprocessing documents": a write naming one is
-    // preprocessed by exactly the processors that pipeline declares, run by the same code
-    // the simulate API runs them with, and what is STORED is the document they left. A
+    // "pipeline: The pipeline ID for preprocessing documents": a write is preprocessed by
+    // exactly the processors the pipelines it resolves to declare — the one it named, or the
+    // index's own `index.default_pipeline` where it named none, and then the index's
+    // `index.final_pipeline` ([`write_pipelines`]) — run by the same code the simulate API
+    // runs them with, and what is STORED is the document they left. A
     // pipeline the cluster does not hold, or a processor that cannot act on this document,
     // refuses the write rather than storing the document unprocessed.
-    let processed = match request.parameter("pipeline") {
-        None => None,
-        Some(id) => match processed_source(domain, request, &id) {
+    let pipelines = write_pipelines(domain, index_name, request.parameter("pipeline").as_deref());
+    let processed = if pipelines.is_empty() {
+        None
+    } else {
+        match processed_source(domain, request, &pipelines) {
             Ok(processed) => Some(processed),
             Err(refusal) => return *refusal,
-        },
+        }
     };
     let write = ingest::DocumentWrite {
         domain: &address,
@@ -3856,11 +3889,11 @@ fn read_index_name(domain: &Domain, named: &str, id: &str) -> Option<String> {
 }
 
 /// The document bytes a write naming an ingest PIPELINE stores: the request's own source
-/// with every processor that pipeline declares applied, in the order it declares them.
+/// with every processor those pipelines declare applied, in the order they declare them.
 fn processed_source(
     domain: &Domain,
     request: &Request<'_>,
-    id: &str,
+    pipelines: &[String],
 ) -> Result<Vec<u8>, Box<RtResponse>> {
     let mut source = match request.json() {
         Ok(Some(source)) if source.is_object() => source,
@@ -3873,8 +3906,10 @@ fn processed_source(
         }
         Err(refusal) => return Err(refusal),
     };
-    apply_pipeline(domain, id, &mut source)
-        .map_err(|refusal| Box::new(refusal.response()))?;
+    for id in pipelines {
+        apply_pipeline(domain, request, id, &mut source)
+            .map_err(|refusal| Box::new(refusal.response()))?;
+    }
     ::serde_json::to_vec(&source).map_err(|failed| {
         Box::new(error(
             400,
@@ -3883,6 +3918,47 @@ fn processed_source(
         ))
     })
 }
+
+/// The ingest pipelines ONE write into `index_name` is preprocessed by, in the order they
+/// run — empty for a write no pipeline applies to.
+///
+/// "pipeline: the pipeline ID for preprocessing documents" is what a request names, and an
+/// index may name one of its own for every write into it: `index.default_pipeline` is "the
+/// default ingest pipeline for the index — if the final pipeline is defined, the default
+/// pipeline will run first", and `index.final_pipeline` is "the final ingest pipeline for
+/// the index", which runs AFTER whichever pipeline preprocessed the document. A request that
+/// names a pipeline itself names it INSTEAD of the index's default, and one that names
+/// [`PIPELINE_NONE`] asks for no default at all — which is how a producer writes one document
+/// past an index's own pipeline.
+///
+/// ONE reading, because every write path needs it: a single document write and a bulk item
+/// are preprocessed by the same pipelines, so neither can store a document the other would
+/// have rewritten.
+fn write_pipelines(domain: &Domain, index_name: &str, named: Option<&str>) -> Vec<String> {
+    let setting = |name: &str| {
+        domain
+            .indexes
+            .get(index_name)
+            .and_then(|index| state::setting_text(&state::index_settings(&index.schema), name))
+            .filter(|id| !id.is_empty() && id != PIPELINE_NONE)
+    };
+    let mut pipelines = Vec::new();
+    match named {
+        Some(PIPELINE_NONE) => {}
+        Some(named) if !named.is_empty() => pipelines.push(named.to_string()),
+        _ => pipelines.extend(setting(DEFAULT_PIPELINE_SETTING)),
+    }
+    pipelines.extend(setting(FINAL_PIPELINE_SETTING));
+    pipelines
+}
+
+/// The two index settings naming the pipelines above, each under the name it has below
+/// `index.`.
+const DEFAULT_PIPELINE_SETTING: &str = "default_pipeline";
+const FINAL_PIPELINE_SETTING: &str = "final_pipeline";
+
+/// The value a request and an index setting both name NO pipeline with.
+const PIPELINE_NONE: &str = "_none";
 
 /// The `_shards` summary a write answers with, computed from the index's own replica
 /// setting and the domain's node count: every copy the cluster asked for is `total`, and

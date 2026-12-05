@@ -331,14 +331,16 @@ fn index(
             &Refusal::of_illegal_argument("Validation Failed: 1: source is missing;"),
         );
     };
-    // The pipeline the action names, or the one the request named for every action.
+    // The pipeline the action names, or the one the request named for every action — and
+    // where neither names one, the pipelines the TARGET INDEX names of its own, exactly as a
+    // single-document write resolves them ([`super::write_pipelines`]).
     let named = action
         .meta
         .get("pipeline")
         .and_then(Value::as_str)
         .or(pipeline);
-    if let Some(named) = named {
-        if let Err(refusal) = apply_pipeline(domain, named, &mut source) {
+    for id in super::write_pipelines(domain, index_name, named) {
+        if let Err(refusal) = apply_pipeline(domain, request, &id, &mut source) {
             return failure(action, index_name, &refusal);
         }
     }

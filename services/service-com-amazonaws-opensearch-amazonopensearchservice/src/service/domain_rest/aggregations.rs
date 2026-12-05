@@ -34,14 +34,24 @@
 //! subset, reported inside the bucket beside its `doc_count`. A METRIC opens no bucket and so
 //! has no subset to aggregate over, which is why one carrying sub-aggregations is refused.
 //!
+//! The members of an aggregation body that name no TYPE are those two spellings of that
+//! section and the caller's own `meta` annotation, which the engine stores with the
+//! aggregation and answers back verbatim — so the "exactly one type" the engine requires is
+//! counted over the members that are left, and a `terms` carrying sub-aggregations names one
+//! type rather than two. A bucket aggregation also reports its buckets in the ORDER the
+//! request asks for ([`Order`]): the bucket's own count or key, or the single value one of its
+//! sub-aggregations computed over the bucket's documents.
+//!
 //! Every factor of the work one request causes is bounded, and so is their PRODUCT: how many
 //! aggregations one request may name ([`MAX_AGGREGATIONS`]), how deep they may nest
 //! ([`MAX_AGGREGATION_DEPTH`]), how many buckets ONE REQUEST may open over all of them together
-//! ([`MAX_BUCKETS`]) and how many per-document VALUES one request may read into them, at every
-//! level ([`MAX_VALUES_READ`]) — so neither the body a caller wrote, nor the documents the
+//! ([`MAX_BUCKETS`]), how many per-document VALUES one request may read into them, at every
+//! level ([`MAX_VALUES_READ`]), and how many bytes of ANNOTATION one request may carry
+//! ([`MAX_META_BYTES`]) — so neither the body a caller wrote, nor the documents the
 //! domain holds, nor the way the body nests one inside another can make one request unbounded.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ::serde_json::{json, Map, Value};
 use aws_smithy_runtime_api::http::Response as RtResponse;
@@ -74,6 +84,23 @@ const MAX_BUCKETS: usize = 1_000;
 /// is refused while it is being read rather than walked.
 const MAX_AGGREGATION_DEPTH: usize = 8;
 
+/// How many bytes of `meta` ANNOTATION one request may carry, over every aggregation it names
+/// and every level they nest.
+///
+/// The emulator's OWN bound, and the one that bounds the PRODUCT of the annotation and the
+/// buckets: an annotation is caller-supplied content answered back verbatim, and a
+/// sub-aggregation's annotation is answered back inside EVERY bucket its parent reports — so
+/// without a budget over the whole request, one annotation the size of a request body would be
+/// echoed once per bucket a request may open ([`MAX_BUCKETS`]) and a small request would answer
+/// with a very large body. Charged across the request as the section is read ([`one`]) and
+/// checked BEFORE the annotation is retained, so nothing past it is held and what one request's
+/// annotations can add to its answer is the product of two constants. Held once per aggregation
+/// and shared by every bucket's copy of it ([`Requested::meta`]), so the buckets a request
+/// opens multiply no annotation in this process's heap either. Sized well above any annotation
+/// a client labels a chart or a report with, and far below what the echoing could otherwise
+/// reach.
+const MAX_META_BYTES: usize = 4 * 1024;
+
 /// How many per-document VALUES one request may read into its aggregations, over every
 /// aggregation and every level they nest.
 ///
@@ -100,18 +127,35 @@ const DEFAULT_TERMS_SIZE: usize = 10;
 /// engine takes.
 const AGGS: [&str; 2] = ["aggs", "aggregations"];
 
+/// The member an aggregation carries the CALLER's own annotation under, which the engine
+/// stores with the aggregation and answers back verbatim beside what it computed.
+const META: &str = "meta";
+
 /// The member every aggregation below names the field it reads under.
 const FIELD: &str = "field";
 
 /// The member a `terms` aggregation names how many buckets it wants under.
 const SIZE: &str = "size";
 
+/// The member a `terms` aggregation names the order it reports its buckets in under.
+const ORDER: &str = "order";
+
+/// The two order paths that name the bucket itself rather than one of its
+/// sub-aggregations: how many documents fell in it, and the value it buckets.
+const ORDER_COUNT: &str = "_count";
+const ORDER_KEY: &str = "_key";
+
+/// The two directions an order may be taken in, as a request spells them.
+const ASCENDING: &str = "asc";
+const DESCENDING: &str = "desc";
+
 /// What one aggregation computes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     /// `terms`: "a multi-bucket aggregation where each bucket is a unique value for the
-    /// field it is run on", reporting the `size` most frequent of them.
-    Terms { size: usize },
+    /// field it is run on", reporting the `size` most frequent of them in the order the
+    /// request asked for.
+    Terms { size: usize, order: Order },
     /// `value_count`: how many values the selected documents hold for the field.
     Count,
     /// The single-value metrics over those values.
@@ -124,6 +168,45 @@ enum Kind {
     /// reading the single-value metrics take, reported together.
     Stats,
 }
+
+/// WHICH reading a `terms` aggregation orders its buckets by, and in which direction.
+///
+/// "The order of the buckets can be customized by setting the `order` parameter": the
+/// default is the documented one — the most frequent bucket first — and a request may order
+/// by the bucket's own key instead, or by the single value one of that aggregation's own
+/// sub-aggregations computed over the bucket's documents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Order {
+    /// `_count`: how many documents fell in the bucket.
+    Count(Direction),
+    /// `_key`: the value the bucket buckets.
+    Key(Direction),
+    /// The name of one of this aggregation's own sub-aggregations, ordered by the single
+    /// value it computes over each bucket.
+    Metric { name: String, direction: Direction },
+}
+
+/// Which way round an order is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Ascending,
+    Descending,
+}
+
+impl Direction {
+    /// `ordering`, as this direction reports it: an ascending order is the comparison
+    /// itself and a descending one is its reverse.
+    fn applied(self, ordering: ::std::cmp::Ordering) -> ::std::cmp::Ordering {
+        match self {
+            Self::Ascending => ordering,
+            Self::Descending => ordering.reverse(),
+        }
+    }
+}
+
+/// The order a `terms` aggregation reports its buckets in when the request names none:
+/// "by default, the returned buckets are sorted by their `doc_count` descending".
+const DEFAULT_ORDER: Order = Order::Count(Direction::Descending);
 
 /// The names those kinds are asked for under.
 const TERMS: &str = "terms";
@@ -169,6 +252,13 @@ struct Requested {
     name: String,
     field: String,
     kind: Kind,
+    /// The caller's own `meta` annotation, answered back beside what this aggregation
+    /// computed; `None` for an aggregation that carries none.
+    ///
+    /// Shared rather than owned, because a bucket aggregation's sub-aggregations are COPIED
+    /// into every bucket it opens ([`Bucket::subs`]): one annotation lives in this process
+    /// once however many buckets carry a copy of the aggregation that named it.
+    meta: Option<Arc<Value>>,
     /// The section this aggregation carries of its own, computed per bucket. Empty for an
     /// aggregation that carries none, and never non-empty for a metric, which opens no
     /// bucket to compute them over.
@@ -195,8 +285,9 @@ impl Aggregations {
             return Ok(Self::default());
         };
         let mut counted = 0_usize;
+        let mut annotated = 0_usize;
         Ok(Self {
-            requested: section(named, 0, &mut counted)?,
+            requested: section(named, 0, &mut counted, &mut annotated)?,
             opened: 0,
             read: 0,
         })
@@ -340,28 +431,40 @@ impl Requested {
         Ok(())
     }
 
-    /// What this one aggregation reports.
+    /// What this one aggregation reports, with the caller's own `meta` beside it where the
+    /// request carried one.
+    fn reported(&self) -> Value {
+        let mut reported = self.computed();
+        if let (Some(meta), Some(members)) = (self.meta.as_ref(), reported.as_object_mut()) {
+            members.insert(META.to_string(), Value::clone(meta));
+        }
+        reported
+    }
+
+    /// What this one aggregation COMPUTED.
     ///
-    /// A `terms` aggregation reports its buckets most frequent first, and a tie between two
-    /// equally frequent values is broken by the value itself — so one set of documents
-    /// reports the same buckets in the same order on every read. The documents whose value
+    /// A `terms` aggregation reports its buckets in the order the request asked for —
+    /// most frequent first where it asked for none — and a tie between two buckets is
+    /// broken by the value itself, so one set of documents reports the same buckets in the
+    /// same order on every read. The documents whose value
     /// fell outside the reported buckets are counted in `sum_other_doc_count`, which is what
     /// tells a caller there were more. Each bucket carries its own sub-aggregations' reports
     /// beside its `doc_count`, computed over the documents that fell in it.
-    fn reported(&self) -> Value {
-        match self.kind {
-            Kind::Terms { size } => {
+    fn computed(&self) -> Value {
+        match &self.kind {
+            Kind::Terms { size, order } => {
                 let mut ranked: Vec<(&String, &Bucket)> = self.observed.buckets.iter().collect();
                 ranked.sort_by(|(left_key, left), (right_key, right)| {
-                    right
-                        .count
-                        .cmp(&left.count)
-                        .then_with(|| left_key.cmp(right_key))
+                    ordered(order, left, right).then_with(|| left_key.cmp(right_key))
                 });
-                let other: usize = ranked.iter().skip(size).map(|(_, bucket)| bucket.count).sum();
+                let other: usize = ranked
+                    .iter()
+                    .skip(*size)
+                    .map(|(_, bucket)| bucket.count)
+                    .sum();
                 let buckets: Vec<Value> = ranked
                     .iter()
-                    .take(size)
+                    .take(*size)
                     .map(|(_, bucket)| {
                         let mut reported = Map::new();
                         reported.insert("key".to_string(), bucket.key.clone());
@@ -398,6 +501,64 @@ impl Requested {
             }),
         }
     }
+
+    /// The ONE number this aggregation computed, for an aggregation that computes one — the
+    /// reading a `terms` parent may order its buckets by. `None` for an aggregation that
+    /// computes no single value, and for a single-value metric that read no value at all.
+    fn single_value(&self) -> Option<f64> {
+        match self.kind {
+            #[allow(clippy::cast_precision_loss)]
+            Kind::Count => Some(self.observed.values as f64),
+            Kind::Min => self.observed.least,
+            Kind::Max => self.observed.greatest,
+            Kind::Sum => Some(self.observed.sum),
+            Kind::Avg => self.observed.average(),
+            Kind::Terms { .. } | Kind::Stats => None,
+        }
+    }
+
+    /// Whether this aggregation computes ONE number — which is what makes it a reading a
+    /// `terms` parent may order its buckets by ([`Requested::single_value`]).
+    fn single_value_kind(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Count | Kind::Min | Kind::Max | Kind::Sum | Kind::Avg
+        )
+    }
+}
+
+/// Where `left` sits relative to `right` under `order` — the ordering a `terms`
+/// aggregation ranks its buckets by, before the tie-break on the bucket's own key.
+///
+/// A bucket whose ordering sub-aggregation computed no value at all sorts BELOW every bucket
+/// that computed one, so a reading that is missing never displaces one that is there.
+fn ordered(order: &Order, left: &Bucket, right: &Bucket) -> ::std::cmp::Ordering {
+    match order {
+        Order::Count(direction) => direction.applied(left.count.cmp(&right.count)),
+        // The key itself, compared by the TEXT every value of a field is compared by, which
+        // is what the buckets are keyed on.
+        Order::Key(direction) => {
+            direction.applied(scalar_text(&left.key).cmp(&scalar_text(&right.key)))
+        }
+        Order::Metric { name, direction } => {
+            let read = |bucket: &Bucket| {
+                bucket
+                    .subs
+                    .iter()
+                    .find(|sub| &sub.name == name)
+                    .and_then(Requested::single_value)
+            };
+            let (left, right) = (read(left), read(right));
+            direction.applied(match (left, right) {
+                (Some(left), Some(right)) => {
+                    left.partial_cmp(&right).unwrap_or(::std::cmp::Ordering::Equal)
+                }
+                (Some(_), None) => ::std::cmp::Ordering::Greater,
+                (None, Some(_)) => ::std::cmp::Ordering::Less,
+                (None, None) => ::std::cmp::Ordering::Equal,
+            })
+        }
+    }
 }
 
 impl Observed {
@@ -413,12 +574,14 @@ impl Observed {
 /// The aggregations ONE `aggs` section names — the request's own, or the one a bucket
 /// aggregation carries for the documents of each bucket it opens.
 ///
-/// `counted` carries how many aggregations the whole section has named so far, so the bound is
-/// on the request rather than on one level of it, and `depth` is how deep this level sits.
+/// `counted` carries how many aggregations the whole section has named so far and `annotated`
+/// how many bytes of annotation it has carried, so both bounds are on the request rather than
+/// on one level of it, and `depth` is how deep this level sits.
 fn section(
     named: &Value,
     depth: usize,
     counted: &mut usize,
+    annotated: &mut usize,
 ) -> Result<Vec<Requested>, Box<RtResponse>> {
     let Some(named) = named.as_object() else {
         return Err(unreadable("[aggs] must be an object naming each aggregation"));
@@ -438,7 +601,7 @@ fn section(
                  names {counted}"
             )));
         }
-        requested.push(one(name, definition, depth, counted)?);
+        requested.push(one(name, definition, depth, counted, annotated)?);
     }
     Ok(requested)
 }
@@ -450,19 +613,38 @@ fn one(
     definition: &Value,
     depth: usize,
     counted: &mut usize,
+    annotated: &mut usize,
 ) -> Result<Requested, Box<RtResponse>> {
     let Some(members) = definition.as_object() else {
         return Err(unreadable(&format!(
             "[{name}] must be an object naming the aggregation it asks for"
         )));
     };
-    // One member names the TYPE and one may name the section computed per bucket, in either
-    // order, so the two are told apart by name rather than by position.
+    // One member names the TYPE, and the RESERVED members name the section computed per
+    // bucket and the caller's own annotation — in any order, so each is told apart by name
+    // rather than by position. Only the members that are not reserved name a type, which is
+    // what makes a body carrying one type and a sub-aggregation section one that names
+    // exactly one type.
     let mut typed: Option<(&String, &Value)> = None;
     let mut nested: Option<&Value> = None;
+    let mut meta: Option<Arc<Value>> = None;
     for (member, value) in members {
         if AGGS.contains(&member.as_str()) {
             nested = Some(value);
+            continue;
+        }
+        if member == META {
+            // Charged and checked BEFORE the annotation is retained, over the whole request,
+            // so nothing past the budget is held whatever the section's shape
+            // ([`MAX_META_BYTES`]).
+            let bytes = ::serde_json::to_vec(value).map_or(usize::MAX, |rendered| rendered.len());
+            *annotated = annotated.saturating_add(bytes);
+            if *annotated > MAX_META_BYTES {
+                return Err(unreadable(&format!(
+                    "a request may carry at most {MAX_META_BYTES} bytes of [{META}]"
+                )));
+            }
+            meta = Some(Arc::new(value.clone()));
             continue;
         }
         if typed.replace((member, value)).is_some() {
@@ -478,6 +660,18 @@ fn one(
     };
     let empty = Map::new();
     let options = options.as_object().unwrap_or(&empty);
+    let bucketing = named.as_str() == TERMS;
+    // The sub-aggregations come first, because the ORDER a bucket aggregation may be read in
+    // can name one of them: an order path is checked against the section this aggregation
+    // really carries.
+    let subs = match nested {
+        // A metric opens no bucket, so there is no subset of the documents for a section
+        // under it to be computed over: it is refused rather than answered with the
+        // section left out.
+        Some(_) if !bucketing => return Err(no_sub_aggregations(name, named)),
+        Some(nested) => section(nested, depth.saturating_add(1), counted, annotated)?,
+        None => Vec::new(),
+    };
     let kind = match named.as_str() {
         TERMS => Kind::Terms {
             size: options
@@ -486,6 +680,7 @@ fn one(
                 .and_then(|size| usize::try_from(size).ok())
                 .unwrap_or(DEFAULT_TERMS_SIZE)
                 .min(MAX_BUCKETS),
+            order: requested_order(options.get(ORDER), &subs)?,
         },
         VALUE_COUNT => Kind::Count,
         MIN => Kind::Min,
@@ -508,19 +703,79 @@ fn one(
         name: name.to_string(),
         field: field.to_string(),
         kind,
-        subs: match nested {
-            // A metric opens no bucket, so there is no subset of the documents for a section
-            // under it to be computed over: it is refused rather than answered with the
-            // section left out.
-            Some(_) if !matches!(kind, Kind::Terms { .. }) => {
-                return Err(no_sub_aggregations(name, named))
-            }
-            Some(nested) => section(nested, depth.saturating_add(1), counted)?,
-            None => Vec::new(),
-        },
+        meta,
+        subs,
         observed: Observed::default(),
     })
 }
+
+/// The order a `terms` aggregation reports its buckets in, as `declared` asks for it —
+/// [`DEFAULT_ORDER`] where it asks for none.
+///
+/// "The order parameter can be used to specify ... `_count`, `_key`, or a sub-aggregation":
+/// an order is an object naming ONE path and the direction it is read in, and a request may
+/// name several, the first of which decides and the rest of which break its ties — this
+/// engine breaks every tie on the bucket's own key, so the first is what is read.
+///
+/// `subs` are the sub-aggregations this aggregation carries, which is what an order path that
+/// names one is checked against: a path naming nothing the aggregation computes a single value
+/// for is refused, rather than answered with the default order silently.
+fn requested_order(declared: Option<&Value>, subs: &[Requested]) -> Result<Order, Box<RtResponse>> {
+    let Some(declared) = declared else {
+        return Ok(DEFAULT_ORDER);
+    };
+    // A list of orders is read as its FIRST entry; the rest are the tie-breaks this engine
+    // takes on the key itself.
+    let first = match declared {
+        Value::Array(declared) => match declared.first() {
+            Some(first) => first,
+            None => return Ok(DEFAULT_ORDER),
+        },
+        other => other,
+    };
+    let Some((path, direction)) = first.as_object().and_then(|named| named.iter().next()) else {
+        return Err(unreadable(&format!(
+            "[{ORDER}] must be an object naming the path the buckets are ordered by"
+        )));
+    };
+    let direction = match direction.as_str() {
+        Some(ASCENDING) => Direction::Ascending,
+        Some(DESCENDING) => Direction::Descending,
+        // The engine reads the direction with its own sort-order reader, which takes those
+        // two words and refuses every other value with the text it was given.
+        _ => {
+            return Err(unreadable(&format!(
+                "Unknown SortOrder [{}]",
+                scalar_text(direction)
+            )))
+        }
+    };
+    match path.as_str() {
+        ORDER_COUNT => Ok(Order::Count(direction)),
+        ORDER_KEY => Ok(Order::Key(direction)),
+        // Any other path names one of this aggregation's own sub-aggregations, and ordering
+        // by one reads the SINGLE value it computed over each bucket — so a path naming a
+        // sub-aggregation that computes no single value, or none at all, is refused.
+        named
+            if subs
+                .iter()
+                .any(|sub| sub.name == named && sub.single_value_kind()) =>
+        {
+            Ok(Order::Metric {
+                name: named.to_string(),
+                direction,
+            })
+        }
+        named => Err(Box::new(error(
+            400,
+            AGGREGATION_EXECUTION_EXCEPTION,
+            &format!("Invalid aggregation order path [{named}]. Unknown aggregation [{named}]"),
+        ))),
+    }
+}
+
+/// The engine's error type for an aggregation it could not carry out as the request asked.
+const AGGREGATION_EXECUTION_EXCEPTION: &str = "aggregation_execution_exception";
 
 /// A metric's value as the engine answers it: the number it computed, and `null` for a metric
 /// that read no value to compute one from.

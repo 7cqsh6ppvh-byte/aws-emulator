@@ -859,6 +859,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cluster_settings: crate::state::ClusterSettings::default(),
             ingest_pipelines: BTreeMap::new(),
             ism_policies: BTreeMap::new(),
+            // A created domain's cluster manages no index: a policy has to be stored and
+            // then ATTACHED to one before the plugin runs anything.
+            managed_indexes: BTreeMap::new(),
             // A new domain holds no monitor, no alerting destination and no notification
             // channel either: the alerting and notifications plugins' own APIs are what
             // write them.

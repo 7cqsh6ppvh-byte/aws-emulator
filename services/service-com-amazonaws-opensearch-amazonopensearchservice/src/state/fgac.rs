@@ -69,6 +69,17 @@ pub const ACTION_GET_ISM_POLICY: &str = "cluster:admin/opendistro/ism/policy/get
 /// The action deleting one asks for.
 pub const ACTION_DELETE_ISM_POLICY: &str = "cluster:admin/opendistro/ism/policy/delete";
 
+/// The action ATTACHING one of those policies to an index asks for — the index-management
+/// plugin's managed-index actions, as its own action names spell them.
+pub const ACTION_ADD_ISM_POLICY: &str = "cluster:admin/opendistro/ism/managedindex/add";
+
+/// The action detaching it asks for.
+pub const ACTION_REMOVE_ISM_POLICY: &str = "cluster:admin/opendistro/ism/managedindex/remove";
+
+/// The action reading what the plugin has done with a managed index asks for.
+pub const ACTION_EXPLAIN_ISM_INDEX: &str =
+    "cluster:admin/opendistro/ism/managedindex/explain";
+
 /// The action writing an alerting MONITOR asks for, as the alerting plugin's own action
 /// names spell it.
 pub const ACTION_WRITE_MONITOR: &str = "cluster:admin/opendistro/alerting/monitor/write";

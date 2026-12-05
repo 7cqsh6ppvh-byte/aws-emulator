@@ -16,12 +16,31 @@
 //! something the other would not do.
 //!
 //! The processors served are the ones this engine can carry out over a JSON source — `set`,
-//! `rename`, `remove`, `convert`, `lowercase`, `uppercase` and `trim`. A declaration naming
-//! any other type is REFUSED when the pipeline is written, with the engine's own sentence for
-//! a processor type it does not register, rather than stored and silently skipped: a pipeline
-//! that is accepted is a pipeline that runs whole.
+//! `rename`, `remove`, `convert`, `lowercase`, `uppercase`, `trim` and `script`. A declaration
+//! naming any other type is REFUSED when the pipeline is written, with the engine's own
+//! sentence for a processor type it does not register, rather than stored and silently
+//! skipped: a pipeline that is accepted is a pipeline that runs whole.
+//!
+//! # The `script` processor's source is EXECUTED
+//!
+//! `script` "runs an inline or stored script on incoming documents": the script is handed the
+//! document under `ctx` and MUTATES it, so what the processor leaves is the document the
+//! script left. Nothing here reads the script's text — it is compiled by the bounded engine
+//! embedded in this process ([`crate::state::scripting`]) and run over the document — so a
+//! derived field is what the caller's own source computed and a source this cluster cannot
+//! compile is refused where the engine refuses one: when the pipeline is DECLARED, since that
+//! is where its processors are read.
+//!
+//! One [`Run`] is one REQUEST's engine ([`Run::ran`]): every script of that request is
+//! compiled into it once and run in it, so the ceilings the engine applies — its wall clock,
+//! its step budget and its memory — bound the whole request however many documents it carries
+//! and however many pipelines it names.
 
-use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+use serde_json::{json, Map, Value};
+
+use crate::state::scripting::{Budget, Program, Ran, BINDINGS};
 
 /// Why a pipeline could not be declared, or could not be run over a document: the engine's
 /// own error type and the sentence it states.
@@ -94,6 +113,15 @@ enum Action {
         ignore_missing: bool,
         to: ConvertType,
     },
+    /// `script`: "runs an inline or stored script on incoming documents". The script is run
+    /// over the document under `ctx` and what it leaves is what the processor leaves.
+    Script {
+        /// The caller's own source, held as it was written and handed to the engine
+        /// unchanged — never read.
+        script: String,
+        /// The `params` the declaration put in the script's scope.
+        params: Value,
+    },
 }
 
 /// The type a `convert` processor converts a field's value to.
@@ -141,13 +169,169 @@ const TEXT_PROCESSORS: [(&str, TextChange); 3] = [
     ("trim", TextChange::Trim),
 ];
 
+/// The processor type whose source this cluster EXECUTES, and the members its declaration
+/// names.
+const SCRIPT: &str = "script";
+const SOURCE: &str = "source";
+const LANG: &str = "lang";
+const PARAMS: &str = "params";
+const ID: &str = "id";
+
+/// The language this cluster's script engine registers, which is also the one a script that
+/// names no language is read as: "Painless is the default language for scripts". The one
+/// spelling of it this crate holds, so the two surfaces that run a script cannot disagree
+/// about which language they register.
+const PAINLESS_LANG: &str = crate::state::alerting::PAINLESS_LANG;
+
+/// The name the document is in scope under inside a script: "the ingest document is
+/// accessible through the `ctx` variable".
+const CTX: &str = "ctx";
+
+/// What a stop of this request's script budget calls the scripts it stopped.
+const SUBJECT: &str = "the ingest scripts of this request";
+
+/// The engine's error type for a script that could not be compiled or raised while running,
+/// and the two reasons it carries for the two — the same pair every surface of this crate
+/// that runs a caller's script reports.
+const SCRIPT_EXCEPTION: &str = "script_exception";
+const COMPILE_ERROR: &str = "compile error";
+const RUNTIME_ERROR: &str = "runtime error";
+
+/// ONE REQUEST's ingest-script engine: the scripts its pipelines declare, compiled once, and
+/// the budget every one of them is run under.
+///
+/// Held per request rather than per pipeline application, so a bulk load naming a pipeline on
+/// every item compiles each script once and spends ONE budget over the whole request — the
+/// work a request's scripts can do together is bounded whatever the body carries. The engine
+/// is stood up on the FIRST script a request meets, so a request whose pipelines declare none
+/// stands up none.
+#[derive(Debug, Default)]
+pub struct Run {
+    /// This request's engine and what its scripts may spend in it; `None` until a script
+    /// needs one.
+    budget: Option<Budget>,
+    /// The compiled programs of this request, keyed by the source they were compiled from —
+    /// so one source is compiled once however many processors and documents reach it.
+    compiled: BTreeMap<String, Program>,
+}
+
+impl Run {
+    /// The engine one request's ingest scripts share.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Compile `script` into this request's engine, or answer the refusal the engine gives a
+    /// source it cannot compile.
+    ///
+    /// Compiling RUNS the caller's own source through the engine's parser, so it happens off
+    /// the async worker serving the request, as every other step that performs caller source
+    /// does.
+    fn compile(&mut self, script: &str) -> Result<(), ProcessorError> {
+        if self.compiled.contains_key(script) {
+            return Ok(());
+        }
+        let budget = self
+            .budget
+            .get_or_insert_with(|| Budget::for_one_request(SUBJECT));
+        let compiled = super::monitor_run::off_the_async_worker(|| {
+            Program::compiled(budget, &prelude(), &answering_the_document(script))
+        });
+        match compiled {
+            Ok(program) => {
+                self.compiled.insert(script.to_string(), program);
+                Ok(())
+            }
+            Err(Ran::Raised(_)) => Err(ProcessorError {
+                error_type: SCRIPT_EXCEPTION,
+                reason: COMPILE_ERROR.to_string(),
+            }),
+            Err(Ran::Stopped(reason)) => Err(ProcessorError {
+                error_type: ILLEGAL_ARGUMENT_EXCEPTION,
+                reason,
+            }),
+            // A compile answers no value, so this cannot be reached; it is reported as the
+            // engine being unable to compile rather than as a document.
+            Err(Ran::Produced(_)) => Err(ProcessorError {
+                error_type: SCRIPT_EXCEPTION,
+                reason: COMPILE_ERROR.to_string(),
+            }),
+        }
+    }
+
+    /// Run `script` over `document` with `params` in scope, and answer the DOCUMENT the
+    /// script left.
+    ///
+    /// The program is the one [`Self::compile`] put in this request's engine; a script that
+    /// has not been compiled yet — a pipeline stored before this request began — is compiled
+    /// here first.
+    fn ran(
+        &mut self,
+        script: &str,
+        document: &Value,
+        params: &Value,
+    ) -> Result<Value, ProcessorError> {
+        self.compile(script)?;
+        let budget = self.budget.as_ref().ok_or_else(|| ProcessorError {
+            error_type: SCRIPT_EXCEPTION,
+            reason: COMPILE_ERROR.to_string(),
+        })?;
+        let program = self.compiled.get(script).ok_or_else(|| ProcessorError {
+            error_type: SCRIPT_EXCEPTION,
+            reason: COMPILE_ERROR.to_string(),
+        })?;
+        let bindings = json!({ CTX: document, PARAMS: params });
+        let ran = super::monitor_run::off_the_async_worker(|| program.ran(budget, &bindings));
+        match ran {
+            // The value the run produced IS the document the script left, since that is what
+            // the host asks it for ([`answering_the_document`]).
+            Ran::Produced(left) if left.is_object() => Ok(left),
+            // A script that replaced `ctx` with something that is not a document left no
+            // document to store, which is the argument failure it is.
+            Ran::Produced(_) => Err(ProcessorError {
+                error_type: ILLEGAL_ARGUMENT_EXCEPTION,
+                reason: format!("field [{CTX}] must hold the document the script leaves"),
+            }),
+            Ran::Raised(_) => Err(ProcessorError {
+                error_type: SCRIPT_EXCEPTION,
+                reason: RUNTIME_ERROR.to_string(),
+            }),
+            Ran::Stopped(reason) => Err(ProcessorError {
+                error_type: ILLEGAL_ARGUMENT_EXCEPTION,
+                reason,
+            }),
+        }
+    }
+}
+
+/// The host's own JS every ingest script is compiled with in front of it: what `ctx` and
+/// `params` ARE inside a script, read out of the bindings object the engine hands each run.
+fn prelude() -> String {
+    format!("const {CTX} = {BINDINGS}.{CTX}; const {PARAMS} = {BINDINGS}.{PARAMS};")
+}
+
+/// The caller's own source as an expression that answers the document it left.
+///
+/// An ingest script changes the document in `ctx` rather than producing a value, so the host
+/// runs the source and then asks for `ctx`: the caller's source is handed to the engine
+/// unchanged, inside a function of no arguments that closes over the same `ctx`, and the value
+/// the run produces is the document that source left behind.
+fn answering_the_document(script: &str) -> String {
+    format!("(function () {{\n{script}\n}})(), {CTX}")
+}
+
 /// The processors a pipeline's `processors` list declares, or the engine's refusal of the
 /// declaration.
 ///
 /// A pipeline declaring no `processors` at all declares none, which is a pipeline that
 /// changes nothing — the engine takes it. Anything else about the list that is not a list of
 /// single-entry objects is a declaration the engine will not read.
-pub fn parse(pipeline: &Value) -> Result<Vec<Processor>, ProcessorError> {
+///
+/// `run` is the REQUEST's script engine: a `script` processor's source is COMPILED here,
+/// because that is where the engine compiles it — when the pipeline is read — so a source
+/// this cluster cannot compile refuses the declaration rather than a later write.
+pub fn parse(pipeline: &Value, run: &mut Run) -> Result<Vec<Processor>, ProcessorError> {
     let declared = match pipeline.get("processors") {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Array(declared)) => declared,
@@ -168,7 +352,16 @@ pub fn parse(pipeline: &Value) -> Result<Vec<Processor>, ProcessorError> {
             ),
         });
     }
-    declared.iter().map(one).collect()
+    let processors: Vec<Processor> = declared
+        .iter()
+        .map(one)
+        .collect::<Result<Vec<Processor>, ProcessorError>>()?;
+    for processor in &processors {
+        if let Action::Script { script, .. } = &processor.action {
+            run.compile(script)?;
+        }
+    }
+    Ok(processors)
 }
 
 /// One processor of the list.
@@ -255,6 +448,35 @@ fn one(declared: &Value) -> Result<Processor, ProcessorError> {
                 ignore_missing: flag(options, "ignore_missing", false),
             },
         }),
+        SCRIPT => {
+            // "lang: the script language" — the cluster registers one engine, so a script
+            // naming another language is one no engine of this cluster can compile, and a
+            // script naming none is read in the default language.
+            let lang = options.get(LANG).and_then(Value::as_str).unwrap_or(PAINLESS_LANG);
+            if lang != PAINLESS_LANG {
+                return Err(ProcessorError {
+                    error_type: ILLEGAL_ARGUMENT_EXCEPTION,
+                    reason: format!("script_lang not supported [{lang}]"),
+                });
+            }
+            // "id: the ID of a stored script": this cluster stores no script, so a
+            // declaration naming one names a script its cluster state does not hold.
+            if let Some(id) = options.get(ID).and_then(Value::as_str) {
+                return Err(ProcessorError {
+                    error_type: ILLEGAL_ARGUMENT_EXCEPTION,
+                    reason: format!(
+                        "unable to find script [{id}] using lang [{lang}] in cluster state"
+                    ),
+                });
+            }
+            Ok(Processor {
+                kind: SCRIPT,
+                action: Action::Script {
+                    script: required_text(options, SOURCE)?,
+                    params: options.get(PARAMS).cloned().unwrap_or(Value::Null),
+                },
+            })
+        }
         "remove" => {
             // "field: Fields to be removed" — one name or a list of them.
             let fields = match options.get("field") {
@@ -321,7 +543,10 @@ impl Processor {
     }
 
     /// Run this processor over `source`, or answer the engine's refusal of the document.
-    pub fn apply(&self, source: &mut Value) -> Result<(), ProcessorError> {
+    ///
+    /// `run` is the REQUEST's script engine, which a `script` processor's source is run in and
+    /// which every other processor leaves untouched.
+    pub fn apply(&self, source: &mut Value, run: &mut Run) -> Result<(), ProcessorError> {
         match &self.action {
             Action::Set {
                 field,
@@ -404,6 +629,13 @@ impl Processor {
                     one => convert(&one, *to)?,
                 };
                 write_path(source, target_field, converted)
+            }
+            // The script is RUN over the document and what it left is the document: a derived
+            // field is what the caller's own source computed over the values the document
+            // carried, not something read off its text.
+            Action::Script { script, params } => {
+                *source = run.ran(script, source, params)?;
+                Ok(())
             }
         }
     }
