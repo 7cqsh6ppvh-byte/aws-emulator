@@ -718,12 +718,12 @@ fn json_text(value: &str) -> String {
 /// under `Principal`, the action and the bus ARN as the `Resource`, in that
 /// member order. `Principal` is "the 12-digit Amazon Web Services account ID
 /// that you are permitting to put events to your default event bus. Specify "*"
-/// to permit any account", and a NAMED account goes into the statement in the
-/// spelling a policy store writes an account principal in — that account's
-/// root-user ARN ([`rendered_principal`]) — while `*` stays the wildcard. The
-/// WILDCARD is rendered the way the policy language writes "every principal",
-/// the bare string `"*"` ([`WILDCARD_PRINCIPAL`]); a named account is an Amazon
-/// Web Services principal and is rendered under `AWS`. `condition` is
+/// to permit any account", and the value the request carried is what the
+/// statement states ([`rendered_principal`]): a NAMED account as the bare
+/// account id it was given as, the WILDCARD as the bare string `"*"`
+/// ([`WILDCARD_PRINCIPAL`]) the policy language writes "every principal" as. A
+/// named account is an Amazon Web Services principal and is rendered under
+/// `AWS`. `condition` is
 /// `Condition`'s `Type`, `Key` and `Value`, which "must contain Type, Key, and
 /// Value fields" and render as the IAM condition block
 /// `{<Type>: {<Key>: <Value>}}`.
@@ -769,22 +769,21 @@ pub const WILDCARD_PRINCIPAL: &str = "*";
 /// The policy language writes "every principal" as the bare string `"*"` and a
 /// NAMED principal as an object keyed by the kind of principal it is, so an
 /// account is an Amazon Web Services principal under `AWS` while the wildcard is
-/// the string itself. A WHOLE ACCOUNT — which is all
-/// `PutPermission$Principal` can name, "the 12-digit Amazon Web Services
-/// account ID that you are permitting", whose modelled pattern `^(\d{12}|\*)$`
-/// admits a bare account id and the wildcard alone — is written in the spelling
-/// a policy store canonically writes an account principal in, that account's
-/// root-user ARN
-/// ([`::service_common::iam_policy_principals::account_root_principal`]). That
-/// spelling is a FIXED POINT, so a document a client reads back and submits
-/// again as a whole `Policy` installs the same bytes.
+/// the string itself. The VALUE under `AWS` is the one the grant supplied,
+/// byte for byte: a statement this service assembles from a grant's members
+/// states the principal the request named, in no other spelling of the same
+/// account. `PutPermission$Principal` is "the 12-digit Amazon Web Services
+/// account ID that you are permitting", whose modelled `@length(max 12)` and
+/// pattern `^(\d{12}|\*)$` admit a bare account id and the wildcard alone, so a
+/// bare account id is all there is to write. Keeping it is a FIXED POINT, so a
+/// document a client reads back and submits again as a whole `Policy` installs
+/// the same bytes, and a client diffing `Statement[].Principal.AWS` against the
+/// account id it granted finds it.
 fn rendered_principal(principal: &str) -> String {
     if principal == WILDCARD_PRINCIPAL {
         return json_text(principal);
     }
-    let written = ::service_common::iam_policy_principals::account_root_principal(principal)
-        .unwrap_or_else(|| principal.to_string());
-    format!("{{\"AWS\":{}}}", json_text(&written))
+    format!("{{\"AWS\":{}}}", json_text(principal))
 }
 
 /// The policy a caller supplied as one whole document, or why it is not a
