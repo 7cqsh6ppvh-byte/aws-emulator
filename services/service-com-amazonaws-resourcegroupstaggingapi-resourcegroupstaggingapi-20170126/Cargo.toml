@@ -104,6 +104,10 @@ aws-smithy-cbor = "0.62.2"
 # `UntagResource` binds it to, so a key carrying a URI delimiter survives the
 # query string. Already in the lock as a transitive dependency.
 percent-encoding = "2.3"
+# An Amazon SNS CLIENT, so the suite that writes a topic's tags writes them the way a client
+# of this emulator does — through an AWS SDK's own serializer and signer rather than a body
+# the test spelled out. Already in the lock, used by the services that publish to a topic.
+aws-sdk-sns = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # Amazon EC2 Auto Scaling owns the Auto Scaling group an ECS capacity provider binds onto,
 # and ECS resolves that reference against this service's records, so the propagation suite
 # creates the group through its OWN API before creating the provider it tags.

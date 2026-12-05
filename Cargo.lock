@@ -21682,6 +21682,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-sns",
  "aws-smithy-cbor 0.62.2",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
