@@ -16,6 +16,8 @@
 //! ([`super::template::return_values`]) and why every call below addresses the bucket with
 //! it.
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 /// Amazon S3 Tables' signing name, from its model (`sigv4Name: s3tables`, service shape
@@ -214,18 +216,156 @@ pub(super) async fn update_table_bucket(
     Ok(Some(Created::default()))
 }
 
-/// One table bucket declaration less the property a call of its own carries: the half of it no
-/// Amazon S3 Tables call can change on a bucket that already exists, so a declaration that
+/// One table bucket declaration less the properties a call of its own carries: the half of it
+/// no Amazon S3 Tables call can change on a bucket that already exists, so a declaration that
 /// states one of these differently is reported as not applied.
+///
+/// Two properties are left out, because each has a call of its own on a bucket that exists:
+/// the maintenance block ([`put_unreferenced_file_removal`]) and the bucket's `Tags`, which
+/// reach that service through its own tagging calls ([`retag_s3tables_resource`], which every
+/// carried-forward resource goes through) — so a declaration that restates either is applied
+/// to the bucket the stack created rather than replacing it.
 fn table_bucket_fixed_properties(properties: &Value) -> Map<String, Value> {
     match properties {
         Value::Object(object) => object
             .iter()
-            .filter(|(property, _)| property.as_str() != S3TABLES_UNREFERENCED_FILE_REMOVAL)
+            .filter(|(property, _)| {
+                ![S3TABLES_UNREFERENCED_FILE_REMOVAL, S3TABLES_TAGS_PROPERTY]
+                    .contains(&property.as_str())
+            })
             .map(|(property, value)| (property.clone(), value.clone()))
             .collect(),
         _ => Map::new(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Amazon S3 Tables: the tags of a resource a stack already has
+// ---------------------------------------------------------------------------
+
+/// The property a table bucket's own tag set is declared under, which is the name the shared
+/// reader of a declared tag set looks for ([`tags_of`]).
+const S3TABLES_TAGS_PROPERTY: &str = "Tags";
+
+/// The URI all three tagging operations of Amazon S3 Tables are bound to
+/// (`/tag/{resourceArn}`), from that model's `@http` traits: `ListTagsForResource` reads the
+/// tags of the resource it addresses, `TagResource` writes them and `UntagResource` drops the
+/// keys its `tagKeys` query names.
+const S3TABLES_TAGS_URI: &str = "/tag";
+
+/// Those operations, as that model names them.
+const S3TABLES_LIST_TAGS_FOR_RESOURCE: &str = "ListTagsForResource";
+const S3TABLES_TAG_RESOURCE: &str = "TagResource";
+const S3TABLES_UNTAG_RESOURCE: &str = "UntagResource";
+
+/// The member the read answers a tag set under, and the one `TagResource` takes it as: both
+/// spell it `tags`, the MAP of tag key to value.
+const S3TABLES_TAGS_MEMBER: &str = "tags";
+
+/// The `@httpQuery` parameter `UntagResource` takes the keys to drop as (`tagKeys`, a LIST, so
+/// it travels as the parameter repeated once per key).
+const S3TABLES_TAG_KEYS_QUERY: &str = "tagKeys";
+
+/// Bring the tags of one Amazon S3 Tables resource a stack already has — the table bucket, or
+/// the table inside it — to the ones this deployment gives it, through that service's own
+/// `TagResource` and `UntagResource`.
+///
+/// Each create's `tags` map applies to the resource that call creates and to no resource that
+/// already exists — and a resource the stack ADOPTED was created by no call of this
+/// deployment's at all — so this is where the set a carried-forward resource must end up
+/// carrying is reconciled: for a deployment that changed the resource's own declared `Tags`
+/// ([`table_bucket_fixed_properties`]) as much as for one that changed only the stack's, and
+/// for the adoption that first brings a resource under this stack's management. The three
+/// records CloudFormation keeps about a resource it manages
+/// ([`super::provisioning::is_stack_provenance_tag`]) are part of that set, and this service
+/// takes a key in the reserved namespace on the in-process path a provisioning call reaches it
+/// over — so an adopted resource is stamped with them here and `ListTagsForResource` on its ARN
+/// answers with them.
+///
+/// ONE reconciliation for both types, because that tagging surface addresses every resource it
+/// tags by ARN and that ARN is each of those resources' physical id
+/// ([`table_bucket_name`]'s own handle, and the one `CreateTable` minted): the only thing
+/// either caller contributes is the resource, so neither can come to reconcile the same set
+/// differently. Which type is being re-tagged is the caller's statement
+/// ([`super::provisioning::Owner::retag`]).
+///
+/// What the resource must end up carrying is the declaration's own tag set beside the ones
+/// CloudFormation propagates ([`tags_of`]) — the same set the create applied — so a key in it
+/// the resource does not carry, or carries with another value, is written, and a key it carries
+/// that the set no longer states is dropped. Only a key CLOUDFORMATION itself gave the resource
+/// before this deployment (`applied_before`) is dropped: every other key was put on the
+/// resource through that service's own `TagResource`, and none of those is a deployment's to
+/// take away. Where the two sides already agree nothing is called at all, which is what makes
+/// this safe to ask on every deployment.
+///
+/// A resource Amazon S3 Tables no longer holds (`NotFoundException`, judged on the CODE) has no
+/// tags to reconcile, and neither has a record whose create answered no identity.
+pub(in crate::state) async fn retag_s3tables_resource(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+    applied_before: &BTreeSet<String>,
+) -> Result<(), Refusal> {
+    let resource_arn = resource.physical_resource_id.as_str();
+    if resource_arn.is_empty() {
+        return Ok(());
+    }
+    let uri = format!("{S3TABLES_TAGS_URI}/{}", percent_encoded(resource_arn));
+    let answered = match call_rest_json_named(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        S3TABLES_LIST_TAGS_FOR_RESOURCE,
+        "GET",
+        &uri,
+        None,
+    )
+    .await
+    {
+        Ok(answered) => answered,
+        Err(refusal) if refusal.code == S3TABLES_NOT_FOUND => return Ok(()),
+        Err(refusal) => return Err(refusal),
+    };
+    let held = reported_tag_map(&answered, S3TABLES_TAGS_MEMBER);
+    let (added, removed) = tag_delta(&held, &tags_of(declared, propagated));
+    if !added.is_empty() {
+        call_rest_json_named(
+            ctx,
+            S3TABLES_SIGNING_NAME,
+            region,
+            S3TABLES_TAG_RESOURCE,
+            "POST",
+            &uri,
+            Some(&serde_json::json!({
+                S3TABLES_TAGS_MEMBER: Value::Object(tags_as_map(&added)),
+            })),
+        )
+        .await?;
+    }
+    let dropped: Vec<&String> = removed
+        .iter()
+        .filter(|key| applied_before.contains(*key))
+        .collect();
+    if !dropped.is_empty() {
+        let keys = dropped
+            .iter()
+            .map(|key| format!("{S3TABLES_TAG_KEYS_QUERY}={}", percent_encoded(key)))
+            .collect::<Vec<String>>()
+            .join("&");
+        call_rest_json_named(
+            ctx,
+            S3TABLES_SIGNING_NAME,
+            region,
+            S3TABLES_UNTAG_RESOURCE,
+            "DELETE",
+            &format!("{uri}?{keys}"),
+            None,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Write the unreferenced-file-removal maintenance configuration a declaration states onto the

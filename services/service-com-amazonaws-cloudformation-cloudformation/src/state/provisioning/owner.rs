@@ -1440,6 +1440,31 @@ impl Owner {
             Self::Builtin(Provisioner::S3Bucket) => {
                 s3_bucket::retag(ctx, region, resource, declared, propagated).await
             }
+            // A table bucket's and a table's tags are Amazon S3 Tables' own
+            // `TagResource`/`UntagResource` over the ARN each is addressed by: each create's
+            // `tags` map applies to the resource that call creates and to no resource that
+            // already exists — a bucket the stack ADOPTED was created by no call of that
+            // service's at all — so this is where the set each is to end up carrying, the three
+            // records CloudFormation keeps about a resource it manages included, is reconciled
+            // ([`super::provisioner::s3_table_buckets::retag_s3tables_resource`], the one
+            // reconciliation both types share, since that service tags either by its ARN).
+            // The TABLE publishes no `Tags` property of its own, so the set it must carry is
+            // the one CloudFormation propagates to it; the BUCKET's own declared tags are part
+            // of its set.
+            Self::Builtin(Provisioner::S3TablesTableBucket)
+            | Self::Builtin(Provisioner::S3TablesTable) => {
+                Box::pin(
+                    crate::state::provisioner::s3_table_buckets::retag_s3tables_resource(
+                        ctx,
+                        region,
+                        resource,
+                        declared,
+                        propagated,
+                        applied_before,
+                    ),
+                )
+                .await
+            }
             Self::Builtin(provisioner) => {
                 // Boxed for the reason [`Self::create`]'s arm records.
                 Box::pin(provisioner.retag(ctx, region, resource, declared, propagated)).await
