@@ -125,11 +125,11 @@ const SHELL_ONLY_COMMANDS: &[&str] =
 /// answered as the capability this emulator is missing ([`Failure::UNSUPPORTED`]) rather than
 /// as a file that is not there.
 ///
-/// The interpreters and the archivers, compressors, stream editors and transfer programs a
+/// The interpreters and the archivers, compressors, field processors and transfer programs a
 /// Python runtime's image carries beside them. A name on neither this list nor the catalogs
 /// above is one nothing in the environment provides, which is the other answer.
 const PROGRAMS_WITHOUT_AN_ENGINE: &[&str] = &[
-    "python", "python2", "python3", "pip", "pip3", "perl", "ruby", "node", "npm", "java", "sed",
+    "python", "python2", "python3", "pip", "pip3", "perl", "ruby", "node", "npm", "java",
     "awk", "gawk", "tar", "gzip", "gunzip", "zip", "unzip", "bzip2", "xz", "curl", "wget",
     "openssl", "make", "git", "find", "xargs", "dd", "ps", "kill", "env", "nohup", "timeout",
 ];
@@ -808,7 +808,7 @@ mod tests {
         // that is missing: it is the capability this emulator has none of.
         for argv in [
             ::serde_json::json!(["python3", "-c", "print(1)"]),
-            ::serde_json::json!(["/usr/bin/sed", "-e", "s/a/b/"]),
+            ::serde_json::json!(["/usr/bin/awk", "-F:", "{print $1}"]),
         ] {
             let answered = asked(with_layer_program(argv.clone()));
             assert_eq!(

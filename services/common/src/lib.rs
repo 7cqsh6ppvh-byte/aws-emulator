@@ -801,6 +801,11 @@ pub mod posix_shell_printf;
 /// ONE input (a digest, a count, a selection) — so what a pipeline of them comes to follows
 /// from the bytes that went in.
 pub mod posix_shell_text_filters;
+/// The STREAM EDITOR among those filters (`sed`): the commands one script holds, the addresses
+/// that select the lines each runs on, and what a substitution's replacement may name — so a
+/// program that edits a value out of what a command reported reads the same value whichever
+/// session performs it.
+pub mod posix_shell_stream_editor;
 /// The `awk` utility that session performs: the PATTERN-ACTION LANGUAGE its program is written
 /// in, read and run by a maintained POSIX awk implementation over one input — for the allow-list
 /// of program forms whose whole work follows from the program's own text and the bytes of that

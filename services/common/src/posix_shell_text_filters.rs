@@ -90,6 +90,12 @@
 //!   `brush-parser` reads one with), whose operators, precedence and integer semantics are the
 //!   ones this language has at its own default scale ("scale … initial value … 0"), and whose
 //!   variables are the ones the input itself assigns.
+//! * `sed [-n] [-E] [-e SCRIPT] SCRIPT` — "a stream editor … used to perform basic text
+//!   transformations on an input stream": each line of its input as the script's commands leave
+//!   it. Which commands those are, which addresses select them and what a substitution's
+//!   replacement may name are stated beside this module ([`crate::posix_shell_stream_editor`]),
+//!   since a script of them is a language of its own; this module only invokes it over the ONE
+//!   input a filter reads.
 //!
 //! The option spellings and the output forms above are each utility's own, from the GNU
 //! coreutils manual (`wc`, `cut`, `head`, `tail`, `sort`, `uniq`, `tr`, `sha2 utilities`,
@@ -164,7 +170,13 @@ pub const TEXT_FILTER_COMMANDS: &[&str] = &[
     PASTE_COMMAND,
     CALCULATOR_COMMAND,
     DUMP_COMMAND,
+    EDITOR_COMMAND,
 ];
+
+/// The utility of [`TEXT_FILTER_COMMANDS`] that EDITS each line of its input — the stream
+/// editor, whose commands and whose own reading of them live beside this module
+/// ([`super::posix_shell_stream_editor`]), since a script of them is a language of its own.
+pub use super::posix_shell_stream_editor::EDITOR_COMMAND;
 
 /// The utility of [`TEXT_FILTER_COMMANDS`] that writes the BYTES of its input as numbers: "od —
 /// dump files in octal and other formats".
@@ -371,6 +383,8 @@ enum Work {
     Calculate,
     /// `od`, writing the bytes of its input as numbers.
     Dump(DumpWork),
+    /// `sed`, writing each line of its input as the script's commands leave it.
+    Edit(super::posix_shell_stream_editor::Script),
 }
 
 /// What one `od` invocation writes, and over which bytes of its input.
@@ -529,6 +543,16 @@ impl Filter {
         if name == GREP_COMMAND {
             return grep_filter(&options, &operands);
         }
+        // So does the stream editor, whose first operand is the script unless an option
+        // carried one, and whose input comes after it.
+        if name == EDITOR_COMMAND {
+            let (script, file) =
+                super::posix_shell_stream_editor::Script::read(&options, &operands)?;
+            return Some(Self {
+                work: Work::Edit(script),
+                file,
+            });
+        }
         // So does `tr`, whose operands are the character SETS it works over: it reads standard
         // input and never a file.
         if name == TRANSLATE_COMMAND {
@@ -618,6 +642,7 @@ impl Filter {
             Work::Paste(work) => Selection::wrote(pasted(work, input)),
             Work::Calculate => Selection::wrote(calculated(label, input)?),
             Work::Dump(work) => Selection::wrote(dumped(*work, input.as_bytes())),
+            Work::Edit(script) => Selection::wrote(script.performed(input)?),
         })
     }
 }
@@ -639,6 +664,9 @@ fn value_taking_options(name: &str) -> &'static [&'static str] {
         PASTE_COMMAND => &["-d", "--delimiters"],
         // `od`'s address base, its type string, and the bytes it reads and skips.
         DUMP_COMMAND => &["-A", "-t", "-N", "-j"],
+        // The stream editor's script, for the invocation that names it with an option rather
+        // than as its first operand.
+        EDITOR_COMMAND => super::posix_shell_stream_editor::VALUE_TAKING_OPTIONS,
         // `wc`'s counts and the checksum utilities take none.
         _ => &[],
     }
@@ -1000,6 +1028,23 @@ fn long_pattern(option: &str) -> Option<&str> {
         return None;
     }
     non_empty(option.strip_prefix("-e"))
+}
+
+/// `written` as the pattern source the engine reads, in the flavour a `-E` selects and the
+/// basic one every utility of this family reads by default — the ONE translation of those two
+/// flavours this workspace has, shared with the stream editor beside this module
+/// ([`super::posix_shell_stream_editor`]), so a pattern written for either utility matches the
+/// same text under both.
+#[must_use]
+pub fn expression_source(written: &str, extended: bool) -> Option<String> {
+    grep_pattern(
+        written,
+        if extended {
+            Flavour::Extended
+        } else {
+            Flavour::Basic
+        },
+    )
 }
 
 /// `written` as the pattern source the engine reads, for the flavour the invocation asked for,
