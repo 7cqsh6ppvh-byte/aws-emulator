@@ -139,7 +139,35 @@ async fn pool(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
-/// Create the local profile `username` in `user_pool_id`, with no password of its own.
+/// Create a pool where PASSWORDLESS sign-in is available — its `SignInPolicy` admits a
+/// first authentication factor other than the password — and return its minted
+/// `UserPoolId`.
+///
+/// That is the pool in which a create submitting no `TemporaryPassword` leaves the profile
+/// with no password at all: "to create a user with no password, omit this parameter or
+/// submit a blank value. You can only create a passwordless user when passwordless sign-in
+/// is available" (`AdminCreateUser.TemporaryPassword` in this service's model).
+async fn passwordless_pool(router: &MultiServiceRouter, name: &str) -> String {
+    let created = ok(
+        router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": name,
+            "Policies": {
+                "SignInPolicy": { "AllowedFirstAuthFactors": ["PASSWORD", "EMAIL_OTP"] },
+            },
+        }),
+    )
+    .await;
+    created["UserPool"]["Id"]
+        .as_str()
+        .expect("a minted pool id")
+        .to_string()
+}
+
+/// Create the local profile `username` in `user_pool_id`, with no password of its own —
+/// which is what a create submitting none leaves behind in a pool where passwordless
+/// sign-in is available ([`passwordless_pool`]).
 async fn user(router: &MultiServiceRouter, user_pool_id: &str, username: &str) {
     ok(
         router,
@@ -458,7 +486,7 @@ async fn a_second_link_is_refused_for_what_the_source_identity_resolves_to() {
 #[tokio::test]
 async fn a_profile_with_no_password_is_not_a_username_password_user() {
     let router = router();
-    let user_pool_id = pool(&router, "passwordless-pool").await;
+    let user_pool_id = passwordless_pool(&router, "passwordless-pool").await;
     provider(&router, &user_pool_id, "CorpSAML", "SAML").await;
     let source = identity("CorpSAML", "email", "grace@idp.example.test");
 

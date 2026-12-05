@@ -126,7 +126,7 @@ use service_common::validation::{
 };
 use service_common::validation_message::{
     envelope_over, in_hashed_enum_order, in_pattern_first_order, quoting_the_submitted_collection,
-    quoting_the_whole_submitted_value, valueless_clause,
+    quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
@@ -561,12 +561,12 @@ fn requirement_as_stated(violation: &Violation) -> Violation {
 /// order is [`in_pattern_first_order`], the tree's one statement of it; only the owned
 /// vector the renderers take is rebuilt here.
 ///
-/// A member the request submitted EMPTY is the one exception, and the recorded refusal of an
-/// empty `Username` is where it comes from: a value with no text at all is reported as
-/// missing the `@length` floor FIRST and as outside the expression second — the value that
-/// is not there before the form it does not have — which is also the clause pair that states
-/// no value at all ([`stated_clause`]). The lift is over that one clause of that one member,
-/// so every other member and every other requirement keep the order above.
+/// A member the request submitted EMPTY is the one exception, and the recorded refusals of
+/// an empty `Username` and of an empty `EmailSubject` are where it comes from: a value with
+/// no text at all is reported as missing the `@length` floor FIRST and as outside the
+/// expression second — the value that is not there before the form it does not have. The
+/// lift is over that one clause of that one member, so every other member and every other
+/// requirement keep the order above.
 ///
 /// Nothing but the order changes: each clause, its member path, the value it quotes and its
 /// requirement stay the ones [`requirement_as_stated`] and the framework's own walk wrote,
@@ -626,26 +626,20 @@ fn stated_report(violations: &[Violation]) -> Option<String> {
     envelope_over(&clauses)
 }
 
-/// The clause `violation` is stated as: the framework's own, with the VALUE half dropped
-/// where the request submitted no text to quote.
+/// The clause `violation` is stated as: the framework's own rendering, over the violation the
+/// renderings above left.
 ///
-/// Amazon Cognito's clause quotes the value a request carried at the refused member, and a
-/// member submitted EMPTY has none to quote: the recorded refusal of an empty `Username`
-/// states `Value at '<member>' failed to satisfy constraint: <requirement>`, with no `''`
-/// between them. The drop is [`valueless_clause`], which takes that half off the
-/// framework's own clause rather than spelling one here, so the requirement, the member path
-/// and the punctuation stay single-homed; a clause whose value half it cannot find keeps the
-/// framework's text rather than losing the clause.
+/// Amazon Cognito's clause quotes the value a request carried at the refused member,
+/// WHATEVER that value is — the recorded refusal of an `EmailSubject` submitted EMPTY states
+/// `Value '' at 'verificationMessageTemplate.emailSubject' …`, quoting the nothing that was
+/// sent — so no value half is dropped here. The one member class whose value this endpoint
+/// states nothing of is the one the model MARKS, and that is decided upstream, where the
+/// submitted value reaches no rendering at all
+/// ([`withholds_the_submitted_value`]): such a violation stays withheld, and the framework
+/// renders it as the member and the requirement alone.
 ///
-/// Every other clause is untouched: a value with text is quoted as this service quotes one
-/// ([`quoting_the_submitted_value`]), and an ABSENT member keeps the `Value null at …` the
-/// framework states an absence with.
+/// An ABSENT member keeps the `Value null at …` the framework states an absence with.
 fn stated_clause(violation: &Violation) -> String {
-    if submitted_nothing(violation) {
-        if let Some(stated) = valueless_clause(violation) {
-            return stated;
-        }
-    }
     violation.message()
 }
 

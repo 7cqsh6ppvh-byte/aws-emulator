@@ -547,8 +547,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::effective_email_configuration(input.email_configuration);
         pool.sms_configuration = input.sms_configuration;
         pool.verification_message_template =
-            crate::state::effective_verification_message_template(
+            crate::state::verification_message_template_of(
                 input.verification_message_template,
+                input.sms_verification_message,
+                input.email_verification_message,
+                input.email_verification_subject,
             );
         pool.user_attribute_update_settings =
             crate::state::effective_user_attribute_update_settings(
@@ -592,8 +595,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `UsernameConfiguration` are NOT members of this operation's input — they are
         // fixed when the pool is created — so this update leaves them as they are. The
         // input's `SmsVerificationMessage`, `EmailVerificationMessage` and
-        // `EmailVerificationSubject` are each documented as "no longer used", and the
-        // stored pool holds no such field, so they change nothing either.
+        // `EmailVerificationSubject` are each documented as "no longer used" in favour
+        // of the matching `VerificationMessageTemplate` member, which is the one stored
+        // setting they address, so they are stored with it above
+        // ([`crate::state::verification_message_template_of`]).
 
         // The pool changed, so its last-modified instant advances; its creation
         // instant does not.

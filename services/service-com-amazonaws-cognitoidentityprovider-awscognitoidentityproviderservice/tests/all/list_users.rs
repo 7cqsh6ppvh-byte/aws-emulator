@@ -624,9 +624,13 @@ async fn a_case_insensitive_pool_searches_its_usernames_without_case() {
             vec!["alice"],
         ),
         (
-            "an attribute that is no alias, which this setting does not reach",
+            // Every other searchable attribute matches without case whatever the pool's
+            // username configuration says: the documented catalog marks `username` and
+            // `status` case-sensitive and nothing else (`ListUsers.Filter`), which is the
+            // rule `list_users_filter_case_insensitivity.rs` asserts over that catalog.
+            "an attribute that is no alias, which matches without case anyway",
             "family_name = \"anderson\"",
-            vec![],
+            vec!["alice"],
         ),
     ] {
         let payload = ok(&router, "ListUsers", &search(&user_pool_id, Some(filter))).await;

@@ -372,22 +372,22 @@ impl Searched {
     /// Whether values of this attribute compare ignoring case, in a pool whose
     /// usernames are `case_sensitive`.
     ///
-    /// `cognito:user_status` is documented "(case-insensitive)" and `username`
-    /// and `status` "(case-sensitive)" (`ListUsers.Filter`); a pool configured
-    /// case-insensitive carries that over to "both `preferred_username` and
-    /// `email` alias ..., in addition to the `username` attribute"
-    /// (`UsernameConfigurationType.CaseSensitive`), so those three follow the
-    /// pool rather than the default.
+    /// The documented set of searchable attributes marks which comparisons are
+    /// case-SENSITIVE — `username` and `status` "(case-sensitive)" — and the rest
+    /// are not: `cognito:user_status` is marked "(case-insensitive)" and the
+    /// standard user attributes carry no such note (`ListUsers.Filter`, this
+    /// service's model), so a filter on an attribute VALUE matches whatever case
+    /// the value is stored in. The two attributes the documentation does mark
+    /// compare by their text, except that a pool configured case-insensitive
+    /// carries that over to "both `preferred_username` and `email` alias ..., in
+    /// addition to the `username` attribute"
+    /// (`UsernameConfigurationType.CaseSensitive`) — so the one marked attribute
+    /// the pool can loosen is the username.
     fn ignores_case(self, case_sensitive: bool) -> bool {
         match self {
-            Self::UserStatus => true,
+            Self::UserStatus | Self::Attribute(_) => true,
             Self::Username => !case_sensitive,
-            Self::Attribute(name)
-                if crate::state::CASE_INSENSITIVE_ALIAS_ATTRIBUTES.contains(&name) =>
-            {
-                !case_sensitive
-            }
-            _ => false,
+            Self::Enabled => false,
         }
     }
 }

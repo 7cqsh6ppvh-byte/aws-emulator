@@ -12,8 +12,10 @@
 //! only the order is this rule's.
 //!
 //! The rows carry a value with TEXT. A member the request submitted EMPTY is stated the
-//! other way round, and with no value at all, which is its own recorded refusal and its own
-//! suite (`empty_value_constraint_clause.rs`).
+//! other way round — the floor it falls short of before the expression it does not match —
+//! and a member the model marks `@sensitive` is stated with no value at all, each its own
+//! recorded refusal and its own suite (`empty_value_constraint_clause.rs`,
+//! `sensitive_member_refusal_values.rs`).
 //!
 //! The rows span what the rule generalises over: the member and the shape it targets
 //! (`UserPoolId` -> `UserPoolIdType`, `ClientId` -> `ClientIdType`, `Username` ->

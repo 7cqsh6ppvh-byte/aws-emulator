@@ -53,7 +53,8 @@ pub struct UserPool {
     pub email_configuration: EmailConfigurationType,
     pub sms_configuration: Option<SmsConfigurationType>,
     /// The templates this pool's verification messages are rendered from
-    /// ([`effective_verification_message_template`]).
+    /// ([`verification_message_template_of`]), which is where the three members
+    /// that carried the same templates before it are stored too.
     pub verification_message_template: VerificationMessageTemplateType,
     pub account_recovery_setting: Option<AccountRecoverySettingType>,
     /// Which attribute changes wait on verification
@@ -2404,9 +2405,16 @@ impl UserPool {
             auto_verified_attributes: non_empty(&self.auto_verified_attributes),
             alias_attributes: non_empty(&self.alias_attributes),
             username_attributes: non_empty(&self.username_attributes),
-            sms_verification_message: None,
-            email_verification_message: None,
-            email_verification_subject: None,
+            // The three members a pool's verification messages were configured with
+            // BEFORE `VerificationMessageTemplate` carried them ("this parameter is
+            // no longer used", each of them in this service's model) address the same
+            // stored setting as that template's `SmsMessage`, `EmailMessage` and
+            // `EmailSubject`, so a read of the pool reports each of them with the
+            // template value it mirrors, and reports nothing where the template
+            // carries nothing.
+            sms_verification_message: self.verification_message_template.sms_message.clone(),
+            email_verification_message: self.verification_message_template.email_message.clone(),
+            email_verification_subject: self.verification_message_template.email_subject.clone(),
             verification_message_template: Some(self.verification_message_template.clone()),
             sms_authentication_message: self.sms_authentication_message.clone(),
             user_attribute_update_settings: Some(self.user_attribute_update_settings.clone()),

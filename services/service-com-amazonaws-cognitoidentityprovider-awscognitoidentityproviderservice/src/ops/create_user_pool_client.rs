@@ -581,12 +581,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             read_attributes: input.read_attributes,
             write_attributes: input.write_attributes,
-            explicit_auth_flows: input.explicit_auth_flows.unwrap_or_else(|| {
-                crate::state::DEFAULT_EXPLICIT_AUTH_FLOWS
-                    .iter()
-                    .map(|flow| (*flow).to_string())
-                    .collect()
-            }),
+            explicit_auth_flows: crate::state::held_explicit_auth_flows(
+                input.explicit_auth_flows.clone().unwrap_or_else(|| {
+                    crate::state::DEFAULT_EXPLICIT_AUTH_FLOWS
+                        .iter()
+                        .map(|flow| (*flow).to_string())
+                        .collect()
+                }),
+            ),
             supported_identity_providers: input.supported_identity_providers,
             callback_urls: input.callback_ur_ls,
             logout_urls: input.logout_ur_ls,
@@ -628,15 +630,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&client_id)
             .ok_or_else(internal_error)?
             .to_user_pool_client_type();
-        // The one member of that rendering this create answers its OWN way: this
+        // The two members of that rendering this create answers its OWN way: this
         // response is the app-client configuration the REQUEST carried, so the
-        // permitted scopes come back as the sequence it was handed, while the pool
-        // holds that SET in the scope text's own order and every later READ of the
-        // app client states the order it holds it in. A request that permitted no
-        // scope at all configures none, so the member is absent either way
-        // ([`crate::state::configured_list`]).
+        // permitted scopes and the authentication flows come back as the sequence it
+        // was handed, while the pool holds each of those SETS in its own order —
+        // the scope text's for the scopes ([`crate::state::held_scopes`]) and the
+        // enumerated type's for the flows
+        // ([`crate::state::held_explicit_auth_flows`]) — and every later READ of the
+        // app client states the order it holds them in. A request that permitted no
+        // scope at all configures none, so that member is absent either way
+        // ([`crate::state::configured_list`]); a request that named no flow is
+        // configured with the documented default set, which this response states as
+        // the stored client holds it.
         stored.allowed_o_auth_scopes =
             crate::state::configured_list(input.allowed_o_auth_scopes.as_deref());
+        if input.explicit_auth_flows.is_some() {
+            stored.explicit_auth_flows =
+                crate::state::configured_list(input.explicit_auth_flows.as_deref());
+        }
         Ok(CreateUserPoolClientOutput {
             user_pool_client: Some(stored),
         })

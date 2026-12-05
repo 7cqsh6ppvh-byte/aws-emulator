@@ -273,10 +273,10 @@ async fn an_empty_pool_id_is_a_value_the_report_states_rather_than_an_absence() 
 
     // The empty string is a value a request DID carry, so it is reported as one: it breaks
     // both of the member's constraints (`UserPoolIdType` is `@length` 1..55 and
-    // `^[\w-]+_[0-9a-zA-Z]+$`), and the report states a clause for each — with no value
-    // between the two halves, there being no text to quote
-    // (`empty_value_constraint_clause.rs` is where that rule's rows live). What this test
-    // is about is that the empty string is not read as an absence.
+    // `^[\w-]+_[0-9a-zA-Z]+$`), and the report states a clause for each — quoting the
+    // nothing that was submitted (`empty_value_constraint_clause.rs` is where that rule's
+    // rows live). What this test is about is that the empty string is not read as an
+    // absence.
     let (status, payload) = call(&router, "GetCSVHeader", &json!({ "UserPoolId": "" })).await;
     let message = error_message(&payload);
     assert_eq!(
@@ -293,7 +293,7 @@ async fn an_empty_pool_id_is_a_value_the_report_states_rather_than_an_absence() 
         &format!("Member must satisfy regular expression pattern: {POOL_ID_PATTERN}"),
     ] {
         let stated =
-            format!("Value at 'userPoolId' failed to satisfy constraint: {requirement}");
+            format!("Value '' at 'userPoolId' failed to satisfy constraint: {requirement}");
         assert!(
             message.contains(&stated),
             "case {requirement:?}: the report must state {stated:?}, got {message:?}"

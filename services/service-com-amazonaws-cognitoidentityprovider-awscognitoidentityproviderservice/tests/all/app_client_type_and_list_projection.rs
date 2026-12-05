@@ -44,11 +44,14 @@ const REGULAR_CLIENT_TYPE: &str = "REGULAR";
 /// supporting: "If you don't specify a value for `ExplicitAuthFlows`, your app
 /// client supports `ALLOW_REFRESH_TOKEN_AUTH`, `ALLOW_USER_SRP_AUTH`, and
 /// `ALLOW_CUSTOM_AUTH`" (`smithy_query(query="shape",
-/// shape="UserPoolClientType")`, member `ExplicitAuthFlows`).
+/// shape="UserPoolClientType")`, member `ExplicitAuthFlows`) — reported in the
+/// order the app client HOLDS that set, which is `ExplicitAuthFlowsType`'s own
+/// declaration order (`app_client_held_auth_flow_order.rs`) rather than the order
+/// the sentence above lists the three values in.
 const DEFAULT_AUTH_FLOWS: &[&str] = &[
-    "ALLOW_REFRESH_TOKEN_AUTH",
-    "ALLOW_USER_SRP_AUTH",
     "ALLOW_CUSTOM_AUTH",
+    "ALLOW_USER_SRP_AUTH",
+    "ALLOW_REFRESH_TOKEN_AUTH",
 ];
 
 /// One emulator with just this service mounted.

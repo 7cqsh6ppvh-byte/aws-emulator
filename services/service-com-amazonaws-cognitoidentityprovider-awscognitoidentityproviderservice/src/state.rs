@@ -28,6 +28,8 @@ mod pool_resources;
 mod pool_region_role;
 /// The order a pool holds the OAuth scopes an app client may authorize in.
 mod scope_order;
+/// The order an app client holds its authentication flows in.
+mod explicit_auth_flow_order;
 /// The cross-member preconditions a user-pool write has to satisfy before the
 /// pool is stored.
 mod pool_preconditions;
@@ -170,6 +172,7 @@ pub use pool_resources::*;
 pub use refresh_token_jwe::*;
 pub use refresh_token_auth::*;
 pub use saml_signing_certificate::*;
+pub use explicit_auth_flow_order::*;
 pub use scope_order::*;
 pub use sessions::*;
 pub use software_tokens::*;
@@ -2915,6 +2918,38 @@ pub fn effective_verification_message_template(
     let mut template = requested.unwrap_or_default();
     if template.default_email_option.is_none() {
         template.default_email_option = Some(DEFAULT_EMAIL_OPTION.to_string());
+    }
+    template
+}
+
+/// The `VerificationMessageTemplate` a pool write leaves the pool with, from BOTH
+/// positions the one setting is submitted at: the template itself
+/// ([`effective_verification_message_template`]) and the three members that carried
+/// the same templates before it — `SmsVerificationMessage`,
+/// `EmailVerificationMessage` and `EmailVerificationSubject`, each "no longer used"
+/// (this service's model) in favour of `VerificationMessageTemplate.SmsMessage`,
+/// `.EmailMessage` and `.EmailSubject`.
+///
+/// One setting submitted at two positions is stored ONCE, so the pool holds the
+/// template the request configured however the request addressed it, and the
+/// template is what every read of the pool projects both positions from
+/// ([`UserPool::to_user_pool_type`]). The template member WINS where a request
+/// carries both: it is the member the service documents as the one in use.
+pub fn verification_message_template_of(
+    requested: Option<VerificationMessageTemplateType>,
+    sms_verification_message: Option<String>,
+    email_verification_message: Option<String>,
+    email_verification_subject: Option<String>,
+) -> VerificationMessageTemplateType {
+    let mut template = effective_verification_message_template(requested);
+    if template.sms_message.is_none() {
+        template.sms_message = sms_verification_message;
+    }
+    if template.email_message.is_none() {
+        template.email_message = email_verification_message;
+    }
+    if template.email_subject.is_none() {
+        template.email_subject = email_verification_subject;
     }
     template
 }

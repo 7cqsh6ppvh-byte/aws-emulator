@@ -9,8 +9,12 @@
 //!
 //! * EVERY value `ExplicitAuthFlowsType` declares is accepted by the two
 //!   operations that configure an app client, and the stored list round-trips
-//!   unchanged into the response and into a later read. The table below is that
-//!   whole value set, one row per member, so no member is refused as unknown.
+//!   into the response and into a later read — the create answering the sequence
+//!   the request carried and every read of the stored app client the order it
+//!   HOLDS the flows in, which is that enumerated type's declaration order
+//!   ([`held`], the rule `app_client_held_auth_flow_order.rs` asserts). The table
+//!   below is that whole value set, one row per member, so no member is refused
+//!   as unknown.
 //! * The one value the model documents as exclusive — `ALLOW_CLIENT_TOKEN_AUTH`,
 //!   which "is mutually exclusive with user authentication flows. It must be the
 //!   only authentication flow that you configure for the app client"
@@ -171,6 +175,22 @@ fn create_request(user_pool_id: &str, client_name: &str, flows: &[&str]) -> Valu
     })
 }
 
+/// `flows` in the order an app client HOLDS them, which every READ of it states:
+/// `ExplicitAuthFlowsType`'s own declaration order, which is the order
+/// [`MODELLED_AUTH_FLOWS`] lists the value set in and the rule
+/// `app_client_held_auth_flow_order.rs` asserts. A create's own response states the
+/// submitted sequence instead, because it is the configuration that request was handed.
+fn held(flows: &[&str]) -> Value {
+    let mut held: Vec<&str> = flows.to_vec();
+    held.sort_by_key(|flow| {
+        MODELLED_AUTH_FLOWS
+            .iter()
+            .position(|declared| declared == flow)
+            .unwrap_or(MODELLED_AUTH_FLOWS.len())
+    });
+    json!(held)
+}
+
 #[tokio::test]
 async fn every_modelled_auth_flow_is_accepted_and_round_trips() {
     let router = router();
@@ -211,14 +231,21 @@ async fn every_modelled_auth_flow_is_accepted_and_round_trips() {
         let client_name = format!("flow-client-{index}");
         // An empty row stands for "the member is absent", which is a different
         // request from one carrying an empty list.
-        let expected: Value = if flows.is_empty() {
-            json!([
+        //
+        // `expected` is what the CREATE answers — the configuration the request carried —
+        // and `expected_held` what every READ of the stored app client states: the
+        // enumerated type's declaration order ([`held`]). A request that named no flow is
+        // configured with the documented default set, which the create answers as the
+        // stored app client holds it.
+        let (expected, expected_held): (Value, Value) = if flows.is_empty() {
+            let defaults = held(&[
                 "ALLOW_REFRESH_TOKEN_AUTH",
                 "ALLOW_USER_SRP_AUTH",
-                "ALLOW_CUSTOM_AUTH"
-            ])
+                "ALLOW_CUSTOM_AUTH",
+            ]);
+            (defaults.clone(), defaults)
         } else {
-            json!(flows)
+            (json!(flows), held(flows))
         };
         let request = if flows.is_empty() {
             json!({
@@ -252,12 +279,12 @@ async fn every_modelled_auth_flow_is_accepted_and_round_trips() {
             "case {case:?}: GenerateSecret=true must mint a ClientSecret, got {secret:?}"
         );
 
-        // The response is the STORED client, so a later read renders the same list.
+        // Every READ of the stored client renders the list in the order it is HELD in.
         let described = described_client(&router, &user_pool_id, &client_id).await;
         assert_eq!(
             described.get("ExplicitAuthFlows"),
-            Some(&expected),
-            "case {case:?}: DescribeUserPoolClient must render ExplicitAuthFlows {expected}, got {:?}",
+            Some(&expected_held),
+            "case {case:?}: DescribeUserPoolClient must render ExplicitAuthFlows {expected_held}, got {:?}",
             described.get("ExplicitAuthFlows")
         );
         assert_eq!(
@@ -286,8 +313,8 @@ async fn every_modelled_auth_flow_is_accepted_and_round_trips() {
                 .clone();
             assert_eq!(
                 updated.get("ExplicitAuthFlows"),
-                Some(&expected),
-                "case {case:?}: UpdateUserPoolClient must store ExplicitAuthFlows {expected}, got {:?}",
+                Some(&expected_held),
+                "case {case:?}: UpdateUserPoolClient must store ExplicitAuthFlows {expected_held}, got {:?}",
                 updated.get("ExplicitAuthFlows")
             );
         }

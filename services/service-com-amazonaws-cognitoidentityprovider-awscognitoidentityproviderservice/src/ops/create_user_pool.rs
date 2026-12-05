@@ -412,8 +412,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::effective_email_configuration(input.email_configuration);
         pool.sms_configuration = input.sms_configuration;
         pool.verification_message_template =
-            crate::state::effective_verification_message_template(
+            crate::state::verification_message_template_of(
                 input.verification_message_template,
+                input.sms_verification_message,
+                input.email_verification_message,
+                input.email_verification_subject,
             );
         pool.account_recovery_setting = Some(crate::state::effective_account_recovery_setting(
             input.account_recovery_setting,

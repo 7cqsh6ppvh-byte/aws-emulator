@@ -12,6 +12,13 @@
 //! operation invokes with the `PostConfirmation_ConfirmSignUp` event
 //! ([`crate::state::lambda_triggers`]).
 //!
+//! A request presenting the `Session` its own registration handed out continues that
+//! exchange, and this call answers with it: the session an immediate sign-in of the
+//! now-confirmed user continues from
+//! ([`crate::state::SIGN_UP_CONFIRMED_STAGE`]). The code is what confirms the account, so a
+//! request presenting no such session confirms it just the same and offers no immediate
+//! sign-in.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -275,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the trigger it hands back is invoked: the function is another service's
         // and must not be waited on while every other request of this one waits for the
         // lock.
-        let dispatch = {
+        let (dispatch, session) = {
             let mut guard = state.lock();
             // This operation models no `UserPoolId`: the app client the request names is
             // what resolves the pool the user signed up in.
@@ -403,13 +410,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // call left them, under the lock they are read from.
             let pool = guard.pool(&user_pool_id).ok_or_else(internal_error)?;
             let user = pool.user(&username).ok_or_else(internal_error)?;
-            crate::state::lambda_triggers::post_confirmation(
+            let dispatch = crate::state::lambda_triggers::post_confirmation(
                 pool,
                 user,
                 crate::state::lambda_triggers::Confirmation::SignUp,
                 caller,
                 input.client_metadata.as_ref(),
-            )
+            );
+            // The exchange this confirmation continues: "the optional session ID from a
+            // `SignUp` API request" (`ConfirmSignUp.Session`), which the registration of
+            // this user through this app client handed out
+            // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_up_session`]).
+            // Answering the confirmation on it is what moves it to the stage an
+            // immediate sign-in of the now confirmed user continues from
+            // ([`crate::state::SIGN_UP_CONFIRMED_STAGE`]), and that session is what this
+            // call hands back. A request that presents no such session confirms the
+            // account just the same and offers no immediate sign-in.
+            let session = input
+                .session
+                .as_deref()
+                .filter(|token| {
+                    guard
+                        .sign_up_session(token, &user_pool_id, &input.client_id, &username, now)
+                        .is_some()
+                })
+                .and_then(|token| {
+                    guard
+                        .continue_session(token, crate::state::SIGN_UP_CONFIRMED_STAGE, None)
+                        .map(|_| token.to_string())
+                });
+            (dispatch, session)
         };
 
         if let Some(dispatch) = dispatch {
@@ -419,10 +449,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         Ok(ConfirmSignUpOutput {
-            // `Session` is only answered for a confirmation that carries one, to "sign
-            // in your user with the USER_AUTH flow" straight afterwards; this emulator
-            // starts no such session at sign-up, so there is none to continue.
-            session: None,
+            // "A session identifier that you can use to immediately sign in the confirmed
+            // user" (this operation's output in this service's model): the session the
+            // registration handed out, continued above — so it is answered exactly for a
+            // confirmation that presented one of this registration's own.
+            session,
         })
     }
 }

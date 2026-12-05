@@ -466,21 +466,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
             && crate::state::lambda_triggers::custom_message::configured(&pool.lambda_config)
                 .is_some();
         let delivers_invitation = hands_over_the_password || words_the_message;
-        // The credential the invitation carries: the one the request submitted, or — "if you
-        // don't specify a value, Amazon Cognito generates one for you"
-        // (`AdminCreateUser.TemporaryPassword`) — one the pool mints itself
-        // ([`crate::state::UserPool::generated_temporary_password`]). It is minted only
-        // where something is HANDED it: a password nothing can read would be a credential
-        // that does not exist, and a function asked for the wording of a message is handed
-        // the placeholder the credential travels in rather than the credential.
+        // The credential the created account signs in with: the one the request
+        // submitted, or — "if you don't specify a value, Amazon Cognito generates one for
+        // you" (`AdminCreateUser.TemporaryPassword`) — one the pool mints itself
+        // ([`crate::state::UserPool::generated_temporary_password`]). The one account
+        // created with NO password at all is the passwordless one: "to create a user with
+        // no password, omit this parameter or submit a blank value. You can only create a
+        // passwordless user when passwordless sign-in is available" (the same member), and
+        // what makes it available is the pool admitting a first authentication factor
+        // other than the password ([`crate::state::configures_choice_based_sign_in`]) — so
+        // a pool that admits none gives the account a password whether or not anything
+        // reads the invitation that would have carried it, which is what leaves the
+        // account's `UserStatusType` the `FORCE_CHANGE_PASSWORD` below and the password
+        // among the authentication factors it is configured for
+        // ([`crate::state::UserPool::configured_user_auth_factors`]).
         let temporary_password = match input
             .temporary_password
             .clone()
             .filter(|submitted| !submitted.is_empty())
         {
             Some(submitted) => Some(submitted),
-            None => hands_over_the_password.then(|| pool.generated_temporary_password()),
+            None => (!crate::state::configures_choice_based_sign_in(Some(&pool.policies)))
+                .then(|| pool.generated_temporary_password()),
         };
+        // What the invitation CARRIES: the credential is handed to a custom sender and to
+        // nothing else, and a function asked for the wording of a message is handed the
+        // placeholder the credential travels in rather than the credential.
+        let messaged_password = hands_over_the_password
+            .then(|| temporary_password.clone())
+            .flatten();
         // Every attribute written has to be one the pool's schema declares.
         let requested_attributes = input.user_attributes.clone().unwrap_or_default();
         let requested_names: Vec<String> = requested_attributes
@@ -686,7 +700,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
                 }),
                 invitation: delivers_invitation.then(|| Invitation {
                     username,
-                    temporary_password,
+                    temporary_password: messaged_password,
                     mediums: mediums.clone(),
                 }),
             });
@@ -786,10 +800,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
             // attributes above are its values, not values awaiting a
             // confirmation.
             pending_attributes: ::std::collections::BTreeMap::new(),
-            // A temporary password Amazon Cognito would have messaged to the user
-            // is minted only where the invitation that carries it is delivered
-            // (above): a password nothing can read would be a credential that
-            // does not exist. The status below is the same either way.
+            // The credential this account signs in with, generated where the request
+            // submitted none and the pool is no passwordless one (above). The status
+            // below is the same either way.
             password: temporary_password.clone(),
             password_permanent: false,
             // A user this call just created has had no password before the one
@@ -852,7 +865,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
             key,
             invitation: delivers_invitation.then(|| Invitation {
                 username: user.username.clone(),
-                temporary_password,
+                temporary_password: messaged_password,
                 mediums,
             }),
             user,

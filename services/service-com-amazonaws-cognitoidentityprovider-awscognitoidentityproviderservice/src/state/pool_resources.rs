@@ -581,6 +581,10 @@ pub struct UserPoolClient {
     pub token_validity_units: TokenValidityUnitsType,
     pub read_attributes: Option<Vec<String>>,
     pub write_attributes: Option<Vec<String>>,
+    /// The authentication flows this app client supports, in the order the app
+    /// client HOLDS that set — the enumerated `ExplicitAuthFlowsType`'s own
+    /// declaration order ([`crate::state::held_explicit_auth_flows`]) rather than
+    /// the sequence a request wrote.
     pub explicit_auth_flows: Vec<String>,
     pub supported_identity_providers: Option<Vec<String>>,
     pub callback_urls: Option<Vec<String>>,

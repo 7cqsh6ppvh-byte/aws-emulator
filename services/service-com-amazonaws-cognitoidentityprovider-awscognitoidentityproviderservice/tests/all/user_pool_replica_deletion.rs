@@ -598,13 +598,9 @@ async fn an_update_names_a_status_the_model_declares() {
         // `input_validation_refusal_wording.rs` asserts over the class of such
         // values. Bounded all the same, by the ceiling this service states from
         // its own model rather than by the framework's own 256-byte elision. A
-        // value submitted EMPTY has no text to quote, so its clause states none
+        // value submitted EMPTY is quoted as the nothing it is
         // (`empty_value_constraint_clause.rs`).
-        let stated = if status.is_empty() {
-            "Value at 'status'".to_string()
-        } else {
-            format!("Value '{status}' at 'status'")
-        };
+        let stated = format!("Value '{status}' at 'status'");
         assert!(
             message.contains(&stated),
             "case {status:?}: the refusal must state {stated:?}, got {payload}"

@@ -304,11 +304,15 @@ fn update_cases() -> Vec<UpdateCase> {
             }),
             expected: overriding(vec![
                 (
+                    // The flows are a SET the app client holds in
+                    // `ExplicitAuthFlowsType`'s own declaration order, which every read of
+                    // it states whatever sequence the request wrote
+                    // (`app_client_held_auth_flow_order.rs`).
                     "ExplicitAuthFlows",
                     json!([
-                        "ALLOW_USER_AUTH",
+                        "ALLOW_USER_PASSWORD_AUTH",
                         "ALLOW_REFRESH_TOKEN_AUTH",
-                        "ALLOW_USER_PASSWORD_AUTH"
+                        "ALLOW_USER_AUTH"
                     ]),
                 ),
                 (

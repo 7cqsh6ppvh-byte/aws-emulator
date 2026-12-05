@@ -39,7 +39,30 @@ pub enum SessionIssuer {
     /// challenge response" (`VerifySoftwareToken`'s output in this service's
     /// model) rather than to another verification.
     SoftwareTokenVerification,
+    /// `SignUp`: the session a registration hands out, which is the one "from a
+    /// `SignUp` API request" that a confirmation of that registration takes
+    /// (`ConfirmSignUp.Session`). It descends from no sign-in: the exchange it
+    /// carries is the registration's own confirmation, and only once that
+    /// confirmation has been answered on it is the session one "you can use to
+    /// immediately sign in the confirmed user" (`ConfirmSignUp`'s output, both in
+    /// this service's model).
+    SignUp,
 }
+
+/// The stage a session [`SessionIssuer::SignUp`] handed out is waiting on: the
+/// registration's own confirmation.
+///
+/// A session of a SIGN-IN waits on one of the challenges that sign-in serves, which
+/// is what a challenge response names and answers; this one waits on `ConfirmSignUp`
+/// instead, so the stage is named rather than borrowed from `ChallengeNameType` —
+/// no challenge response can name it, because the enumerated type declares no such
+/// value.
+pub const SIGN_UP_CONFIRMATION_STAGE: &str = "ConfirmSignUp";
+
+/// The stage such a session moves to once the confirmation HAS been answered on it:
+/// from then on it is the session an immediate sign-in of the confirmed user
+/// continues on (`ConfirmSignUp`'s output, `InitiateAuth.Session`).
+pub const SIGN_UP_CONFIRMED_STAGE: &str = "ConfirmSignUpAnswered";
 
 /// The sessions a call whose `Session` is "the session ID from a successful
 /// sign-in" (`AssociateSoftwareToken.Session` in this service's model)
@@ -123,6 +146,42 @@ impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderservice
             return Err(ChallengeSessionRefusal::UserCannotSignIn);
         }
         Ok(session)
+    }
+
+    /// Resolve the `Session` a confirmation of a registration presents: "the
+    /// optional session ID from a `SignUp` API request" (`ConfirmSignUp.Session` in
+    /// this service's model), for the app client `client_id` of the pool
+    /// `user_pool_id` and the user `username`, as of `now`.
+    ///
+    /// Answers the session only where the presented value resolves to one THIS
+    /// registration's `SignUp` handed out ([`SessionIssuer::SignUp`]) and is still
+    /// outstanding inside its validity window: the member is OPTIONAL and carries
+    /// the option of an immediate sign-in rather than the confirmation itself —
+    /// which is decided by the code the request presents — so a value naming no such
+    /// session offers that option and nothing else.
+    ///
+    /// A REPORTING resolution, like every other read of the session store: it moves
+    /// nothing but the expiry sweep that store owes at this instant
+    /// ([`Self::session`]).
+    pub fn sign_up_session(
+        &mut self,
+        token: &str,
+        user_pool_id: &str,
+        client_id: &str,
+        username: &str,
+        now: SystemTime,
+    ) -> Option<AuthSession> {
+        let session = match self.session(token, now) {
+            SessionLookup::Found(session) => session,
+            SessionLookup::Expired(_) | SessionLookup::Spent(_) | SessionLookup::Unknown => {
+                return None
+            }
+        };
+        let of_this_registration = session.issued_by == SessionIssuer::SignUp
+            && session.user_pool_id == user_pool_id
+            && session.client_id == client_id
+            && session.username == username;
+        of_this_registration.then_some(session)
     }
 
     /// Advance the stored session `token` to the challenge `challenge_name` that

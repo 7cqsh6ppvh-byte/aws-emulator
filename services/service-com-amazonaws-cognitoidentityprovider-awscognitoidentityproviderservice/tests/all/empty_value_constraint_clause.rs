@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a constraint refusal of this service states about a member the request submitted
-//! EMPTY, over the wire, driven exactly as an SDK drives it (`POST /` with
+//! What a constraint refusal of this service states about the VALUE the request submitted,
+//! over the wire, driven exactly as an SDK drives it (`POST /` with
 //! `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
 //!
-//! The rule under test: **a clause quotes the value the request carried only when that
-//! value has text — a member submitted as the empty string has none to quote, so its clause
-//! reads `Value at '<member>' failed to satisfy constraint: <requirement>` with no `''`
-//! between the two halves — and the `@length` FLOOR such a value falls short of is stated
-//! before the `@pattern` expression it does not match.** Everything else is unchanged: the
-//! envelope, the member path and the requirement are the ones every other clause carries, a
-//! value WITH text is quoted unless the model marks its member `@sensitive`, in which case
-//! the clause states no value whatever text it carried
-//! (`sensitive_member_refusal_values.rs`), the expression-first order holds either way
+//! The rule under test: **a clause quotes the value the request carried at the refused
+//! member — including the empty string, which is quoted as the nothing it is (`Value '' at
+//! '<member>' …`) — except where the model marks that member `@sensitive`, in which case
+//! the clause reads `Value at '<member>' failed to satisfy constraint: <requirement>` with
+//! no value between the two halves whatever that value was
+//! (`sensitive_member_refusal_values.rs` is that mark's own suite). The `@length` FLOOR an
+//! EMPTY value falls short of is stated before the `@pattern` expression it does not
+//! match.** Everything else is unchanged: the envelope, the member path and the requirement
+//! are the ones every other clause carries, a value that breaks more than its floor keeps
+//! the expression-first order
 //! (`clause_order_states_the_expression_first.rs`), and an ABSENT member keeps the
 //! `Value null at …` an absence is stated with.
 //!
@@ -22,10 +23,10 @@
 //! `Password` -> `PasswordType`, `TermsName` -> `TermsNameType`, an attribute's `Name` ->
 //! `AttributeNameType`, from `smithy_query(query="shape",shape="UsernameType,UserPoolIdType,\
 //! ClientIdType,GroupNameType,SecretHashType,PasswordType,TermsNameType,AttributeNameType")`),
-//! how many requirements the empty value breaks (a floor AND an expression, an expression
-//! alone where the model declares no floor above zero), whether the model marks the member
-//! `@sensitive`, where the member sits (a top-level member and a member inside a list
-//! element), and the operation carrying it.
+//! how many requirements the value breaks (a floor AND an expression, an expression
+//! alone where the model declares no floor above zero, a ceiling), whether the model marks
+//! the member `@sensitive`, where the member sits (a top-level member and a member inside a
+//! list element), and the operation carrying it.
 //!
 //! The harness is the one `log_delivery_configuration.rs` builds for this service, reached
 //! through the test crate root rather than copied.
@@ -65,13 +66,14 @@ fn validation_errors(clauses: &[String]) -> String {
     )
 }
 
-/// The clause a member with NO text to quote earns: the member and the requirement, and no
-/// value at all.
+/// The clause a member the model marks `@sensitive` earns: the member and the requirement,
+/// and no value at all, whatever value the request carried.
 fn valueless(path: &str, requirement: &str) -> String {
     format!("Value at '{path}' failed to satisfy constraint: {requirement}")
 }
 
-/// The clause a member whose value HAS text earns: that value, the member, the requirement.
+/// The clause every other member earns: the value the request carried, the member, the
+/// requirement.
 fn quoted(value: &str, path: &str, requirement: &str) -> String {
     format!("Value '{value}' at '{path}' failed to satisfy constraint: {requirement}")
 }
@@ -100,7 +102,7 @@ struct Row {
 }
 
 #[tokio::test]
-async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
+async fn an_empty_value_is_quoted_as_nothing_and_its_floor_stated_first() {
     let router = router();
 
     // The expressions, as this service quotes one: the modelled text without the
@@ -130,8 +132,8 @@ async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
             operation: "ListUserPoolClients",
             body: json!({ "UserPoolId": "" }),
             expected: validation_errors(&[
-                valueless("userPoolId", &at_least(1)),
-                valueless("userPoolId", &must_match(pool_id_expression)),
+                quoted("", "userPoolId", &at_least(1)),
+                quoted("", "userPoolId", &must_match(pool_id_expression)),
             ]),
         },
         Row {
@@ -139,8 +141,8 @@ async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
             operation: "DescribeUserPoolClient",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "ClientId": "" }),
             expected: validation_errors(&[
-                valueless("clientId", &at_least(1)),
-                valueless("clientId", &must_match(client_id_expression)),
+                quoted("", "clientId", &at_least(1)),
+                quoted("", "clientId", &must_match(client_id_expression)),
             ]),
         },
         Row {
@@ -148,12 +150,13 @@ async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
             operation: "GetGroup",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "GroupName": "" }),
             expected: validation_errors(&[
-                valueless("groupName", &at_least(1)),
-                valueless("groupName", &must_match(username_expression)),
+                quoted("", "groupName", &at_least(1)),
+                quoted("", "groupName", &must_match(username_expression)),
             ]),
         },
         Row {
-            case: "an empty secret hash beside well-formed required members",
+            case: "an empty secret hash beside well-formed required members, whose member the \
+                   model marks",
             operation: "SignUp",
             body: json!({
                 "ClientId": WELL_FORMED_CLIENT_ID,
@@ -167,7 +170,7 @@ async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
         },
         Row {
             case: "an empty password, whose declared floor is zero, so only its expression \
-                   is broken",
+                   is broken, and whose member the model marks",
             operation: "SignUp",
             body: json!({
                 "ClientId": WELL_FORMED_CLIENT_ID,
@@ -187,7 +190,8 @@ async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
                 "ClientId": WELL_FORMED_CLIENT_ID,
                 "TermsName": "",
             }),
-            expected: one_validation_error(&valueless(
+            expected: one_validation_error(&quoted(
+                "",
                 "termsName",
                 &must_match(terms_name_expression),
             )),
@@ -201,8 +205,9 @@ async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
                 "UserAttributes": [{ "Name": "", "Value": "jane@example.test" }],
             }),
             expected: validation_errors(&[
-                valueless("userAttributes.1.member.name", &at_least(1)),
-                valueless(
+                quoted("", "userAttributes.1.member.name", &at_least(1)),
+                quoted(
+                    "",
                     "userAttributes.1.member.name",
                     &must_match(attribute_name_expression),
                 ),
@@ -224,23 +229,18 @@ async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
             "case {:?}: expected {:?}, got {message:?}",
             row.case, row.expected
         );
-        assert!(
-            !message.contains("''"),
-            "case {:?}: an empty value is quoted nowhere in the report, got {message:?}",
-            row.case
-        );
     }
 }
 
 #[tokio::test]
-async fn a_value_with_text_keeps_the_half_it_quotes_and_the_order_it_is_stated_in() {
+async fn a_quoted_value_keeps_its_half_and_the_order_it_is_stated_in() {
     let router = router();
 
-    // The boundary of the rule: what it does NOT change. A value with text is quoted for a
-    // member the model does not mark `@sensitive`, however short that value is; a marked
-    // member's clause states no value whatever text it carried, which is the mark's rule and
-    // not this one (`sensitive_member_refusal_values.rs`); and a member breaking both its
-    // expression and a bound states the expression first either way.
+    // The boundary of the rule: what it does NOT change. A value is quoted however short it
+    // is, including one under its member's floor; a member the model marks states no value
+    // whatever text or nothing its own carried, which is the mark's rule and not this one
+    // (`sensitive_member_refusal_values.rs`); and a member breaking both its expression and
+    // a bound states the expression first either way.
     let short_session = "abcde";
     let over_long_username = format!("jane doe {}", "u".repeat(120));
     let over_long_pool_id = format!("us east 1_{}", "p".repeat(50));

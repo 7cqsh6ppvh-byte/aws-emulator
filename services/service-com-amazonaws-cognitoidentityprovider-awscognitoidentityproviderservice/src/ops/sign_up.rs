@@ -14,6 +14,11 @@
 //! it `CONFIRMED` with no code to answer, and one that failed registers nobody
 //! ([`crate::state::lambda_triggers::pre_sign_up`]).
 //!
+//! A registration that leaves the account owing its confirmation also starts the SESSION that
+//! confirmation can be answered on — the `Session` "you can pass to `ConfirmSignUp`" — bounded
+//! by the app client's own `AuthSessionValidity` like every other session of this service
+//! ([`crate::state::SessionIssuer::SignUp`]).
+//!
 //! The registration attempt this terminates is also an OBSERVATION of the app client it
 //! was made through, published into the pool's `AWS/Cognito` sign-up series
 //! ([`crate::state::auth_metrics`]).
@@ -425,6 +430,13 @@ struct IssuedCode {
 struct Planned {
     /// The pool the account would be registered in.
     user_pool_id: String,
+    /// The app client the registration was asked through, which the session this
+    /// registration hands out is issued FOR.
+    client_id: String,
+    /// How long a challenge session of that app client lasts
+    /// ([`crate::state::UserPoolClient::auth_session_validity`]), which bounds the
+    /// session this registration hands out.
+    session_validity: ::std::time::Duration,
     /// The key that pool would hold it under.
     key: String,
     /// The account itself, as the request and the pool's own configuration decided it.
@@ -482,6 +494,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
         {
             return Err(secret_hash_refused(defect, &input.client_id));
         }
+        let session_validity = client.auth_session_validity();
 
         // A pool whose `AdminCreateUserConfig` reserves user creation to
         // administrators registers nobody through this operation: "set to True if
@@ -744,6 +757,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
         );
         Ok(Planned {
             user_pool_id,
+            client_id: input.client_id.clone(),
+            session_validity,
             key,
             user,
             now,
@@ -767,6 +782,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
         };
         let Planned {
             user_pool_id,
+            client_id,
+            session_validity,
             key,
             mut user,
             now,
@@ -828,23 +845,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
         // Read back from the STORED user, so the response reports what a later read of
         // this pool reports.
         let stored = pool.users.get(&key).ok_or_else(internal_error)?;
+        let user_confirmed = stored.status == crate::state::UserStatus::Confirmed;
+        let user_sub = stored.sub.clone();
+        let username = stored.username.clone();
+        // `Session` is "a session Id that you can pass to `ConfirmSignUp` when you want
+        // to immediately sign in your user with the `USER_AUTH` flow after they complete
+        // sign-up" (this operation's output in this service's model): the registration
+        // that leaves an account OWING that confirmation starts the session the
+        // confirmation can be answered on, bounded by the app client's own
+        // `AuthSessionValidity` the way every other session of this service is. A
+        // registration that confirmed the account itself — a pre-sign-up function that
+        // bypassed the confirmation — leaves no confirmation to answer, so it starts no
+        // session either.
+        let session = (!user_confirmed).then(|| {
+            guard.start_session(
+                now,
+                crate::state::AuthSession {
+                    user_pool_id: user_pool_id.clone(),
+                    client_id: client_id.clone(),
+                    username: username.clone(),
+                    // The stage this session is waiting on is the registration's own
+                    // confirmation rather than one of the challenges a sign-in serves
+                    // ([`crate::state::SIGN_UP_CONFIRMATION_STAGE`]).
+                    challenge_name: crate::state::SIGN_UP_CONFIRMATION_STAGE.to_string(),
+                    expires_at: now + session_validity,
+                    // The code the registrant answers lives on the USER, where the
+                    // confirmation reads it from: this session carries the exchange, not
+                    // a challenge's own code.
+                    code: None,
+                    // Outstanding: nothing has been answered on it yet.
+                    spent: false,
+                    issued_by: crate::state::SessionIssuer::SignUp,
+                },
+            )
+        });
         Ok(Registered {
             answer: SignUpOutput {
                 // "Indicates whether the user was automatically confirmed. You can
                 // auto-confirm users with a pre sign-up Lambda trigger" (`UserConfirmed`):
                 // the stored status is what decides it.
-                user_confirmed: stored.status == crate::state::UserStatus::Confirmed,
-                user_sub: stored.sub.clone(),
+                user_confirmed,
+                user_sub,
                 // "Information about the delivery destination for that link or code" of
                 // the message this sign-up sent, rendered from the code just stored, so a
                 // reported delivery is always one a `ConfirmSignUp` can answer.
                 code_delivery_details,
-                // `Session` is "a session Id that you can pass to ConfirmSignUp when you
-                // want to immediately sign in your user with the USER_AUTH flow": that
-                // flow is not served here, so no session is started for it.
-                session: None,
+                session,
             },
-            username: stored.username.clone(),
+            username,
             user_pool_id,
             issued_code,
         })

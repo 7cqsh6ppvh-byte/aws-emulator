@@ -1369,11 +1369,12 @@ async fn an_unmodelled_or_unimplemented_value_is_answered_by_its_own_refusal() {
     assert_eq!(
         client["ExplicitAuthFlows"],
         json!([
-            "ALLOW_REFRESH_TOKEN_AUTH",
+            "ALLOW_CUSTOM_AUTH",
             "ALLOW_USER_SRP_AUTH",
-            "ALLOW_CUSTOM_AUTH"
+            "ALLOW_REFRESH_TOKEN_AUTH"
         ]),
-        "a client that names no flows gets the documented default set, got {client}"
+        "a client that names no flows gets the documented default set, in the order an app \
+         client holds that set, got {client}"
     );
     let (status, payload) = call(
         &router,
