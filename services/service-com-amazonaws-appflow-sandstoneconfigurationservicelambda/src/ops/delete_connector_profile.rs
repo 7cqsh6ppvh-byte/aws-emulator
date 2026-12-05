@@ -148,7 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     DeleteConnectorProfileErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
-                            message: Some(crate::state::no_such_connector_profile(
+                            message: Some(crate::state::no_such_connector_profile_addressed(
                                 &input.connector_profile_name,
                             )),
                         },

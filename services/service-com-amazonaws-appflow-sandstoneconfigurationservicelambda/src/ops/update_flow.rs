@@ -216,7 +216,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(UpdateFlowErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::no_such_connector_profile(missing)),
+                    message: Some(crate::state::no_such_connector_profile_in_definition(
+                        missing,
+                    )),
                 },
             )
             .into());

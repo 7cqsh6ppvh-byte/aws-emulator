@@ -113,13 +113,31 @@ pub fn invalid_input_for_member(value: &str, member: &str) -> String {
     format!("Invalid inputs: {value} has an invalid character for {member}")
 }
 
-/// The message of the `ResourceNotFoundException` a request that names a connector profile
-/// the account does not hold is refused with.
+/// The message of the `ResourceNotFoundException` a FLOW DEFINITION naming a connector
+/// profile the account does not hold is refused with — a `CreateFlow` or an `UpdateFlow`
+/// whose source or destination configuration REFERENCES a profile that is not there.
 ///
-/// The profile name is the only variable part and comes from the request. Same shape as
-/// [`no_such_flow`]: the resource kind, then the name it was addressed by.
-pub fn no_such_connector_profile(connector_profile_name: &str) -> String {
+/// The profile name is the only variable part and comes from the request, and the sentence
+/// closes with a period.
+///
+/// Not the sentence a connector-profile operation ADDRESSED to a missing profile states:
+/// AppFlow words that absence with a colon after the resource kind and no terminating
+/// period ([`no_such_connector_profile_addressed`]), so the two are stated separately
+/// rather than one formatter serving both.
+pub fn no_such_connector_profile_in_definition(connector_profile_name: &str) -> String {
     format!("Connector Profile with name {connector_profile_name} does not exist.")
+}
+
+/// The message of the `ResourceNotFoundException` a connector-profile operation ADDRESSED
+/// to a profile the account does not hold is refused with — the profile itself is what the
+/// request names, rather than a flow definition that references it.
+///
+/// The profile name is the only variable part and is taken verbatim from the request, after
+/// the colon that follows the resource kind; the sentence has no terminating period. That
+/// is how AppFlow words the absence of a profile a request addressed directly, and it is
+/// why this is not [`no_such_connector_profile_in_definition`].
+pub fn no_such_connector_profile_addressed(connector_profile_name: &str) -> String {
+    format!("Connector Profile with name: {connector_profile_name} does not exist")
 }
 
 /// The message of the `ResourceNotFoundException` an `UpdateConnectorProfile` addressing a
@@ -128,8 +146,8 @@ pub fn no_such_connector_profile(connector_profile_name: &str) -> String {
 /// AppFlow words THAT absence generically: the sentence is fixed from end to end and interpolates
 /// nothing at all — not the name the request addressed, not the configuration it carried — so an
 /// update's refusal echoes none of the request back. Which is why it is not
-/// [`no_such_connector_profile`], the sentence the operations that NAME the profile they could not
-/// find state the same absence with.
+/// [`no_such_connector_profile_addressed`], the sentence a `DeleteConnectorProfile` states the
+/// same absence with.
 pub const DESIRED_RESOURCE_ABSENT: &str = "The desired resource does not exist.";
 
 /// The message of the `ConflictException` a `CreateFlow` is refused with when the account
