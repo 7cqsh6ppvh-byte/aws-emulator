@@ -373,6 +373,13 @@ async fn called_carrying(
 /// `TimeoutInMinutes`: it is a member of `CreateStack` and of no call that changes a stack
 /// that exists, so nothing here can apply it and the deployment says so rather than recording
 /// a wait nothing was asked for.
+///
+/// `putting_back` is whether the deployment is putting the configuration in force before a
+/// failed operation BACK ([`super::StackProvenance::putting_back`]). A child that is UNDOING
+/// its own failed operation is already restoring exactly that configuration, and a stack with
+/// an operation in flight takes no update at all, so nothing is asked of it: the child's own
+/// rollback IS this put-back, and the parent's resource waits for it to settle
+/// ([`readiness`]).
 pub(super) async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -380,6 +387,7 @@ pub(super) async fn update(
     declared: &Value,
     propagated: &[(String, String)],
     acknowledged: &[String],
+    putting_back: bool,
 ) -> Result<Option<Created>, Refusal> {
     let asked = StoredResource {
         properties: declared.clone(),
@@ -397,6 +405,16 @@ pub(super) async fn update(
     let chain = chain_in_flight(ctx);
     if let Some(refusal) = beyond_the_bounds(&chain, &resource.logical_id, template_url) {
         return Err(refusal);
+    }
+    if putting_back {
+        // The child's own rollback IS this put-back: it is restoring the configuration in
+        // force before the operation that failed, which is the one being asked for, and a
+        // stack with an operation in flight takes no update anyway. So nothing is asked of
+        // it, and the parent's resource waits for that rollback to settle ([`readiness`]).
+        let (status, _) = reported_status(ctx, region, &resource.physical_resource_id).await?;
+        if rolling_its_own_operation_back(&status) {
+            return Ok(Some(Created::default()));
+        }
     }
     let mut parameters = vec![
         ("StackName".to_string(), resource.physical_resource_id.clone()),
@@ -536,6 +554,14 @@ fn is_absent(refusal: &Refusal) -> bool {
 /// declaration asked for it, and a `*_FAILED` or a rollback is a child that did not come up —
 /// which fails the parent's resource rather than holding it until the window runs out.
 ///
+/// A stack that has BEGUN rolling its own operation back is already such a child: the
+/// rollback is CloudFormation undoing that operation, so the configuration the declaration
+/// asked for is not going to come up and there is nothing left to wait for
+/// ([`rolling_its_own_operation_back`]). The parent's resource therefore fails at that
+/// reading, carrying what the child reports WHILE the rollback runs — the status it is in and
+/// the reason its own operation failed for — rather than the status its rollback eventually
+/// settles in.
+///
 /// `putting_back` is what that last reading turns on. A nested stack whose own update failed
 /// rolls ITSELF back to the configuration it had, which is what `UPDATE_ROLLBACK_COMPLETE`
 /// says it is in: so for the parent's own ROLLBACK — which asks for exactly that
@@ -553,6 +579,17 @@ pub(super) async fn readiness(
 ) -> Result<Readiness, Refusal> {
     let (status, reason) = reported_status(ctx, region, physical_resource_id).await?;
     if status.ends_with(IN_PROGRESS_SUFFIX) {
+        // A child undoing its OWN operation has already failed it, so a parent deploying a
+        // revision a client submitted is told now. A parent putting its own update back is
+        // asking for exactly the configuration that rollback restores, so for it the rollback
+        // is the work it is waiting on.
+        if rolling_its_own_operation_back(&status) && !putting_back {
+            return Ok(Readiness::Failed(embedded_failure(
+                physical_resource_id,
+                &status,
+                reason.as_deref(),
+            )));
+        }
         return Ok(Readiness::Pending(status));
     }
     if settled_as_asked(&status) || (putting_back && rolled_itself_back(&status)) {
@@ -575,6 +612,23 @@ pub(super) async fn readiness(
 /// is a child that never came up at all.
 fn rolled_itself_back(status: &str) -> bool {
     status == crate::state::status::UPDATE_ROLLBACK_COMPLETE
+}
+
+/// Whether a status is one a stack is UNDOING its own operation in: the rollback of a create
+/// and the rollback of an update, cleanup phase included.
+///
+/// A rollback is only ever reached from a failure — "if the stack update fails, CloudFormation
+/// rolls back the stack to the previous stack configuration" — so a stack reporting one has
+/// already failed the operation it was asked for, however much of the undoing is left. That is
+/// what makes it an answer about the operation rather than a stack still working on it, even
+/// though the status is `*_IN_PROGRESS`.
+fn rolling_its_own_operation_back(status: &str) -> bool {
+    matches!(
+        status,
+        crate::state::status::ROLLBACK_IN_PROGRESS
+            | crate::state::status::UPDATE_ROLLBACK_IN_PROGRESS
+            | crate::state::status::UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS
+    )
 }
 
 /// The attributes this type publishes once the nested stack is up: ONE per output the child
@@ -1048,6 +1102,82 @@ mod tests {
              update: [Data].",
             "case \"a child whose update rolled back\": expected the child's own account, got \
              {reported:?}"
+        );
+    }
+
+    /// RULE: the statuses that say a stack is UNDOING the operation it was asked for are the
+    /// rollbacks' own in-progress statuses, and only those: a stack still carrying its
+    /// operation out has not failed it, and a settled one is past undoing anything.
+    ///
+    /// The catalogue is the stack statuses this service records
+    /// ([`crate::state::status`]), each read for what it says about the operation the stack
+    /// was asked for — including the ones no recorded case cited.
+    #[test]
+    fn only_a_rollback_still_running_says_the_child_has_already_failed() {
+        use crate::state::status;
+
+        let rows: &[(&str, &str, bool)] = &[
+            ("a create rolling back", status::ROLLBACK_IN_PROGRESS, true),
+            (
+                "an update rolling back",
+                status::UPDATE_ROLLBACK_IN_PROGRESS,
+                true,
+            ),
+            (
+                "an update rollback cleaning up",
+                status::UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS,
+                true,
+            ),
+            ("a create running", status::CREATE_IN_PROGRESS, false),
+            ("an update running", status::UPDATE_IN_PROGRESS, false),
+            (
+                "an update cleaning up after itself",
+                status::UPDATE_COMPLETE_CLEANUP_IN_PROGRESS,
+                false,
+            ),
+            ("a deletion running", status::DELETE_IN_PROGRESS, false),
+            ("an import running", status::IMPORT_IN_PROGRESS, false),
+            ("a create that completed", status::CREATE_COMPLETE, false),
+            ("an update that completed", status::UPDATE_COMPLETE, false),
+            (
+                "an update that finished rolling back",
+                status::UPDATE_ROLLBACK_COMPLETE,
+                false,
+            ),
+            (
+                "a create that finished rolling back",
+                status::ROLLBACK_COMPLETE,
+                false,
+            ),
+            (
+                "a rollback that could not be carried out",
+                status::UPDATE_ROLLBACK_FAILED,
+                false,
+            ),
+        ];
+        for (case, status, undoing) in rows {
+            let read = rolling_its_own_operation_back(status);
+            assert_eq!(
+                read, *undoing,
+                "case {case:?} ({status}): expected undoing={undoing}, got {read}"
+            );
+        }
+
+        // ...and what the parent reports for a child caught in one is that child's account as
+        // it stands then: the status it is in, and the reason its own operation failed for.
+        let reported = embedded_failure(
+            "arn:aws:cloudformation:us-east-1:000000000000:stack/parent-Child-AB12/0-1",
+            status::UPDATE_ROLLBACK_IN_PROGRESS,
+            Some("The following resource(s) failed to create: [Added]. "),
+        );
+        assert_eq!(
+            reported,
+            "Embedded stack arn:aws:cloudformation:us-east-1:000000000000:stack/\
+             parent-Child-AB12/0-1 was not successfully updated. Currently in \
+             UPDATE_ROLLBACK_IN_PROGRESS with reason: The following resource(s) failed to \
+             create: [Added]. ",
+            "case \"a child still rolling its update back\": expected the child's own account \
+             as it stands, got {reported:?}"
         );
     }
 }

@@ -81,9 +81,12 @@ use crate::state::StoredChangeSet;
 /// instant it was created, and the two settings it was created with — so the two readers of
 /// one record cannot disagree about it.
 ///
-/// `ParentChangeSetId` and `RootChangeSetId` are absent for exactly the reason
-/// `DescribeChangeSet` leaves them absent: they belong to a nested change-set hierarchy,
-/// and this emulator creates no nested change sets, so there is no parent or root to name.
+/// `ParentChangeSetId` and `RootChangeSetId` are the hierarchy the record itself carries
+/// ([`crate::state::nested_change_set`]), reported here exactly as `DescribeChangeSet`
+/// reports them: a change set a nested-stack expansion created names the change set it
+/// belongs to and the one at the top of the hierarchy, and a change set a request named
+/// directly is at the top of its own, so it names neither. So a caller that walks the
+/// hierarchy through the stack's own listing reads the same linkage the full read gives.
 fn change_set_summary(stored: &StoredChangeSet) -> ChangeSetSummary {
     ChangeSetSummary {
         stack_id: Some(stored.stack_id.clone()),
@@ -96,8 +99,8 @@ fn change_set_summary(stored: &StoredChangeSet) -> ChangeSetSummary {
         creation_time: Some(crate::state::timestamp(stored.creation_time)),
         description: stored.description.clone(),
         include_nested_stacks: Some(stored.include_nested_stacks),
-        parent_change_set_id: None,
-        root_change_set_id: None,
+        parent_change_set_id: stored.parent_change_set_id.clone(),
+        root_change_set_id: stored.root_change_set_id.clone(),
         import_existing_resources: Some(stored.import_existing_resources),
     }
 }

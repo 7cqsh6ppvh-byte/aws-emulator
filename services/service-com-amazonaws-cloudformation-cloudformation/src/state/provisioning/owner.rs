@@ -1101,6 +1101,13 @@ impl Owner {
     /// first, as the create's is: the provider validates every model it is handed, so an
     /// update that DROPS a property that schema marks required fails the resource with the
     /// validator's own sentence rather than being applied without it.
+    ///
+    /// `putting_back` is whether the deployment asking is putting the configuration in force
+    /// before a failed operation BACK rather than deploying one a client submitted
+    /// ([`super::StackProvenance::putting_back`]): a resource that is itself a STACK is asked
+    /// for nothing while it is undoing its own failed operation, because that is the same
+    /// configuration being put back ([`nested_stack::update`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn update(
         self,
         ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -1109,6 +1116,7 @@ impl Owner {
         declared: &Value,
         propagated: &[(String, String)],
         acknowledged: &[String],
+        putting_back: bool,
     ) -> Result<Option<Created>, Refusal> {
         if let Some(refusal) = model_validation::refusal(&resource.resource_type, declared) {
             return Err(refusal);
@@ -1299,6 +1307,7 @@ impl Owner {
                     declared,
                     propagated,
                     acknowledged,
+                    putting_back,
                 ))
                 .await
             }

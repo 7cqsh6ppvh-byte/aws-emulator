@@ -190,6 +190,18 @@ pub struct StabilisationBarrier {
     /// lock, and a pass that finds it marked leaves it alone
     /// ([`super::provisioning::deferred`]).
     pub resumed_at: Option<SystemTime>,
+    /// Whether the deployment that OPENED this wait was putting the configuration in force
+    /// before a failed update BACK, rather than deploying one a client submitted
+    /// ([`super::provisioning::putting_a_configuration_back`]).
+    ///
+    /// It decides what a resource RESTING in the state its own rollback left means to the
+    /// deployment waiting on it — a nested stack that rolled its own update back is in the
+    /// configuration a put-back asks for and is not in the one a submitted revision asks for
+    /// ([`super::provisioning::owner::Owner::readiness`]) — so it is a property of the
+    /// deployment, recorded here when the wait is opened. The stack goes on moving while a
+    /// pass holds a barrier it read earlier, so reading it off the stack's status at the
+    /// probe would answer about whatever the stack is doing by then instead.
+    pub putting_back: bool,
 }
 
 impl StabilisationBarrier {
@@ -199,10 +211,12 @@ impl StabilisationBarrier {
     /// `opened_at` is the instant the operation that acted on the resource started
     /// ([`Self::opened_at`]) and `asked_at` the instant its own call was made
     /// ([`Self::asked_at`]), which is what the window below is measured from.
+    /// `putting_back` is what that deployment was doing ([`Self::putting_back`]).
     pub fn open(
         pending: &super::provisioning::Stabilising,
         opened_at: SystemTime,
         asked_at: SystemTime,
+        putting_back: bool,
     ) -> Self {
         Self {
             awaited: pending.awaited,
@@ -216,20 +230,30 @@ impl StabilisationBarrier {
             provider_request: pending.provider_request.clone(),
             provider_response: None,
             resumed_at: None,
+            putting_back,
         }
     }
 
     /// Whether this barrier and `other` are the same wait: the same answer awaited about the
-    /// same physical resource of the same logical one.
+    /// same physical resource of the same logical one, for the same deployment.
     ///
     /// What identifies a wait, because a logical id alone does not: an operation that
     /// REPLACES a resource holds one wait for the new physical resource coming up and one
     /// for the old one being removed, both under that logical id, and each is released by
     /// its own answer.
+    ///
+    /// The DEPLOYMENT is part of it for the same reason ([`Self::putting_back`]): a stack
+    /// whose update failed opens a wait of its own on the same resource while it puts the
+    /// previous configuration back, and that is not the wait the failed update was holding.
+    /// Several passes read a stack's open waits and then ask the owning services with the
+    /// lock released ([`super::provisioning::advance_stabilisations_in`]), so a pass can come
+    /// back with an answer about the wait of a deployment that is over — and an answer about
+    /// one deployment decides nothing about another's.
     pub fn is_the_same_wait(&self, other: &Self) -> bool {
         self.awaited == other.awaited
             && self.logical_id == other.logical_id
             && self.physical_resource_id == other.physical_resource_id
+            && self.putting_back == other.putting_back
             // A custom resource's wait is identified by the REQUEST it is waiting for as
             // well: one resource can be asked twice under the same physical id, and only the
             // answer to the request a barrier was opened for releases that barrier.

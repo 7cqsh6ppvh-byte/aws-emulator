@@ -2991,8 +2991,13 @@ impl StoredStack {
             .as_ref()
             .map_or(now, |operation| operation.started_at);
         let asked_at = SystemTime::now();
+        // What the deployment that opened these waits was doing, read off the stack HERE
+        // rather than at the probe that asks: the stack moves on while a pass holds a barrier
+        // it read earlier ([`stabilising::StabilisationBarrier::putting_back`]).
+        let putting_back = provisioning::putting_a_configuration_back(self);
         for stabilising in pending {
-            let barrier = stabilising::StabilisationBarrier::open(stabilising, opened_at, asked_at);
+            let barrier =
+                stabilising::StabilisationBarrier::open(stabilising, opened_at, asked_at, putting_back);
             // ONE barrier per wait: the same wait recorded twice would hold the operation
             // until BOTH were released, and the second release can never come — the answer
             // the wait is for is one answer. Two passes can reach the same conclusion at

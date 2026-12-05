@@ -78,6 +78,9 @@ pub(super) async fn roll_back_failed_resource(
                     &restored,
                     &stack.tags_for(&resource.logical_id),
                     &stack.capabilities,
+                    // This call is the revert itself: what it asks for is the configuration
+                    // in force before the deployment ([`StackProvenance::putting_back`]).
+                    true,
                 ),
             ))
             .await

@@ -1724,13 +1724,14 @@ pub async fn advance_stabilisations_in(
                                 region,
                                 &barrier.physical_resource_id,
                                 declared.as_ref(),
-                                // A wait is only ever opened where the owning service really
-                                // STARTED the work and has not finished it, so what this asks
-                                // about is that work — never a state the resource was already
-                                // resting in, which is the question
-                                // [`StackProvenance::putting_back`] answers at the probe a
-                                // put-back makes itself.
-                                false,
+                                // Whether what the deployment that OPENED this wait asks for is
+                                // the configuration in force before a failed operation, which
+                                // is the question [`StackProvenance::putting_back`] answers at
+                                // the probe a put-back makes itself. Carried on the barrier,
+                                // because the stack moves on while a pass holds a barrier it
+                                // read earlier
+                                // ([`super::stabilising::StabilisationBarrier::putting_back`]).
+                                barrier.putting_back,
                             ))
                             .await
                         }
@@ -2067,6 +2068,29 @@ fn declared_properties(stack: &super::StoredStack, logical_id: &str) -> Option<V
 /// properties its resource was DECLARED with where the records say what they are
 /// ([`declared_properties`]).
 type OpenWait = (super::stabilising::StabilisationBarrier, Option<Value>);
+
+/// Whether the operation this stack has in flight is PUTTING BACK the configuration in force
+/// before a failed update, rather than deploying one a client submitted.
+///
+/// The rollback of an update is exactly that operation — "if the stack update fails,
+/// CloudFormation rolls back the stack to the previous stack configuration" — and its cleanup
+/// phase is the same operation finishing, so a wait opened while the stack is in either status
+/// is a wait for that previous configuration to be back ([`StackProvenance::putting_back`] is
+/// the same reading, made by the pass that performs the revert). The rollback of a failed
+/// CREATE is not: it REMOVES what the create made, so there is no earlier configuration of
+/// those resources to put back.
+///
+/// Read where a wait is OPENED ([`super::StoredStack::record_stabilisations`]), so the answer
+/// travels with the barrier: the stack moves on while a pass holds a barrier it read earlier,
+/// and the question is about the deployment that opened the wait rather than about whatever
+/// the stack is doing when a pass gets round to asking.
+pub(crate) fn putting_a_configuration_back(stack: &super::StoredStack) -> bool {
+    matches!(
+        stack.status.as_str(),
+        super::status::UPDATE_ROLLBACK_IN_PROGRESS
+            | super::status::UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS
+    )
+}
 
 /// The resource an `Update` a provider answered REPLACED: what the cleanup `Delete` of the
 /// old physical resource is sent with.
@@ -2843,6 +2867,11 @@ pub async fn reconcile(
                                     &deployed_properties,
                                     &stack.tags_for(&resource.logical_id),
                                     &stack.capabilities,
+                                    // Whether this deployment is putting a configuration
+                                    // BACK, which decides what is asked of a resource that
+                                    // is itself undoing its own failed operation
+                                    // ([`StackProvenance::putting_back`]).
+                                    stack.putting_back,
                                 ),
                             ))
                             .await,
