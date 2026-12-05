@@ -81,7 +81,10 @@ pub(crate) struct PublishedEntry {
 }
 
 /// The `domain` kind, as a catalog ARN spells it.
-const DOMAIN: &str = "domain";
+///
+/// `pub(crate)`: read by the sibling ontology suite, which reads the domain rows of the
+/// table below as the published domain set.
+pub(crate) const DOMAIN: &str = "domain";
 /// The `objective` kind, as a catalog ARN spells it.
 const OBJECTIVE: &str = "objective";
 /// The `common-control` kind, as a catalog ARN spells it.
@@ -199,15 +202,52 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              network resources.",
         ),
     },
-    // One domain the catalog names by the identifier recorded here and publishes under the
-    // name recorded here, and whose published paragraph this crate does not have (the tests
-    // below still require a description to be served).
+    // A domain the catalog names by the identifier recorded here, whose published
+    // paragraph a recorded `ListDomains` response quotes in full: the risk-management and
+    // vulnerability-management narrative.
     PublishedEntry {
         kind: DOMAIN,
         identifier: "70qzkmyi2s3oxheokg6jqqiy7",
         name: "Risk management and security assessments",
         domain: None,
-        description: None,
+        description: Some(
+            "This control domain focuses on managing IT risks, vulnerability management, \
+             and security testing programs for identifying, prioritizing, and addressing \
+             security threats and vulnerabilities in systems, applications, and networks. \
+             This involves conducting different types of security assessments and \
+             monitoring of the organization's infrastructure and software to identify \
+             risks, threats, and vulnerabilities to reduce the risk of attacks and \
+             exploitation by malicious actors.",
+        ),
+    },
+    // The two further domains a recorded `ListDomains` response quotes the paragraph of:
+    // the one about how systems and software are developed, changed and configured, and
+    // the one about the security program itself.
+    PublishedEntry {
+        kind: DOMAIN,
+        identifier: "eyrstdrz8kmo28x5j8vgal6au",
+        name: SECURE_DEVELOPMENT_LIFECYCLE,
+        domain: None,
+        description: Some(
+            "This control domain focuses on system and software development, change, and \
+             configuration management processes used to plan, design, develop, test, \
+             implement, and maintain software and systems, while ensuring that changes \
+             are managed effectively and do not negatively impact environment stability \
+             or security.",
+        ),
+    },
+    PublishedEntry {
+        kind: DOMAIN,
+        identifier: "bqimrxnye01kph8z4lvy0ndp8",
+        name: "Security strategy, governance, and compliance",
+        domain: None,
+        description: Some(
+            "This control domain focuses on security strategies and program management, \
+             including development and maintenance of security governance policies, \
+             security awareness and training programs, and acceptable use policies. It \
+             also includes compliance program management ensuring that organizations \
+             comply with relevant regulations and industry standards.",
+        ),
     },
     // Two further domains whose published paragraph a recorded `ListDomains` response
     // quotes in full: the one about the records activity leaves, and the one about the
@@ -324,12 +364,45 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "b25jm3r1yz5pci8y4xkc95aeu",
         name: "Data integrity",
         domain: Some(DATA_PROTECTION),
-        description: None,
+        description: Some(
+            "This control objective focuses on data integrity, such as data validation, \
+             checksum verification, and digital signing, to ensure data is reliable and \
+             traceable to origin.",
+        ),
     },
     PublishedEntry {
         kind: OBJECTIVE,
         identifier: "dn3wq6cvz5qfa1wjmjmtq6daq",
         name: "Data retention and disposal",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "This control objective focuses on the implementation of policies for \
+             retaining and disposing of data in a secure and compliant manner. This \
+             includes securely deleting data from storage devices, wiping data from \
+             devices before disposal, and establishing retention periods for different \
+             types of data.",
+        ),
+    },
+    // Two more objectives of the data protection domain a recorded `ListObjectives`
+    // response identifies: the backup objective, whose name and paragraph it quotes in
+    // full, and the one objective it publishes for encryption of data in transit AND at
+    // rest, whose paragraph it does not quote.
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "520c82jer41cccy0v1yk0y2b4",
+        name: "Data backup and recovery",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "This control objective focuses on the implementation of backup and recovery \
+             procedures to ensure that data can be restored in the event of a data loss \
+             incident. This includes regular backups, offsite storage, and testing of \
+             backup and recovery procedures.",
+        ),
+    },
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "6zexoeom75aipfqx1qfamrld7",
+        name: "Encryption of data in transit and at rest",
         domain: Some(DATA_PROTECTION),
         description: None,
     },
@@ -1543,6 +1616,19 @@ const PUBLISHED_PARENTAGE: &[PublishedParentage] = &[
     PublishedParentage {
         domain: "884eyhr622uy73h6i1mjb9lfb",
         objective: "dn3wq6cvz5qfa1wjmjmtq6daq",
+        common_controls: &[],
+    },
+    // The objective the catalog publishes for encryption of data in transit and at rest,
+    // and the one it publishes for backup and recovery: both of the data protection
+    // domain, neither with a recorded common-control set.
+    PublishedParentage {
+        domain: "884eyhr622uy73h6i1mjb9lfb",
+        objective: "6zexoeom75aipfqx1qfamrld7",
+        common_controls: &[],
+    },
+    PublishedParentage {
+        domain: "884eyhr622uy73h6i1mjb9lfb",
+        objective: "520c82jer41cccy0v1yk0y2b4",
         common_controls: &[],
     },
 ];

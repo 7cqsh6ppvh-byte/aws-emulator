@@ -145,3 +145,43 @@ Neither cluster carries a stub_path (replay summary reports not_implemented=0) a
 3. Cause 1: replay fixture controlcatalog-catalog-list-domains, step task#1 (POST /domains). Compare the response's Domains[].Arn set against the recorded one — the published domain ARNs bqimrxnye01kph8z4lvy0ndp8 and 22ctir35fm1yojdh1sr4iucq7 are absent and four hex-digest domain ARNs appear instead — then compare Domains[].Description for the ARNs that ARE present against the recorded paragraph text.
 4. Cause 2: replay fixture controlcatalog-catalog-list-objectives, step task#1 (POST /objectives). Do the same two comparisons on Objectives[].Arn and Objectives[].Description; roughly half the served page is minted hex-digest objective ARNs and ~40 published objectives are missing.
 5. Cross-check the taxonomy walk: take a domain ARN from step 3 and an objective ARN from step 4 and use them as the ListCommonControls CommonControlFilter — the minted identifiers have no counterpart on AWS.
+
+## Resolution
+
+The catalog's seed table (`src/state/published_ontology.rs`) now publishes, for the domain
+level, EXACTLY the domain set a recorded `ListDomains` page carries — that page comes back
+without a `NextToken`, so the published domain ARNs are known in full — and, for every
+entry this project can name, the library's own name and paragraph:
+
+- `ListDomains` serves no identifier this project derived: the four domains it had
+  invented (`domain/01d780d3ff2c8fd25185836de`, `/262d5c3b7a044409c5bb65351`,
+  `/5a896e7e7ceb11a89e715befb`, `/d2e7eca3d54970a4b9a7706f8`) are gone, and their
+  objectives now hang under the published domain whose published paragraph covers their
+  subject: configuration baselines and endpoint protection under
+  `domain/eyrstdrz8kmo28x5j8vgal6au`, patch/vulnerability management and the supplier
+  objectives under `domain/70qzkmyi2s3oxheokg6jqqiy7`, policy management, personnel
+  security and awareness training under `domain/bqimrxnye01kph8z4lvy0ndp8`, and the
+  privacy obligations under `domain/1yz9ep0ymkt1vufn0y3kyyhzv`. No common control and no
+  published objective changed its identity.
+- `domain/bqimrxnye01kph8z4lvy0ndp8` ("Security strategy, governance, and compliance") is
+  published, with the paragraph this report quotes in full.
+- `domain/70qzkmyi2s3oxheokg6jqqiy7` and `domain/eyrstdrz8kmo28x5j8vgal6au` carry the
+  published paragraphs this report quotes in full instead of a one-line gloss, as do
+  `objective/b25jm3r1yz5pci8y4xkc95aeu` and `objective/dn3wq6cvz5qfa1wjmjmtq6daq`.
+- `objective/520c82jer41cccy0v1yk0y2b4` ("Data backup and recovery") is published under the
+  data protection domain with its published paragraph, and
+  `objective/6zexoeom75aipfqx1qfamrld7` is published as the ONE objective the library
+  publishes for encryption of data in transit and at rest, replacing the two objectives
+  this project had split it into.
+
+NOT fixed, because it is Amazon Web Services-published content that no part of this
+repository or of this report quotes, and that cannot be written without inventing it (the
+same remainder `20261203T002412Z-controlcatalog-catalog-data-is-locally-authored-across-listdomains.md`
+recorded): the name and paragraph behind the published domain ARN
+`22ctir35fm1yojdh1sr4iucq7`; the published paragraph of
+`objective/14qj3s9axkdma059lhktc14dx`, which this report quotes only as "same pattern"; and
+the roughly eighty published objective ARNs the cluster key lists without a name or a
+paragraph — `Name` and `Description` are both required on `ObjectiveSummary`, so an
+objective known by ARN alone has nothing to be served with, and the objectives this project
+still serves under a derived identifier each hold common controls that published controls
+map to.

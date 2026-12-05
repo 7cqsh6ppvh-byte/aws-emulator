@@ -11,6 +11,16 @@
 //! carries the common controls published under it, and a client that walks domain ->
 //! objective -> common control reaches them wherever in the ontology it starts.
 //!
+//! The last two tests carry the MEMBERSHIP half of the same rule, over the domain level:
+//! a recorded `ListDomains` page is the whole published domain set (it carries no
+//! `NextToken`), so the page a client reads is exactly the domains the library publishes,
+//! each under the identifier the library names it by — never one this project derived,
+//! which would resolve to nothing for the client that harvested it and would strand the
+//! objectives filtered by it. What the published set contains is therefore also what
+//! fixes an objective's parentage: an objective belongs to the published domain whose
+//! published paragraph covers its subject, and reports that domain's published ARN and
+//! name wherever the catalog describes it.
+//!
 //! Each test is a TABLE: either the hand-written rows below, which span the published
 //! domains, or rows generated from the catalog the service itself serves.
 
@@ -19,7 +29,8 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::control_catalog::{at_path, by_arn, drain, Emulator};
+use crate::control_catalog::{at_path, by_arn, catalog_kind_arn, drain, Emulator};
+use crate::published_catalog_identity::{PublishedEntry, DOMAIN, PUBLISHED_ENTRIES};
 
 /// Rows of the ontology the Control Catalog publishes — `domain -> objective ->
 /// common control` — one per published domain.
@@ -28,12 +39,12 @@ use crate::control_catalog::{at_path, by_arn, drain, Emulator};
 /// Catalog, as this emulator serves it in
 /// `src/state/published_ontology.rs` (that module records the provenance of the table
 /// and of the ARN identifiers). The rows deliberately reach into the corners of the
-/// ontology rather than its first entries: domains such as data privacy, legal,
-/// third-party management and workforce management are exactly the slices a sampled
-/// catalog leaves empty.
+/// ontology rather than its first entries: the legal domain's privacy obligations, the
+/// supplier objectives of the risk-management domain and the training objective of the
+/// security-strategy domain are exactly the slices a sampled catalog leaves empty.
 ///
 /// `(domain name, objective name, common control name)`.
-const PUBLISHED_ROWS: [(&str, &str, &str); 15] = [
+const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
     (
         "Asset management",
         "Asset handling",
@@ -48,6 +59,11 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 15] = [
         "Data protection",
         "Data loss prevention",
         "Sensitive data discovery",
+    ),
+    (
+        "Data protection",
+        "Data backup and recovery",
+        "Offsite backup storage",
     ),
     (
         "Identity and access management",
@@ -70,7 +86,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 15] = [
         "Fire detection and suppression",
     ),
     (
-        "Secure configuration management",
+        "Secure development lifecycle and change management",
         "Endpoint protection",
         "Application allowlisting",
     ),
@@ -85,26 +101,16 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 15] = [
         "Breach notification",
     ),
     (
-        "Third-party management",
+        "Risk management and security assessments",
         "Supplier monitoring",
         "Supplier access termination",
     ),
     (
-        "Workforce management",
+        "Security strategy, governance, and compliance",
         "Security awareness and training",
         "Phishing simulation",
     ),
-    (
-        "Risk management and security assessments",
-        "Policy management",
-        "Policy exception approval",
-    ),
-    ("Legal", "Compliance management", "Independent audit"),
-    (
-        "Data privacy",
-        "Data subject rights",
-        "Data subject request handling",
-    ),
+    ("Legal", "Data subject rights", "Data subject request handling"),
 ];
 
 /// The maximum page size `ListCommonControls` admits: the top of the modeled
@@ -412,4 +418,200 @@ async fn the_common_control_population_outgrows_one_maximum_sized_page() {
         "the published catalog holds more common controls than one page: {} entries",
         whole.len()
     );
+}
+
+/// The domain rows of the published-identity table: the domains the library publishes,
+/// each with the identifier its published ARN carries.
+fn published_domains() -> Vec<&'static PublishedEntry> {
+    PUBLISHED_ENTRIES
+        .iter()
+        .filter(|row| row.kind == DOMAIN)
+        .collect()
+}
+
+/// The published name of the domain `identifier` names, as the published-identity table
+/// records it.
+fn published_domain_name(identifier: &str) -> &'static str {
+    published_domains()
+        .into_iter()
+        .find(|row| row.identifier == identifier)
+        .unwrap_or_else(|| panic!("case domain {identifier}: no published domain is recorded"))
+        .name
+}
+
+/// `ListDomains` serves EXACTLY the domains the library publishes, each under the
+/// identifier the library names it by.
+///
+/// The recorded `ListDomains` page carries the whole published domain set — it comes back
+/// without a `NextToken` — so the published domain ARNs are known in full, and the page a
+/// client reads may neither drop one of them nor add a domain of this project's own: the
+/// ARN of such a domain resolves to nothing on the service the client joins against, and
+/// the objectives and common controls under it are reachable only through that dead ARN.
+/// The rows are every domain the published-identity table records, and they are compared
+/// as a SET against the whole served page, so a surplus domain fails the test as surely as
+/// a missing one. Walked at the listing's own page size and one domain per page, because
+/// `MaxResults` pages the publication rather than selecting what is published.
+#[tokio::test]
+async fn listdomains_serves_exactly_the_published_domain_set() {
+    let emulator = Emulator::new();
+    let published: BTreeSet<String> = published_domains()
+        .into_iter()
+        .map(|row| catalog_kind_arn(DOMAIN, row.identifier))
+        .collect();
+    assert!(
+        published.len() > 10,
+        "case table: the published domain rows must span the library, got {}",
+        published.len()
+    );
+
+    for page_size in [None, Some(1u32)] {
+        let served = drain(&emulator, "/domains", "Domains", page_size, "{}").await;
+        let served_arns: BTreeSet<String> = served
+            .iter()
+            .filter_map(|domain| at_path(domain, &["Arn"]).map(str::to_string))
+            .collect();
+        assert_eq!(
+            served_arns, published,
+            "case maxResults={page_size:?}: expected exactly the published domain ARNs \
+             {published:?}, got {served_arns:?}"
+        );
+        for row in published_domains() {
+            let arn = catalog_kind_arn(DOMAIN, row.identifier);
+            let case = format!("domain {} maxResults={page_size:?}", row.identifier);
+            let domain = served
+                .iter()
+                .find(|domain| at_path(domain, &["Arn"]) == Some(arn.as_str()))
+                .unwrap_or_else(|| panic!("case {case}: the page must carry {arn}"));
+            assert_eq!(
+                at_path(domain, &["Name"]),
+                Some(row.name),
+                "case {case}: expected the published name {:?}, got {:?}",
+                row.name,
+                domain["Name"]
+            );
+        }
+    }
+}
+
+/// One objective and the domain whose published paragraph covers its subject:
+/// `(objective name, the published identifier of that domain)`.
+///
+/// Source: the paragraph each domain is published with, as the published-identity table
+/// records it — configuration management and the systems it is applied to under the secure
+/// development lifecycle domain, vulnerability management and the assessments and
+/// monitoring that find it (including of a supplier) under the risk-management domain,
+/// security governance policies and the people screened for and trained on them under the
+/// security-strategy domain, the obligations the law imposes under the legal domain, and
+/// the data a backup holds or encryption protects under the data protection domain. The
+/// rows span five published domains and both the objectives whose published identifier is
+/// recorded and those served under a minted one.
+const DOMAIN_SCOPE_ROWS: &[(&str, &str)] = &[
+    ("Configuration baselines", "eyrstdrz8kmo28x5j8vgal6au"),
+    ("Endpoint protection", "eyrstdrz8kmo28x5j8vgal6au"),
+    ("Change management", "eyrstdrz8kmo28x5j8vgal6au"),
+    (
+        "Patch and vulnerability management",
+        "70qzkmyi2s3oxheokg6jqqiy7",
+    ),
+    ("Supplier risk assessment", "70qzkmyi2s3oxheokg6jqqiy7"),
+    ("Supplier monitoring", "70qzkmyi2s3oxheokg6jqqiy7"),
+    ("Policy management", "bqimrxnye01kph8z4lvy0ndp8"),
+    ("Personnel security", "bqimrxnye01kph8z4lvy0ndp8"),
+    (
+        "Security awareness and training",
+        "bqimrxnye01kph8z4lvy0ndp8",
+    ),
+    ("Privacy notice and consent", "1yz9ep0ymkt1vufn0y3kyyhzv"),
+    ("Data subject rights", "1yz9ep0ymkt1vufn0y3kyyhzv"),
+    ("Compliance management", "1yz9ep0ymkt1vufn0y3kyyhzv"),
+    ("Data backup and recovery", "884eyhr622uy73h6i1mjb9lfb"),
+    (
+        "Encryption of data in transit and at rest",
+        "884eyhr622uy73h6i1mjb9lfb",
+    ),
+];
+
+/// Every objective belongs to a PUBLISHED domain, and reports that domain's published ARN
+/// and name — in the unfiltered page, in the page the domain's own filter narrows to, and
+/// in every common control it carries.
+///
+/// The domain an objective hangs under is what a client walks the catalog by, so it is a
+/// published fact about the objective rather than a grouping this project may choose: each
+/// row's objective is checked against the domain whose published paragraph names its
+/// subject. Checked over the whole served population too — no objective may report a
+/// domain the catalog does not publish — so an objective re-parented onto a domain of this
+/// project's own fails here.
+#[tokio::test]
+async fn every_objective_reports_the_published_domain_whose_scope_covers_it() {
+    let emulator = Emulator::new();
+    let domains = drain(&emulator, "/domains", "Domains", None, "{}").await;
+    let published_arns: BTreeSet<&str> = domains
+        .iter()
+        .filter_map(|domain| at_path(domain, &["Arn"]))
+        .collect();
+    let objectives = drain(&emulator, "/objectives", "Objectives", None, "{}").await;
+
+    for objective in &objectives {
+        let case = format!("objective {:?}", objective["Arn"]);
+        let domain_arn = member(objective, &["Domain", "Arn"], &case);
+        assert!(
+            published_arns.contains(domain_arn),
+            "case {case}: expected a domain ListDomains publishes, got {domain_arn:?}"
+        );
+    }
+
+    for (objective_name, domain_identifier) in DOMAIN_SCOPE_ROWS {
+        let case = format!("objective {objective_name} / domain {domain_identifier}");
+        let domain_arn = catalog_kind_arn(DOMAIN, domain_identifier);
+        let domain_name = published_domain_name(domain_identifier);
+        let objective = with_name(&objectives, objective_name, &case);
+        assert_eq!(
+            member(objective, &["Domain", "Arn"], &case),
+            domain_arn,
+            "case {case}: the objective must report the published domain whose scope \
+             covers it"
+        );
+        assert_eq!(
+            member(objective, &["Domain", "Name"], &case),
+            domain_name,
+            "case {case}: the objective must report that domain's published name"
+        );
+
+        // The same parentage through the filter a client builds from the domain ARN it
+        // harvested, one objective per page as well.
+        let body = format!(r#"{{"ObjectiveFilter":{{"Domains":[{{"Arn":"{domain_arn}"}}]}}}}"#);
+        for page_size in [None, Some(1u32)] {
+            let filtered = drain(&emulator, "/objectives", "Objectives", page_size, &body).await;
+            let objective_arn = member(objective, &["Arn"], &case);
+            assert!(
+                filtered
+                    .iter()
+                    .any(|item| at_path(item, &["Arn"]) == Some(objective_arn)),
+                "case {case} maxResults={page_size:?}: the domain's filtered page must \
+                 carry {objective_arn}, got {:?}",
+                names(&filtered)
+            );
+        }
+
+        // ... and in every common control the objective carries, which reports the
+        // objective's domain as its own.
+        let objective_arn = member(objective, &["Arn"], &case);
+        let body = format!(
+            r#"{{"CommonControlFilter":{{"Objectives":[{{"Arn":"{objective_arn}"}}]}}}}"#
+        );
+        let common_controls =
+            drain(&emulator, "/common-controls", "CommonControls", None, &body).await;
+        assert!(
+            !common_controls.is_empty(),
+            "case {case}: the objective's common controls must come back"
+        );
+        for common_control in &common_controls {
+            assert_eq!(
+                member(common_control, &["Domain", "Arn"], &case),
+                domain_arn,
+                "case {case}: a common control must report its objective's published \
+                 domain, got {common_control:?}"
+            );
+        }
+    }
 }

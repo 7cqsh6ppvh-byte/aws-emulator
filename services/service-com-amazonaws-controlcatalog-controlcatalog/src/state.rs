@@ -1036,6 +1036,13 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
         published_ontology::every_published_identifier_names_an_entry(),
         "a published catalog identifier must name a published ontology entry of its kind"
     );
+    // The published domain set is known in full, so every domain is served under the
+    // identifier the catalog publishes for it and none under one derived here: a domain
+    // the catalog does not publish has no ARN a client can join on.
+    debug_assert!(
+        published_ontology::every_domain_has_a_published_identifier(),
+        "every published domain must carry the catalog's own published identifier"
+    );
     let create_time = published_ontology::LIBRARY_PUBLICATION_TIME;
     for (domain_slug, domain_name, domain_description, domain_objectives) in
         published_ontology::PUBLISHED_ONTOLOGY

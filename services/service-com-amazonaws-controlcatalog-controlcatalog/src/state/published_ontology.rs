@@ -23,11 +23,25 @@
 //! The names and the parentage follow the common-control library Amazon Web Services
 //! publishes for the Control Catalog: the security domains it organizes controls by
 //! (asset management, business continuity and recovery, data protection, identity and
-//! access management, legal, logging and monitoring, network security, physical
-//! security, secure configuration management, secure development lifecycle and change
-//! management, incident management, third-party management, workforce management, risk
-//! management and security assessments, and data privacy), the control objectives
-//! inside each domain, and the common controls each objective is met by.
+//! access management, incident management, legal, log monitoring and accountability,
+//! network security, physical security, risk management and security assessments, secure
+//! development lifecycle and change management, and security strategy, governance and
+//! compliance), the control objectives inside each domain, and the common controls each
+//! objective is met by. A domain's published paragraph is what fixes its scope, so an
+//! objective sits under the domain whose paragraph names the subject it is about —
+//! configuration management under the secure development lifecycle domain, vulnerability
+//! management and security assessments under the risk management domain, security
+//! governance policies and awareness training under the security strategy domain, the
+//! obligations the law imposes under the legal domain.
+//!
+//! The DOMAINS are exactly the ones above: a recorded `ListDomains` page is the whole
+//! published domain set (it carries no `NextToken`), so a domain the library does not
+//! publish is not one this table may hold, however reasonable its subject — a domain of
+//! this project's own would be served under an ARN that resolves to nothing on the
+//! service a client joins against, and would make its objectives and common controls
+//! unreachable by the domain filter a client harvests from that page. Every domain here
+//! therefore has its published identifier recorded in
+//! [`PUBLISHED_CATALOG_IDENTIFIERS`] ([`every_domain_has_a_published_identifier`]).
 //!
 //! An entry's identity — its kind and the opaque identifier its ARN carries — is the
 //! library's own wherever this crate records it in [`PUBLISHED_CATALOG_IDENTIFIERS`], and an
@@ -44,12 +58,17 @@
 //! ARN names the domain or objective for every caller, in every partition and on every
 //! run. An entry whose published identifier is recorded in
 //! [`PUBLISHED_CATALOG_IDENTIFIERS`] is therefore
-//! served under it; for an entry that table does not name, this emulator mints one
-//! deterministically from the entry's `slug` (see `super::catalog_id`): stable across
-//! processes and runs, in the character class the modeled `DomainArn` / `ObjectiveArn` /
+//! served under it; for an objective or a common control that table does not name, this
+//! emulator mints one deterministically from the entry's `slug` (see `super::catalog_id`):
+//! stable across processes and runs, in the character class the modeled `ObjectiveArn` /
 //! `CommonControlArn` patterns allow. The slug is internal — it never appears on the wire
 //! — and is the hash input precisely so that editing an entry's wording does not change
 //! the ARN a client already holds.
+//!
+//! A published entry this table cannot name at all is not served: the library publishes
+//! more objectives than this crate can identify, and `Name` and `Description` are both
+//! required members of the summary each listing returns, so an objective whose published
+//! ARN is known while its name and paragraph are not has nothing to be served with.
 //!
 //! The instant the library was published is recorded once, in
 //! [`LIBRARY_PUBLICATION_TIME`], because the library is published as a whole rather than
@@ -407,10 +426,17 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         // own wording is appended to it.
         "This control domain focuses on data protection measures and practices used to safeguard information, including confidentiality, integrity, and availability, while ensuring compliance with applicable laws and regulations governing data handling, cryptography, and encryption key management. This supports an organization's ability to safeguard important information from corruption, compromise, or loss.",
         &[
+            // The library publishes encryption of data in transit and at rest as ONE
+            // objective of this domain, under the identifier recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below: a recorded `ListObjectives` page carries
+            // that one entry, so the key material, the stored data it protects and the
+            // connections that carry it are the common controls of a single objective
+            // rather than of two this project split it into. The paragraph is this table's
+            // own voice.
             (
-                "encryption-of-data-at-rest",
-                "Encryption of data at rest",
-                "Encrypt stored data so that it cannot be read without the corresponding key.",
+                "encryption-of-data-in-transit-and-at-rest",
+                "Encryption of data in transit and at rest",
+                "Encrypt data where it is stored and while it moves, and manage the keys that protect it.",
                 &[
                     (
                         "encrypt-data-at-rest-in-storage-services",
@@ -432,13 +458,6 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Customer managed key use",
                         "Encrypt sensitive data with a key the organization manages rather than a default key.",
                     ),
-                ],
-            ),
-            (
-                "encryption-of-data-in-transit",
-                "Encryption of data in transit",
-                "Protect data while it moves between clients, services and Regions.",
-                &[
                     (
                         "enforce-encryption-in-transit",
                         "Enforce encryption in transit",
@@ -456,16 +475,46 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+            // The library publishes backing data up and restoring it as an objective of
+            // the data protection domain, under the identifier recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below, with the name and the paragraph below in
+            // full: a recorded `ListObjectives` page quotes all three. Its published
+            // common-control set is not recorded in this project, so the common controls
+            // below are the three subjects that paragraph itself names — regular backups,
+            // offsite storage, and testing of the recovery procedure — written in this
+            // table's voice and served under identifiers minted from their slugs, as every
+            // entry whose published identifier this crate does not hold is.
+            (
+                "data-backup-and-recovery",
+                "Data backup and recovery",
+                "This control objective focuses on the implementation of backup and recovery procedures to ensure that data can be restored in the event of a data loss incident. This includes regular backups, offsite storage, and testing of backup and recovery procedures.",
+                &[
+                    (
+                        "data-backup-scheduling",
+                        "Data backup scheduling",
+                        "Back up each class of data on the schedule its policy sets.",
+                    ),
+                    (
+                        "offsite-backup-storage",
+                        "Offsite backup storage",
+                        "Hold a copy of each backup away from the environment that produced it.",
+                    ),
+                    (
+                        "backup-restoration-testing",
+                        "Backup restoration testing",
+                        "Restore from a backup on a defined schedule, and record whether the restore succeeded.",
+                    ),
+                ],
+            ),
             // The library publishes retaining data for its period and disposing of it
             // afterwards as "Data retention and disposal", under the identifier recorded in
-            // PUBLISHED_CATALOG_IDENTIFIERS below: that is the name a recorded
-            // `ListObjectives` page carries for this objective of the data protection
-            // domain. The slug stays as it is — it never appears on the wire. The paragraph
-            // is this table's own voice.
+            // PUBLISHED_CATALOG_IDENTIFIERS below, and with the paragraph below in full: a
+            // recorded `ListObjectives` page quotes both. The slug stays as it is — it
+            // never appears on the wire.
             (
                 "data-lifecycle-management",
                 "Data retention and disposal",
-                "Keep data only as long as it is needed, and delete it so that it cannot be recovered.",
+                "This control objective focuses on the implementation of policies for retaining and disposing of data in a secure and compliant manner. This includes securely deleting data from storage devices, wiping data from devices before disposal, and establishing retention periods for different types of data.",
                 &[
                     (
                         "data-retention-enforcement",
@@ -497,14 +546,13 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 ],
             ),
             // The library publishes the integrity of data as "Data integrity", under the
-            // identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below: that is the name a
-            // recorded `ListObjectives` page carries for this objective of the data
-            // protection domain. Its paragraph, and the wording of the common controls that
-            // meet it, are this table's own voice.
+            // identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below, and with the
+            // paragraph below in full: a recorded `ListObjectives` page quotes both. The
+            // wording of the common controls that meet it is this table's own voice.
             (
                 "data-integrity",
                 "Data integrity",
-                "Keep stored and transmitted data complete and unaltered, and notice when it is not.",
+                "This control objective focuses on data integrity, such as data validation, checksum verification, and digital signing, to ensure data is reliable and traceable to origin.",
                 &[
                     (
                         "data-integrity-monitoring",
@@ -910,10 +958,17 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             ),
         ],
     ),
+    // The library's own paragraph for this domain, as a recorded response of `ListDomains`
+    // quotes it in full. The paragraph is what fixes the domain's scope: it names "system
+    // and software development, change, and configuration management processes used to
+    // plan, design, develop, test, implement, and maintain software and systems", so the
+    // baseline a system is brought up from and the protection of the endpoints it runs on
+    // are objectives of THIS domain rather than of a configuration-management domain of
+    // this project's own, which the library does not publish.
     (
-        "secure-configuration-management",
-        "Secure configuration management",
-        "Controls that bring systems up in a known-good configuration and keep them there.",
+        "secure-development-lifecycle-and-change-management",
+        "Secure development lifecycle and change management",
+        "This control domain focuses on system and software development, change, and configuration management processes used to plan, design, develop, test, implement, and maintain software and systems, while ensuring that changes are managed effectively and do not negatively impact environment stability or security.",
         &[
             (
                 "configuration-baselines",
@@ -943,33 +998,6 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 ],
             ),
             (
-                "patch-and-vulnerability-management",
-                "Patch and vulnerability management",
-                "Find the vulnerabilities a system carries, and remove them within a defined period.",
-                &[
-                    (
-                        "vulnerability-scanning",
-                        "Vulnerability scanning",
-                        "Scan systems and images for known vulnerabilities on a defined schedule.",
-                    ),
-                    (
-                        "patch-deployment-schedule",
-                        "Patch deployment schedule",
-                        "Apply security patches within a period set by the severity of what they fix.",
-                    ),
-                    (
-                        "end-of-support-software-removal",
-                        "End-of-support software removal",
-                        "Remove or replace software that no longer receives security fixes.",
-                    ),
-                    (
-                        "penetration-testing",
-                        "Penetration testing",
-                        "Have a tester attempt to defeat the controls, and remediate what the test finds.",
-                    ),
-                ],
-            ),
-            (
                 "endpoint-protection",
                 "Endpoint protection",
                 "Protect the workstations and servers that run the organization's workloads.",
@@ -991,13 +1019,6 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
-        ],
-    ),
-    (
-        "secure-development-lifecycle-and-change-management",
-        "Secure development lifecycle and change management",
-        "Controls that govern how changes to workloads are proposed, reviewed and released.",
-        &[
             (
                 "change-management",
                 "Change management",
@@ -1151,11 +1172,70 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             ),
         ],
     ),
+    // The library's own paragraph for this domain, as a recorded response of `ListDomains`
+    // quotes it in full. The paragraph fixes the domain's scope: it names "managing IT
+    // risks, vulnerability management, and security testing programs" and "conducting
+    // different types of security assessments and monitoring of the organization's
+    // infrastructure and software", so finding and removing the vulnerabilities a system
+    // carries, and assessing and then monitoring the suppliers the organization depends
+    // on, are objectives of THIS domain rather than of a configuration-management or a
+    // third-party-management domain of this project's own, neither of which the library
+    // publishes. The policies that treat a risk belong to the security strategy,
+    // governance and compliance domain below, whose paragraph names them.
     (
-        "third-party-management",
-        "Third-party management",
-        "Controls that govern the suppliers and service providers an organization depends on.",
+        "risk-management-and-security-assessments",
+        "Risk management and security assessments",
+        "This control domain focuses on managing IT risks, vulnerability management, and security testing programs for identifying, prioritizing, and addressing security threats and vulnerabilities in systems, applications, and networks. This involves conducting different types of security assessments and monitoring of the organization's infrastructure and software to identify risks, threats, and vulnerabilities to reduce the risk of attacks and exploitation by malicious actors.",
         &[
+            (
+                "risk-management",
+                "Risk management",
+                "Identify, record and treat the risks the organization carries.",
+                &[
+                    (
+                        "risk-assessment-cadence",
+                        "Risk assessment cadence",
+                        "Assess risk on a defined schedule, and whenever the environment changes materially.",
+                    ),
+                    (
+                        "risk-register-maintenance",
+                        "Risk register maintenance",
+                        "Record identified risks, their owners and their treatment in a register.",
+                    ),
+                    (
+                        "risk-treatment-approval",
+                        "Risk treatment approval",
+                        "Have an accountable owner approve or accept the treatment of each risk.",
+                    ),
+                ],
+            ),
+            (
+                "patch-and-vulnerability-management",
+                "Patch and vulnerability management",
+                "Find the vulnerabilities a system carries, and remove them within a defined period.",
+                &[
+                    (
+                        "vulnerability-scanning",
+                        "Vulnerability scanning",
+                        "Scan systems and images for known vulnerabilities on a defined schedule.",
+                    ),
+                    (
+                        "patch-deployment-schedule",
+                        "Patch deployment schedule",
+                        "Apply security patches within a period set by the severity of what they fix.",
+                    ),
+                    (
+                        "end-of-support-software-removal",
+                        "End-of-support software removal",
+                        "Remove or replace software that no longer receives security fixes.",
+                    ),
+                    (
+                        "penetration-testing",
+                        "Penetration testing",
+                        "Have a tester attempt to defeat the controls, and remediate what the test finds.",
+                    ),
+                ],
+            ),
             (
                 "supplier-risk-assessment",
                 "Supplier risk assessment",
@@ -1202,11 +1282,42 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             ),
         ],
     ),
+    // The library publishes security strategy and program management as a domain of its
+    // own, under the identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below and with
+    // the name and the paragraph below in full: a recorded `ListDomains` page quotes both.
+    // The paragraph names "development and maintenance of security governance policies,
+    // security awareness and training programs, and acceptable use policies", so the
+    // policies the organization operates by, and the people who are screened for and
+    // trained on them, are the objectives published under it rather than under a
+    // workforce-management domain of this project's own, which the library does not
+    // publish.
     (
-        "workforce-management",
-        "Workforce management",
-        "Controls over the people who build and operate the organization's systems.",
+        "security-strategy-governance-and-compliance",
+        "Security strategy, governance, and compliance",
+        "This control domain focuses on security strategies and program management, including development and maintenance of security governance policies, security awareness and training programs, and acceptable use policies. It also includes compliance program management ensuring that organizations comply with relevant regulations and industry standards.",
         &[
+            (
+                "policy-management",
+                "Policy management",
+                "Publish the rules the organization operates by, and keep them current.",
+                &[
+                    (
+                        "security-policy-publication",
+                        "Security policy publication",
+                        "Publish security policies, and make them available to everyone they bind.",
+                    ),
+                    (
+                        "policy-exception-approval",
+                        "Policy exception approval",
+                        "Record, time-bound and approve every exception to a policy.",
+                    ),
+                    (
+                        "periodic-policy-review",
+                        "Periodic policy review",
+                        "Review and reapprove policies at a defined interval.",
+                    ),
+                ],
+            ),
             (
                 "personnel-security",
                 "Personnel security",
@@ -1253,63 +1364,15 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             ),
         ],
     ),
-    (
-        "risk-management-and-security-assessments",
-        "Risk management and security assessments",
-        "Controls that measure the organization's risk, set the policies that treat it, and have the result assessed.",
-        &[
-            (
-                "risk-management",
-                "Risk management",
-                "Identify, record and treat the risks the organization carries.",
-                &[
-                    (
-                        "risk-assessment-cadence",
-                        "Risk assessment cadence",
-                        "Assess risk on a defined schedule, and whenever the environment changes materially.",
-                    ),
-                    (
-                        "risk-register-maintenance",
-                        "Risk register maintenance",
-                        "Record identified risks, their owners and their treatment in a register.",
-                    ),
-                    (
-                        "risk-treatment-approval",
-                        "Risk treatment approval",
-                        "Have an accountable owner approve or accept the treatment of each risk.",
-                    ),
-                ],
-            ),
-            (
-                "policy-management",
-                "Policy management",
-                "Publish the rules the organization operates by, and keep them current.",
-                &[
-                    (
-                        "security-policy-publication",
-                        "Security policy publication",
-                        "Publish security policies, and make them available to everyone they bind.",
-                    ),
-                    (
-                        "policy-exception-approval",
-                        "Policy exception approval",
-                        "Record, time-bound and approve every exception to a policy.",
-                    ),
-                    (
-                        "periodic-policy-review",
-                        "Periodic policy review",
-                        "Review and reapprove policies at a defined interval.",
-                    ),
-                ],
-            ),
-        ],
-    ),
     // The library publishes the practices that keep an organization in accordance with
     // the law as a domain of its own, under the identifier recorded in
     // PUBLISHED_CATALOG_IDENTIFIERS below and with the paragraph below, which is the
-    // library's own. The compliance objective — tracking the obligations the
-    // organization is held to, and the evidence that it meets them — is the objective the
-    // library publishes under it.
+    // library's own: "practices, systems, or actions that are in accordance with
+    // established laws and regulations". Tracking the obligations the organization is
+    // held to, and the obligations the law imposes over personal data — the notice and
+    // the basis for collecting it, and the requests a person may make about their own
+    // data — are therefore the objectives published under THIS domain, rather than under
+    // a data-privacy domain of this project's own, which the library does not publish.
     (
         "legal",
         "Legal",
@@ -1337,13 +1400,6 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
-        ],
-    ),
-    (
-        "data-privacy",
-        "Data privacy",
-        "Controls over personal data: what is collected, on what basis, and what a person may ask for.",
-        &[
             (
                 "privacy-notice-and-consent",
                 "Privacy notice and consent",
@@ -1425,9 +1481,12 @@ pub(super) const LIBRARY_PUBLICATION_TIME: i64 = 1_710_288_000;
 /// identifier of this emulator's own making resolves nowhere for a client holding the
 /// published one.
 ///
-/// An entry this table does not name is served under an identifier minted from its slug
-/// (see `super::catalog_id`), which is all an entry whose published identifier is not
-/// recorded here can be served under.
+/// An objective or a common control this table does not name is served under an
+/// identifier minted from its slug (see `super::catalog_id`), which is all an entry whose
+/// published identifier is not recorded here can be served under. Every DOMAIN is
+/// recorded here ([`every_domain_has_a_published_identifier`]): a recorded `ListDomains`
+/// page is the whole published domain set, so a domain is published only if this table
+/// names it.
 const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     (DOMAIN, "asset-management", "d4msesd9vvmzmmuvlv06m92uq"),
     (
@@ -1461,6 +1520,11 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "70qzkmyi2s3oxheokg6jqqiy7",
     ),
     (
+        DOMAIN,
+        "security-strategy-governance-and-compliance",
+        "bqimrxnye01kph8z4lvy0ndp8",
+    ),
+    (
         OBJECTIVE,
         "asset-inventory-management",
         "ad11p1961s8erra9m185wa1nn",
@@ -1491,6 +1555,16 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         OBJECTIVE,
         "data-lifecycle-management",
         "dn3wq6cvz5qfa1wjmjmtq6daq",
+    ),
+    (
+        OBJECTIVE,
+        "encryption-of-data-in-transit-and-at-rest",
+        "6zexoeom75aipfqx1qfamrld7",
+    ),
+    (
+        OBJECTIVE,
+        "data-backup-and-recovery",
+        "520c82jer41cccy0v1yk0y2b4",
     ),
     // The objectives the library publishes under the business continuity and recovery
     // domain.
@@ -1753,4 +1827,18 @@ pub(super) fn every_published_identifier_names_an_entry() -> bool {
     PUBLISHED_CATALOG_IDENTIFIERS
         .iter()
         .all(|(kind, slug, _)| publishes(kind, slug))
+}
+
+/// Every domain this table publishes is named in [`PUBLISHED_CATALOG_IDENTIFIERS`], so
+/// none is served under an identifier this project derived.
+///
+/// A recorded `ListDomains` page carries the whole published domain set, so the published
+/// domain ARNs are known in full: a domain whose identifier is not recorded here is one
+/// the library does not publish, and serving it would hand a client a domain ARN that
+/// resolves to nothing — and make the objectives and common controls under it reachable
+/// only through that ARN. The seed and the ontology suite both read this.
+pub(super) fn every_domain_has_a_published_identifier() -> bool {
+    PUBLISHED_ONTOLOGY
+        .iter()
+        .all(|(slug, _, _, _)| published_catalog_identifier(DOMAIN, slug).is_some())
 }
