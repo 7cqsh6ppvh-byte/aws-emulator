@@ -88,12 +88,17 @@ pub(super) fn index_alias_request(
 ) -> RtResponse {
     match request.method {
         "GET" | "HEAD" => guarded(domain, request, fgac::ACTION_GET_ALIASES, |domain| {
-            if let Some(index_name) = index_name {
-                if !domain.indexes.contains_key(index_name) {
-                    return index_not_found(index_name);
+            // The path's own index expression, which may name an index or an ALIAS of one:
+            // what it names is resolved through the one alias-aware resolution every route
+            // that names an index goes through ([`Domain::resolved_indexes`]), so a read
+            // addressed to an alias reports the indexes that alias points at.
+            let resolved = index_name.map(|named| domain.resolved_indexes(named));
+            if let (Some(named), Some(resolved)) = (index_name, &resolved) {
+                if resolved.is_empty() {
+                    return index_not_found(named);
                 }
             }
-            ok(&listing(domain, index_name, alias))
+            ok(&listing(domain, resolved.as_ref(), alias))
         }),
         "PUT" | "POST" => guarded(domain, request, fgac::ACTION_ALIASES, |domain| {
             let (Some(index_name), Some(alias)) = (index_name, alias) else {
@@ -305,12 +310,13 @@ fn remove(domain: &mut Domain, index_name: &str, alias: &str) -> Result<(), Box<
     Ok(())
 }
 
-/// The aliases a read reports: every index of the domain, or the ONE the path names, each
-/// with the aliases it carries that the path's alias filter admits.
-fn listing(domain: &Domain, index_name: Option<&str>, alias: Option<&str>) -> Value {
+/// The aliases a read reports: every index of the domain, or the ones the path's index
+/// expression RESOLVED to, each with the aliases it carries that the path's alias filter
+/// admits.
+fn listing(domain: &Domain, resolved: Option<&BTreeSet<String>>, alias: Option<&str>) -> Value {
     let mut reported = Map::new();
     for index in domain.indexes.values() {
-        if index_name.is_some_and(|named| named != index.index_name) {
+        if resolved.is_some_and(|resolved| !resolved.contains(&index.index_name)) {
             continue;
         }
         let mut aliases = Map::new();

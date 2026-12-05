@@ -524,51 +524,21 @@ fn searched(
     files: &analysis::PackageFiles,
 ) -> Result<Value, String> {
     let body = ::serde_json::to_vec(query).unwrap_or_default();
-    let path = format!("/{pattern}/_search");
-    let searching = Request {
-        method: "POST",
-        path: &path,
-        // The pattern is the monitor's own index pattern — already a value, not the text a
-        // request target carried — so it names this search's first segment as it stands.
-        segments: vec![pattern.to_string(), "_search".to_string()],
-        query: "",
-        body: &body,
-        principal: request.principal,
-        identity: request.identity,
-        started: ::std::time::Instant::now(),
-        at: request.at,
-        published: ::std::cell::RefCell::new(Vec::new()),
-        // The searches this one executes are counted into the domain's `SearchRate` series
-        // like a client's, through the request that drove the run (below).
-        searches: ::std::cell::Cell::new(0),
-        notifications: ::std::cell::RefCell::new(Vec::new()),
-        pending_run: ::std::cell::RefCell::new(None),
-        // A search names no ingest pipeline, so its own engine is one nothing stands up.
-        scripts: ::std::cell::RefCell::new(super::pipeline::Run::new()),
-        // Nor any repository work: a search plans none.
-        pending_snapshot: ::std::cell::RefCell::new(None),
-        // A search owes no notification, so whether one could be handed over says nothing
-        // about it; the run that drove it carries that.
-        can_notify: request.can_notify,
-        // The monitor's own input is searched AS the principal whose request drove the
-        // run, so the authentication that admitted that request admits this search too.
-        internal_user: request.internal_user,
-        anonymous: request.anonymous,
-    };
+    // The search is ONE of the requests this run's own request carries, so it is read as a
+    // slice of it: the principal, the instant and the work budgets stay the enclosing
+    // request's ([`Request::slice`]), and the pattern is the monitor's own index pattern —
+    // already a value, not the text a request target carried — so it names the first
+    // segment as it stands.
+    let searching = request.slice(
+        vec![pattern.to_string(), "_search".to_string()],
+        "",
+        &body,
+    );
     let answer = super::search_answer(domain, &searching, pattern, &CrossCluster::default(), files);
     // The searches a run performed are work the domain's log publishing has a record of, and
     // searches the cluster executed, so both the records they produced and their count travel
     // with the request that drove the run.
-    request
-        .published
-        .borrow_mut()
-        .extend(searching.published.into_inner());
-    request.searches.set(
-        request
-            .searches
-            .get()
-            .saturating_add(searching.searches.get()),
-    );
+    request.absorb(searching);
     let status = answer.status().as_u16();
     let payload = answer.body().bytes().unwrap_or_default().to_vec();
     let read: Value = ::serde_json::from_slice(&payload).unwrap_or(Value::Null);

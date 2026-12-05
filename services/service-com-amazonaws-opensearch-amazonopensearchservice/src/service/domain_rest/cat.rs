@@ -43,10 +43,13 @@ const FORMAT_JSON: &str = "json";
 /// The query parameter a text rendering asks for a header row with.
 const VERBOSE: &str = "v";
 
-/// The status a `_cat/indices` row reports for an index this emulator holds: every index a
-/// write or a create put here is open — nothing closes one — so the column reports the one
-/// state an index of this cluster is in.
+/// The two values a `_cat/indices` row's `status` column reports — the two states an index
+/// is in ([`crate::state::Index::closed`]), read off the index's own record so the listing
+/// and the close API cannot disagree about which state it is in.
 const INDEX_OPEN: &str = "open";
+
+/// See [`INDEX_OPEN`].
+const INDEX_CLOSE: &str = "close";
 
 /// `GET /_cat/indices`, and the per-index form that filters the listing to one index.
 pub(super) fn indices(
@@ -78,7 +81,10 @@ pub(super) fn indices(
                         .saturating_mul(shards);
                     vec![
                         ("health", health_of(unassigned).to_string()),
-                        ("status", INDEX_OPEN.to_string()),
+                        (
+                            "status",
+                            if index.closed { INDEX_CLOSE } else { INDEX_OPEN }.to_string(),
+                        ),
                         ("index", index.index_name.clone()),
                         (
                             "uuid",

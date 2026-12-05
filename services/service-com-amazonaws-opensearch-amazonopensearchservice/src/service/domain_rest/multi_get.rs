@@ -215,6 +215,13 @@ fn entry(
                 &Refusal::of_index_not_found(index_name),
             ),
             Read::Blocked(refusal) => failed(index_name, &address.id, &refusal),
+            // A CLOSED index answers no document of the batch, and the entry carries that
+            // refusal the way every other per-document failure is carried.
+            Read::Closed => failed(
+                index_name,
+                &address.id,
+                &Refusal::of_closed_index(index_name),
+            ),
         },
     )
 }

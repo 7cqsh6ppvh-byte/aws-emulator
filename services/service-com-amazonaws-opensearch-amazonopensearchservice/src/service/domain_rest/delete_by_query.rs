@@ -239,6 +239,12 @@ fn performed(
         // depending on which form it asked for.
         total: matched.min(asked.limit),
         deleted,
+        // A delete WRITES no document: it creates none and overwrites none, which is what
+        // the two counts a copy reports are about ([`super::reindex`]), so it meets no
+        // conflict either.
+        created: 0,
+        updated: 0,
+        conflicts: 0,
         // The documents the scroll paged through, which is what its batch count is of.
         processed: deleted,
         scroll_size: asked.scroll_size,
@@ -335,20 +341,10 @@ fn submitted(
 ///
 /// The engine reads a boolean parameter as exactly one of two words and refuses every other
 /// value, which is what keeps a client that spelled it some other way from being served the
-/// form it did not ask for.
-fn waits_for_completion(request: &Request<'_>) -> Result<bool, Box<RtResponse>> {
-    let Some(named) = request.parameter(WAIT_FOR_COMPLETION_MEMBER) else {
-        return Ok(true);
-    };
-    match named.as_str() {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err(Box::new(error(
-            400,
-            ingest::ILLEGAL_ARGUMENT_EXCEPTION,
-            &format!("Failed to parse value [{named}] as only [true] or [false] are allowed."),
-        ))),
-    }
+/// form it did not ask for. Read here for every by-query write, the copy included
+/// ([`super::reindex`]), so one parameter has one reading.
+pub(super) fn waits_for_completion(request: &Request<'_>) -> Result<bool, Box<RtResponse>> {
+    super::requested_flag(request, WAIT_FOR_COMPLETION_MEMBER, true)
 }
 
 /// The most documents this request asked to delete: its own `max_docs`, in the body or in
@@ -357,7 +353,10 @@ fn waits_for_completion(request: &Request<'_>) -> Result<bool, Box<RtResponse>> 
 /// A value that is not a count at all is refused rather than read as "every document": a
 /// client that sent one asked for a LIMIT, and ignoring it would delete more than it asked
 /// for.
-fn requested_limit(body: &Value, request: &Request<'_>) -> Result<usize, Box<RtResponse>> {
+pub(super) fn requested_limit(
+    body: &Value,
+    request: &Request<'_>,
+) -> Result<usize, Box<RtResponse>> {
     let named = body
         .get(MAX_DOCS_MEMBER)
         .cloned()
@@ -389,7 +388,7 @@ fn requested_limit(body: &Value, request: &Request<'_>) -> Result<usize, Box<RtR
 /// a value the client did not mean would report a paging it did not ask for. A value that is
 /// not a count is the engine's own failure to read a numeric parameter; a batch of NO
 /// documents is the engine's refusal of a scroll that could never page.
-fn requested_scroll_size(request: &Request<'_>) -> Result<usize, Box<RtResponse>> {
+pub(super) fn requested_scroll_size(request: &Request<'_>) -> Result<usize, Box<RtResponse>> {
     let Some(named) = request.parameter(SCROLL_SIZE_MEMBER) else {
         return Ok(DEFAULT_SCROLL_SIZE);
     };
@@ -417,7 +416,7 @@ fn requested_scroll_size(request: &Request<'_>) -> Result<usize, Box<RtResponse>
 ///
 /// "Set `requests_per_second` to `-1` to disable throttling", so that value is the one
 /// spelling of "no throttle" and every other non-positive value names no rate at all.
-fn requested_throttle(request: &Request<'_>) -> Result<f64, Box<RtResponse>> {
+pub(super) fn requested_throttle(request: &Request<'_>) -> Result<f64, Box<RtResponse>> {
     let Some(named) = request.parameter(REQUESTS_PER_SECOND_MEMBER) else {
         return Ok(UNTHROTTLED_REQUESTS_PER_SECOND);
     };
@@ -438,8 +437,9 @@ fn requested_throttle(request: &Request<'_>) -> Result<f64, Box<RtResponse>> {
     }
 }
 
-/// The member a request names its deletion limit in.
-const MAX_DOCS_MEMBER: &str = "max_docs";
+/// The member a request names its deletion limit in — the most documents a by-query write
+/// may touch, whichever write it is.
+pub(super) const MAX_DOCS_MEMBER: &str = "max_docs";
 
 /// The member the request carries the query to delete by in.
 const QUERY_MEMBER: &str = "query";
@@ -455,4 +455,4 @@ const REQUESTS_PER_SECOND_MEMBER: &str = "requests_per_second";
 
 /// The ONE member the answer to a request that does not wait for the write carries: the
 /// handle of the run it started.
-const TASK_MEMBER: &str = "task";
+pub(super) const TASK_MEMBER: &str = "task";

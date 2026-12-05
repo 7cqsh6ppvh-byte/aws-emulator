@@ -380,6 +380,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // A fresh index holds no unpublished write, so the clock owes it no
                 // refresh (`crate::state::index_refresh`).
                 refresh_due: None,
+                // A created index is OPEN: the close API is what closes one.
+                closed: false,
+                // And as old as the call that created it.
+                created_at: now,
             },
         );
 

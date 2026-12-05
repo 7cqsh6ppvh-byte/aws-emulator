@@ -118,6 +118,23 @@ pub struct Index {
     /// `index.refresh_interval` asks for; `None` where nothing is owed — an index holding
     /// no unpublished write, and one whose settings disable refreshing altogether.
     pub refresh_due: Option<SystemTime>,
+    /// Whether this index is CLOSED: "a closed index is blocked for read/write operations
+    /// and does not allow all operations that opened indexes allow".
+    /// The one state an index is in beside open, toggled by the close and open APIs
+    /// ([`crate::service::domain_rest`]) and read by everything that is decided by it: the
+    /// block a write of a closed index meets ([`index_blocks::CLOSED`]), the refusal a read
+    /// of one earns, the `status` column its listing row carries, and the settings a client
+    /// may only write while it is closed ([`crate::service::domain_rest`]'s settings
+    /// update). A created index is open, which is what every create answers
+    /// `shards_acknowledged` about.
+    pub closed: bool,
+    /// When this index was CREATED — the instant the call that minted it was served.
+    ///
+    /// What an AGE is measured from: how long an index has existed is what a rollover
+    /// condition on its age is compared against ([`crate::service::domain_rest`]), so the
+    /// instant is persisted with the index rather than derived from a document it holds (an
+    /// index holding none is still as old as it is).
+    pub created_at: SystemTime,
 }
 
 impl Index {
@@ -1000,6 +1017,43 @@ pub fn engine_duration(value: &str) -> Option<::std::time::Duration> {
         }
     }
     value.parse::<u64>().ok().map(Duration::from_millis)
+}
+
+/// The byte count an engine BYTE-SIZE VALUE states, or `None` for a value in no unit the
+/// engine takes.
+///
+/// The units are the engine's own byte-size suffixes — `b`, `kb`, `mb`, `gb`, `tb`, `pb`,
+/// each a binary multiple of the one before it — and a bare number is bytes, which is what
+/// the engine reads one as. The longer suffixes are tried before the shorter ones, since
+/// every one of them ends in `b`.
+///
+/// The ONE reader of an engine byte-size value, for the same reason [`engine_duration`] is
+/// the one reader of a time value: every size a client writes in that format means the same
+/// thing to every reader of it.
+pub fn engine_bytes(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if value.starts_with('-') {
+        return None;
+    }
+    for (suffix, unit) in [
+        ("kb", 1024_u64),
+        ("mb", 1024 * 1024),
+        ("gb", 1024 * 1024 * 1024),
+        ("tb", 1024_u64.pow(4)),
+        ("pb", 1024_u64.pow(5)),
+        ("b", 1),
+    ] {
+        if let Some(count) = value.strip_suffix(suffix) {
+            return count
+                .trim()
+                .parse::<u64>()
+                .ok()
+                // A value a caller wrote can name a size no count of bytes holds, and the
+                // product is taken saturating for that reason.
+                .map(|count| count.saturating_mul(unit));
+        }
+    }
+    value.parse::<u64>().ok()
 }
 
 /// The `IndexSchema` section an index's analysis settings live in: the tokenizers,

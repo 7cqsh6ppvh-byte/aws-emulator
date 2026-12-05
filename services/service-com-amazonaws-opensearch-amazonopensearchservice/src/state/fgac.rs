@@ -166,6 +166,31 @@ pub const ACTION_GET_COMPONENT_TEMPLATE: &str = "cluster:admin/component_templat
 /// The action a search asks for.
 pub const ACTION_SEARCH: &str = "indices:data/read/search";
 
+/// The action a MULTI-SEARCH asks for — the action the engine's own `_msearch` API is
+/// registered under, which the `search` action group carries beside the single search.
+pub const ACTION_MULTI_SEARCH: &str = "indices:data/read/msearch";
+
+/// The action the SHARD PLAN of a search asks for: which shards a search of the named
+/// indexes would be sent to, as the engine's own `_search_shards` API is registered.
+pub const ACTION_SEARCH_SHARDS: &str = "indices:admin/shards/search_shards";
+
+/// The action copying the documents of one index into another asks for — the action the
+/// engine's own `_reindex` API is registered under.
+pub const ACTION_REINDEX: &str = "indices:data/write/reindex";
+
+/// The action CLOSING an index asks for.
+pub const ACTION_CLOSE_INDEX: &str = "indices:admin/close";
+
+/// The action OPENING a closed one asks for.
+pub const ACTION_OPEN_INDEX: &str = "indices:admin/open";
+
+/// The action a ROLLOVER asks for: advancing a write alias onto a fresh backing index.
+pub const ACTION_ROLLOVER: &str = "indices:admin/rollover";
+
+/// The action the ALLOCATION EXPLANATION of a shard asks for — the cluster-monitoring
+/// action the engine's own `_cluster/allocation/explain` API is registered under.
+pub const ACTION_ALLOCATION_EXPLAIN: &str = "cluster:monitor/allocation/explain";
+
 /// The action an `_explain` asks for: asking how one document scores against a query is a
 /// read of that document, and the engine registers its own privilege for it.
 pub const ACTION_EXPLAIN: &str = "indices:data/read/explain";

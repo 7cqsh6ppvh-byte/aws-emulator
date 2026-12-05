@@ -114,6 +114,12 @@ pub struct ByQueryTask {
     /// How many of those were really removed — a document another request had already
     /// deleted is one this run reached and removed nothing for.
     pub deleted: usize,
+    /// How many documents the run WROTE where the destination held none of that id — what a
+    /// reindex creates, and what a delete creates none of.
+    pub created: usize,
+    /// How many it wrote over a document the destination already held, the sibling of
+    /// [`Self::created`].
+    pub updated: usize,
     /// The documents the run has still to reach, as the index each sits in and its id, in the
     /// order the scroll named them.
     pub pending: VecDeque<(String, String)>,
@@ -142,6 +148,19 @@ pub struct SubmittedByQuery {
     pub scroll_size: usize,
     /// `requests_per_second`: the rate the run may remove them at.
     pub requests_per_second: f64,
+}
+
+/// What a COPY between indexes came to, for the record a client that did not wait for it
+/// reads ([`ByQueryTask::finished`]): the documents the source query selected and what
+/// writing each into the destination did there.
+#[derive(Debug, Clone, Copy)]
+pub struct Copied {
+    /// How many documents the copy wrote, created and updated together.
+    pub total: usize,
+    /// How many of them the destination held no document of that id for.
+    pub created: usize,
+    /// How many were written over a document it did hold.
+    pub updated: usize,
 }
 
 impl ByQueryTask {
@@ -175,8 +194,47 @@ impl ByQueryTask {
             total,
             processed: 0,
             deleted: 0,
+            created: 0,
+            updated: 0,
             pending: documents,
             completed: false,
+        }
+    }
+
+    /// A by-query write that is already DONE, registered so the client that asked not to wait
+    /// for it has a handle to read what it came to — the form a copy between indexes takes,
+    /// where the documents were written by the call itself ([`Copied`]).
+    ///
+    /// It holds no pending document and is complete from the start, because there is no work
+    /// left for the clock to owe: what a poll of it reports is the counts the write really
+    /// came to.
+    #[must_use]
+    pub fn finished(asked: SubmittedByQuery, copied: Copied, now: SystemTime) -> Self {
+        let SubmittedByQuery {
+            node,
+            number,
+            action,
+            description,
+            scroll_size,
+            requests_per_second,
+        } = asked;
+        Self {
+            node,
+            number,
+            action,
+            description,
+            started_at: now,
+            span: Duration::ZERO,
+            throttled: Duration::ZERO,
+            scroll_size,
+            requests_per_second,
+            total: copied.total,
+            processed: copied.total,
+            deleted: 0,
+            created: copied.created,
+            updated: copied.updated,
+            pending: VecDeque::new(),
+            completed: true,
         }
     }
 
@@ -256,6 +314,11 @@ impl ByQueryTask {
             timed_out: false,
             total: self.total,
             deleted: self.deleted,
+            created: self.created,
+            updated: self.updated,
+            // A background run of this surface removes documents and overwrites none, so it
+            // meets no conflict.
+            conflicts: 0,
             processed: self.processed,
             scroll_size: self.scroll_size,
             requests_per_second: self.requests_per_second,
@@ -320,6 +383,16 @@ pub struct ByQueryReport {
     pub total: usize,
     /// How many of them were removed.
     pub deleted: usize,
+    /// How many documents the write WROTE into an id the destination held none of, and how
+    /// many it wrote over one it did hold: what a reindex copies, and what a delete does to
+    /// no document ([`ByQueryTask::created`]).
+    pub created: usize,
+    /// See [`Self::created`].
+    pub updated: usize,
+    /// How many documents the write would have had to overwrite and was told not to — what a
+    /// create-only copy counts for a document the destination already holds, and what a
+    /// delete meets none of.
+    pub conflicts: usize,
     /// How many of them the scroll paged through, which is what the batch count is of.
     pub processed: usize,
     /// The size of one batch of that scroll, as the request named it.
@@ -349,10 +422,10 @@ impl ByQueryReport {
             "total": self.total,
             "deleted": self.deleted,
             "batches": self.batches(),
-            // Nothing this emulator's writes can produce: no document is written under a
-            // version this run did not expect, no removal leaves a document untouched, and
-            // nothing is retried.
-            "version_conflicts": 0,
+            // Nothing this emulator's writes can produce: no removal leaves a document
+            // untouched, and nothing is retried. A write that met a document it was told
+            // not to overwrite is the one conflict a by-query write of this surface counts.
+            "version_conflicts": self.conflicts,
             "noops": 0,
             "retries": { "bulk": 0, "search": 0 },
             "throttled_millis": millis(self.throttled),
@@ -364,6 +437,23 @@ impl ByQueryReport {
         })
     }
 
+    /// The report a COPY between indexes is answered with: the same figures, and the two the
+    /// copy is about beside them — the documents it WROTE where the destination held none of
+    /// that id, and the ones it wrote over a document the destination did hold.
+    ///
+    /// The delete form carries neither, because a delete writes no document; both forms are
+    /// rendered from this ONE set of counts, so a copy's answer and the `status` a poll of
+    /// its handle reports cannot differ.
+    #[must_use]
+    pub fn rendered_copy(&self) -> Value {
+        let mut rendered = self.rendered();
+        if let Some(members) = rendered.as_object_mut() {
+            members.insert("created".to_string(), json!(self.created));
+            members.insert("updated".to_string(), json!(self.updated));
+        }
+        rendered
+    }
+
     /// The `status` of the task running the write, which is the same figures as the report
     /// with what the task itself answers around them left off — and with the other two things
     /// a by-query write can do to a document, which a DELETE does to none of them.
@@ -371,11 +461,11 @@ impl ByQueryReport {
     pub fn status(&self) -> Value {
         json!({
             "total": self.total,
-            "updated": 0,
-            "created": 0,
+            "updated": self.updated,
+            "created": self.created,
             "deleted": self.deleted,
             "batches": self.batches(),
-            "version_conflicts": 0,
+            "version_conflicts": self.conflicts,
             "noops": 0,
             "retries": { "bulk": 0, "search": 0 },
             "throttled_millis": millis(self.throttled),

@@ -217,6 +217,13 @@ fn searched(
             if versioned {
                 hit.insert("_version".to_string(), json!(selection.version));
             }
+            // The `_routing` the document was written with, reported beside its id: it is
+            // part of the document's own address, so a client reading a hit can address the
+            // document again ([`state::ingest::IndexedDocument::routing`]). A document
+            // routed by its id has none to report.
+            if let Some(routing) = selection.routing {
+                hit.insert("_routing".to_string(), json!(routing));
+            }
             hit.insert("_source".to_string(), source);
             // The arithmetic the score came from, for a request that asked `explain`.
             if let Some(explanation) = selection.explanation {
@@ -245,7 +252,7 @@ fn searched(
     answer.insert("timed_out".to_string(), json!(false));
     answer.insert(
         "_shards".to_string(),
-        json!({ "total": 1, "successful": 1, "skipped": 0, "failed": 0 }),
+        read_shards(domain, request, index_name),
     );
     answer.insert(
         "hits".to_string(),
@@ -264,6 +271,47 @@ fn searched(
         answer.insert("aggregations".to_string(), aggregated.reported());
     }
     Ok(Answered { answer, walk })
+}
+
+/// The `_shards` summary a READ of `index_name` answers: how many shards the read was
+/// executed on.
+///
+/// "total" is the shards the request was SENT TO, which is what a client reads to tell a
+/// search that fanned out over an index from one pinned to a single shard: every shard of
+/// each index the path resolved to, or — for a request naming `routing` — the one shard per
+/// index each routing value selects ([`state::Index::routed_shard`]). A CLOSED index is
+/// searched by nothing, so none of its shards is counted ([`index_state`]).
+///
+/// Every shard of this cluster is allocated and answers, so the successful count is the
+/// total and nothing is skipped or failed.
+pub(super) fn read_shards(domain: &Domain, request: &Request<'_>, index_name: &str) -> Value {
+    let routing: Option<Vec<String>> = request.parameter(ROUTING_PARAMETER).map(|named| {
+        named
+            .split(',')
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect()
+    });
+    let mut total = 0_i64;
+    for name in resolved_indexes(domain, Some(index_name)).unwrap_or_default() {
+        let Some(index) = domain.indexes.get(name) else {
+            continue;
+        };
+        if index.closed {
+            continue;
+        }
+        total = total.saturating_add(match &routing {
+            Some(values) => {
+                let selected: BTreeSet<i64> =
+                    values.iter().map(|value| index.routed_shard(value)).collect();
+                i64::try_from(selected.len()).unwrap_or(i64::MAX)
+            }
+            None => setting_number(&index.schema, NUMBER_OF_SHARDS)
+                .unwrap_or(1)
+                .clamp(1, state::cluster_health::MAX_SHARDS_PER_INDEX),
+        });
+    }
+    json!({ "total": total, "successful": total, "skipped": 0, "failed": 0 })
 }
 
 /// Note the read a search or a count performed: ONE record per index the path named for the
@@ -389,7 +437,9 @@ pub(super) struct Answering<'a> {
 /// comma-separated patterns it may name ([`MAX_NAMED_INDEX_PATTERNS`]); the resolved index
 /// set is DE-DUPLICATED, so repeating a pattern cannot multiply the scan or double-count a
 /// document; and the documents visited are capped at the whole store once
-/// ([`MAX_DOCUMENTS_VISITED`]). Only the page is MATERIALISED — with a `sort`, the
+/// ([`MAX_DOCUMENTS_VISITED`]) — over the whole CLIENT REQUEST and not per pass, so a
+/// request that fans out into several searches is held to the one budget ([`Work`]). Only
+/// the page is MATERIALISED — with a `sort`, the
 /// candidates for it, which [`Scan`] keeps bounded by `from + size` — so what one request
 /// allocates is bounded by the page it asked for and not by the documents the domain holds.
 pub(super) fn selected_documents(
@@ -400,6 +450,23 @@ pub(super) fn selected_documents(
     files: &state::analysis::PackageFiles,
     asked: &Answering<'_>,
 ) -> Result<Selected, Box<RtResponse>> {
+    // The work the whole client request has already spent on its earlier passes, which is
+    // what makes the budgets below one request's rather than one pass's: a request past
+    // either of them is refused instead of starting another scan.
+    if request.work.visited.get() > MAX_DOCUMENTS_VISITED {
+        return Err(Box::new(error(
+            400,
+            ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+            &format!("a request may visit at most {MAX_DOCUMENTS_VISITED} documents"),
+        )));
+    }
+    if request.work.analyzed.get() > MAX_ANALYZED_BYTES {
+        return Err(Box::new(error(
+            400,
+            ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+            &format!("a request may analyze at most {MAX_ANALYZED_BYTES} bytes of text"),
+        )));
+    }
     let Answering {
         from,
         size,
@@ -437,7 +504,16 @@ pub(super) fn selected_documents(
             remote.insert(pattern);
             continue;
         }
-        named.extend(matched_indexes(domain, pattern)?);
+        // The indexes this pattern names, with the CLOSED ones decided about: one the
+        // pattern names explicitly refuses the read before anything is scanned, and a
+        // pattern that expands leaves closed indexes out of what it resolved — so a
+        // cluster-wide read still answers while one of its indexes is closed
+        // ([`index_state`]).
+        let resolved = matched_indexes(domain, pattern)?;
+        if let Some(refusal) = index_state::closed_refusal(domain, pattern, &resolved) {
+            return Err(Box::new(refusal));
+        }
+        named.extend(index_state::searchable(domain, pattern, resolved));
     }
     // A clause naming a field PATTERN — a `multi_match` over one, a query-string clause that
     // names no field — asks its question of the fields the NAMED INDEXES map, because which
@@ -483,6 +559,15 @@ pub(super) fn selected_documents(
     // The analysis budget the WHOLE scan shares, held here rather than on the per-index
     // chains so the indexes a request names cannot each spend it over again.
     let budget = ::std::cell::Cell::new(0_usize);
+    // The `routing` values the request names, each of which selects ONE shard of every index
+    // the scan reads ([`super::ROUTING_PARAMETER`]).
+    let routing: Option<Vec<String>> = request.parameter(ROUTING_PARAMETER).map(|named| {
+        named
+            .split(',')
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect()
+    });
     // This domain's own documents first, then every remote cluster's, each in index then
     // id order — so one query over a local and a remote index reports a stable sequence.
     // Each index's documents are judged by THAT index's own analysis chain, which is what
@@ -555,7 +640,24 @@ pub(super) fn selected_documents(
         let scoring = asked.scored.then(|| {
             scoring::Scoring::of(&select, &reading.terms, index.searchable(), asked.explain)
         }).flatten();
+        // WHICH SHARDS of this index the search is sent to: the ones the `routing` values the
+        // request names hash to, and every shard where it names none. A document on another
+        // shard is reached by nothing the search asked, so it is in no total and on no page
+        // ([`state::Index::routed_shard`]).
+        let routed: Option<Vec<i64>> = routing.as_ref().map(|values| {
+            values
+                .iter()
+                .map(|value| index.routed_shard(value))
+                .collect()
+        });
         for searchable in index.searchable() {
+            if routed.as_ref().is_some_and(|routed| {
+                !routed.contains(
+                    &index.routed_shard(searchable.routing.unwrap_or(searchable.id)),
+                )
+            }) {
+                continue;
+            }
             // A search taken against a POINT IN TIME sees the documents that reader froze and
             // no others: one written since is in no page of the walk, which is what isolates
             // it from concurrent indexing.
@@ -573,6 +675,7 @@ pub(super) fn selected_documents(
                     id: searchable.id,
                     source: visible.as_ref().unwrap_or(searchable.source),
                     version: searchable.version,
+                    routing: searchable.routing,
                 },
                 &reading,
                 scoring.as_ref(),
@@ -607,6 +710,8 @@ pub(super) fn selected_documents(
                 // A remote cluster's own search answered the document; the revision it is at
                 // is that cluster's to report, and this domain holds none for it.
                 version: 0,
+                // Nor the routing it was written with: that cluster holds the document.
+                routing: None,
             },
             &remote_reading,
             None,
@@ -616,6 +721,10 @@ pub(super) fn selected_documents(
     // every document the query selected rather than over the page.
     let aggregated = ::std::mem::take(&mut scan.aggregating);
     let total = scan.total;
+    // What this pass COST is charged against the work the whole client request may do, so a
+    // request that fans out into several searches ([`msearch`], [`reindex`]) cannot spend the
+    // per-pass budgets over again for each of them ([`Work`]).
+    request.work.spend(scan.visited, budget.get());
     let mut page = scan.page();
     // A `knn` asks for the nearest `k` documents, so they are the whole of what such a query
     // selects: the page is ranked by distance already ([`scoring`]), and what lies past the
@@ -811,6 +920,11 @@ pub(super) struct Considered<'d> {
     pub(super) id: &'d str,
     pub(super) source: &'d Value,
     pub(super) version: u64,
+    /// The `_routing` the document was written with, which a hit reports beside its id
+    /// because it is part of the document's own address
+    /// ([`state::ingest::IndexedDocument::routing`]); `None` for a document routed by its
+    /// id.
+    pub(super) routing: Option<&'d str>,
 }
 
 impl Scan<'_> {
@@ -827,6 +941,7 @@ impl Scan<'_> {
             id,
             source,
             version,
+            routing,
         } = document;
         let terms = &reading.terms;
         self.visited = self.visited.saturating_add(1);
@@ -909,6 +1024,7 @@ impl Scan<'_> {
             score,
             explanation: scored.and_then(|scored| scored.explanation),
             version,
+            routing: routing.map(str::to_string),
             ordinal,
             sort,
             highlight,

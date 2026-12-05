@@ -128,6 +128,14 @@ pub struct IndexedDocument {
     /// refreshed yet answers a read by id with the source it carried while a search of the
     /// index still reports the revision the last refresh published.
     pub published: Option<Published>,
+    /// The `_routing` value the write that stored this document named, and `None` for a
+    /// document written without one.
+    ///
+    /// What it decides is WHICH SHARD of its index the document sits on: the engine routes a
+    /// document by its routing value where the write gave one and by its id otherwise
+    /// ([`super::cluster_health::routed_shard`]), and a read or a search has to be sent to
+    /// that shard to reach it — which is the whole of what custom routing does.
+    pub routing: Option<String>,
 }
 
 /// One REVISION of a document, as the view a search of its index reads holds it: the source
@@ -316,6 +324,16 @@ pub(crate) fn index_into(
     domain: &mut Domain,
     write: &DocumentWrite<'_>,
 ) -> Result<Indexed, WriteRefusal> {
+    index_into_routed(domain, write, None)
+}
+
+/// [`index_into`] for a write that named a `_routing` value, which is what decides the
+/// SHARD the document lands on ([`IndexedDocument::routing`]).
+pub(crate) fn index_into_routed(
+    domain: &mut Domain,
+    write: &DocumentWrite<'_>,
+    routing: Option<&str>,
+) -> Result<Indexed, WriteRefusal> {
     // IAM has let the request reach the cluster; the CLUSTER decides next. On a domain with
     // fine-grained access control switched on, a principal that is neither the master
     // user nor bound by a role mapping may do nothing at all, whatever IAM allows — the
@@ -359,14 +377,14 @@ pub(crate) fn index_into(
     if let Some(schema) = &mappings {
         accepted_by_mappings(schema, &document, write.document_id.unwrap_or_default())?;
     }
-    let index = index_for(domain, write.index_name, mappings)?;
+    let index = index_for(domain, write.index_name, mappings, write.now)?;
     // The fields this document is the FIRST to carry are mapped by this write: dynamic
     // mapping records the type each value derives, so every later read of the index's
     // mappings reports the field ([`super::dynamic_mapping`]). Read against the mappings the
     // index carried when the write arrived, and recorded once the write has landed — a
     // document the index refused maps nothing.
     let introduced = super::dynamic_mapping::introduced(&index.schema, &document);
-    let indexed = store_document(index, write, document)?;
+    let indexed = store_document(index, write, document, routing)?;
     super::dynamic_mapping::record(index, introduced);
     Ok(indexed)
 }
@@ -706,6 +724,7 @@ fn index_for<'d>(
     domain: &'d mut Domain,
     index_name: &str,
     mappings: Option<::aws_smithy_types::Document>,
+    now: SystemTime,
 ) -> Result<&'d mut Index, WriteRefusal> {
     if !domain.indexes.contains_key(index_name) {
         // A write to an index the cluster does not hold CREATES it only while
@@ -748,6 +767,10 @@ fn index_for<'d>(
             documents: ::std::collections::BTreeMap::new(),
             // Nothing is owed a refresh on an index that holds no document yet.
             refresh_due: None,
+            // An index a write creates is OPEN, as every created index is.
+            closed: false,
+            // And as old as the write that created it.
+            created_at: now,
         }))
 }
 
@@ -786,6 +809,7 @@ fn store_document(
     index: &mut Index,
     write: &DocumentWrite<'_>,
     source: ::serde_json::Value,
+    routing: Option<&str>,
 ) -> Result<Indexed, WriteRefusal> {
     let id = match write.document_id {
         Some(id) if !id.is_empty() => id.to_string(),
@@ -821,6 +845,9 @@ fn store_document(
             seq_no,
             primary_term: PRIMARY_TERM,
             published,
+            // The shard the document sits on follows from this value, so it is stored with
+            // the document the write stored.
+            routing: routing.map(str::to_string),
         },
     );
     // The index is now holding a write the searchable view does not have, so the clock owes

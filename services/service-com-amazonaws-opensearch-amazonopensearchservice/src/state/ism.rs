@@ -626,32 +626,11 @@ fn met(declared: Option<&Value>, reading: &Reading) -> Option<bool> {
     for (condition, value) in named {
         match condition.as_str() {
             "min_doc_count" => holds &= reading.documents >= u64::try_from(value.as_i64()?).ok()?,
-            "min_size" => holds &= reading.bytes >= byte_size(value.as_str()?)?,
+            "min_size" => holds &= reading.bytes >= crate::state::engine_bytes(value.as_str()?)?,
             _ => return None,
         }
     }
     Some(holds)
-}
-
-/// The bytes an engine BYTE-SIZE value states, or `None` for a value in no unit it takes.
-///
-/// The units are the engine's own byte-size suffixes; a bare number is bytes, which is what
-/// the engine reads one as.
-fn byte_size(value: &str) -> Option<u64> {
-    let value = value.trim();
-    for (suffix, unit) in [
-        ("pb", 1_024_u64.pow(5)),
-        ("tb", 1_024_u64.pow(4)),
-        ("gb", 1_024_u64.pow(3)),
-        ("mb", 1_024_u64.pow(2)),
-        ("kb", 1_024),
-        ("b", 1),
-    ] {
-        if let Some(count) = value.strip_suffix(suffix) {
-            return count.trim().parse::<u64>().ok()?.checked_mul(unit);
-        }
-    }
-    value.parse::<u64>().ok()
 }
 
 /// The state a policy starts a managed index in: its `default_state`, or the first state it

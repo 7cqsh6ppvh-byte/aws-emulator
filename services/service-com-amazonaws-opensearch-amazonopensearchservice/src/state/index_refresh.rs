@@ -162,8 +162,27 @@ impl Index {
                 id: document.id.as_str(),
                 source: &published.source,
                 version: published.version,
+                routing: document.routing.as_deref(),
             })
         })
+    }
+
+    /// The SHARD of this index a read addressed to `routing` reaches, where `routing` is the
+    /// `_routing` the request named and the document's id where it named none.
+    ///
+    /// The engine's own routing function over this index's own shard count
+    /// ([`super::cluster_health::routed_shard`]), so which shard a document sits on and
+    /// which shard a read is sent to are one arithmetic — which is what makes a read that
+    /// names the wrong routing reach a shard the document is not on.
+    #[must_use]
+    pub fn routed_shard(&self, routing: &str) -> i64 {
+        let shards = super::cluster_health::setting_number(
+            &self.schema,
+            super::cluster_health::NUMBER_OF_SHARDS,
+        )
+        .unwrap_or(1)
+        .clamp(1, super::cluster_health::MAX_SHARDS_PER_INDEX);
+        super::cluster_health::routed_shard(routing, shards)
     }
 }
 
@@ -177,4 +196,8 @@ pub struct Searchable<'d> {
     pub source: &'d ::serde_json::Value,
     /// The `_version` that source was written under, which is what a hit reports.
     pub version: u64,
+    /// The `_routing` the write that stored the document named, which is what decides the
+    /// shard it sits on ([`super::ingest::IndexedDocument::routing`]); `None` for a document
+    /// routed by its id.
+    pub routing: Option<&'d str>,
 }

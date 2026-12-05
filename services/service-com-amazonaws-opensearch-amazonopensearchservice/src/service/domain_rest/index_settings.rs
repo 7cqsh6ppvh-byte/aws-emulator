@@ -47,6 +47,20 @@ const STATIC_INDEX_SETTINGS: [&str; 9] = [
     "analysis",
 ];
 
+/// The index settings that may never be written after the index exists — the engine's FINAL
+/// index settings, the ones it marks `Property.Final`: the shard layout the index was cut
+/// with and the routing built on it. A static setting is settled only while the index is
+/// OPEN, so closing the index lets a client write it; a final one is settled for the
+/// index's whole life, which is what makes the shard count immutable.
+///
+/// Each name is the setting's own name below `index.`, as [`STATIC_INDEX_SETTINGS`] spells
+/// its own.
+const FINAL_INDEX_SETTINGS: [&str; 3] = [
+    "number_of_shards",
+    "number_of_routing_shards",
+    "routing_partition_size",
+];
+
 /// The two members the cluster fills in itself for every index, which a settings report
 /// carries beside the settings the index was written with: the name the index was created
 /// under, and the id the cluster gave it.
@@ -296,12 +310,16 @@ fn updated(domain: &mut Domain, request: &Request<'_>, named: Option<&str>) -> R
     ok(&json!({ "acknowledged": true }))
 }
 
-/// The refusal an update naming a setting the index cannot be given after it exists carries
-/// — the engine's own answer for a static setting on an open index, naming the settings it
-/// refused and the indexes the request was about.
+/// The refusal an update naming a setting the index cannot be given carries, and `None`
+/// where every setting it names may be written to every index the request was about.
 ///
-/// `None` when every setting the update names is a dynamic one, which is the whole surface
-/// apart from [`STATIC_INDEX_SETTINGS`].
+/// Two conditions, in the order the engine's own settings update takes them. A STATIC
+/// setting ([`STATIC_INDEX_SETTINGS`]) is settled while the index is OPEN: the update is
+/// refused naming those settings and the OPEN indexes among the ones it was about, so an
+/// index a client CLOSED takes it. On a closed index the update is applied, except for a
+/// FINAL setting ([`FINAL_INDEX_SETTINGS`]), which is settled for the index's whole life and
+/// is refused by the name it has — which is what makes an index's shard count immutable
+/// however the index is taken out of service first.
 fn non_dynamic_refusal(
     domain: &Domain,
     indexes: &[String],
@@ -313,22 +331,60 @@ fn non_dynamic_refusal(
         .filter(|name| is_static(name))
         .map(|name| format!("{}.{name}", state::SETTINGS_INDEX_SECTION))
         .collect();
-    if refused.is_empty() {
-        return None;
-    }
+    // The indexes the update is about that are OPEN, which are the ones a static setting
+    // cannot be written to.
     let open: Vec<String> = indexes
         .iter()
+        .filter(|name| {
+            domain
+                .indexes
+                .get(name.as_str())
+                .is_none_or(|index| !index.closed)
+        })
         .map(|name| format!("{name}/{}", stable_uuid(&format!("{}/{name}", domain.arn))))
         .collect();
+    if !refused.is_empty() && !open.is_empty() {
+        return Some(error(
+            400,
+            ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+            &format!(
+                "Can't update non dynamic settings [[{}]] for open indices [[{}]]",
+                refused.join(", "),
+                open.join(", ")
+            ),
+        ));
+    }
+    // Every index the update is about is closed, so what is left to refuse is a setting no
+    // state of the index admits a write of. The engine states it one setting at a time, in
+    // the SCOPE the update is applied in: for an index setting that scope is the INDEX being
+    // updated, which is the index the settings service hands its own scoped-settings layer,
+    // so the sentence names that index and not the word "index" — as the recorded response
+    // this refusal is taken from shows ("final <index> setting [index.number_of_shards], not
+    // updateable"). The variable parts are the index the update was applied to and the
+    // setting's own full name; the rest of the sentence is fixed.
+    let settled = updates
+        .iter()
+        .map(|(name, _)| name)
+        .find(|name| is_final(name))?;
+    let about = indexes.first()?;
     Some(error(
         400,
         ingest::ILLEGAL_ARGUMENT_EXCEPTION,
         &format!(
-            "Can't update non dynamic settings [[{}]] for open indices [[{}]]",
-            refused.join(", "),
-            open.join(", ")
+            "final {about} setting [{}.{settled}], not updateable",
+            state::SETTINGS_INDEX_SECTION
         ),
     ))
+}
+
+/// Whether `name` names a setting that no state of the index admits a write of: one of
+/// [`FINAL_INDEX_SETTINGS`], or a setting nested under one of them — the same reading
+/// [`is_static`] takes of its own table.
+fn is_final(name: &str) -> bool {
+    FINAL_INDEX_SETTINGS.iter().any(|settled| {
+        name == *settled
+            || (name.starts_with(settled) && name.as_bytes().get(settled.len()) == Some(&b'.'))
+    })
 }
 
 /// Whether `name` names a setting only a create may choose: one of

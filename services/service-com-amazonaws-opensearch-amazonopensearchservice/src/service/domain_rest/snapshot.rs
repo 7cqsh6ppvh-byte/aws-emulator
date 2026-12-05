@@ -1170,6 +1170,10 @@ fn restore<Eng: Send + Sync + 'static>(
             // The documents a restore writes are published below, so the index holds no
             // unpublished write and the clock owes it no refresh.
             refresh_due: None,
+            // A restore "opens" the index it wrote, so the restored index is open.
+            closed: false,
+            // The restored index is a new index, as old as the restore that wrote it.
+            created_at: now,
         };
         for (id, source) in documents {
             let seq_no = index.take_seq_no();
@@ -1191,6 +1195,10 @@ fn restore<Eng: Send + Sync + 'static>(
                         source,
                         version: 1,
                     }),
+                    // A snapshot of a shard carries the documents it holds and not the
+                    // routing values they were written with, so a restored document is
+                    // routed by its id.
+                    routing: None,
                 },
             );
         }

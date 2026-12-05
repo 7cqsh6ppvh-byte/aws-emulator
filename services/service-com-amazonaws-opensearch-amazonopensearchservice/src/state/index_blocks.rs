@@ -120,13 +120,34 @@ const FORBIDDEN: &str = "FORBIDDEN";
 /// The same for the status a request refused by a full disk is answered with.
 const TOO_MANY_REQUESTS: &str = "TOO_MANY_REQUESTS";
 
+/// The block a CLOSED index carries, which no setting puts there: closing an index is what
+/// puts it on, and opening the index is what lifts it ([`Index::closed`]).
+///
+/// "A closed index is blocked for read/write operations": the engine's own block 4, at the
+/// forbidden status every block a client asked for is answered with. The DOCUMENT operations
+/// it refuses are the writes — a read of a closed index is refused earlier, by the index
+/// resolution that will not read a closed index at all, so it is not one of the levels here.
+/// Its `setting` is empty because the index's state is not a setting a client writes.
+pub const CLOSED: IndexBlock = IndexBlock {
+    setting: "",
+    id: 4,
+    description: "index closed",
+    status: 403,
+    status_name: FORBIDDEN,
+    levels: &[Level::Write, Level::Delete],
+};
+
 /// The block in force on `index` that refuses an operation at `level`, or `None` where
 /// nothing it carries refuses one.
 ///
 /// The FIRST block of the registry that is both set and covers the level, so the refusal a
-/// client reads for an index carrying two of them is the same on every call.
+/// client reads for an index carrying two of them is the same on every call. A CLOSED index
+/// is refused by the state it is in before any setting of it is read ([`CLOSED`]).
 #[must_use]
 pub fn in_force(index: &Index, level: Level) -> Option<&'static IndexBlock> {
+    if index.closed && CLOSED.levels.contains(&level) {
+        return Some(&CLOSED);
+    }
     let settings = index_settings(&index.schema);
     INDEX_BLOCKS.iter().find(|block| {
         block.levels.contains(&level)
@@ -172,6 +193,7 @@ pub const CLUSTER_BLOCK_EXCEPTION: &str = "cluster_block_exception";
 pub fn status_of(reason: &str) -> Option<u16> {
     INDEX_BLOCKS
         .iter()
+        .chain(::std::iter::once(&CLOSED))
         .find(|block| reason.contains(&format!("[{}/{}/", block.status_name, block.id)))
         .map(|block| block.status)
 }

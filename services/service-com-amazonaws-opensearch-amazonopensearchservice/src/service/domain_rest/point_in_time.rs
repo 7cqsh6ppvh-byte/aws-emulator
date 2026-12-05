@@ -181,11 +181,35 @@ pub(super) fn requested<'d>(
     let Some(named) = named_reader(body) else {
         return Ok(None);
     };
+    // The id is DECODED before any context is looked up, so an id that is not one a reader
+    // can be identified by at all is a malformed ARGUMENT and not a reader that is gone: the
+    // two are different failures and a client tells them apart by the status.
+    if !well_formed(&named) {
+        return Err(Box::new(error(
+            400,
+            state::ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+            &format!("invalid id: [{named}]"),
+        )));
+    }
     match domain.readers.get(&named) {
         Some(reader) => Ok(Some(reader)),
         None => Err(Box::new(context_missing(&named))),
     }
 }
+
+/// Whether `pit_id` is an id a point-in-time reader of this cluster can be identified by —
+/// the form the open mints ([`opened`]).
+///
+/// A reader id is not a name a caller chooses: the open encodes the reader's identity into
+/// it and a search DECODES it, so an id outside that form carries no identity to decode and
+/// names no reader — on any cluster, not just one this reader set happens not to hold.
+fn well_formed(pit_id: &str) -> bool {
+    pit_id.len() == READER_ID_LENGTH && ::uuid::Uuid::parse_str(pit_id).is_ok()
+}
+
+/// How many characters the id the open mints carries ([`opened`]): the simple form of the
+/// identity it encodes.
+const READER_ID_LENGTH: usize = 32;
 
 /// Hold the reader a search names open for the keep-alive that search asked for.
 ///

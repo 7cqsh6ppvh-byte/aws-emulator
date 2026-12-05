@@ -218,6 +218,12 @@ pub enum IndexChange {
     },
     /// An index was deleted.
     Deleted,
+    /// An index was CLOSED, or a closed one opened again — the state change the close and
+    /// open APIs apply ([`super::Index::closed`]).
+    StateChanged {
+        /// Whether the change CLOSED the index; `false` for the open that lifted it.
+        closed: bool,
+    },
 }
 
 impl IndexChange {
@@ -228,6 +234,7 @@ impl IndexChange {
             Self::Created { .. } => "o.o.c.m.MetadataCreateIndexService",
             Self::SettingsUpdated { .. } => "o.o.c.m.MetadataUpdateSettingsService",
             Self::Deleted => "o.o.c.m.MetadataDeleteIndexService",
+            Self::StateChanged { .. } => "o.o.c.m.MetadataIndexStateService",
         }
     }
 
@@ -245,6 +252,8 @@ impl IndexChange {
                 format!("[{index}] updating index settings [{}]", settings.join(", "))
             }
             Self::Deleted => format!("[{index}] deleting index"),
+            Self::StateChanged { closed: true } => format!("closing indices [{index}]"),
+            Self::StateChanged { closed: false } => format!("opening indices [{index}]"),
         }
     }
 }

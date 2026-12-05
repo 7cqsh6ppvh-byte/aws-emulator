@@ -280,10 +280,15 @@ pub fn shard_copies(index: &Index, data_nodes: i32) -> Vec<ShardCopy> {
     let nodes = i64::from(data_nodes).max(0);
     // What each shard HOLDS, from the routing of every document the index holds: counted
     // once here rather than per copy, because a replica holds the documents of the shard it
-    // is a copy of.
+    // is a copy of. A document is routed by the `_routing` value its write named, and by its
+    // id where the write named none ([`routed_shard`]).
     let mut held: Vec<usize> = vec![0; usize::try_from(shards).unwrap_or(1)];
-    for id in index.documents.keys() {
-        let at = usize::try_from(routed_shard(id, shards)).unwrap_or(0);
+    for document in index.documents.values() {
+        let at = usize::try_from(routed_shard(
+            document.routing.as_deref().unwrap_or(&document.id),
+            shards,
+        ))
+        .unwrap_or(0);
         if let Some(documents) = held.get_mut(at) {
             *documents = documents.saturating_add(1);
         }

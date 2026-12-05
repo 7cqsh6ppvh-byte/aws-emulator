@@ -355,6 +355,9 @@ fn index(
         }
     };
     let address = domain.arn.clone();
+    // The routing the whole request named, which covers every action that names none of its
+    // own.
+    let routed = request.parameter(super::ROUTING_PARAMETER);
     let write = ingest::DocumentWrite {
         domain: &address,
         index_name,
@@ -369,7 +372,19 @@ fn index(
     // How long this ITEM's write takes is what the index's own indexing slow-log threshold
     // is compared against: each item is a write of its own, so each is timed on its own.
     let started = Instant::now();
-    match ingest::index_into(domain, &write) {
+    match ingest::index_into_routed(
+        domain,
+        &write,
+        // An action's own `routing` decides the shard its document sits on, exactly as the
+        // parameter of a single-document write does; the request-level parameter covers
+        // every action that names none ([`super::ROUTING_PARAMETER`]).
+        action
+            .meta
+            .get(super::ROUTING_PARAMETER)
+            .or_else(|| action.meta.get("_routing"))
+            .and_then(Value::as_str)
+            .or(routed.as_deref()),
+    ) {
         Ok(indexed) => {
             let took = started.elapsed();
             let Some(written) = super::written_document(domain, &indexed) else {

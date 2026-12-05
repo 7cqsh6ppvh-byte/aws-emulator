@@ -237,6 +237,26 @@ mod alerting;
 /// The DELETE BY QUERY API: the documents a query selects, removed.
 mod delete_by_query;
 
+/// The REINDEX API: the documents of one index copied into another, judged by that index's
+/// own mappings.
+mod reindex;
+
+/// The MULTI-SEARCH API: the searches one request bundles, each answered as its own.
+mod msearch;
+
+/// The two STATES an index is in — open and closed — and the APIs that move it between them.
+mod index_state;
+
+/// The ROLLOVER of a write alias onto a fresh backing index.
+mod rollover;
+
+/// WHICH shards a search would be sent to, and which shard a routing value selects.
+mod search_shards;
+
+/// WHY a shard of this cluster sits where it does, which is how a cluster that is not green
+/// is diagnosed.
+mod allocation_explain;
+
 /// The TASK API: what a client watches work it offloaded to the cluster through.
 mod tasks;
 
@@ -444,6 +464,10 @@ struct Selection {
     /// The `_version` the searchable view holds for the document, which a hit reports where
     /// the request asked for versions.
     version: u64,
+    /// The `_routing` the document was written with, which a hit reports beside its id;
+    /// `None` for a document routed by its id
+    /// ([`state::ingest::IndexedDocument::routing`]).
+    routing: Option<String>,
     /// Where in the scan's own sequence the document was reached, which breaks a tie between
     /// two equally relevant documents so one result set is one page on every read.
     ordinal: usize,
@@ -1110,6 +1134,11 @@ fn answered<Eng: Send + Sync + 'static>(engine: &Eng, incoming: &Incoming<'_>) -
         fgac::Authentication::User(name) => name,
         fgac::Authentication::Unauthenticated => incoming.caller.principal.clone(),
     };
+    // The script engine this request's ingest pipelines run in, and what its per-document
+    // passes have cost: both live beside the request and are SHARED with every slice it fans
+    // out into, so the ceilings they carry are one client request's ([`Work`]).
+    let scripts = ::std::cell::RefCell::new(pipeline::Run::new());
+    let work = Work::default();
     let request = Request {
         method: &incoming.method,
         path: &resolved.request_path,
@@ -1129,7 +1158,8 @@ fn answered<Eng: Send + Sync + 'static>(engine: &Eng, incoming: &Incoming<'_>) -
         searches: ::std::cell::Cell::new(0),
         notifications: ::std::cell::RefCell::new(Vec::new()),
         pending_run: ::std::cell::RefCell::new(None),
-        scripts: ::std::cell::RefCell::new(pipeline::Run::new()),
+        scripts: &scripts,
+        work: &work,
         pending_snapshot: ::std::cell::RefCell::new(None),
         can_notify: incoming.can_notify,
         internal_user,
@@ -1515,6 +1545,30 @@ fn path_segments(path: &str) -> Vec<String> {
         .collect()
 }
 
+/// The WORK one CLIENT request has spent on the per-document passes it asked for: the
+/// documents its scans visited and the bytes of text they analyzed.
+///
+/// Held beside the request rather than inside one pass, and SHARED with every slice the
+/// request fans out into ([`Request::slice`]), because the budgets those two figures are
+/// held to are one request's and not one search's ([`MAX_DOCUMENTS_VISITED`],
+/// [`MAX_ANALYZED_BYTES`]): a multi-search carrying many searches, or a reindex selecting
+/// documents before it writes them, would otherwise spend the whole allowance once per pass
+/// and so cost what its own body chose. Charged by the pass that did the work and checked
+/// before the next one starts ([`selected_documents`]).
+#[derive(Debug, Default)]
+struct Work {
+    visited: ::std::cell::Cell<usize>,
+    analyzed: ::std::cell::Cell<usize>,
+}
+
+impl Work {
+    /// Note a pass that visited `visited` documents and analyzed `analyzed` bytes.
+    fn spend(&self, visited: usize, analyzed: usize) {
+        self.visited.set(self.visited.get().saturating_add(visited));
+        self.analyzed.set(self.analyzed.get().saturating_add(analyzed));
+    }
+}
+
 /// One data-plane request, as the surface below reads it.
 struct Request<'a> {
     method: &'a str,
@@ -1563,7 +1617,14 @@ struct Request<'a> {
     /// work a request's ingest scripts can do together is bounded whatever its body carries
     /// ([`pipeline::Run`]). Stood up on the first script the request meets, so a request
     /// whose pipelines declare none stands up none.
-    scripts: ::std::cell::RefCell<pipeline::Run>,
+    ///
+    /// Held by REFERENCE so every slice the request fans out into shares it
+    /// ([`Request::slice`]): the ceilings it carries are the whole request's, which a
+    /// per-slice engine would hand out once per slice.
+    scripts: &'a ::std::cell::RefCell<pipeline::Run>,
+    /// What the per-document passes of this request have already cost, shared with its
+    /// slices for the reason the engine above is ([`Work`]).
+    work: &'a Work,
     /// The repository work this request PLANNED, for the step that performs it against the
     /// object store: it is performed once this service's store is released, because no call
     /// holds two service stores at once, and what it comes to REPLACES the placeholder the
@@ -1757,6 +1818,59 @@ impl Request<'_> {
             _ => "ESHttpGet",
         }
     }
+
+    /// This request as ONE of the requests its body carries, for the APIs whose body is a
+    /// stream of requests: the multi-search, each of whose slots is a search of the indexes
+    /// its own header names, with its own query string and its own body
+    /// ([`msearch`]).
+    ///
+    /// Everything about WHO the request is and WHEN it is served is the enclosing request's
+    /// — the principal, its policies, the instant and the clock the work is timed against —
+    /// so a slot is decided for the same caller and recorded at the same instant as the
+    /// request that carried it. What is the slot's own is what it asked: the path segments
+    /// the route is read against, the parameters and the body. The records the slot's work
+    /// produces are collected on the slot and folded back into this request by the caller
+    /// ([`Self::absorb`]), because they are records of the one request a client made.
+    fn slice<'s>(&'s self, segments: Vec<String>, query: &'s str, body: &'s [u8]) -> Request<'s> {
+        Request {
+            method: self.method,
+            path: self.path,
+            segments,
+            query,
+            body,
+            principal: self.principal,
+            identity: self.identity,
+            started: self.started,
+            at: self.at,
+            published: ::std::cell::RefCell::new(Vec::new()),
+            searches: ::std::cell::Cell::new(0),
+            notifications: ::std::cell::RefCell::new(Vec::new()),
+            pending_run: ::std::cell::RefCell::new(None),
+            // The engine and the work budget are the enclosing request's, shared rather
+            // than re-created: what a slice may spend is what is left of this request's
+            // allowance ([`Work`]).
+            scripts: self.scripts,
+            work: self.work,
+            pending_snapshot: ::std::cell::RefCell::new(None),
+            can_notify: self.can_notify,
+            internal_user: self.internal_user,
+            anonymous: self.anonymous,
+        }
+    }
+
+    /// Take over what serving one slice of this request produced: the log records its work
+    /// left and the searches it had the cluster execute, so one client request publishes one
+    /// set of records and counts every search it caused ([`Self::slice`]).
+    fn absorb(&self, slice: Request<'_>) {
+        self.published
+            .borrow_mut()
+            .extend(slice.published.into_inner());
+        self.notifications
+            .borrow_mut()
+            .extend(slice.notifications.into_inner());
+        self.searches
+            .set(self.searches.get().saturating_add(slice.searches.get()));
+    }
 }
 
 /// Answer the request against the domain it resolved to, and the remote clusters a
@@ -1862,6 +1976,11 @@ fn serve_resolved(
             }
         }
         ["_cluster", "settings"] => cluster_settings_request(domain, request),
+        // WHY a shard of this cluster sits where it does, which is how a cluster that is not
+        // green is diagnosed ([`allocation_explain`]).
+        ["_cluster", "allocation", "explain"] => {
+            allocation_explain::allocation_explain_request(domain, request)
+        }
         // ONE task of the cluster, which is what a client watches a by-query write it
         // offloaded through ([`tasks`]). The reserved first segment names it before any
         // index-level arm below could read it as an index name.
@@ -1888,6 +2007,21 @@ fn serve_resolved(
         ["_mget"] => multi_get::multi_get_request(domain, request, None, files),
         [index, "_mget"] if !reserved(index) => {
             multi_get::multi_get_request(domain, request, Some(index), files)
+        }
+        // The MULTI-SEARCH API, and its index-scoped form: the searches one request bundles,
+        // each answered as a search of its own ([`msearch`]).
+        ["_msearch"] => msearch::msearch_request(domain, request, None, files, now),
+        [index, "_msearch"] if !reserved(index) => {
+            msearch::msearch_request(domain, request, Some(index), files, now)
+        }
+        // The REINDEX API: the documents of one index copied into another, under that
+        // index's own mappings ([`reindex`]).
+        ["_reindex"] => reindex::reindex_request(domain, request, files),
+        // WHICH shards a search would be sent to, and so which shard a routing value selects
+        // ([`search_shards`]).
+        ["_search_shards"] => search_shards::search_shards_request(domain, request, None),
+        [index, "_search_shards"] if !reserved(index) => {
+            search_shards::search_shards_request(domain, request, Some(index))
         }
         // The alias actions, and the per-index spellings of the same.
         ["_aliases"] => aliases::alias_actions(domain, request),
@@ -2123,6 +2257,22 @@ fn serve_resolved(
         [index, "_refresh"] if !reserved(index) => {
             refreshing::refresh_request(domain, request, Some(index))
         }
+        // The two STATES an index is in: closing it blocks its documents and opening it
+        // makes them searchable again ([`index_state`]).
+        [index, "_close"] if !reserved(index) => {
+            index_state::index_state_request(domain, request, index, true)
+        }
+        [index, "_open"] if !reserved(index) => {
+            index_state::index_state_request(domain, request, index, false)
+        }
+        // The ROLLOVER of a write alias onto its next backing index, with the name the
+        // request gives that index where it names one ([`rollover`]).
+        [target, "_rollover"] if !reserved(target) => {
+            rollover::rollover_request(domain, request, target, None)
+        }
+        [target, "_rollover", named] if !reserved(target) => {
+            rollover::rollover_request(domain, request, target, Some(named))
+        }
         _ => no_handler(request),
     }
 }
@@ -2189,6 +2339,14 @@ fn reserved(segment: &str) -> bool {
     // the cluster — so it is not an API name and the index-level routes take it.
     segment.starts_with(state::RESERVED_SEGMENT_PREFIX) && segment != state::ALL_INDEXES
 }
+
+/// The parameter a request names the `_routing` value a document is written under, and a
+/// read or a search is sent to the shard of, in.
+///
+/// "Custom routing": the value decides WHICH SHARD the document sits on
+/// ([`state::ingest::IndexedDocument::routing`]), so one parameter name is read by the write
+/// that stores it and by every read that has to reach it.
+pub(super) const ROUTING_PARAMETER: &str = "routing";
 
 /// The document APIs of this surface — the second segment of every route that addresses ONE
 /// document of an index by its own id, whichever method it is sent with: the document itself
@@ -2274,6 +2432,15 @@ impl Refusal {
             status: 404,
             error_type: ingest::INDEX_NOT_FOUND_EXCEPTION.to_string(),
             reason: ingest::no_such_index(index_name),
+        }
+    }
+
+    /// A CLOSED index, which answers no read of its documents ([`index_state`]).
+    pub(super) fn of_closed_index(index_name: &str) -> Self {
+        Self {
+            status: 400,
+            error_type: index_state::INDEX_CLOSED_EXCEPTION.to_string(),
+            reason: format!("closed index [{index_name}]"),
         }
     }
 
@@ -2440,6 +2607,38 @@ fn requested_op_type(request: &Request<'_>) -> Creates {
     match request.parameter("op_type").as_deref() {
         Some("create") => Creates::Only,
         _ => Creates::Upsert,
+    }
+}
+
+/// Whether the BOOLEAN parameter `name` is asked for, and `default` where the request names
+/// it not at all.
+///
+/// The engine reads a boolean parameter as exactly one of two words and refuses every other
+/// value, which is what keeps a client that spelled it some other way from being served the
+/// form it did not ask for; the BARE form (`?refresh`) names the parameter without writing a
+/// value and is the parameter's `true` ([`Request::bare_parameter`]).
+///
+/// The ONE reading of such a parameter, so `wait_for_completion`, `dry_run` and every other
+/// flag of this surface are read alike.
+fn requested_flag(
+    request: &Request<'_>,
+    name: &str,
+    default: bool,
+) -> Result<bool, Box<RtResponse>> {
+    if request.bare_parameter(name) {
+        return Ok(true);
+    }
+    let Some(named) = request.parameter(name) else {
+        return Ok(default);
+    };
+    match named.as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(Box::new(error(
+            400,
+            ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+            &format!("Failed to parse value [{named}] as only [true] or [false] are allowed."),
+        ))),
     }
 }
 
@@ -3378,6 +3577,10 @@ fn create_index(domain: &mut Domain, request: &Request<'_>, index_name: &str) ->
             // A created index holds no unpublished write, so the clock owes it no refresh
             // ([`state::index_refresh`]).
             refresh_due: None,
+            // A created index is OPEN; `_close` is what closes one ([`index_state`]).
+            closed: false,
+            // And as old as the request that created it.
+            created_at: request.at,
         },
     );
     // An index the cluster did not hold before is a change to the cluster's own state,
@@ -3487,7 +3690,25 @@ fn document_request(
             let Some(index) = domain.indexes.get_mut(index_name) else {
                 return index_not_found(index_name);
             };
-            let removed = index.documents.remove(id);
+            // WHICH SHARD this delete is sent to: the one the `_routing` the request names
+            // hashes to, and the one the id hashes to where it names none. A document
+            // sitting on another shard is reached by nothing this delete asked, so it
+            // removes nothing — the same shard arithmetic a read by id is sent by
+            // ([`state::Index::routed_shard`]).
+            let reached = index.routed_shard(
+                request
+                    .parameter(ROUTING_PARAMETER)
+                    .as_deref()
+                    .unwrap_or(id),
+            );
+            let removed = index
+                .documents
+                .get(id)
+                .is_some_and(|document| {
+                    index.routed_shard(document.routing.as_deref().unwrap_or(id)) == reached
+                })
+                .then(|| index.documents.remove(id))
+                .flatten();
             let version = removed
                 .as_ref()
                 .map_or(1, |document| document.version.saturating_add(1));
@@ -3539,6 +3760,7 @@ fn read_document(
         Read::Found(view) => ok(&view),
         Read::Missing(view) => rendered(404, &view),
         Read::NoIndex => index_not_found(index_name),
+        Read::Closed => index_state::closed_response(domain, index_name),
         Read::Blocked(refusal) => refusal.response(),
     }
 }
@@ -3558,6 +3780,10 @@ enum Read {
     Missing(Value),
     /// The index the cluster does not hold.
     NoIndex,
+    /// A CLOSED index, which answers no read of its documents at all
+    /// ([`index_state`]) — the state the index is in rather than a block its settings
+    /// carry.
+    Closed,
     /// A READ block the index carries ([`state::index_blocks`]).
     Blocked(Refusal),
 }
@@ -3573,20 +3799,35 @@ fn document_read(
     let Some(index) = domain.indexes.get(index_name) else {
         return Read::NoIndex;
     };
+    // A CLOSED index answers no read of its documents: the read is refused by the state the
+    // index is in, exactly as a search of it is ([`index_state`]).
+    if index.closed {
+        return Read::Closed;
+    }
     // An index a client has READ-blocked answers no read of its documents, by id or by
     // query ([`state::index_blocks`]).
     if let Some(block) = state::index_blocks::in_force(index, state::index_blocks::Level::Read) {
         return Read::Blocked(Refusal::of_blocked(index_name, block));
     }
     let missing = || json!({ "_index": index_name, "_id": id, "found": false });
+    // WHICH SHARD this read is sent to: the one the `_routing` the request names hashes to,
+    // and the one the id hashes to where it names none. A document sitting on another shard
+    // is reached by nothing this read asked, so it is reported exactly as one the index does
+    // not hold — which is what pins a routed document to the routing it was written with
+    // ([`state::Index::routed_shard`]).
+    let routing = request.parameter(ROUTING_PARAMETER);
+    let reached = index.routed_shard(routing.as_deref().unwrap_or(id));
     let Some(document) = index.documents.get(id) else {
         return Read::Missing(missing());
     };
+    if index.routed_shard(document.routing.as_deref().unwrap_or(id)) != reached {
+        return Read::Missing(missing());
+    }
     let visibility = visible_to(domain, request, index_name);
     if !admits_document(index, &visibility, files, id, &document.source) {
         return Read::Missing(missing());
     }
-    Read::Found(json!({
+    let mut view = json!({
         "_index": index_name,
         "_id": id,
         "_version": document.version,
@@ -3594,7 +3835,14 @@ fn document_read(
         "_primary_term": document.primary_term,
         "found": true,
         "_source": visibility.visible(&document.source),
-    }))
+    });
+    // The `_routing` the document was written with, reported beside it: it is part of the
+    // document's own address — a later read or write of it has to carry the same value to
+    // reach the shard it sits on — so a read answers it where there is one.
+    if let (Some(routing), Some(members)) = (&document.routing, view.as_object_mut()) {
+        members.insert("_routing".to_string(), json!(routing));
+    }
+    Read::Found(view)
 }
 
 /// What the principal this request speaks for may SEE of the index `index`: the document-
@@ -3766,7 +4014,14 @@ fn authorized_document_write(
     // producer land under one set of cluster rules. The IAM decision about this request was
     // taken at this plane's front door, against the resource the request's own path
     // addresses, and is not taken again here.
-    match ingest::index_into(domain, &write) {
+    match ingest::index_into_routed(
+        domain,
+        &write,
+        // "routing: a custom routing value, which decides which shard the document is
+        // stored on" — stored with the document, because every later read of it has to be
+        // sent to that shard ([`ROUTING_PARAMETER`]).
+        request.parameter(ROUTING_PARAMETER).as_deref(),
+    ) {
         Ok(indexed) => {
             // A write that asked for a refresh publishes the index it landed in before it
             // answers, so the document it reports written is searchable at once.
@@ -4028,7 +4283,9 @@ fn count(
     record_searched(domain, request, index_name);
     ok(&json!({
         "count": total,
-        "_shards": { "total": 1, "successful": 1, "skipped": 0, "failed": 0 },
+        // The shards the count was executed on, by the same reading a search reports them
+        // ([`read_shards`]).
+        "_shards": read_shards(domain, request, index_name),
     }))
 }
 
