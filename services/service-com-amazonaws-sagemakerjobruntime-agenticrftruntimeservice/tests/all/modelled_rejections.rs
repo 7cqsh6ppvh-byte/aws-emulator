@@ -179,41 +179,53 @@ async fn the_service_claims_its_own_path_space_under_the_shared_signing_name() {
 // 3. Trajectory resolution
 // ---------------------------------------------------------------------------
 
-/// RULE: `CompleteRollout` and `UpdateReward` answer `404 ResourceNotFoundException` for
-/// a `(JobArn, TrajectoryId)` pair the store holds no trajectory for, with a `Message`
-/// naming the trajectory and the account the call is served for.
+/// RULE: `UpdateReward` answers `404 ResourceNotFoundException` for a
+/// `(JobArn, TrajectoryId)` pair the store holds no trajectory for, with a `Message`
+/// naming the trajectory and the account the call is served for; `CompleteRollout`,
+/// which ESTABLISHES a trajectory rather than reading one, answers that only when the
+/// `JobArn` itself resolves to no job.
 #[tokio::test]
 async fn an_unknown_trajectory_is_reported_as_not_found() {
     // Rows differ along WHY the pair is unknown: nothing was ever sampled, the id
     // differs in case, the id differs in length, the job differs — and along the job
-    // ARN, whose rows span two runs of the same job and a job in another region.
+    // ARN, whose rows span two runs of the same job and a job in another region. The
+    // last field is whether the row's ARN resolves to a created job at all.
     let job = emulator_job("agentic-rft-rollout-1");
     let second_job = emulator_job("agentic-rft-rollout-2");
-    let rows: [(&str, String, String); 5] = [
-        ("never sampled", job.clone(), "never-sampled".to_string()),
+    let rows: [(&str, String, String, bool); 5] = [
+        (
+            "never sampled",
+            job.clone(),
+            "never-sampled".to_string(),
+            true,
+        ),
         (
             "trajectory id differing by case",
             job.clone(),
             "TRAJ-1".to_string(),
+            true,
         ),
         (
             "trajectory id at the modelled 256 maximum",
             job.clone(),
             "t".repeat(256),
+            true,
         ),
         (
             "another job of the same runtime",
             second_job,
             "traj-1".to_string(),
+            false,
         ),
         (
             "a job in another region",
             job_arn("us-west-2", "000000000000", "AgentRFT", "wire-sjr-traj-778a2a85"),
             "traj-1".to_string(),
+            false,
         ),
     ];
 
-    for (case, arn, trajectory_id) in rows {
+    for (case, arn, trajectory_id, job_resolves) in rows {
         let (engine, router) = mounted_service();
         create_job(&engine, &job);
         // One trajectory exists, under the first job and the id `traj-1`, so a
@@ -227,16 +239,27 @@ async fn an_unknown_trajectory_is_reported_as_not_found() {
             seeded.text()
         );
 
-        for (operation, reply) in [
-            (
-                "CompleteRollout",
-                complete_rollout(&router, &arn, &trajectory_id, Some("ready")).await,
-            ),
-            (
-                "UpdateReward",
-                update_reward(&router, &arn, &trajectory_id, &[1.0]).await,
-            ),
-        ] {
+        // `UpdateReward` reports the pair absent in every row; `CompleteRollout` does so
+        // only where the ARN resolves to no job, and otherwise seals a trajectory of its
+        // own under the pair.
+        let rewarded = update_reward(&router, &arn, &trajectory_id, &[1.0]).await;
+        let sealed = complete_rollout(&router, &arn, &trajectory_id, Some("ready")).await;
+        let mut not_found = vec![("UpdateReward", rewarded)];
+        if job_resolves {
+            assert_eq!(
+                sealed.status,
+                200,
+                "case {case:?}/CompleteRollout: expected the seal to establish the trajectory \
+                 for a resolved job, got {} {:?} / {}",
+                sealed.status,
+                sealed.error_type,
+                sealed.text()
+            );
+        } else {
+            not_found.push(("CompleteRollout", sealed));
+        }
+
+        for (operation, reply) in not_found {
             assert_eq!(
                 (reply.status, reply.error_code().as_str()),
                 (404, "ResourceNotFoundException"),
@@ -260,12 +283,14 @@ async fn an_unknown_trajectory_is_reported_as_not_found() {
             );
         }
 
+        // The seeded trajectory is the one the seeding `Sample` captured, plus the one a
+        // served seal established under its own pair.
         let store = engine.state::<ServiceState>();
         let held = store.lock().trajectories.len();
+        let expected_held = if job_resolves { 2 } else { 1 };
         assert_eq!(
-            held, 1,
-            "case {case:?}: expected the refused lookups to create nothing, got {held} \
-             trajectory/ies"
+            held, expected_held,
+            "case {case:?}: expected {expected_held} trajectory/ies, got {held}"
         );
     }
 }

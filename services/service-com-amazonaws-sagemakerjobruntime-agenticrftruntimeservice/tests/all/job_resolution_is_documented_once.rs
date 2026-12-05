@@ -325,7 +325,7 @@ async fn every_operation_resolves_the_job_the_readme_documents() {
                 trajectory.status.as_str(),
                 trajectory.rewards.clone()
             ),
-            (2, "reward-received", Some(vec![0.5, 1.5])),
+            (2, "reward_received", Some(vec![0.5, 1.5])),
             "case {case:?}: expected two captured turns on a rewarded trajectory, got {:?}",
             trajectory
         );

@@ -71,6 +71,26 @@
 //!   brief wait.
 //! * `ValidationException` (HTTP 400) — The request is not valid. Check the request syntax
 //!   and parameters
+//!
+//! ---
+//!
+//! # How this operation seals a rollout
+//!
+//! Sealing is ONE transition of the stored trajectory, and it is the transition that
+//! ESTABLISHES the trajectory's terminal status: the model makes no captured turn a
+//! precondition of it, so a resolved `(JobArn, TrajectoryId)` pair this emulator holds no
+//! trajectory under is CREATED and sealed in one step, under the lock the transition is
+//! applied in ([`crate::state::MissingTrajectory::Create`]). That is what makes exactly one
+//! of any number of simultaneous marks of one rollout the mark that commits.
+//!
+//! The lifecycle runs forwards once ([`crate::state::TrajectoryStatus::admits`]), so EVERY
+//! later seal is refused with the one sentence a transition the current status does not admit
+//! is worded with ([`crate::state::transition_message`]) — including a seal asking for the
+//! status the trajectory already holds, which `@idempotent` does NOT make succeed: the
+//! recorded service answers that repeat with the 400 `ValidationException` transition
+//! sentence. Nothing in this lifecycle answers the modelled `ConflictException`; the 409 this
+//! operation's error set declares is unreachable, and a conflicting re-seal is a refused
+//! TRANSITION rather than a conflict.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -182,13 +202,19 @@ fn enum_violation(value: &str) -> CompleteRolloutError {
     validation(message)
 }
 
-/// This operation's own modelled 409 `ConflictException`.
-fn conflict(message: String) -> CompleteRolloutError {
-    CompleteRolloutErrorModeled::ConflictException(ConflictException { message }).into()
+/// This operation's own modelled 402 `ServiceQuotaExceededException`, which is how it
+/// reports the emulator's ceiling on how many trajectories the store holds
+/// (`crate::state::MAX_TRAJECTORIES`): sealing a rollout nothing sampled creates the
+/// record, so this operation can be the call that reaches that bound.
+fn service_quota_exceeded(message: String) -> CompleteRolloutError {
+    CompleteRolloutErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message,
+    })
+    .into()
 }
 
 /// This operation's own modelled 404 `ResourceNotFoundException`, which is how it reports
-/// a `(JobArn, TrajectoryId)` pair that names no trajectory of an existing job.
+/// a `JobArn` that names no job of this account, so the pair names no trajectory of one.
 fn not_found(message: String) -> CompleteRolloutError {
     CompleteRolloutErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message })
         .into()
@@ -259,38 +285,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The `(JobArn, TrajectoryId)` pair is resolved through the ONE resolution both
         // rollout-lifecycle operations serve a call by, so this operation cannot disagree
         // with `UpdateReward` about which pairs are refused, in which order, or with which
-        // sentence; what is this operation's own is the error it reports that sentence
-        // through, and what it does to the trajectory it is handed.
+        // sentence; what is this operation's own is the error it reports a refusal through,
+        // and what it does to the trajectory it is handed.
+        //
+        // Sealing is what ESTABLISHES the trajectory's terminal status — the model makes no
+        // captured turn a precondition of it — so a resolved pair this store holds nothing
+        // under is CREATED here rather than reported absent, under the same lock the
+        // transition below is applied in: of any number of simultaneous marks of one
+        // rollout, exactly one finds a trajectory in a status that admits the transition and
+        // every other is refused by it.
         crate::state::serve_rollout_trajectory(
             &*self.engine,
             &state,
             &input.job_arn,
             &input.trajectory_id,
-            |trajectory, now| match trajectory.completion_status {
-                // Not sealed yet: seal it, recording the terminal status and the
-                // `ClientToken` the sealing call carried.
-                None => {
-                    trajectory.status = crate::state::TrajectoryStatus::Complete;
-                    trajectory.completion_status = Some(requested);
-                    trajectory.complete_rollout_token = input.client_token.clone();
-                    trajectory.updated_at = now;
-                    Ok(CompleteRolloutOutput {})
+            crate::state::MissingTrajectory::Create,
+            |trajectory, now| {
+                // One lifecycle, one predicate: a trajectory already in a terminal status
+                // cannot be sealed again, not even with the status it already holds.
+                let target = requested.lifecycle_status();
+                if !trajectory.status.admits(target) {
+                    return Err(validation(crate::state::transition_message(
+                        &input.trajectory_id,
+                        target,
+                        trajectory.status,
+                    )));
                 }
-                // `@idempotent`: asking again for the status it is already sealed with
-                // changes nothing and succeeds.
-                Some(sealed) if sealed == requested => Ok(CompleteRolloutOutput {}),
-                // Anything that would CHANGE the sealed terminal status conflicts with
-                // the trajectory's current state.
-                Some(sealed) => Err(conflict(format!(
-                    "Trajectory {} is already completed with Status {}; it cannot be completed \
-                     with Status {}.",
-                    input.trajectory_id,
-                    sealed.as_str(),
-                    requested.as_str()
-                ))),
+                trajectory.status = target;
+                trajectory.completion_status = Some(requested);
+                trajectory.complete_rollout_token = input.client_token.clone();
+                trajectory.updated_at = now;
+                Ok(CompleteRolloutOutput {})
             },
         )
-        .map_err(not_found)?
+        .map_err(|refusal| refusal.into_modelled_error(service_quota_exceeded, not_found))?
     }
 }
 

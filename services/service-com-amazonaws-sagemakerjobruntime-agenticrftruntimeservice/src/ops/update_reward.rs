@@ -70,6 +70,28 @@
 //!   brief wait.
 //! * `ValidationException` (HTTP 400) — The request is not valid. Check the request syntax
 //!   and parameters
+//!
+//! ---
+//!
+//! # How this operation records a reward
+//!
+//! Recording the scores is ONE transition of the stored trajectory — "transitions it to
+//! reward-received status" — so it is admitted only from the status that allows it, the
+//! `ready` seal that is "sealed and eligible for reward submission"
+//! ([`crate::state::TrajectoryStatus::admits`]). A trajectory `CompleteRollout` has not
+//! sealed, one sealed `failed`, and one already in `reward_received` are all refused with
+//! the one sentence a transition the current status does not admit is worded with
+//! ([`crate::state::transition_message`]).
+//!
+//! That holds for a REPLAY of the scores already recorded too, which `@idempotent` does not
+//! make succeed: the recorded service answers a repeat of the other lifecycle transition —
+//! a `CompleteRollout` asking for the status the trajectory already holds — with that same
+//! 400 `ValidationException` transition sentence, so a transition already taken is refused
+//! rather than repeated, and the `ClientToken` of the call that took it is recorded instead.
+//! Unlike `CompleteRollout`, this operation only SCORES a trajectory, so a pair this
+//! emulator holds no trajectory under names nothing to score and is reported absent
+//! ([`crate::state::MissingTrajectory::Refuse`]). Nothing in this lifecycle answers the
+//! modelled `ConflictException`: the 409 this operation's error set declares is unreachable.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -112,14 +134,18 @@ impl From<UpdateRewardErrorModeled> for UpdateRewardError {
     }
 }
 
-/// This operation's own modelled 409 `ConflictException`.
-fn conflict(message: String) -> UpdateRewardError {
-    UpdateRewardErrorModeled::ConflictException(ConflictException { message }).into()
-}
-
 /// This operation's own modelled 400 `ValidationException`.
 fn validation(message: String) -> UpdateRewardError {
     UpdateRewardErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// This operation's own modelled 402 `ServiceQuotaExceededException`, which is how it
+/// reports an emulator bound the shared rollout resolution reached.
+fn service_quota_exceeded(message: String) -> UpdateRewardError {
+    UpdateRewardErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message,
+    })
+    .into()
 }
 
 /// This operation's own modelled 404 `ResourceNotFoundException`, which is how it reports
@@ -153,20 +179,6 @@ fn reward_count_message(trajectory_id: &str, turns: usize, rewards: usize) -> St
         "Rewards list must contain one reward value per turn in the trajectory; trajectory \
          {trajectory_id} has {turns} turn(s) but {rewards} reward value(s) were provided"
     )
-}
-
-/// Whether two reward lists are the same submission.
-///
-/// Compared on the bit pattern of each score so the comparison is total: two
-/// lists are the same submission when they are the same length and every score
-/// is bit-identical, which keeps a replayed list with a `NaN` score equal to
-/// itself.
-fn same_rewards(recorded: &[f64], requested: &[f64]) -> bool {
-    recorded.len() == requested.len()
-        && recorded
-            .iter()
-            .zip(requested)
-            .all(|(left, right)| left.to_bits() == right.to_bits())
 }
 
 /// This operation's own modelled 500 `InternalServiceError`, which is how it reports a
@@ -231,31 +243,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The `(JobArn, TrajectoryId)` pair is resolved through the ONE resolution both
         // rollout-lifecycle operations serve a call by, so this operation cannot disagree
         // with `CompleteRollout` about which pairs are refused, in which order, or with
-        // which sentence; what is this operation's own is the error it reports that
-        // sentence through, and what it does to the trajectory it is handed.
+        // which sentence; what is this operation's own is the error it reports a refusal
+        // through, and what it does to the trajectory it is handed.
+        //
+        // This operation SCORES a trajectory rather than establishing one, so a resolved
+        // pair the store holds nothing under names no trajectory to score and is refused.
         crate::state::serve_rollout_trajectory(
             &*self.engine,
             &state,
             &input.job_arn,
             &input.trajectory_id,
+            crate::state::MissingTrajectory::Refuse,
             |trajectory, now| {
-                // "Call this operation after CompleteRollout": a trajectory that has not
-                // been sealed is not eligible for reward submission yet.
-                let Some(completion_status) = trajectory.completion_status else {
-                    return Err(conflict(format!(
-                        "Trajectory {} is in {} status; call CompleteRollout before UpdateReward.",
-                        input.trajectory_id,
-                        trajectory.status.as_str()
-                    )));
-                };
-                // Only the `ready` terminal status is "sealed and eligible for reward
-                // submission"; `failed` is "a terminal state, no further processing".
-                if !completion_status.accepts_reward() {
-                    return Err(conflict(format!(
-                        "Trajectory {} was completed with Status {}, which is terminal and \
-                         accepts no rewards.",
-                        input.trajectory_id,
-                        completion_status.as_str()
+                // "Transitions it to reward-received status": one lifecycle, one
+                // predicate — only a trajectory `CompleteRollout` sealed eligible for
+                // reward submission admits this transition, so a rollout that was never
+                // sealed, one sealed terminal, and one already rewarded are all refused
+                // with the sentence the lifecycle words a transition it does not admit
+                // with.
+                let target = crate::state::TrajectoryStatus::RewardReceived;
+                if !trajectory.status.admits(target) {
+                    return Err(validation(crate::state::transition_message(
+                        &input.trajectory_id,
+                        target,
+                        trajectory.status,
                     )));
                 }
 
@@ -271,34 +282,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )));
                 }
 
-                match &trajectory.rewards {
-                    // Not rewarded yet: record the scores and transition the trajectory to
-                    // reward-received status.
-                    None => {
-                        trajectory.rewards = Some(input.rewards.clone());
-                        trajectory.status = crate::state::TrajectoryStatus::RewardReceived;
-                        trajectory.update_reward_token = input.client_token.clone();
-                        trajectory.updated_at = now;
-                        Ok(UpdateRewardOutput {})
-                    }
-                    // `@idempotent`: resubmitting the SAME scores changes nothing and
-                    // succeeds again.
-                    Some(recorded) if same_rewards(recorded, &input.rewards) => {
-                        Ok(UpdateRewardOutput {})
-                    }
-                    // Anything that would CHANGE the recorded scores conflicts with the
-                    // trajectory's current state.
-                    Some(recorded) => Err(conflict(format!(
-                        "Trajectory {} is already in {} status with {} reward value(s); they \
-                         cannot be replaced with {} value(s).",
-                        input.trajectory_id,
-                        trajectory.status.as_str(),
-                        recorded.len(),
-                        input.rewards.len()
-                    ))),
-                }
+                trajectory.rewards = Some(input.rewards.clone());
+                trajectory.status = target;
+                trajectory.update_reward_token = input.client_token.clone();
+                trajectory.updated_at = now;
+                Ok(UpdateRewardOutput {})
             },
         )
-        .map_err(not_found)?
+        .map_err(|refusal| refusal.into_modelled_error(service_quota_exceeded, not_found))?
     }
 }

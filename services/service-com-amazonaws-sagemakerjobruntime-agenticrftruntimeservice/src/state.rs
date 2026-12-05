@@ -16,6 +16,15 @@
 //! * `UpdateReward` records the reward scores and "transitions it to
 //!   reward-received status".
 //!
+//! Each of the last two is ONE transition of the stored trajectory, admitted only
+//! from a status that allows it ([`TrajectoryStatus::admits`]) and refused with one
+//! sentence when it is not ([`transition_message`]). A captured turn is no
+//! precondition of sealing: sealing is what establishes the trajectory's terminal
+//! status, so `CompleteRollout` CREATES the record for a resolved pair nothing
+//! sampled, under the same lock that applies the transition
+//! ([`MissingTrajectory::Create`]) — which is what makes exactly one of any number
+//! of simultaneous marks the one that commits.
+//!
 //! The job itself is NOT a resource of this store. This service is the data plane
 //! of a job the SageMaker control plane created: its model binds no operation that
 //! creates, lists or deletes a job, so the job a call names is resolved against the
@@ -98,18 +107,24 @@ pub const PAYLOAD_PART_EVENT: &str = "PayloadPart";
 /// belongs.
 pub use ::service_common::event_stream::EVENT_STREAM_CONTENT_TYPE;
 
-/// Where a trajectory is in the rollout lifecycle.
+/// Where a trajectory is in the rollout lifecycle, and the vocabulary the service
+/// REPORTS that position in.
 ///
-/// The two non-initial names come from the operation docs: `CompleteRollout`
-/// seals the trajectory, and `UpdateReward` "transitions it to reward-received
-/// status".
+/// The lifecycle is linear and each step is one transition of the stored
+/// trajectory: a sampled rollout is in progress, `CompleteRollout` seals it with a
+/// terminal status of the modelled `CompletionStatus` enum — which is the status
+/// the trajectory then holds, so a sealed trajectory's current status is the one it
+/// was sealed with — and `UpdateReward` "transitions it to reward-received status"
+/// (`smithy_query(query="doc",shape="UpdateReward")`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrajectoryStatus {
     /// Turns may still be appended.
     InProgress,
-    /// `CompleteRollout` has sealed it; no further turns, reward submission is
-    /// what comes next.
-    Complete,
+    /// `CompleteRollout` sealed it `ready`: no further turns, and it is eligible
+    /// for reward submission.
+    Ready,
+    /// `CompleteRollout` sealed it `failed`: terminal, no further processing.
+    Failed,
     /// `UpdateReward` has recorded the reward scores.
     RewardReceived,
 }
@@ -119,11 +134,47 @@ impl TrajectoryStatus {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::InProgress => "in-progress",
-            Self::Complete => "complete",
-            Self::RewardReceived => "reward-received",
+            Self::InProgress => "in_progress",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+            Self::RewardReceived => "reward_received",
         }
     }
+
+    /// Whether a trajectory in this status may be moved to `target`.
+    ///
+    /// The lifecycle runs forwards once: an in-progress trajectory may be sealed
+    /// with either terminal status, one sealed `ready` may receive its reward, and
+    /// nothing else is a transition at all — a status that is already terminal
+    /// cannot be re-entered, re-sealed or moved on, including by a call asking for
+    /// the status it already holds. Every rollout-lifecycle call of this service is
+    /// admitted by this one predicate ([`transition_message`] words the refusal), so
+    /// `CompleteRollout` and `UpdateReward` cannot come to model two lifecycles.
+    #[must_use]
+    pub const fn admits(self, target: Self) -> bool {
+        matches!(
+            (self, target),
+            (Self::InProgress, Self::Ready | Self::Failed) | (Self::Ready, Self::RewardReceived)
+        )
+    }
+}
+
+/// How this service refuses a rollout-lifecycle call whose transition the
+/// trajectory's current status does not admit ([`TrajectoryStatus::admits`]).
+///
+/// Built from the request's own trajectory id, the status the call would move the
+/// trajectory to, and the status the stored trajectory is in.
+#[must_use]
+pub fn transition_message(
+    trajectory_id: &str,
+    target: TrajectoryStatus,
+    current: TrajectoryStatus,
+) -> String {
+    format!(
+        "Cannot transition trajectory {trajectory_id} to {} from current status: {}",
+        target.as_str(),
+        current.as_str()
+    )
 }
 
 /// The terminal status `CompleteRollout` seals a trajectory with.
@@ -160,14 +211,17 @@ impl CompletionStatus {
         }
     }
 
-    /// Whether a trajectory sealed with this status accepts reward scores.
+    /// The lifecycle status a trajectory sealed with this terminal status is in.
     ///
-    /// Only `ready` does: it is the value whose documentation says the
-    /// trajectory is "eligible for reward submission", where `failed` is a
-    /// "terminal state, no further processing".
+    /// Sealing a rollout IS the transition that gives the trajectory its status, so
+    /// the terminal status a `CompleteRollout` carries and the status the stored
+    /// trajectory then reports are the same thing named once.
     #[must_use]
-    pub const fn accepts_reward(self) -> bool {
-        matches!(self, Self::Ready)
+    pub const fn lifecycle_status(self) -> TrajectoryStatus {
+        match self {
+            Self::Failed => TrajectoryStatus::Failed,
+            Self::Ready => TrajectoryStatus::Ready,
+        }
     }
 }
 
@@ -569,10 +623,7 @@ impl AppendRefusal {
                 "Trajectory {trajectory_id} already holds the maximum of \
                  {MAX_TURNS_PER_TRAJECTORY} turns."
             ),
-            Self::TrajectoryQuota => format!(
-                "This emulator already holds the maximum of {MAX_TRAJECTORIES} trajectories, so \
-                 trajectory {trajectory_id} cannot be created."
-            ),
+            Self::TrajectoryQuota => trajectory_bound_message(trajectory_id),
             Self::RetainedBytesQuota { bytes, retained } => format!(
                 "Capturing a turn of {bytes} byte(s) would take this emulator past the maximum of \
                  {MAX_RETAINED_BODY_BYTES} bytes of captured payload it retains, of which \
@@ -595,6 +646,20 @@ impl AppendRefusal {
             Self::TurnQuota | Self::TrajectoryQuota | Self::RetainedBytesQuota { .. }
         )
     }
+}
+
+/// How this emulator reports a trajectory it cannot create because the store already
+/// holds [`MAX_TRAJECTORIES`].
+///
+/// The ONE wording of that bound: a trajectory is created either by a sampling call
+/// capturing its first turn or by `CompleteRollout` sealing a rollout that was never
+/// sampled, and both are refused with this sentence when the store is full.
+#[must_use]
+pub fn trajectory_bound_message(trajectory_id: &str) -> String {
+    format!(
+        "This emulator already holds the maximum of {MAX_TRAJECTORIES} trajectories, so \
+         trajectory {trajectory_id} cannot be created."
+    )
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -711,42 +776,153 @@ pub fn unresolved_job_trajectory_message<Eng: Send + Sync + 'static>(
 // The rollout-lifecycle call, once
 // ---------------------------------------------------------------------------
 
+/// What the shared rollout resolution owes a resolved pair this store holds no
+/// trajectory under.
+///
+/// Which of the two a call gets follows from what the operation DOES: one that
+/// reports or scores a trajectory can only be served by a record that already
+/// exists, while one whose own effect is to establish the trajectory's terminal
+/// status is the call that brings the record into being.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingTrajectory {
+    /// Refuse the call as a pair naming no trajectory
+    /// ([`trajectory_not_found_message`]).
+    Refuse,
+    /// Create the record under the pair, in progress, and hand it to `apply` under
+    /// the same lock — so the transition `apply` makes and the creation it is made
+    /// on are one atomic step and, of any number of simultaneous calls, exactly one
+    /// finds a trajectory its transition is admitted from.
+    Create,
+}
+
+/// Why a rollout-lifecycle call was not served by the shared resolution, in the only
+/// terms the two rollout operations differ on when they report it: whether an emulator
+/// bound was reached, and the sentence to report.
+///
+/// Each operation renders this as one of its OWN modelled errors — a bound as its
+/// `ServiceQuotaExceededException`, anything else as its `ResourceNotFoundException` —
+/// through [`RolloutRefusal::into_modelled_error`], the one place that branch is
+/// written, so only the error enum is named at the handler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RolloutRefusal {
+    message: String,
+    quota: bool,
+}
+
+impl RolloutRefusal {
+    /// A pair that names no trajectory this call can be served by.
+    fn not_found(message: String) -> Self {
+        Self {
+            message,
+            quota: false,
+        }
+    }
+
+    /// A refusal because an emulator bound was reached.
+    fn quota(message: String) -> Self {
+        Self {
+            message,
+            quota: true,
+        }
+    }
+
+    /// Whether a bound was reached, rather than the pair naming no trajectory.
+    #[must_use]
+    pub const fn is_quota(&self) -> bool {
+        self.quota
+    }
+
+    /// The sentence this refusal is reported with, consuming the refusal.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        self.message
+    }
+
+    /// Report this refusal as one of the calling operation's OWN modelled errors: a
+    /// bound through `quota`, anything else through `not_found`, each handed the
+    /// sentence to report.
+    #[must_use]
+    pub fn into_modelled_error<E>(
+        self,
+        quota: impl FnOnce(String) -> E,
+        not_found: impl FnOnce(String) -> E,
+    ) -> E {
+        if self.quota {
+            quota(self.message)
+        } else {
+            not_found(self.message)
+        }
+    }
+}
+
 /// Resolve the `(JobArn, TrajectoryId)` pair one rollout-lifecycle call carries and hand
-/// the stored trajectory to `apply`, or answer the sentence the call is refused with.
+/// the stored trajectory to `apply`, or answer the refusal the call gets.
 ///
 /// `CompleteRollout` and `UpdateReward` reach the SAME state through this, so neither can
 /// drift from the other on which calls are refused, in which order, or with which
 /// sentence: the `JobArn` is resolved against the jobs the SageMaker control plane minted
 /// ([`unresolved_job_trajectory_message`]) BEFORE the store is locked, because a trajectory
 /// lives inside the job its key names, and only then is the pair looked up in this
-/// service's own map, a miss being reported with the sentence an id that was never sampled
-/// gets ([`trajectory_not_found_message`]). What is left to each of them is what genuinely
-/// differs: the modelled error constructor the sentence is reported through, the request
-/// checks that operation owns, and what it does to the trajectory once it has it.
+/// service's own map. What a pair the store holds nothing under owes the caller is the
+/// calling operation's to state ([`MissingTrajectory`]): a reporting or scoring call is
+/// refused with the sentence an id that was never sampled gets
+/// ([`trajectory_not_found_message`]), while the call whose own effect establishes the
+/// trajectory's terminal status creates the record here, under the lock the transition is
+/// applied in, and is bounded by the store's own ceiling on trajectories
+/// ([`MAX_TRAJECTORIES`], reported as a quota through [`trajectory_bound_message`]).
+/// What is left to each of them is what genuinely differs: the modelled error constructor
+/// a refusal is reported through, the request checks that operation owns, and what it does
+/// to the trajectory once it has it.
 ///
-/// `apply` is handed the stored trajectory for writing and the instant the call is served
+/// `apply` is handed the trajectory for writing and the instant the call is served
 /// at, so both operations stamp one clock reading taken before the lock, and answers
 /// whatever that operation owes its caller — including its own refusal, which is why the
-/// answer is nested: the outer `Err` is the shared resolution's sentence, the inner value
+/// answer is nested: the outer `Err` is the shared resolution's, the inner value
 /// is the operation's own.
 pub fn serve_rollout_trajectory<Eng, T, F>(
     engine: &Eng,
     state: &::engine::ServiceState<ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState>,
     job_arn: &str,
     trajectory_id: &str,
+    missing: MissingTrajectory,
     apply: F,
-) -> Result<T, String>
+) -> Result<T, RolloutRefusal>
 where
     Eng: Send + Sync + 'static,
     F: FnOnce(&mut Trajectory, SystemTime) -> T,
 {
     if let Some(message) = unresolved_job_trajectory_message(engine, job_arn, trajectory_id) {
-        return Err(message);
+        return Err(RolloutRefusal::not_found(message));
     }
     let now = SystemTime::now();
     let mut guard = state.lock();
-    let Some(trajectory) = guard.trajectory_mut(job_arn, trajectory_id) else {
-        return Err(trajectory_not_found_message(trajectory_id));
+    // How many trajectories the store holds, read before the entry below borrows it: a
+    // record is only ever ADDED to a store already at its ceiling.
+    let held_count = guard.trajectories.len();
+    let trajectory = match missing {
+        MissingTrajectory::Refuse => {
+            let Some(trajectory) = guard.trajectory_mut(job_arn, trajectory_id) else {
+                return Err(RolloutRefusal::not_found(trajectory_not_found_message(
+                    trajectory_id,
+                )));
+            };
+            trajectory
+        }
+        MissingTrajectory::Create => {
+            // ONE lookup: only a VACANT pair consumes new capacity, so the store's ceiling
+            // is checked exactly where a record would be added.
+            match guard.trajectories.entry(trajectory_key(job_arn, trajectory_id)) {
+                ::std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
+                ::std::collections::hash_map::Entry::Vacant(_) if held_count >= MAX_TRAJECTORIES => {
+                    return Err(RolloutRefusal::quota(trajectory_bound_message(
+                        trajectory_id,
+                    )));
+                }
+                ::std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(Trajectory::new(job_arn, trajectory_id, now))
+                }
+            }
+        }
     };
     Ok(apply(trajectory, now))
 }

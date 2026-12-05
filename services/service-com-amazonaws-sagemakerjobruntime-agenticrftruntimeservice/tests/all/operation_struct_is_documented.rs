@@ -216,7 +216,7 @@ async fn update_reward(
 /// answered before — both sampling operations capture a turn, `CompleteRollout` seals the
 /// trajectory with the status the request carried or, absent one, with the default its
 /// handler documents, and `UpdateReward` records one score per captured turn on a trajectory
-/// sealed eligible for reward submission and conflicts with one sealed terminal.
+/// sealed eligible for reward submission and refuses the transition on one sealed terminal.
 ///
 /// The rows differ along the terminal status the rollout is sealed with — absent, each of the
 /// two values the model declares — which is what decides whether the reward submission that
@@ -229,7 +229,7 @@ async fn the_rollout_lifecycle_answers_what_it_answered_before() {
     for (case, requested, sealed_with, reward_status) in [
         ("an absent Status", None, "ready", 200),
         ("Status ready", Some("ready"), "ready", 200),
-        ("Status failed", Some("failed"), "failed", 409),
+        ("Status failed", Some("failed"), "failed", 400),
     ] {
         let (engine, router) = mounted_service();
         let job_name = "doc-placement-run";
@@ -282,7 +282,7 @@ async fn the_rollout_lifecycle_answers_what_it_answered_before() {
                     trajectory.status.as_str(),
                     trajectory.completion_status.map(state::CompletionStatus::as_str),
                 ),
-                (2, "complete", Some(sealed_with)),
+                (2, sealed_with, Some(sealed_with)),
                 "case {case:?}: expected two captured turns on a trajectory sealed \
                  {sealed_with:?}, got {trajectory:?}"
             );
@@ -306,21 +306,27 @@ async fn the_rollout_lifecycle_answers_what_it_answered_before() {
         if reward_status == 200 {
             assert_eq!(
                 (trajectory.status.as_str(), trajectory.rewards.clone()),
-                ("reward-received", Some(rewards.to_vec())),
+                ("reward_received", Some(rewards.to_vec())),
                 "case {case:?}: expected the submitted scores recorded, got {trajectory:?}"
             );
         } else {
             assert_eq!(
-                rewarding.error_code(),
-                "ConflictException",
-                "case {case:?}: expected the modelled conflict for a terminal trajectory, got \
-                 {:?} / {}",
+                (rewarding.error_code().as_str(), rewarding.message()),
+                (
+                    "ValidationException",
+                    format!(
+                        "Cannot transition trajectory {trajectory_id} to reward_received from \
+                         current status: {sealed_with}"
+                    )
+                ),
+                "case {case:?}: expected the modelled transition refusal for a terminal \
+                 trajectory, got {:?} / {}",
                 rewarding.error_type,
                 rewarding.text()
             );
             assert_eq!(
                 (trajectory.status.as_str(), trajectory.rewards.clone()),
-                ("complete", None),
+                (sealed_with, None),
                 "case {case:?}: expected a refused submission to record nothing, got \
                  {trajectory:?}"
             );

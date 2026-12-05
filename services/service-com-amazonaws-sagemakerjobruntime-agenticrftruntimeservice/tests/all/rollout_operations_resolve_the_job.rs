@@ -552,7 +552,7 @@ async fn the_rollout_operations_serve_the_same_pair_while_the_job_resolves() {
         assert_eq!(
             after_sealing,
             Some(Stored {
-                status: "complete",
+                status,
                 turns,
                 completion_status: Some(status),
                 rewards: None,
@@ -577,10 +577,11 @@ async fn the_rollout_operations_serve_the_same_pair_while_the_job_resolves() {
         );
 
         // And once the control plane re-creates the job, the pair resolves again and the
-        // trajectory is still the one that was captured — only `ready` accepts rewards.
+        // trajectory is still the one that was captured — only a trajectory sealed `ready`
+        // admits the reward transition.
         create_job(&engine, category, name, &arn);
         let rewarded = update_reward(&router, &arn, &trajectory_id, &rewards).await;
-        let expected_status = if status == "ready" { 200 } else { 409 };
+        let expected_status = if status == "ready" { 200 } else { 400 };
         assert_eq!(
             rewarded.status,
             expected_status,
@@ -596,9 +597,9 @@ async fn the_rollout_operations_serve_the_same_pair_while_the_job_resolves() {
             final_state,
             Some(Stored {
                 status: if status == "ready" {
-                    "reward-received"
+                    "reward_received"
                 } else {
-                    "complete"
+                    status
                 },
                 turns,
                 completion_status: Some(status),

@@ -272,6 +272,13 @@ fn count_sentence(trajectory_id: &str, turns: usize, rewards: usize) -> String {
     )
 }
 
+/// The sentence a lifecycle transition the trajectory's current status does not admit is
+/// refused with: the fixed text "Cannot transition trajectory " / " to " / " from current
+/// status: ", the status the call would move the trajectory to, and the status it holds.
+fn transition_sentence(trajectory_id: &str, current: &str) -> String {
+    format!("Cannot transition trajectory {trajectory_id} to reward_received from current status: {current}")
+}
+
 fn rows() -> Vec<Row> {
     // The trajectory id at its modelled 256-character maximum (`@length` 1..256).
     let at_max_id = "t".repeat(256);
@@ -294,7 +301,7 @@ fn rows() -> Vec<Row> {
             ),
         },
         Row {
-            case: "an idempotent replay of the scores already recorded",
+            case: "a replay of the scores already recorded",
             category: JOB_CATEGORIES[1],
             job_name: "eval-run",
             arn: job_arn(
@@ -309,7 +316,11 @@ fn rows() -> Vec<Row> {
             seal: Some("ready"),
             prior_rewards: Some(vec![0.1, -0.2, 7.5]),
             rewards: vec![0.1, -0.2, 7.5],
-            resolved: Expect::served(),
+            resolved: Expect::refused(
+                400,
+                "ValidationException",
+                transition_sentence(&at_max_id, "reward_received"),
+            ),
             unresolved: Expect::refused(
                 404,
                 "ResourceNotFoundException",
@@ -333,11 +344,9 @@ fn rows() -> Vec<Row> {
             prior_rewards: Some(vec![1.0, 1.0]),
             rewards: vec![1.0, 2.0],
             resolved: Expect::refused(
-                409,
-                "ConflictException",
-                "Trajectory traj-replace is already in reward-received status with 2 reward \
-                 value(s); they cannot be replaced with 2 value(s)."
-                    .to_string(),
+                400,
+                "ValidationException",
+                transition_sentence("traj-replace", "reward_received"),
             ),
             unresolved: Expect::refused(
                 404,
@@ -356,11 +365,9 @@ fn rows() -> Vec<Row> {
             prior_rewards: None,
             rewards: vec![1.0, 2.0],
             resolved: Expect::refused(
-                409,
-                "ConflictException",
-                "Trajectory traj-open is in in-progress status; call CompleteRollout before \
-                 UpdateReward."
-                    .to_string(),
+                400,
+                "ValidationException",
+                transition_sentence("traj-open", "in_progress"),
             ),
             unresolved: Expect::refused(
                 404,
@@ -385,11 +392,9 @@ fn rows() -> Vec<Row> {
             prior_rewards: None,
             rewards: vec![3.25],
             resolved: Expect::refused(
-                409,
-                "ConflictException",
-                "Trajectory traj-failed was completed with Status failed, which is terminal and \
-                 accepts no rewards."
-                    .to_string(),
+                400,
+                "ValidationException",
+                transition_sentence("traj-failed", "failed"),
             ),
             unresolved: Expect::refused(
                 404,
@@ -566,7 +571,7 @@ async fn update_reward_resolves_the_job_before_every_answer_it_owes() {
         // served, and exactly what it held before when it was refused.
         let expected = if row.resolved.status == 200 {
             Some(Snapshot {
-                status: "reward-received",
+                status: "reward_received",
                 turns: row.turns,
                 completion_status: row.seal,
                 rewards: Some(row.rewards.clone()),

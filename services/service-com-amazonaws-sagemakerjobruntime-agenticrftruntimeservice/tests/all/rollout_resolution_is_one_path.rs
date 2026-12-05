@@ -6,13 +6,17 @@
 //! RULE: both rollout-lifecycle operations resolve the pair they carry through the same
 //! path, in the same order — the `JobArn` against the jobs the SageMaker control plane
 //! created, then the pair against this service's own trajectory map — so for one store and
-//! one pair they answer the same `404 ResourceNotFoundException` with the same sentence
-//! naming the trajectory and the account the call is served for, write nothing when it does
-//! not resolve, and are handed the one trajectory stored under that exact pair when it
-//! does. What stays each operation's own is the modelled error the shared sentence is
-//! reported through and what it then does to the trajectory: the two model the same errors
+//! one pair they agree about the job: an ARN that resolves to no job is answered by both
+//! with the same `404 ResourceNotFoundException` naming the trajectory and the account the
+//! call is served for, and neither writes anything for it. What a resolved pair the map
+//! holds nothing under owes the caller is each operation's own, because it follows from
+//! what the operation DOES: `CompleteRollout` establishes the trajectory's terminal status,
+//! so it creates the record there, while `UpdateReward` can only score a trajectory that
+//! exists. What also stays each operation's own is the modelled error a refusal is reported
+//! through and what it then does to the trajectory: the two model the same errors
 //! (`smithy_query(query="operation",operation="CompleteRollout,UpdateReward")` — both bind
-//! `ResourceNotFoundException` 404, `ConflictException` 409 and `ValidationException` 400)
+//! `ResourceNotFoundException` 404, `ServiceQuotaExceededException` 402 and
+//! `ValidationException` 400)
 //! and both carry `JobArn` (`@required`) and `TrajectoryId` (`@required`, `@length` 1..256).
 //!
 //! The rows span what the rule generalises over: WHY the pair fails to resolve (no job was
@@ -152,10 +156,14 @@ enum Directory {
 /// What the shared resolution owes a row's pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
-    /// The pair resolves to no trajectory, so both operations answer the shared 404.
-    NotFound,
-    /// The pair resolves, so each operation gets past the shared resolution and answers on
-    /// its own rules — never a 404.
+    /// The `JobArn` resolves to no job, so both operations answer the shared 404 and
+    /// neither writes anything.
+    JobUnresolved,
+    /// The job resolves but the map holds no trajectory under the pair: the seal creates
+    /// one, the reward submission reports the pair absent.
+    NoRecord,
+    /// The pair names a stored, in-progress trajectory, so each operation goes on to its
+    /// own rules and neither answers 404.
     Resolves,
 }
 
@@ -190,7 +198,7 @@ fn rows() -> Vec<Row> {
             sampled_id: None,
             turns: 0,
             directory: Directory::NeverCreated,
-            expected: Expected::NotFound,
+            expected: Expected::JobUnresolved,
         },
         Row {
             case: "the job resolves but the id was never sampled",
@@ -201,7 +209,7 @@ fn rows() -> Vec<Row> {
             sampled_id: None,
             turns: 0,
             directory: Directory::Created,
-            expected: Expected::NotFound,
+            expected: Expected::NoRecord,
         },
         Row {
             case: "a sibling id of the same job was sampled instead",
@@ -212,7 +220,7 @@ fn rows() -> Vec<Row> {
             sampled_id: Some("traj-other".to_string()),
             turns: 2,
             directory: Directory::Created,
-            expected: Expected::NotFound,
+            expected: Expected::NoRecord,
         },
         Row {
             case: "three turns captured, then the job was deleted",
@@ -223,7 +231,7 @@ fn rows() -> Vec<Row> {
             sampled_id: Some("traj-1".to_string()),
             turns: 3,
             directory: Directory::Deleted,
-            expected: Expected::NotFound,
+            expected: Expected::JobUnresolved,
         },
         Row {
             case: "the name was re-created under the other job category",
@@ -234,7 +242,7 @@ fn rows() -> Vec<Row> {
             sampled_id: Some("traj-1".to_string()),
             turns: 1,
             directory: Directory::RecreatedUnderOtherCategory,
-            expected: Expected::NotFound,
+            expected: Expected::JobUnresolved,
         },
         Row {
             case: "an ARN in another partition, Region and account, then deleted",
@@ -251,7 +259,7 @@ fn rows() -> Vec<Row> {
             sampled_id: Some(at_max_id.clone()),
             turns: 1,
             directory: Directory::Deleted,
-            expected: Expected::NotFound,
+            expected: Expected::JobUnresolved,
         },
         Row {
             case: "the minted ARN with one captured turn",
@@ -345,9 +353,10 @@ async fn apply_setup(engine: &engine::InMemoryEngine, router: &MultiServiceRoute
 }
 
 /// RULE: for one store and one pair, `CompleteRollout` and `UpdateReward` answer the same
-/// `404 ResourceNotFoundException` with the same sentence when the pair resolves to no
-/// trajectory, and neither writes anything; where it resolves, neither answers 404 and each
-/// goes on to its own rules.
+/// `404 ResourceNotFoundException` with the same sentence when the `JobArn` resolves to no
+/// job, and neither writes anything; where the job resolves, neither answers 404 and each
+/// goes on to its own rules — the seal establishes the trajectory, the reward submission
+/// requires one to already exist.
 #[tokio::test]
 async fn both_rollout_paths_resolve_one_pair_the_same_way() {
     for row in rows() {
@@ -370,110 +379,127 @@ async fn both_rollout_paths_resolve_one_pair_the_same_way() {
                 update_reward(&router, &row.arn, &row.trajectory_id, &rewards).await
             };
 
-            match row.expected {
-                Expected::NotFound => {
-                    assert_eq!(
-                        (reply.status, reply.error_code().as_str()),
-                        (404, "ResourceNotFoundException"),
-                        "case {case:?}/{operation}: expected 404 ResourceNotFoundException for a \
-                         pair that resolves to no trajectory, got {} {:?} / {}",
-                        reply.status,
-                        reply.error_type,
-                        reply.text()
-                    );
-                    assert_eq!(
-                        reply.message(),
-                        format!(
-                            "Trajectory {} not found for account {ACCOUNT}",
-                            row.trajectory_id
-                        ),
-                        "case {case:?}/{operation}: expected the shared trajectory-not-found \
-                         sentence, got {:?}",
-                        reply.message()
-                    );
-                    let after = stored(&engine, &row.arn, &row.trajectory_id);
-                    assert_eq!(
-                        after, before,
-                        "case {case:?}/{operation}: expected a refused call to write nothing, got \
-                         {after:?} after {before:?}"
-                    );
+            // What each row owes each operation: the shared 404 while the job resolves to
+            // nothing, and past that each operation's own answer.
+            let not_found_sentence = format!(
+                "Trajectory {} not found for account {ACCOUNT}",
+                row.trajectory_id
+            );
+            let (expected_status, expected_code, expected_message) = match row.expected {
+                Expected::JobUnresolved => (
+                    404,
+                    "ResourceNotFoundException",
+                    not_found_sentence.clone(),
+                ),
+                Expected::NoRecord if operation == "UpdateReward" => (
+                    404,
+                    "ResourceNotFoundException",
+                    not_found_sentence.clone(),
+                ),
+                // The seal establishes the trajectory, whether or not one was sampled.
+                Expected::NoRecord | Expected::Resolves if operation == "CompleteRollout" => {
+                    (200, "", String::new())
                 }
-                Expected::Resolves => {
-                    assert_ne!(
-                        reply.status, 404,
-                        "case {case:?}/{operation}: expected a resolving pair not to be refused \
-                         404, got {} {:?} / {}",
-                        reply.status,
-                        reply.error_type,
-                        reply.text()
-                    );
-                    assert_ne!(
-                        reply.error_code().as_str(),
-                        "ResourceNotFoundException",
-                        "case {case:?}/{operation}: expected a resolving pair not to be answered \
-                         with the not-found error, got {:?} / {}",
-                        reply.error_type,
-                        reply.text()
-                    );
-                    // Past the shared resolution, each operation answers on its OWN rules:
-                    // `CompleteRollout` seals the in-progress trajectory, while
-                    // `UpdateReward` refuses one that was never sealed.
-                    let (expected_status, expected_message) = if operation == "CompleteRollout" {
-                        (200, String::new())
-                    } else {
-                        (
-                            409,
-                            format!(
-                                "Trajectory {} is in in-progress status; call CompleteRollout \
-                                 before UpdateReward.",
-                                row.trajectory_id
-                            ),
-                        )
-                    };
-                    assert_eq!(
-                        reply.status,
-                        expected_status,
-                        "case {case:?}/{operation}: expected {expected_status} once the pair \
-                         resolves, got {} {:?} / {}",
-                        reply.status,
-                        reply.error_type,
-                        reply.text()
-                    );
-                    assert_eq!(
-                        reply.message(),
-                        expected_message,
-                        "case {case:?}/{operation}: expected the operation's own sentence \
-                         {expected_message:?}, got {:?}",
-                        reply.message()
-                    );
-                }
+                // A trajectory `CompleteRollout` has not sealed admits no reward
+                // transition.
+                _ => (
+                    400,
+                    "ValidationException",
+                    format!(
+                        "Cannot transition trajectory {} to reward_received from current status: \
+                         in_progress",
+                        row.trajectory_id
+                    ),
+                ),
+            };
+            assert_eq!(
+                (reply.status, reply.error_code().as_str()),
+                (expected_status, expected_code),
+                "case {case:?}/{operation}: expected {expected_status} {expected_code}, got {} \
+                 {:?} / {}",
+                reply.status,
+                reply.error_type,
+                reply.text()
+            );
+            assert_eq!(
+                reply.message(),
+                expected_message,
+                "case {case:?}/{operation}: expected the sentence {expected_message:?}, got {:?}",
+                reply.message()
+            );
+
+            // A call that did not change the trajectory left the store exactly as it was;
+            // the seal that was served is the only writer, and it wrote under the pair it
+            // named.
+            let after = stored(&engine, &row.arn, &row.trajectory_id);
+            if expected_status == 200 {
+                // A seal under a pair a sampling call captured turns under keeps those
+                // turns; one under a pair nothing sampled holds none.
+                let sealed_turns = if row.sampled_id.as_deref() == Some(row.trajectory_id.as_str())
+                {
+                    row.turns
+                } else {
+                    0
+                };
+                assert_eq!(
+                    after,
+                    Some(Stored {
+                        status: "ready",
+                        turns: sealed_turns,
+                        completion_status: Some("ready"),
+                        rewards: None,
+                        sealing_token: Some("tok-complete".to_string()),
+                        reward_token: None,
+                    }),
+                    "case {case:?}/{operation}: expected the seal under the named pair, got \
+                     {after:?}"
+                );
+            } else {
+                assert_eq!(
+                    after, before,
+                    "case {case:?}/{operation}: expected a refused call to write nothing, got \
+                     {after:?} after {before:?}"
+                );
             }
             answers.push((operation, reply));
         }
 
-        // Whatever the row's state, the two operations agree on whether the pair resolved
-        // and on the sentence the shared resolution refuses it with.
+        // Whatever the row's state, the two operations agree about the JOB: an ARN that
+        // resolves to nothing is refused by both with the identical answer, and one that
+        // resolves is refused by neither for the job — so the seal, which owes nothing
+        // else, is served.
         let (first_name, first) = &answers[0];
         let (second_name, second) = &answers[1];
-        let refused = row.expected == Expected::NotFound;
-        assert_eq!(
-            (first.status == 404, second.status == 404),
-            (refused, refused),
-            "case {case:?}: expected {first_name} and {second_name} to agree on whether the pair \
-             resolves, got {} and {}",
-            first.status,
-            second.status
-        );
-        if refused {
+        if row.expected == Expected::JobUnresolved {
             assert_eq!(
-                (first.error_code(), first.message()),
-                (second.error_code(), second.message()),
-                "case {case:?}: expected {first_name} and {second_name} to refuse the pair \
-                 identically, got {:?}/{:?} and {:?}/{:?}",
+                (first.status, first.error_code(), first.message()),
+                (second.status, second.error_code(), second.message()),
+                "case {case:?}: expected {first_name} and {second_name} to refuse an ARN that \
+                 resolves to no job identically, got {} {:?}/{:?} and {} {:?}/{:?}",
+                first.status,
                 first.error_code(),
                 first.message(),
+                second.status,
                 second.error_code(),
                 second.message()
+            );
+        } else {
+            assert_eq!(
+                first.status,
+                200,
+                "case {case:?}: expected {first_name} to be served once the job resolves, got {} \
+                 {:?} / {}",
+                first.status,
+                first.error_type,
+                first.text()
+            );
+            assert_ne!(
+                second.error_code().as_str(),
+                "ServiceQuotaExceededException",
+                "case {case:?}: expected {second_name} not to be refused for a bound, got {:?} / \
+                 {}",
+                second.error_type,
+                second.text()
             );
         }
     }
@@ -600,7 +626,7 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
         assert_eq!(
             after_sealing,
             Some(Stored {
-                status: "complete",
+                status: "ready",
                 turns: named.turns,
                 completion_status: Some("ready"),
                 rewards: None,
@@ -629,7 +655,7 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
         assert_eq!(
             after_reward,
             Some(Stored {
-                status: "reward-received",
+                status: "reward_received",
                 turns: named.turns,
                 completion_status: Some("ready"),
                 rewards: Some(rewards),

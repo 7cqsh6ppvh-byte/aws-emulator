@@ -369,30 +369,40 @@ async fn a_sealed_rollout_appends_no_further_turn_however_a_call_addresses_the_j
         );
 
         // Sealing through the later spelling: it seals the one trajectory when the
-        // spelling names the same job, and finds no trajectory when it names another.
+        // spelling names the same job, and seals a trajectory of its OWN job when it names
+        // another — in both cases the seal belongs to the job the ARN resolves to.
         let sealed = complete_rollout(&router, &later, "traj-1", "ready").await;
-        if same_job {
-            assert_eq!(
-                sealed.status,
-                200,
-                "case {case:?}: expected CompleteRollout through the later spelling to seal the \
-                 job's trajectory, got {} / {}",
-                sealed.status,
-                sealed.text()
-            );
-        } else {
-            assert_eq!(
-                (sealed.status, sealed.error_code(), sealed.message()),
+        assert_eq!(
+            sealed.status,
+            200,
+            "case {case:?}: expected CompleteRollout through the later spelling to seal the \
+             trajectory of the job it names, got {} / {}",
+            sealed.status,
+            sealed.text()
+        );
+        {
+            let store = engine.state::<ServiceState>();
+            let guard = store.lock();
+            // The sampled trajectory is sealed only when the later spelling named its job;
+            // otherwise the seal is on the other job's own pair and this one is untouched.
+            let sampled = guard
+                .trajectory(&first, "traj-1")
+                .unwrap_or_else(|| panic!("case {case:?}: expected the sampled trajectory"));
+            let expected = if same_job {
                 (
-                    404,
-                    "ResourceNotFoundException".to_string(),
-                    state::trajectory_not_found_message("traj-1")
-                ),
-                "case {case:?}: expected CompleteRollout for another job to report no such \
-                 trajectory, got {} {:?} / {}",
-                sealed.status,
-                sealed.error_code(),
-                sealed.text()
+                    state::TrajectoryStatus::Ready,
+                    Some(state::CompletionStatus::Ready),
+                )
+            } else {
+                (state::TrajectoryStatus::InProgress, None)
+            };
+            assert_eq!(
+                (sampled.status, sampled.completion_status),
+                expected,
+                "case {case:?}: expected the sampled trajectory to be {expected:?}, got {:?} / \
+                 {:?}",
+                sampled.status,
+                sampled.completion_status
             );
         }
 
@@ -401,7 +411,7 @@ async fn a_sealed_rollout_appends_no_further_turn_however_a_call_addresses_the_j
         let again = sample(&router, &first, "traj-1", "once more", false).await;
         if same_job {
             let expected = state::AppendRefusal::Sealed {
-                status: state::TrajectoryStatus::Complete,
+                status: state::TrajectoryStatus::Ready,
                 completion_status: Some(state::CompletionStatus::Ready),
             }
             .message("traj-1");
@@ -506,9 +516,9 @@ async fn the_rollout_lifecycle_resolves_the_jobs_trajectory_however_it_addresses
             None
         };
         let expected_status = if same_job {
-            "reward-received"
+            "reward_received"
         } else {
-            "complete"
+            "ready"
         };
         assert_eq!(
             (trajectory.rewards.clone(), trajectory.status.as_str()),

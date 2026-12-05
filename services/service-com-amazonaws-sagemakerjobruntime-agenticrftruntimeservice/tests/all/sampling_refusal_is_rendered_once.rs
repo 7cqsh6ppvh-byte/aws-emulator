@@ -123,7 +123,7 @@ fn cases() -> Vec<Case> {
             payload: chat_payload("one more turn"),
             quota: false,
             message: state::AppendRefusal::Sealed {
-                status: state::TrajectoryStatus::Complete,
+                status: state::TrajectoryStatus::Ready,
                 completion_status: Some(state::CompletionStatus::Ready),
             }
             .message("traj-sealed-ready"),
@@ -136,7 +136,7 @@ fn cases() -> Vec<Case> {
             payload: b"not JSON at all".to_vec(),
             quota: false,
             message: state::AppendRefusal::Sealed {
-                status: state::TrajectoryStatus::Complete,
+                status: state::TrajectoryStatus::Failed,
                 completion_status: Some(state::CompletionStatus::Failed),
             }
             .message("traj-sealed-failed"),
@@ -201,7 +201,7 @@ fn apply_setup(engine: &engine::InMemoryEngine, case: &Case) {
         Setup::Sealed(completion_status) => {
             let mut trajectory = state::Trajectory::new(&case.job_arn, case.trajectory_id, now);
             trajectory.turns.push(seed_turn(0, now));
-            trajectory.status = state::TrajectoryStatus::Complete;
+            trajectory.status = completion_status.lifecycle_status();
             trajectory.completion_status = Some(completion_status);
             store.lock().trajectories.insert(
                 state::trajectory_key(&case.job_arn, case.trajectory_id),

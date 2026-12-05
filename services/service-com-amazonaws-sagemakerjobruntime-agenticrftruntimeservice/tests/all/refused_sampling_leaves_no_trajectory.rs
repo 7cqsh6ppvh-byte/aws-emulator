@@ -121,17 +121,32 @@ enum Directory {
 
 /// How far a later call carrying the SAME `JobArn` gets, which decides which refusal it
 /// answers with: a `JobArn` the `@pattern` declines is refused at the ARN stage by every
-/// operation, while a well-formed one reaches trajectory resolution and finds nothing.
+/// operation, while a well-formed one reaches trajectory resolution — where it finds
+/// nothing, because the sampling call captured nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Malformed,
     WellFormed,
 }
 
+/// One row: a sampling call that is refused, and what the rollout-lifecycle calls that
+/// follow it on the same pair are then answered with.
+struct RefusedRow<'a> {
+    case: &'static str,
+    directory: Directory,
+    arn: String,
+    payload: &'a [u8],
+    stage: Stage,
+    /// Whether the row's `JobArn` resolves to a created job, which is what decides
+    /// whether a seal can establish a trajectory under the pair at all.
+    job_resolves: bool,
+}
+
 /// RULE: whichever stage refuses a sampling call, the call captures no turn, so the
-/// `CompleteRollout` and `UpdateReward` that follow it on the same pair are refused too —
+/// `UpdateReward` that follows it on the same pair finds no trajectory to score —
 /// `404 ResourceNotFoundException` naming the trajectory and the account whenever the ARN
-/// itself is well formed.
+/// itself is well formed — and a `CompleteRollout` that establishes one there seals a
+/// trajectory holding NO captured turn.
 #[tokio::test]
 async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations() {
     // One body past the per-turn retained bound, which the emulator refuses rather than
@@ -140,60 +155,75 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
     let chat = chat_payload("go");
 
     // Rows differ along the stage that refuses the sampling call and, for the resolution
-    // stage, along why the ARN resolves to nothing.
-    let rows: Vec<(&str, Directory, String, &[u8], Stage)> = vec![
-        (
-            "a job that was never created",
-            Directory::Empty,
-            job_arn("AgentRFT", "ghost-run"),
-            &chat,
-            Stage::WellFormed,
-        ),
-        (
-            "a job created and then deleted",
-            Directory::Deleted("AgentRFT", "finished-run"),
-            job_arn("AgentRFT", "finished-run"),
-            &chat,
-            Stage::WellFormed,
-        ),
-        (
-            "a name held under the other job category",
-            Directory::Created("AgentRFTEvaluation", "rollout-1"),
-            job_arn("AgentRFT", "rollout-1"),
-            &chat,
-            Stage::WellFormed,
-        ),
-        (
-            "a JobArn that is not an ARN at all",
-            Directory::Empty,
-            "not-a-valid-job-arn".to_string(),
-            &chat,
-            Stage::Malformed,
-        ),
-        (
-            "an ARN-shaped JobArn with too short an account id",
-            Directory::Empty,
-            "arn:aws:sagemaker:us-east-1:12345:job/AgentRFT/rollout-1".to_string(),
-            &chat,
-            Stage::Malformed,
-        ),
-        (
-            "an empty inference payload for a job that exists",
-            Directory::Created("AgentRFT", "empty-run"),
-            job_arn("AgentRFT", "empty-run"),
-            b"",
-            Stage::WellFormed,
-        ),
-        (
-            "a payload past the per-turn retained bound",
-            Directory::Created("AgentRFT", "big-run"),
-            job_arn("AgentRFT", "big-run"),
-            &oversized,
-            Stage::WellFormed,
-        ),
+    // stage, along why the ARN resolves to nothing — and whether it resolves at all.
+    let rows: Vec<RefusedRow<'_>> = vec![
+        RefusedRow {
+            case: "a job that was never created",
+            directory: Directory::Empty,
+            arn: job_arn("AgentRFT", "ghost-run"),
+            payload: &chat,
+            stage: Stage::WellFormed,
+            job_resolves: false,
+        },
+        RefusedRow {
+            case: "a job created and then deleted",
+            directory: Directory::Deleted("AgentRFT", "finished-run"),
+            arn: job_arn("AgentRFT", "finished-run"),
+            payload: &chat,
+            stage: Stage::WellFormed,
+            job_resolves: false,
+        },
+        RefusedRow {
+            case: "a name held under the other job category",
+            directory: Directory::Created("AgentRFTEvaluation", "rollout-1"),
+            arn: job_arn("AgentRFT", "rollout-1"),
+            payload: &chat,
+            stage: Stage::WellFormed,
+            job_resolves: false,
+        },
+        RefusedRow {
+            case: "a JobArn that is not an ARN at all",
+            directory: Directory::Empty,
+            arn: "not-a-valid-job-arn".to_string(),
+            payload: &chat,
+            stage: Stage::Malformed,
+            job_resolves: false,
+        },
+        RefusedRow {
+            case: "an ARN-shaped JobArn with too short an account id",
+            directory: Directory::Empty,
+            arn: "arn:aws:sagemaker:us-east-1:12345:job/AgentRFT/rollout-1".to_string(),
+            payload: &chat,
+            stage: Stage::Malformed,
+            job_resolves: false,
+        },
+        RefusedRow {
+            case: "an empty inference payload for a job that exists",
+            directory: Directory::Created("AgentRFT", "empty-run"),
+            arn: job_arn("AgentRFT", "empty-run"),
+            payload: b"",
+            stage: Stage::WellFormed,
+            job_resolves: true,
+        },
+        RefusedRow {
+            case: "a payload past the per-turn retained bound",
+            directory: Directory::Created("AgentRFT", "big-run"),
+            arn: job_arn("AgentRFT", "big-run"),
+            payload: &oversized,
+            stage: Stage::WellFormed,
+            job_resolves: true,
+        },
     ];
 
-    for (case, directory, arn, payload, stage) in rows {
+    for RefusedRow {
+        case,
+        directory,
+        arn,
+        payload,
+        stage,
+        job_resolves,
+    } in rows
+    {
         for path in [SAMPLE_PATH, SAMPLE_STREAM_PATH] {
             let case = format!("{case} on {path}");
             let (engine, router) = mounted_service();
@@ -226,50 +256,85 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
                  {held} trajectory/ies"
             );
 
-            // And nothing was captured as far as the NEXT caller can tell either.
-            for (operation, reply) in [
-                (
-                    "CompleteRollout",
-                    complete_rollout(&router, &arn, "traj-1", "ready").await,
-                ),
-                (
-                    "UpdateReward",
-                    update_reward(&router, &arn, "traj-1", &[1.0]).await,
-                ),
-            ] {
-                let expected = match stage {
-                    Stage::WellFormed => (404, "ResourceNotFoundException"),
-                    Stage::Malformed => (400, "ValidationException"),
-                };
+            // And nothing was captured as far as the NEXT caller can tell either: the
+            // reward submission, which can only score a trajectory that exists, reports
+            // the pair absent.
+            let rewarded = update_reward(&router, &arn, "traj-1", &[1.0]).await;
+            let expected = match stage {
+                Stage::WellFormed => (404, "ResourceNotFoundException"),
+                Stage::Malformed => (400, "ValidationException"),
+            };
+            assert_eq!(
+                (rewarded.status, rewarded.error_code().as_str()),
+                expected,
+                "case {case:?}/UpdateReward: expected {expected:?} after a refused \
+                 sampling call, got {} {:?} / {}",
+                rewarded.status,
+                rewarded.error_type,
+                rewarded.text()
+            );
+            assert_eq!(
+                rewarded.content_type.as_deref(),
+                Some("application/json"),
+                "case {case:?}/UpdateReward: expected a restJson1 error document, got {:?}",
+                rewarded.content_type
+            );
+            let expected_message = match stage {
+                Stage::WellFormed => {
+                    format!("Trajectory traj-1 not found for account {ACCOUNT}")
+                }
+                Stage::Malformed => format!("Input arn {arn} is malformed"),
+            };
+            assert_eq!(
+                rewarded.message(),
+                expected_message,
+                "case {case:?}/UpdateReward: expected the message {expected_message:?}, got \
+                 {:?}",
+                rewarded.message()
+            );
+
+            // The seal, which ESTABLISHES a trajectory, is served wherever the ARN resolves
+            // to a job — and what it establishes holds no turn, because the sampling call
+            // captured none.
+            let sealed = complete_rollout(&router, &arn, "traj-1", "ready").await;
+            if job_resolves {
                 assert_eq!(
-                    (reply.status, reply.error_code().as_str()),
-                    expected,
-                    "case {case:?}/{operation}: expected {expected:?} after a refused \
-                     sampling call, got {} {:?} / {}",
-                    reply.status,
-                    reply.error_type,
-                    reply.text()
+                    sealed.status,
+                    200,
+                    "case {case:?}/CompleteRollout: expected the seal to be served for a job \
+                     that resolves, got {} {:?} / {}",
+                    sealed.status,
+                    sealed.error_type,
+                    sealed.text()
                 );
+                let store = engine.state::<ServiceState>();
+                let guard = store.lock();
+                let turns = guard
+                    .trajectory(&arn, "traj-1")
+                    .map_or(usize::MAX, |trajectory| trajectory.turns.len());
                 assert_eq!(
-                    reply.content_type.as_deref(),
-                    Some("application/json"),
-                    "case {case:?}/{operation}: expected a restJson1 error document, got {:?}",
-                    reply.content_type
+                    turns, 0,
+                    "case {case:?}: expected the sealed trajectory to hold no captured turn, \
+                     got {turns}"
                 );
-                let expected_message = match stage {
-                    Stage::WellFormed => {
-                        format!("Trajectory traj-1 not found for account {ACCOUNT}")
-                    }
-                    Stage::Malformed => format!("Input arn {arn} is malformed"),
-                };
-                assert_eq!(
-                    reply.message(),
-                    expected_message,
-                    "case {case:?}/{operation}: expected the message {expected_message:?}, got \
-                     {:?}",
-                    reply.message()
-                );
+                continue;
             }
+            assert_eq!(
+                (sealed.status, sealed.error_code().as_str()),
+                expected,
+                "case {case:?}/CompleteRollout: expected {expected:?} for an ARN that resolves \
+                 to no job, got {} {:?} / {}",
+                sealed.status,
+                sealed.error_type,
+                sealed.text()
+            );
+            assert_eq!(
+                sealed.message(),
+                expected_message,
+                "case {case:?}/CompleteRollout: expected the message {expected_message:?}, got \
+                 {:?}",
+                sealed.message()
+            );
 
             let held = engine.state::<ServiceState>().lock().trajectories.len();
             assert_eq!(
@@ -321,7 +386,7 @@ async fn the_same_chain_succeeds_once_the_job_exists() {
         }
 
         // The chain's answers came from persisted state: one captured turn, the rewards
-        // recorded, and the trajectory in reward-received status.
+        // recorded, and the trajectory in reward_received status.
         let store = engine.state::<ServiceState>();
         let guard = store.lock();
         let trajectory = guard
@@ -338,7 +403,7 @@ async fn the_same_chain_succeeds_once_the_job_exists() {
                 state::TrajectoryStatus::RewardReceived,
                 Some(vec![0.5])
             ),
-            "case {case:?}: expected one captured turn, reward-received status and the \
+            "case {case:?}: expected one captured turn, reward_received status and the \
              recorded rewards, got {:?} turn(s), {:?}, {:?}",
             trajectory.turns.len(),
             trajectory.status,

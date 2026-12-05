@@ -197,7 +197,7 @@ fn cases() -> Vec<Case> {
                 status: 400,
                 code: "ValidationException",
                 message: state::AppendRefusal::Sealed {
-                    status: state::TrajectoryStatus::Complete,
+                    status: state::TrajectoryStatus::Ready,
                     completion_status: Some(state::CompletionStatus::Ready),
                 }
                 .message("traj-sealed-ready"),
@@ -213,7 +213,7 @@ fn cases() -> Vec<Case> {
                 status: 400,
                 code: "ValidationException",
                 message: state::AppendRefusal::Sealed {
-                    status: state::TrajectoryStatus::Complete,
+                    status: state::TrajectoryStatus::Failed,
                     completion_status: Some(state::CompletionStatus::Failed),
                 }
                 .message("traj-sealed-failed"),

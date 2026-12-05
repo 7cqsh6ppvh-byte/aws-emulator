@@ -162,3 +162,23 @@ trajectory `CompleteRollout` has already sealed, and the emulator's own store bo
 This section states the rule `src/state.rs` implements, and
 `tests/all/job_resolution_is_documented_once.rs` reads it back and drives it over the
 wire on every operation, so the two statements of it cannot drift apart again.
+
+## Rollout lifecycle
+
+Inside a job that resolves, a trajectory runs forwards once: `in_progress` while
+sampling calls append turns, then the terminal status `CompleteRollout` sealed it with
+(`ready` or `failed`), then `reward_received` once `UpdateReward` has recorded the
+scores. Each of the last two is ONE transition of the stored trajectory, admitted only
+from a status that allows it (`state::TrajectoryStatus::admits`) and otherwise refused
+`400 ValidationException` with the one sentence the lifecycle words such a refusal with
+(`state::transition_message`) — including a seal asking for the status the trajectory
+already holds, and a reward submission replaying the scores already recorded.
+
+A captured turn is NOT a precondition of sealing: sealing is what establishes the
+trajectory's terminal status, so a `CompleteRollout` for a resolved pair no sampling
+call ever materialised creates the record and seals it, under the same lock the
+transition is applied in (`state::MissingTrajectory::Create`). That is what makes the
+create-and-seal atomic: of any number of simultaneous marks of one rollout exactly one
+commits, and every other is refused by the transition the winner made. `UpdateReward`
+only ever SCORES a trajectory, so a pair the store holds nothing under is reported
+absent to it (`state::MissingTrajectory::Refuse`).
