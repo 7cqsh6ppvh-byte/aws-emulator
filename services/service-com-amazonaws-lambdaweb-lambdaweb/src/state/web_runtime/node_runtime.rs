@@ -6,9 +6,9 @@
 //! [`RUNTIME_SOURCE`] is a FUNCTION expression the host calls with two arguments — the
 //! source of the shared module registry and the shared pure core modules
 //! ([`::service_common::node_guest_modules`]) — and it answers with the protocol object the
-//! host drives a request through ([`super::answer_in`]). It captures the two host functions
-//! and the engine builtins it needs before any of the guest's code is compiled, so a guest
-//! that rebinds `JSON`, `String` or the global object cannot change how its own response is
+//! host drives a request through ([`super::answer_in`]). It captures the host functions and
+//! the engine builtins it needs before any of the guest's code is compiled, so a guest that
+//! rebinds `JSON`, `String` or the global object cannot change how its own response is
 //! rendered or reach the host functions again.
 //!
 //! What is HERE is what belongs to a web function: the `http` server object model a web
@@ -20,6 +20,13 @@
 //! one shared source this emulator keeps for them, so this runtime and the Lambda handler
 //! runtime cannot answer a guest differently about the same documented behaviour.
 //!
+//! A body is BYTES on both sides of the server object model: the request arrives as the byte
+//! array the host handed [`RUNTIME_SOURCE`]'s `dispatch`, is given to the code as the
+//! `Buffer` a Node server emits ([`super::guest_buffer`]) and goes back to the host as a BYTE
+//! STRING — one code unit per byte, which the response sink reads back byte for byte — so
+//! every byte a client sent reaches the code and every byte the code wrote reaches the
+//! client, whatever those bytes are.
+//!
 //! There is no `fs`, `net`, `child_process`, `worker_threads` or `vm`: nothing here reaches a
 //! host path, a host socket, a host process or a host thread, so a guest requiring one gets
 //! the `MODULE_NOT_FOUND` a package that is not there gets.
@@ -29,6 +36,14 @@ pub(super) const HOST_RESPOND: &str = "__lambdaWebHostRespond";
 
 /// The global the log writer is handed to the engine as.
 pub(super) const HOST_LOG: &str = "__lambdaWebHostLog";
+
+/// The global the text-coding encoder is handed to the engine as
+/// ([`super::text_codings::encode`]).
+pub(super) const HOST_ENCODE: &str = "__lambdaWebHostEncode";
+
+/// The global the text-coding decoder is handed to the engine as
+/// ([`super::text_codings::decode`]).
+pub(super) const HOST_DECODE: &str = "__lambdaWebHostDecode";
 
 /// The global the runtime's own protocol object is held on, which is what the host drives a
 /// request through and what the module resolver and loader ask.
@@ -43,11 +58,17 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
 (function (registrySource, coreSources) {
     var hostRespond = globalThis.__lambdaWebHostRespond;
     var hostLog = globalThis.__lambdaWebHostLog;
+    var hostCodings = { encode: globalThis.__lambdaWebHostEncode,
+                        decode: globalThis.__lambdaWebHostDecode };
     delete globalThis.__lambdaWebHostRespond;
     delete globalThis.__lambdaWebHostLog;
+    delete globalThis.__lambdaWebHostEncode;
+    delete globalThis.__lambdaWebHostDecode;
 
     var stringify = JSON.stringify;
     var parse = JSON.parse;
+    var fromCharCode = String.fromCharCode;
+    var ByteArray = Uint8Array;
 
     function toText(value) {
         if (value === undefined || value === null) { return ""; }
@@ -77,11 +98,15 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         /* Cached before the body runs, as a module system does, so two modules that require
            each other see a partial export rather than being compiled twice. */
         core[name] = held.exports;
+        /* A core module of this runtime is compiled with ONE binding beyond Node's own: the
+           text codings, which is where the container of bytes reads hex and base64 from. A
+           package's own files are compiled by the shared registry and are handed no such
+           binding, so nothing of the host is reachable from the guest's own code. */
         var compiled = new Function(
-            "exports", "require", "module", "__filename", "__dirname", source
+            "exports", "require", "module", "__filename", "__dirname", "host", source
         );
         compiled.call(held.exports, held.exports, coreRequire, held,
-                      "/var/runtime/" + name + ".js", "/var/runtime");
+                      "/var/runtime/" + name + ".js", "/var/runtime", hostCodings);
         core[name] = held.exports;
         return core[name];
     }
@@ -92,6 +117,42 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     });
     var EventEmitter = core.events;
     var util = core.util;
+    /* The byte container a request body arrives in and a response body is written with,
+       which is also the `Buffer` a Node.js program finds already defined. */
+    var Buffer = core.buffer.Buffer;
+
+    /* ---- the body seams of this runtime: a body is BYTES, and the seam the host reads one
+       back off carries either the TEXT the code wrote (which the host encodes to the UTF-8
+       that text is) or the BYTES it wrote, as a byte string of one code unit per byte. Which
+       form a response crosses in is said on the call, so neither is read as the other ---- */
+    /* Whatever a chunk is — a string in some encoding, a Buffer, a typed array, an array of
+       byte values — as the BYTES it stands for. */
+    function toBytes(value, encoding) {
+        if (value === undefined || value === null) { return Buffer.alloc(0); }
+        if (typeof value === 'string') {
+            return Buffer.from(value, typeof encoding === 'string' ? encoding : 'utf8');
+        }
+        if (value instanceof ByteArray || Array.isArray(value)) { return Buffer.from(value); }
+        if (value instanceof ArrayBuffer) { return Buffer.from(value); }
+        return Buffer.from(toText(value), 'utf8');
+    }
+    /* Whether a chunk IS the text it stands for, which is a string the writer gave no
+       encoding for or named UTF-8 for: a string in any other encoding names bytes. */
+    function isText(value, encoding) {
+        if (typeof value !== 'string') { return false; }
+        if (encoding === undefined || encoding === null) { return true; }
+        var named = String(encoding).toLowerCase();
+        return named === 'utf8' || named === 'utf-8';
+    }
+    /* Bytes as the host reads them back off this seam: one code unit per byte, in blocks, so
+       a body of any size crosses it exactly rather than as the text it is not. */
+    function byteString(bytes) {
+        var out = '';
+        for (var index = 0; index < bytes.length; index += 4096) {
+            out += fromCharCode.apply(null, bytes.subarray(index, index + 4096));
+        }
+        return out;
+    }
 
     /* ---- the guest's clock: timers on a VIRTUAL clock, so nothing ever sleeps ---- */
     var clock = 0;
@@ -205,20 +266,46 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     ServerResponse.prototype.flushHeaders = function () { this.headersSent = true; return this; };
     ServerResponse.prototype.setTimeout = function () { return this; };
     ServerResponse.prototype.write = function (chunk, encoding, done) {
-        if (chunk !== undefined && chunk !== null) { this._chunks.push(toText(chunk)); }
-        if (typeof encoding === "function") { schedule(encoding, 0, [], false); }
-        else if (typeof done === "function") { schedule(done, 0, [], false); }
+        var named = encoding;
+        if (typeof encoding === "function") { done = encoding; named = undefined; }
+        if (chunk !== undefined && chunk !== null) {
+            this._chunks.push(isText(chunk, named) ? chunk : toBytes(chunk, named));
+        }
+        if (typeof done === "function") { schedule(done, 0, [], false); }
         return true;
+    };
+    /* The body the client is served: the chunks the code wrote, in the order it wrote them.
+       A response written entirely as text crosses the seam as that text; one carrying bytes
+       crosses as its bytes, so a handler that answered with a PNG, a gzip stream or any other
+       byte sequence serves exactly those bytes. */
+    ServerResponse.prototype._answer = function () {
+        var written = this._chunks;
+        var text = true;
+        for (var index = 0; index < written.length; index += 1) {
+            if (typeof written[index] !== "string") { text = false; break; }
+        }
+        if (text) {
+            hostRespond(this.statusCode, stringify(this._headers), written.join(""), false);
+            return;
+        }
+        var parts = [];
+        for (var at = 0; at < written.length; at += 1) {
+            var held = written[at];
+            parts.push(typeof held === "string" ? toBytes(held) : held);
+        }
+        hostRespond(this.statusCode, stringify(this._headers),
+                    byteString(Buffer.concat(parts)), true);
     };
     ServerResponse.prototype.end = function (chunk, encoding, done) {
         if (this.finished) { return this; }
+        var named = encoding;
         if (typeof chunk === "function") { done = chunk; chunk = undefined; }
-        else if (typeof encoding === "function") { done = encoding; }
-        if (chunk !== undefined && chunk !== null) { this.write(chunk); }
+        else if (typeof encoding === "function") { done = encoding; named = undefined; }
+        if (chunk !== undefined && chunk !== null) { this.write(chunk, named); }
         this.finished = true;
         this.writableEnded = true;
         this.headersSent = true;
-        hostRespond(this.statusCode, stringify(this._headers), this._chunks.join(""));
+        this._answer();
         if (typeof done === "function") { schedule(done, 0, [], false); }
         this.emit("finish");
         this.emit("close");
@@ -241,11 +328,18 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         this.complete = false;
         this.socket = { remoteAddress: null, localAddress: null, remotePort: null };
         this.connection = this.socket;
+        /* The bytes the client sent, which is what a Node server holds a body as. */
         this._body = body;
+        this._encoding = null;
     }
     IncomingMessage.prototype = Object.create(EventEmitter.prototype);
     IncomingMessage.prototype.constructor = IncomingMessage;
-    IncomingMessage.prototype.setEncoding = function () { return this; };
+    /* "If no encoding is set, the data will be passed as a Buffer": a request whose reader
+       asked for an encoding is handed the text of that encoding instead. */
+    IncomingMessage.prototype.setEncoding = function (encoding) {
+        this._encoding = encoding === undefined || encoding === null ? null : String(encoding);
+        return this;
+    };
     IncomingMessage.prototype.resume = function () { return this; };
     IncomingMessage.prototype.pause = function () { return this; };
     IncomingMessage.prototype.setTimeout = function () { return this; };
@@ -367,6 +461,9 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     globalThis.URL = core.url.URL;
     globalThis.URLSearchParams = core.url.URLSearchParams;
     globalThis.process = processObject;
+    globalThis.Buffer = Buffer;
+    globalThis.atob = core.buffer.atob;
+    globalThis.btoa = core.buffer.btoa;
     globalThis.require = coreRequire;
 
     /* The server a request is handed to: the last one the code registered that is
@@ -411,11 +508,14 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             if (serving === null) { return false; }
             var sent = {};
             parse(headers).forEach(function (pair) { sent[pair[0]] = pair[1]; });
-            var request = new IncomingMessage(method, url, sent, body);
+            var bytes = toBytes(body);
+            var request = new IncomingMessage(method, url, sent, bytes);
             var response = new ServerResponse();
             schedule(function () {
-                if (body !== undefined && body !== null && body.length > 0) {
-                    request.emit("data", body);
+                if (bytes.length > 0) {
+                    request.emit("data", request._encoding === null
+                        ? bytes
+                        : bytes.toString(request._encoding));
                 }
                 request.complete = true;
                 request.emit("end");

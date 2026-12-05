@@ -60,8 +60,9 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 #   this crate adds none: there is no `fs`, `net`, `child_process`, `worker_threads` or
 #   `vm` module to require, the `process` a run reads carries the revision's own
 #   environment variables and nothing of the process this emulator runs in, and the run's
-#   only host functions are this crate's response sink and log writer, both removed from
-#   the global object before any of the package's code is compiled;
+#   only host functions are this crate's response sink, its log writer and the two text
+#   codings its byte container converts hex and base64 with, all four removed from the
+#   global object before any of the package's code is compiled;
 # * every bound on a run — its wall clock, its step budget, its memory and stack ceilings,
 #   its response and log caps, and how many runs this process holds at once — lives in host
 #   code the run cannot reach (`src/state/web_runtime.rs`);
@@ -72,6 +73,17 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # * no advisory is open against the 0.14 line (`cargo_audit` at the merge gate reads the
 #   locked tree).
 rquickjs = { version = "0.14", features = ["loader"] }
+# The two TEXT CODINGS the byte container a web function reads its request body as converts
+# with (`src/state/web_runtime/text_codings.rs`): `Buffer.toString('hex'|'base64')` and
+# `Buffer.from(text, 'hex'|'base64')` are coding rather than language, so each is the
+# maintained implementation of it this workspace already links rather than one written out in
+# guest source. `base64` carries both of the alphabets Node names (standard and URL).
+hex = { workspace = true }
+base64 = "0.22"
+# Reads the instant a presigned request states in `X-Amz-Date`, in the basic ISO 8601 form
+# SigV4 writes it in, so the validity window such a URL carries is decided by a calendar
+# rather than by hand (`src/state/endpoint_plane.rs`).
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -79,7 +91,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs` suite from `tests/all/main.rs`.
 automod = { workspace = true }
-hex = { workspace = true }
+# Writes the instant a suite's presigned request states in `X-Amz-Date`, in the basic
+# ISO 8601 form SigV4 writes it in, so a case drives the endpoint's own window rather than a
+# date fixed in the source.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # RFC 3986 percent-encoding, so a test can put a whole ARN in the single path
 # segment the tag and resource-policy routes bind, and a tag key carrying a space,
 # a `:` or a `+` in the `tagKeys` query string, the way a client does.

@@ -84,6 +84,9 @@ pub(super) const CORE_MODULES: &[(&str, &str)] = &[
     ("util", UTIL_SOURCE),
     ("events", EVENTS_SOURCE),
     ("buffer", buffer::BUFFER_SOURCE),
+    // The seam the byte container requires its two text codings through, bound to this
+    // runtime's own host functions ([`buffer`]).
+    (buffer::CODINGS_MODULE, buffer::CODINGS_SOURCE),
     ("child_process", child_process::CHILD_PROCESS_SOURCE),
     // The console is ONE implementation on two sinks ([`console`]): this module's own, which
     // the runtime binds to the global it installs, and the `Console` a program builds over

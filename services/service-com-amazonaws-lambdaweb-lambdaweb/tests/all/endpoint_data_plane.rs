@@ -234,6 +234,23 @@ async fn create_with_endpoint(emulator: &Emulator, name: &str, auth_type: &str) 
     create_serving(emulator, name, auth_type, CJS_KEY, json!({})).await
 }
 
+/// The query a COMPLETE presigned request carries, signed for this service at THIS instant:
+/// the algorithm, the credential scope, the instant it was signed at, the window it stays
+/// valid for, the headers it was signed over and the signature (AWS General Reference,
+/// *Authenticating requests: using query parameters*).
+///
+/// The instant is this run's own and the window the longest such a URL may state ("the
+/// maximum value is 604800 seconds (seven days)"), so a case is about what the endpoint
+/// decides rather than about how long the suite takes to get there.
+pub(crate) fn presigned_query() -> String {
+    let signed_at = ::chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    format!(
+        "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20260101%2F{REGION}\
+         %2Flambda%2Faws4_request&X-Amz-Date={signed_at}&X-Amz-Expires=604800\
+         &X-Amz-SignedHeaders=host&X-Amz-Signature=deadbeef"
+    )
+}
+
 /// One request to a published endpoint, answered by the decision the core's listener
 /// serves at that address — read out of the ONE store the emulator's services share.
 async fn request_endpoint(
@@ -255,13 +272,36 @@ async fn requested(
     uri: &str,
     headers: &[(&str, &str)],
 ) -> ::http::Response<Vec<u8>> {
-    let mut builder = ::http::Request::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let mut builder = ::http::Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder.body(Vec::new()).expect("a well-formed request");
+        let state = service_state(&**emulator.engine()).expect("this service's store");
+        let answered = serve_request(&state, function_name, endpoint_name, &request).await;
+        if !is_the_saturation_answer(&answered) || std::time::Instant::now() >= deadline {
+            return answered;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    let request = builder.body(Vec::new()).expect("a well-formed request");
-    let state = service_state(&**emulator.engine()).expect("this service's store");
-    serve_request(&state, function_name, endpoint_name, &request).await
+}
+
+/// The body this emulator answers a request that reached no web function run at all because
+/// it was already serving as many as it serves at once — written out here independently of
+/// the service's own constant.
+pub(crate) const SATURATED_BODY: &str =
+    "This address is serving as many requests as it can. Try again.\n";
+
+/// Whether `response` is that answer: a fact about THIS PROCESS rather than the endpoint's
+/// own decision, and one whose own sentence tells the client to ask again.
+///
+/// Every suite here shares the service's ceiling on how many runs it serves at once
+/// (`web_runtime::MAX_LIVE_RUNS`) because they run in one process, so a suite asking what the
+/// ENDPOINT decides does what a client reading that sentence does: it asks again.
+pub(crate) fn is_the_saturation_answer(response: &::http::Response<Vec<u8>>) -> bool {
+    response.status().as_u16() == 503 && response.body() == SATURATED_BODY.as_bytes()
 }
 
 /// One row of the request table: the case, the request URI, the headers it carries, and
@@ -372,16 +412,22 @@ async fn the_published_address_applies_the_endpoints_auth_type() {
         // An endpoint serves traffic once it is `Active`, which the clock owes it: the wait
         // is for that CONDITION, through the one poll this crate's tests share.
         poll_until_active(&emulator, &name, "ep").await;
+        poll_until_the_build_settles(&emulator, &name).await;
 
         // (case, the request URI, its headers, the status the address answers)
         let unsigned_status = if auth_type == "IamAuth" { 403 } else { 200 };
+        // A COMPLETE presigned request, which is the other presentation a client authorizes
+        // with; one that states only a credential parameter presents no credential, which the
+        // refused rows below cover.
+        let presigned = format!("/?{}", presigned_query());
         let rows: &[RequestRow<'_>] = &[
             ("a signed GET", "/", &[("authorization", SIGNED)], 200),
+            ("a presigned GET", presigned.as_str(), &[], 200),
             (
-                "a presigned GET",
+                "a presigned GET stating only a credential parameter",
                 "/?X-Amz-Credential=AKIDEXAMPLE&X-Amz-Signature=deadbeef",
                 &[],
-                200,
+                unsigned_status,
             ),
             ("an unsigned GET", "/", &[], unsigned_status),
             (
@@ -454,6 +500,7 @@ async fn an_authorized_request_is_answered_by_the_revisions_own_code() {
     )
     .await;
     poll_until_active(&emulator, name, "ep").await;
+    poll_until_the_build_settles(&emulator, name).await;
 
     // (case, the method, the request URI, the status, the content type, the body)
     let rows: [(&str, &str, &str, u16, &str, &str); 5] = [
@@ -549,6 +596,7 @@ async fn a_package_that_ships_an_es_module_is_run_as_one() {
     let name = "esm-handler";
     create_serving(&emulator, name, "ApplicationManaged", ESM_KEY, json!({})).await;
     poll_until_active(&emulator, name, "ep").await;
+    poll_until_the_build_settles(&emulator, name).await;
 
     let answered = request_endpoint(&emulator, name, "ep", "/", &[]).await;
     assert_eq!(
@@ -604,6 +652,7 @@ async fn a_revision_that_answers_nothing_is_reported_as_that() {
         let name = format!("no-answer-{index}");
         create_serving(&emulator, &name, "ApplicationManaged", key, json!({})).await;
         poll_until_active(&emulator, &name, "ep").await;
+        poll_until_the_build_settles(&emulator, &name).await;
         let answered = request_endpoint(&emulator, &name, "ep", "/", &[]).await;
         assert_eq!(
             answered.status().as_u16(),
@@ -666,6 +715,7 @@ async fn the_code_an_address_runs_is_the_revision_the_endpoint_routes_to() {
             created.status, created.body
         );
         poll_until_active(&emulator, &name, "ep").await;
+        poll_until_the_build_settles(&emulator, &name).await;
         let first = request_endpoint(&emulator, &name, "ep", "/", &[]).await;
         assert_eq!(
             body_text(&first),
@@ -714,6 +764,48 @@ async fn the_code_an_address_runs_is_the_revision_the_endpoint_routes_to() {
             served, expected,
             "case {case:?}: expected the address to run {expected:?}, got {served:?}"
         );
+    }
+}
+
+/// Wait until every revision of `function_name` has finished BUILDING, whatever its build
+/// settled on.
+///
+/// A create answers before its revision is built, and the build settles on the CLOCK, so two
+/// settlements stand between a create and an answer from the code: the endpoint's
+/// `Pending -> Active` span and that build. A request reaching an endpoint whose revision is
+/// still `Pending` is answered as an address with no code — which is a true answer about that
+/// instant and not the one a suite asking what the CODE answers is about — so such a suite
+/// waits for this condition first. It looks again until it holds, or until a deadline far
+/// longer than the service's own spans have passed.
+pub(crate) async fn poll_until_the_build_settles(emulator: &Emulator, function_name: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let listed = emulator
+            .send(
+                "POST",
+                &format!("/web-functions/{function_name}/list-revisions"),
+                REGION,
+                Some(json!({})),
+            )
+            .await;
+        let revisions = listed.field("revisions").and_then(Value::as_array).cloned();
+        let settled = revisions.as_ref().is_some_and(|revisions| {
+            !revisions.is_empty()
+                && revisions.iter().all(|revision| {
+                    // `Pending` is the state of a revision whose build has not settled
+                    // (`REVISION_STATE_VALUES`: `Active`, `Failed`, `Pending`).
+                    revision.get("state").and_then(Value::as_str) != Some("Pending")
+                })
+        });
+        if settled {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the revisions of {function_name} never finished building, last read {:?}",
+            listed.body
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 }
 
@@ -851,6 +943,7 @@ async fn a_client_that_dials_the_published_address_is_answered_there() {
     let domain_name = create_with_endpoint(&emulator, "dialled-endpoint", "IamAuth").await;
     // The address answers the endpoint's own decisions once the endpoint is `Active`.
     poll_until_active(&emulator, "dialled-endpoint", "ep").await;
+    poll_until_the_build_settles(&emulator, "dialled-endpoint").await;
 
     // (case, the request's headers, the status line the address answers with, the body it
     // serves)
@@ -901,7 +994,30 @@ async fn dial_request(authority: &str, method: &str, target: &str, headers: &str
 
 /// [`dial_request`] for a request carrying a BODY, which is another part of the request a
 /// handler computes its answer from: its length is stated the way the transport requires.
+///
+/// The emulator's own SATURATION answer is waited out here as it is for the requests served
+/// in process ([`is_the_saturation_answer`]): the dial is made again until the answer is the
+/// endpoint's own, or until a deadline far longer than a run takes has passed.
 async fn dial_body(
+    authority: &str,
+    method: &str,
+    target: &str,
+    headers: &str,
+    body: &str,
+) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let answered = dialled(authority, method, target, headers, body).await;
+        let saturated = status_on_the_wire(&answered) == 503 && answered.ends_with(SATURATED_BODY);
+        if !saturated || std::time::Instant::now() >= deadline {
+            return answered;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+/// ONE dial of the published address, written and read back off the socket.
+async fn dialled(
     authority: &str,
     method: &str,
     target: &str,
@@ -1079,6 +1195,10 @@ async fn a_signed_request_to_an_active_endpoints_domain_name_is_served_the_handl
         .to_string();
 
     let signed = format!("authorization: {SIGNED}\r\nx-amz-content-sha256: {EMPTY_BODY_SHA256}\r\n");
+    poll_until_the_build_settles(&emulator, name).await;
+    // The other presentation a client authorizes with: a COMPLETE presigned request target.
+    let presigned = format!("/?{}", presigned_query());
+
     let rows: [DialledRow<'_>; 5] = [
         (
             "a signed GET of the route the code answers from its own environment",
@@ -1120,7 +1240,7 @@ async fn a_signed_request_to_an_active_endpoints_domain_name_is_served_the_handl
             "a presigned GET, whose credential is in the query",
             String::new(),
             "GET",
-            "/?X-Amz-Credential=AKIDEXAMPLE&X-Amz-Signature=deadbeef",
+            presigned.as_str(),
             200,
             "text/plain",
             "hello from the dialled revision",
@@ -1167,6 +1287,7 @@ async fn a_deleted_endpoints_address_publishes_nothing() {
     create_with_endpoint(&emulator, name, "ApplicationManaged").await;
     // The address answers the endpoint's own decisions once the endpoint is `Active`.
     poll_until_active(&emulator, name, "ep").await;
+    poll_until_the_build_settles(&emulator, name).await;
     let serving = request_endpoint(&emulator, name, "ep", "/", &[]).await;
     assert_eq!(
         serving.status().as_u16(),
@@ -1324,13 +1445,15 @@ async fn an_authorized_request_is_served_at_the_same_address_that_refuses_an_uns
             domain_name, address,
             "case {case:?}: the Active read must report the published address, got {active:?}"
         );
+        poll_until_the_build_settles(&emulator, &name).await;
 
         // The positive control, in both forms a client presents a SigV4 credential in.
+        let presigned = format!("/?{}", presigned_query());
         let presentations: [(&str, &str, String); 2] = [
             ("a credential in the Authorization header", "/", signed.clone()),
             (
                 "a presigned credential in the query",
-                "/?X-Amz-Credential=AKIDEXAMPLE&X-Amz-Signature=deadbeef",
+                presigned.as_str(),
                 String::new(),
             ),
         ];
@@ -1584,6 +1707,7 @@ async fn an_unsigned_request_to_an_application_managed_endpoint_is_served_the_ha
         "the Active read must report the published address, got {active:?}"
     );
     poll_until_active(&emulator, "unsigned-refused", "ep").await;
+    poll_until_the_build_settles(&emulator, "unsigned-served").await;
 
     let mut named: Vec<String> = Vec::new();
     for row in unsigned_served_rows() {

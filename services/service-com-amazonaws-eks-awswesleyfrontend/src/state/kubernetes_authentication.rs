@@ -75,7 +75,7 @@ use super::ComAmazonawsEksAwswesleyfrontendState as ServiceStore;
 use ::aws_smithy_runtime_api::client::http::HttpConnector as _;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::smithy_server_runtime::EmbeddedEmulator;
-use ::std::time::{Duration, SystemTime};
+use ::std::time::SystemTime;
 
 /// The prefix the bearer token of an EKS kubeconfig carries, and the version of that
 /// token this API server reads.
@@ -460,26 +460,15 @@ async fn token_service_verdict(
 
 /// Whether `now` lies in the window the presigned request `url` states: from the
 /// instant it was signed at, for as long as it says it is valid.
+///
+/// Read by this workspace's ONE reader of a presigned window
+/// ([`::service_common::sigv4_presentation::presigned_window_holds`]), which is also what
+/// the services whose own data plane admits a presigned caller read it with.
 fn within_its_window(url: &::http::Uri, now: SystemTime) -> bool {
-    let query = url.query().unwrap_or_default();
-    let parameter = |name: &str| ::service_common::query_parameter(query, name);
-    let Some(signed_at) = parameter(DATE_PARAMETER).and_then(signing_instant) else {
-        return false;
-    };
-    let Some(seconds) = parameter(EXPIRES_PARAMETER).and_then(|expires| expires.parse().ok())
-    else {
-        return false;
-    };
-    (signed_at..=signed_at + Duration::from_secs(seconds)).contains(&now)
-}
-
-/// The instant `X-Amz-Date` names, in the basic ISO 8601 form SigV4 writes it in
-/// (`20260101T010203Z`), read through the calendar of the `chrono` crate rather
-/// than by hand.
-fn signing_instant(stamp: &str) -> Option<SystemTime> {
-    let parsed = ::chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ").ok()?;
-    let seconds = u64::try_from(parsed.and_utc().timestamp()).ok()?;
-    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+    ::service_common::sigv4_presentation::presigned_window_holds(
+        url.query().unwrap_or_default(),
+        now,
+    )
 }
 
 /// The sentinel the one credential reader of this workspace answers for a request
@@ -499,21 +488,8 @@ const CALLER_IDENTITY_ACTION: &str = "GetCallerIdentity";
 /// presented for something else.
 const STS_SIGNING_NAME: &str = "sts";
 
-/// The one algorithm a SigV4 presigned URL states, and the parameters it carries its
-/// authorization in (AWS General Reference, *Authenticating requests: using query
-/// parameters*).
-const SIGV4_ALGORITHM: &str = "AWS4-HMAC-SHA256";
-const ALGORITHM_PARAMETER: &str = "X-Amz-Algorithm";
-const SIGNATURE_PARAMETER: &str = "X-Amz-Signature";
-const EXPIRES_PARAMETER: &str = "X-Amz-Expires";
-const DATE_PARAMETER: &str = "X-Amz-Date";
+/// The query parameter naming the action a token's URL calls.
 const ACTION_PARAMETER: &str = "Action";
-
-/// The longest validity window a SigV4 query authorization may state: "the maximum
-/// value is 604800 seconds (seven days)" (AWS General Reference, *Authenticating
-/// requests: using query parameters*, `X-Amz-Expires`). A URL stating more than that,
-/// or none at all, is not a presigned request.
-const MAX_PRESIGN_WINDOW_SECONDS: u64 = 604_800;
 
 /// Whether `url` IS the request a kubeconfig's credential plugin presigns: a
 /// `GetCallerIdentity` call, signed for the token service, carrying a complete SigV4
@@ -525,30 +501,35 @@ const MAX_PRESIGN_WINDOW_SECONDS: u64 = 604_800;
 /// presents no credential and the request is answered the `401 Unauthorized` of a
 /// request this server cannot authenticate.
 ///
-/// The SIGNATURE over that request is not recomputed here, and no service in this tree
-/// recomputes one: a credential's secret is the emulator's authentication layer's to
-/// hold and that layer is what verifies a signature
-/// ([`::service_common::authentication_refusal`]), so what a service decides is which
-/// principal a credential speaks for — the same question, resolved from the same
-/// registries, that `sts:GetCallerIdentity` answers for the very call this token
-/// carries ([`ApiServerPrincipals::caller`]).
+/// What a presigned authorization STATES is read through this workspace's one reader of one
+/// ([`::service_common::sigv4_presentation`]: its algorithm, its signature field, the bound
+/// its window may state); the window itself is read against the presenting instant by
+/// [`within_its_window`], because a token is presented at an instant this function is not
+/// handed.
+///
+/// The SIGNATURE over that request is not recomputed here: it is recomputed by the
+/// emulator's own authentication layer, which this module asks by sending the token's own
+/// presigned request through the in-process transport ([`token_service_verdict`]), so what
+/// this function decides is whether the URL is such a request at all.
 fn presigns_the_caller_identity_call(url: &::http::Uri) -> bool {
+    use ::service_common::sigv4_presentation as sigv4;
+
     let query = url.query().unwrap_or_default();
     // Each parameter is read through this tree's ONE reader of a raw query parameter,
     // the same one the credential scope above is read with.
     let parameter = |name: &str| ::service_common::query_parameter(query, name);
     let calls_the_action = parameter(ACTION_PARAMETER) == Some(CALLER_IDENTITY_ACTION);
-    let signed = parameter(ALGORITHM_PARAMETER) == Some(SIGV4_ALGORITHM)
-        && parameter(SIGNATURE_PARAMETER).is_some_and(|signature| !signature.is_empty());
-    let within_the_window = parameter(EXPIRES_PARAMETER).is_some_and(|expires| {
+    let signed = parameter(sigv4::PRESIGNED_ALGORITHM) == Some(sigv4::SIGV4_ALGORITHM)
+        && parameter(sigv4::PRESIGNED_SIGNATURE).is_some_and(|signature| !signature.is_empty());
+    let window_a_url_may_state = parameter(sigv4::PRESIGNED_EXPIRES).is_some_and(|expires| {
         expires
             .parse::<u64>()
-            .is_ok_and(|seconds| seconds > 0 && seconds <= MAX_PRESIGN_WINDOW_SECONDS)
+            .is_ok_and(|seconds| (1..=sigv4::MAX_PRESIGNED_WINDOW_SECONDS).contains(&seconds))
     });
     let signed_for_the_token_service =
         ::service_common::presigned_url_credential::signed_for(url).as_deref()
             == Some(STS_SIGNING_NAME);
-    calls_the_action && signed && within_the_window && signed_for_the_token_service
+    calls_the_action && signed && window_a_url_may_state && signed_for_the_token_service
 }
 
 /// The Kubernetes identity the cluster keyed `key` maps the calling IAM principal

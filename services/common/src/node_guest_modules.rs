@@ -24,6 +24,20 @@
 //! package. None of them opens a path, a socket or a process, and none reads a host
 //! environment variable: `url` is the only one that requires another (`querystring`), so a
 //! consumer that mounts it mounts that one too.
+//!
+//! The BYTE CONTAINER a guest reads and writes binary with ([`BUFFER_SOURCE`]) is kept here
+//! too, for the same reason, but is NOT one of the pure modules: it reaches the two text
+//! codings that are coding rather than language ([`text_codings`]) through a seam module its
+//! consumer mounts, so a runtime that hands its guest bytes mounts both.
+
+/// The byte container a guest reads and writes binary with, and the seam it reaches its two
+/// text codings through.
+mod guest_buffer;
+pub use guest_buffer::{BUFFER_SOURCE, CODINGS_MODULE};
+
+/// The hex and base64 codings that container converts bytes with, computed by the crates
+/// this emulator links rather than written out in guest source.
+pub mod text_codings;
 
 /// The pure core modules of Node's standard library this emulator supplies to a guest, by
 /// the name a program imports each under.

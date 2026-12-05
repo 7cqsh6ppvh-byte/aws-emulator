@@ -200,59 +200,22 @@ pub(super) fn pbkdf2(
 /// `hex` and `base64` (in both its standard and its URL alphabet) are coding, not language:
 /// a maintained implementation already states each of them, and the digests above are
 /// handed their input and report their answer in the first of the two, so the one seam
-/// serves both.
+/// serves both. The implementation is the one this emulator keeps ONCE for every service
+/// that runs Node.js code ([`::service_common::node_guest_modules::text_codings`]), so two
+/// runtimes cannot read a partly-valid string differently.
 #[must_use]
 pub(super) fn encode(coding: &str, bytes: Vec<u8>) -> Option<String> {
-    let encoded = match coding {
-        "hex" => ::hex::encode(bytes),
-        "base64" => ::base64::Engine::encode(&::base64::engine::general_purpose::STANDARD, bytes),
-        "base64url" => ::base64::Engine::encode(
-            &::base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            bytes,
-        ),
-        _ => return None,
-    };
-    Some(encoded)
+    ::service_common::node_guest_modules::text_codings::encode(coding, bytes)
 }
 
 /// The bytes `text` encodes under `coding`.
 ///
 /// A text that is not that coding decodes to what it holds up to the first character that is
 /// not — which is how a Node buffer decodes a partly-valid string — so a decode answers with
-/// bytes rather than with a failure.
+/// bytes rather than with a failure. The implementation is the shared one named above.
 #[must_use]
 pub(super) fn decode(coding: &str, text: &str) -> Option<Vec<u8>> {
-    let decoded = match coding {
-        "hex" => {
-            // Whole bytes only, stopping at the first character that is not a hex digit.
-            let digits: String = text
-                .chars()
-                .take_while(|character| character.is_ascii_hexdigit())
-                .collect();
-            let whole = digits.len() - (digits.len() % 2);
-            ::hex::decode(&digits[..whole]).ok()?
-        }
-        "base64" | "base64url" => {
-            // Both alphabets and an unpadded tail, which is what a Node buffer accepts for
-            // either of them.
-            let cleaned: String = text
-                .chars()
-                .filter(|character| character.is_ascii_alphanumeric() || *character == '+' || *character == '/' || *character == '-' || *character == '_')
-                .map(|character| match character {
-                    '-' => '+',
-                    '_' => '/',
-                    other => other,
-                })
-                .collect();
-            ::base64::Engine::decode(
-                &::base64::engine::general_purpose::STANDARD_NO_PAD,
-                cleaned.trim_end_matches('='),
-            )
-            .ok()?
-        }
-        _ => return None,
-    };
-    Some(decoded)
+    ::service_common::node_guest_modules::text_codings::decode(coding, text)
 }
 
 /// How many random bytes one call may draw.

@@ -32,7 +32,7 @@ fn get(url: &str) -> HandlerRequest {
         method: "GET".to_string(),
         url: url.to_string(),
         headers: vec![("host".to_string(), "127.0.0.1:8080".to_string())],
-        body: String::new(),
+        body: Vec::new(),
     }
 }
 
@@ -286,7 +286,7 @@ fn the_code_is_handed_the_request_the_client_sent() {
             method: method.to_string(),
             url: url.to_string(),
             headers: vec![("host".to_string(), "127.0.0.1:8080".to_string())],
-            body: body.to_string(),
+            body: body.as_bytes().to_vec(),
         };
         let outcome = served(&files, &request);
         let (status, answered_body) = answered(case, &outcome);
@@ -826,6 +826,98 @@ fn a_runs_place_is_held_by_its_thread_and_given_back_when_it_ends() {
         "every place must be back once every run has ended, got {}",
         admission.live()
     );
+}
+
+/// RULE: a body is BYTES in both directions — the bytes a client sent reach the code as the
+/// `Buffer` a Node.js server hands its request handler, and the bytes the code wrote are the
+/// bytes the run answers with — so a body that is no UTF-8 text at all is carried through
+/// unchanged rather than transcoded into one that is.
+///
+/// The rows span what the rule generalises over: the byte values (ASCII, multi-byte UTF-8,
+/// bytes that are no UTF-8, NUL, every value a byte takes) and the size.
+#[test]
+fn a_body_of_any_bytes_is_carried_through_a_run_unchanged() {
+    let files = [(
+        "index.js",
+        "const http = require('http');\n\
+         http.createServer((req, res) => {\n\
+           const chunks = [];\n\
+           req.on('data', (chunk) => { chunks.push(chunk); });\n\
+           req.on('end', () => {\n\
+             const body = Buffer.concat(chunks);\n\
+             res.setHeader('x-body-bytes', String(body.length));\n\
+             res.setHeader('x-is-buffer', String(Buffer.isBuffer(body)));\n\
+             res.end(body);\n\
+           });\n\
+         }).listen(8080);\n",
+    )];
+    // (case, the bytes the client sends)
+    let rows: [(&str, Vec<u8>); 7] = [
+        ("an empty body", Vec::new()),
+        ("ASCII text", b"{\"id\":7}".to_vec()),
+        (
+            "text whose characters are multi-byte UTF-8",
+            "h\u{e9}llo \u{2615}".as_bytes().to_vec(),
+        ),
+        (
+            "the JPEG start-of-image marker, which is not UTF-8",
+            vec![0xff, 0xd8, 0xff, 0xe0],
+        ),
+        (
+            "a gzip member header, which carries NUL bytes",
+            vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03],
+        ),
+        ("every byte value, once each", (0..=255u8).collect()),
+        (
+            "more bytes than one block of the host seam carries",
+            (0..5_000u32)
+                .map(|at| u8::try_from(at % 256).unwrap_or(0))
+                .collect(),
+        ),
+    ];
+    for (case, body) in rows {
+        let request = HandlerRequest {
+            method: "POST".to_string(),
+            url: "/".to_string(),
+            headers: vec![
+                ("host".to_string(), "127.0.0.1:8080".to_string()),
+                ("content-length".to_string(), body.len().to_string()),
+            ],
+            body: body.clone(),
+        };
+        let outcome = served(&files, &request);
+        let HandlerOutcome::Answered(answer) = &outcome else {
+            panic!("case {case:?}: expected the web function to answer, got {outcome:?}");
+        };
+        let header = |name: &str| {
+            answer
+                .headers
+                .iter()
+                .find(|(held, _)| held.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            answer.body,
+            body,
+            "case {case:?}: expected the {} bytes sent to come back, got {:?}",
+            body.len(),
+            answer.body
+        );
+        assert_eq!(
+            header("x-body-bytes"),
+            body.len().to_string(),
+            "case {case:?}: expected the code to be handed {} bytes, got {:?}",
+            body.len(),
+            header("x-body-bytes")
+        );
+        assert_eq!(
+            header("x-is-buffer"),
+            "true",
+            "case {case:?}: expected the body to reach the code as a Buffer, got {:?}",
+            header("x-is-buffer")
+        );
+    }
 }
 
 /// RULE: a run is SERVED under its own ceiling, and the two bounds are separate — the

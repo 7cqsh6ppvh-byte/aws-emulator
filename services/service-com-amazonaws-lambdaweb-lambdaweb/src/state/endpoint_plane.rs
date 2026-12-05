@@ -34,19 +34,28 @@
 //! * a request for an endpoint this store no longer holds, or one that is not yet (or no
 //!   longer) `Active` — nothing is published there, so `404`;
 //! * on an `IamAuth` endpoint ("Lambda uses IAM to authorize requests, which must be signed
-//!   with Signature Version 4 (SigV4)"), a request presenting no SigV4 credential at all —
-//!   `403` with the service's own `Forbidden` PAGE ([`forbidden_document`]), which is what
-//!   an unsigned request to an IAM-authorized endpoint earns. What is checked is that the
-//!   request PRESENTS a SigV4 credential (in the `Authorization` header or as the query
-//!   parameters of a presigned URL); verifying a signature is the emulator's own concern
-//!   and no service does it, so nothing here claims to. An `ApplicationManaged` endpoint
-//!   ("Your application handles authorization") refuses nothing here;
+//!   with Signature Version 4 (SigV4)"), a request whose credential this endpoint does not
+//!   admit —
+//!   `403` with the service's own `Forbidden` PAGE ([`forbidden_document`]), which is what an
+//!   unsigned request to an IAM-authorized endpoint earns. Where this process VERIFIES
+//!   request signatures, the signature is verified here by the core's own verifier, exactly
+//!   as the emulator's front door verifies a modelled operation's
+//!   ([`verified_sigv4_credential`]); where it verifies none — where no caller of this
+//!   process is authenticated at all — what is decided is whether the request STATES a
+//!   complete SigV4 credential for this service
+//!   ([`states_a_complete_sigv4_presentation`]: every element the presentation it uses
+//!   requires, a credential scope naming this service, and — for the presigned form — the
+//!   validity window the URL itself states). An `ApplicationManaged` endpoint ("Your
+//!   application handles authorization") refuses nothing here;
 //! * an authorized request — the web function's OWN handler response: the revision the
 //!   endpoint routes the request to is RUN ([`super::web_runtime`]), its deployment
 //!   package's code is handed the request, and the status, headers and body that code
 //!   answered are what the client is served. Nothing is synthesised in the handler's name —
 //!   a revision whose code answered nothing, was stopped by one of the engine's bounds, or
-//!   was never read at all is reported as that rather than as a response.
+//!   was never read at all is reported as that rather than as a response, and a request that
+//!   reached no run BECAUSE this process was already serving as many as it serves at once is
+//!   answered as the saturation it is ([`SERVER_BUSY`]) rather than as a fact about the
+//!   revision.
 //!
 //! Every answer the ENDPOINT's own decision serves ([`serve_request`], the three above)
 //! NAMES THE RESPONSE IT IS, in the [`REQUEST_ID_HEADER`] response header: an id minted for
@@ -148,12 +157,27 @@ const GATEWAY_TIMEOUT: u16 = 504;
 /// endpoint bodies as it reads at once.
 const SERVICE_UNAVAILABLE: u16 = 503;
 
-/// The body of an answer for a request shed at the in-flight cap.
+/// The body of an answer for a request shed at the in-flight cap, and for one that reached
+/// no web function run at all because this process was already serving as many as it serves
+/// at once ([`super::web_runtime::MAX_LIVE_RUNS`]): one fact about this emulator, answered
+/// one way, and its own sentence says what a client does with it.
 const SERVER_BUSY: &str = "This address is serving as many requests as it can. Try again.\n";
 
-/// The query parameter a presigned SigV4 request carries its credential scope in, which is
-/// the other place a request may present one.
-const PRESIGNED_CREDENTIAL: &str = "X-Amz-Credential";
+/// The authorization a PRESIGNED request states in its own query, beyond what this
+/// workspace's one reader of a presigned presentation reads
+/// ([`::service_common::sigv4_presentation::presigned_presentation_is_complete`]): the set of
+/// headers it was signed over, which a request signed for this plane states.
+const PRESIGNED_SIGNED_HEADERS: &str =
+    ::service_common::sigv4_presentation::PRESIGNED_SIGNED_HEADERS;
+
+/// The elements an `Authorization` presentation states beside its credential scope.
+const SIGNED_HEADERS_ELEMENT: &str = "SignedHeaders";
+const SIGNATURE_ELEMENT: &str = "Signature";
+
+/// The signing name a credential presented to this service names (`sigv4Name` of
+/// `LambdaWeb`), so a credential signed for another service is a credential presented
+/// elsewhere.
+const SIGNING_NAME: &str = "lambda";
 
 /// One endpoint's data-plane listener: the address it answers on, and the handle that keeps
 /// it open.
@@ -456,7 +480,7 @@ pub async fn serve_request(
     req: &::http::Request<Vec<u8>>,
 ) -> ::http::Response<Vec<u8>> {
     let head = req.method() == ::http::Method::HEAD;
-    let presented = presents_sigv4_credential(req);
+    let presented = admits_the_presented_credential(req, SystemTime::now());
     // One id per RESPONSE, minted before the decision and reported by whichever answer this
     // request earns: two answers are then distinguishable, which is what a client logging
     // or reporting a refusal correlates on.
@@ -481,7 +505,7 @@ pub async fn serve_request(
             outcome = "refused",
             endpoint_arn = %addressed.endpoint_arn,
             request_id = %request_id,
-            "web function endpoint request presenting no SigV4 credential"
+            "web function endpoint request whose credential this endpoint does not admit"
         );
         return attributed(
             html(head, FORBIDDEN, &forbidden_document(&request_id)),
@@ -558,6 +582,23 @@ pub async fn serve_request(
             );
             plain(head, GATEWAY_TIMEOUT, HANDLER_TIMED_OUT)
         }
+        HandlerOutcome::Busy(reason) => {
+            // The emulator was already serving as many runs as it serves at once, so this
+            // request reached no run: the same answer the shed at the in-flight cap serves,
+            // because it is the same fact about this process rather than anything about the
+            // revision or its code.
+            ::tracing::info!(
+                audit = true,
+                operation = "WebFunctionEndpointRequest",
+                outcome = "busy",
+                endpoint_arn = %addressed.endpoint_arn,
+                revision_id = %serving.revision_id,
+                reason = ?reason,
+                request_id = %request_id,
+                "web function endpoint request reached no run because this emulator was busy"
+            );
+            plain(head, SERVICE_UNAVAILABLE, SERVER_BUSY)
+        }
         HandlerOutcome::Unavailable(reason) => {
             ::tracing::warn!(
                 audit = true,
@@ -576,11 +617,13 @@ pub async fn serve_request(
 }
 
 /// One request as the revision's code is handed it: the method, the path and query, the
-/// headers lowercased as a Node server reports them, and the body as text.
+/// headers lowercased as a Node server reports them, and the body as the bytes the client
+/// sent.
 ///
-/// The body reaches the code as TEXT, which is what this layer carries (see
-/// [`super::web_runtime`]): the bytes of a request body that is not UTF-8 are not carried
-/// through to the code.
+/// The body is carried BYTE FOR BYTE (see [`super::web_runtime`]): a Node.js server is
+/// handed the bytes it was sent, so a body that is not UTF-8 reaches the code as the bytes
+/// it is, and the `content-length` the client stated is reported beside a body of exactly
+/// that length.
 fn handler_request(req: &::http::Request<Vec<u8>>) -> HandlerRequest {
     let url = req
         .uri()
@@ -600,9 +643,9 @@ fn handler_request(req: &::http::Request<Vec<u8>>) -> HandlerRequest {
         method: req.method().as_str().to_string(),
         url,
         headers,
-        // The body as the TEXT the code reads. A request this address accepts is already
+        // The body as the BYTES the code reads. A request this address accepts is already
         // bounded by the core's per-connection ceiling before it reaches here.
-        body: String::from_utf8_lossy(req.body()).to_string(),
+        body: req.body().clone(),
     }
 }
 
@@ -732,23 +775,149 @@ fn attributed(
     response
 }
 
-/// Whether `req` PRESENTS a SigV4 credential: the `Authorization` header a signed request
-/// carries its credential scope in ([`::emulator_server::sigv4_credential_scope`]), or the
-/// `X-Amz-Credential` query parameter a presigned URL carries it in.
+/// Whether `req` presents a COMPLETE SigV4 credential for THIS service at `now`, which is
+/// what an `IamAuth` endpoint admits ("Lambda uses IAM to authorize requests, which must be
+/// signed with Signature Version 4").
 ///
-/// Presenting a credential is not the same as a verified signature, and nothing here claims
-/// otherwise: verifying a request's signature is the emulator's own concern and no service
-/// does it.
-fn presents_sigv4_credential(req: &::http::Request<Vec<u8>>) -> bool {
-    if ::emulator_server::sigv4_credential_scope(req.headers()).is_some() {
-        return true;
+/// A credential is admitted for what it IS, never for a parameter name a caller happened to
+/// write: every element the presentation it uses requires has to be there, and its credential
+/// scope has to name this service ([`SIGNING_NAME`]). So a request carrying a bare
+/// `X-Amz-Credential`, an `Authorization` header stating a scope and no signature, a
+/// credential signed for another service, or a presigned URL whose own validity window has
+/// passed presents none, and an `IamAuth` endpoint refuses it.
+///
+/// Whether the credential `req` presents is one this endpoint admits at `now`.
+///
+/// Wherever this process VERIFIES request signatures
+/// ([`::emulator_server::authentication_enabled`], the switch the operator chose), that
+/// verification is the ONLY thing that admits a caller here: the signature is verified by the
+/// core's own verifier ([`verified_sigv4_credential`]), exactly as the emulator's front door
+/// verifies one for a modelled operation, and a credential whose signature does not verify is
+/// no credential.
+///
+/// Where this process verifies NO signature, nothing anywhere verifies one — the front door
+/// does not either, so no caller of this process is authenticated at all — and what is left
+/// to decide is whether the request states a complete SigV4 credential for this service
+/// ([`states_a_complete_sigv4_presentation`]), which is a statement about the request and not
+/// an authorization.
+fn admits_the_presented_credential(req: &::http::Request<Vec<u8>>, now: SystemTime) -> bool {
+    if !::emulator_server::authentication_enabled() {
+        return states_a_complete_sigv4_presentation(req, now);
     }
-    req.uri().query().is_some_and(|query| {
-        query
-            .split('&')
-            .filter_map(|pair| pair.split('=').next())
-            .any(|name| name.eq_ignore_ascii_case(PRESIGNED_CREDENTIAL))
+    verified_sigv4_credential(req)
+}
+
+/// Whether the SigV4 signature `req` carries VERIFIES for this service, by the core's own
+/// verifier.
+///
+/// The verifier is handed the request as it stands and the key pair this process publishes
+/// ([`::emulator_server::SigV4Authenticator::for_this_process`]): it resolves the key id the
+/// credential scope names, recomputes the signature over the request and compares it, and
+/// holds the window a presigned request states and the clock skew a header-signed one may
+/// have. None of that computation is written here — the one implementation of it is the
+/// core's, which is also what verifies a modelled operation's request.
+fn verified_sigv4_credential(req: &::http::Request<Vec<u8>>) -> bool {
+    use ::emulator_server::RequestAuthenticator as _;
+
+    // The request's own head, as the verifier reads one; the body travels beside it, so this
+    // copy carries none.
+    let mut rebuilt = ::http::Request::builder()
+        .method(req.method().clone())
+        .uri(req.uri().clone());
+    if let Some(headers) = rebuilt.headers_mut() {
+        *headers = req.headers().clone();
+    }
+    let Ok(rebuilt) = rebuilt.body(()) else {
+        return false;
+    };
+    let (parts, ()) = rebuilt.into_parts();
+    ::emulator_server::SigV4Authenticator::for_this_process()
+        .verify(
+            &parts,
+            req.body(),
+            SIGNING_NAME,
+            &::emulator_server::CredentialStore::default(),
+        )
+        .is_ok()
+}
+
+/// Whether `req` STATES a complete SigV4 presentation for THIS service at `now`.
+///
+/// This VERIFIES NOTHING, and nothing admits a caller on it where a signature can be
+/// verified: it is what is left to decide in a process that verifies no signature at all
+/// ([`admits_the_presented_credential`] is where that choice is made, and
+/// [`verified_sigv4_credential`] is what admits a caller wherever signatures are verified).
+/// What it answers is whether the request states a credential for this service rather than
+/// nothing or one for somewhere else — the presentation it uses stated whole, with a
+/// credential scope naming this service ([`SIGNING_NAME`]). So a request carrying a bare
+/// `X-Amz-Credential`, an `Authorization` header stating a scope and no signature, a
+/// credential signed for another service, or a presigned URL whose own window has passed
+/// states none, and an `IamAuth` endpoint refuses it.
+fn states_a_complete_sigv4_presentation(req: &::http::Request<Vec<u8>>, now: SystemTime) -> bool {
+    presents_a_signed_authorization(req.headers())
+        || states_a_complete_presigned_presentation(req.uri(), now)
+}
+
+/// Whether the `Authorization` header presents a complete SigV4 signature for this service:
+/// the AWS4 family's own algorithm with a credential scope naming this service, the set of
+/// headers it was signed over, and the signature itself.
+fn presents_a_signed_authorization(headers: &::http::HeaderMap) -> bool {
+    let Some(scope) = ::emulator_server::sigv4_credential_scope(headers) else {
+        return false;
+    };
+    if !scope.service.eq_ignore_ascii_case(SIGNING_NAME) {
+        return false;
+    }
+    let presented = ::service_common::sigv4_presentation::presenting_authorization(
+        headers
+            .get(::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+    );
+    let Some(presentation) = presented else {
+        return false;
+    };
+    let stated =
+        |element: &str| sigv4_element(presentation, element).is_some_and(|value| !value.is_empty());
+    stated(SIGNED_HEADERS_ELEMENT) && stated(SIGNATURE_ELEMENT)
+}
+
+/// The value the SigV4 element `element` states in an `Authorization` presentation, or `None`
+/// when that presentation states none.
+///
+/// The presentation is a comma-separated list of `<element>=<value>` after the algorithm
+/// token, so each element is read by its own name and nothing is inferred from the order a
+/// signer wrote them in.
+fn sigv4_element<'presentation>(
+    presentation: &'presentation str,
+    element: &str,
+) -> Option<&'presentation str> {
+    presentation.split(',').map(str::trim).find_map(|field| {
+        field
+            .strip_prefix(element)?
+            .strip_prefix('=')
+            .map(str::trim)
     })
+}
+
+/// Whether the request target STATES a complete SigV4 query presentation for this service
+/// whose own window holds at `now` — what the URL says, and nothing about its signature.
+///
+/// The presentation and its window are read by this workspace's ONE reader of a presigned
+/// presentation
+/// ([`::service_common::sigv4_presentation::presigned_presentation_is_complete`]: the
+/// algorithm, a credential scope naming this service, the signature field, and a window
+/// inside the published bound that contains `now`), with the signed header set a request to
+/// this plane also states read beside it.
+fn states_a_complete_presigned_presentation(uri: &::http::Uri, now: SystemTime) -> bool {
+    let states_its_signed_headers =
+        ::service_common::query_parameter(uri.query().unwrap_or_default(), PRESIGNED_SIGNED_HEADERS)
+            .is_some_and(|signed| !signed.is_empty());
+    states_its_signed_headers
+        && ::service_common::sigv4_presentation::presigned_presentation_is_complete(
+            uri,
+            SIGNING_NAME,
+            now,
+        )
 }
 
 /// One plain-text answer of this address's own.
@@ -802,6 +971,8 @@ mod tests {
     use super::*;
 
     use ::service_common::query_error_envelope::new_request_id;
+    use ::service_common::sigv4_presentation::{presigned_signing_instant, SIGV4_ALGORITHM};
+    use std::time::Duration;
 
     /// A request of `method` to `uri` carrying the headers `headers`.
     fn request(method: &str, uri: &str, headers: &[(&str, &str)]) -> ::http::Request<Vec<u8>> {
@@ -813,30 +984,187 @@ mod tests {
     }
 
     /// One row: the case, the request URI, the headers it carries, and whether it presents
-    /// a credential.
+    /// a complete credential for this service.
     type CredentialRow<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], bool);
 
-    /// A SigV4 credential travels in the `Authorization` header or in a presigned URL's
-    /// query, and nothing else presents one.
+    /// The instant the presigned rows below are read at, and the date they state.
+    const PRESIGNED_AT: &str = "20260101T000000Z";
+
+    /// One request of `method` to `uri` carrying `body`, REALLY signed for this service with
+    /// `keys` — by the signer this workspace shares, which signs with the settings the
+    /// core's verifier re-signs with.
+    async fn really_signed(
+        keys: &::emulator_server::SigV4Authenticator,
+        method: &str,
+        uri: &str,
+        body: &[u8],
+    ) -> ::http::Request<Vec<u8>> {
+        let mut request = request(method, uri, &[("host", "127.0.0.1:8080")]);
+        *request.body_mut() = body.to_vec();
+        ::service_common::in_process_sigv4::sign_in_process_request_as(
+            &mut request,
+            SIGNING_NAME,
+            "us-east-1",
+            &keys.access_key_id,
+            &keys.secret_access_key,
+        )
+        .await
+        .expect("the shared signer signs the request");
+        request
+    }
+
+    /// The `Authorization` header a request carries, empty when it carries none.
+    fn authorization(request: &::http::Request<Vec<u8>>) -> String {
+        request
+            .headers()
+            .get(::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// RULE: where this process VERIFIES request signatures, what an `IamAuth` endpoint
+    /// admits is a credential whose signature verifies — the core's own verification, the
+    /// same one the emulator's front door applies to a modelled operation's request — so a
+    /// request signed with this process's own key pair is admitted and one whose signature,
+    /// method, path or body was altered after signing is not.
+    ///
+    /// The rows span what the rule generalises over: a signature altered, a request altered
+    /// after it was signed (its method, its path, its body), and a credential naming a key
+    /// this process does not publish.
+    #[tokio::test]
+    async fn a_verified_signature_is_what_a_verifying_process_admits() {
+        let keys = ::emulator_server::SigV4Authenticator::for_this_process();
+
+        let whole = really_signed(keys, "GET", "/items/42", b"").await;
+        assert!(
+            verified_sigv4_credential(&whole),
+            "a request signed with this process's own key pair must verify, got the \
+             authorization {:?}",
+            authorization(&whole)
+        );
+        let with_a_body = really_signed(keys, "POST", "/orders", b"{\"id\":7}").await;
+        assert!(
+            verified_sigv4_credential(&with_a_body),
+            "a signed request carrying a body must verify, got the authorization {:?}",
+            authorization(&with_a_body)
+        );
+
+        // Each row is that same signed request with ONE thing altered after signing.
+        let mut altered_signature = really_signed(keys, "GET", "/items/42", b"").await;
+        let forged = authorization(&altered_signature).replace("Signature=", "Signature=00");
+        altered_signature.headers_mut().insert(
+            ::http::header::AUTHORIZATION,
+            ::http::HeaderValue::from_str(&forged).expect("a header value"),
+        );
+        let mut altered_body = really_signed(keys, "POST", "/orders", b"{\"id\":7}").await;
+        *altered_body.body_mut() = b"{\"id\":8}".to_vec();
+        let mut altered_path = really_signed(keys, "GET", "/items/42", b"").await;
+        *altered_path.uri_mut() = "/items/43".parse().expect("a request target");
+        let mut altered_method = really_signed(keys, "GET", "/items/42", b"").await;
+        *altered_method.method_mut() = ::http::Method::DELETE;
+        let unknown_key = request(
+            "GET",
+            "/items/42",
+            &[(
+                "authorization",
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/lambda/\
+                 aws4_request, SignedHeaders=host, Signature=deadbeef",
+            )],
+        );
+        let rows: [(&str, ::http::Request<Vec<u8>>); 5] = [
+            ("a signature altered after signing", altered_signature),
+            ("a body altered after signing", altered_body),
+            ("a path altered after signing", altered_path),
+            ("a method altered after signing", altered_method),
+            ("a credential naming a key this process does not publish", unknown_key),
+        ];
+        for (case, altered) in rows {
+            assert!(
+                !verified_sigv4_credential(&altered),
+                "case {case:?}: expected the credential not to verify"
+            );
+        }
+    }
+
+    /// RULE: a request STATES a complete SigV4 credential for THIS service when the
+    /// presentation it uses is stated whole and its scope names this service — and states
+    /// none otherwise: a bare parameter name, a scope with no signature, a credential signed
+    /// for another service and a presigned URL whose window has passed each state none.
+    ///
+    /// This is what the request SAYS, which is what remains decidable where no signature is
+    /// verified; the verification above is what admits a caller wherever one is.
+    ///
+    /// The rows span what the rule generalises over: which presentation carries the
+    /// credential, which element is missing, which service the scope names, and where the
+    /// reading instant falls in the window the URL states.
     #[test]
-    fn a_sigv4_credential_is_recognised_wherever_a_client_presents_it() {
+    fn a_complete_sigv4_presentation_for_this_service_is_what_a_request_states() {
         let signed = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/lambda/\
                       aws4_request, SignedHeaders=host, Signature=deadbeef";
+        let signed_elsewhere = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/s3/\
+                                aws4_request, SignedHeaders=host, Signature=deadbeef";
+        let scope_alone = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/lambda/\
+                           aws4_request";
+        let unsigned_scope = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/\
+                              lambda/aws4_request, SignedHeaders=host, Signature=";
+        // The presigned form, with one field left out or altered per row.
+        let presigned = |field: &str, value: &str| {
+            let mut fields: Vec<(&str, String)> = vec![
+                ("X-Amz-Algorithm", SIGV4_ALGORITHM.to_string()),
+                (
+                    "X-Amz-Credential",
+                    "AKIDEXAMPLE%2F20260101%2Fus-east-1%2Flambda%2Faws4_request".to_string(),
+                ),
+                ("X-Amz-Date", PRESIGNED_AT.to_string()),
+                ("X-Amz-Expires", "900".to_string()),
+                ("X-Amz-SignedHeaders", "host".to_string()),
+                ("X-Amz-Signature", "deadbeef".to_string()),
+            ];
+            fields.retain(|(name, _)| *name != field);
+            if !value.is_empty() {
+                fields.push((field, value.to_string()));
+            }
+            let query: Vec<String> = fields
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            format!("/?{}", query.join("&"))
+        };
+        let whole = presigned("", "");
+        let other_service = presigned(
+            "X-Amz-Credential",
+            "AKIDEXAMPLE%2F20260101%2Fus-east-1%2Fs3%2Faws4_request",
+        );
+        let no_signature = presigned("X-Amz-Signature", "");
+        let no_algorithm = presigned("X-Amz-Algorithm", "");
+        let no_window = presigned("X-Amz-Expires", "");
+        let window_over_the_bound = presigned("X-Amz-Expires", "604801");
+        let shortest_window = presigned("X-Amz-Expires", "1");
+        let bare_credential = "/?X-Amz-Credential=AKIDEXAMPLE";
         let rows: &[CredentialRow<'_>] = &[
             ("a signed GET", "/", &[("authorization", signed)], true),
+            ("a presigned GET", whole.as_str(), &[], true),
             (
-                "a presigned GET",
-                "/?X-Amz-Credential=AKIDEXAMPLE%2F20260101%2Fus-east-1%2Flambda%2Faws4_request\
-                 &X-Amz-Signature=deadbeef",
+                "a presigned GET at the end of its window",
+                shortest_window.as_str(),
                 &[],
                 true,
             ),
+            ("a header signed for another service", "/", &[("authorization", signed_elsewhere)], false),
+            ("a header stating a scope and nothing else", "/", &[("authorization", scope_alone)], false),
+            ("a header whose signature is empty", "/", &[("authorization", unsigned_scope)], false),
+            ("a presigned GET for another service", other_service.as_str(), &[], false),
+            ("a presigned GET carrying no signature", no_signature.as_str(), &[], false),
+            ("a presigned GET naming no algorithm", no_algorithm.as_str(), &[], false),
+            ("a presigned GET stating no window", no_window.as_str(), &[], false),
             (
-                "a presigned GET whose parameter is lower-cased",
-                "/?x-amz-credential=AKIDEXAMPLE",
+                "a presigned GET whose window is past the published bound",
+                window_over_the_bound.as_str(),
                 &[],
-                true,
+                false,
             ),
+            ("a bare credential parameter", bare_credential, &[], false),
             ("an unsigned GET", "/", &[], false),
             ("an unsigned GET with a query", "/items?page=2", &[], false),
             (
@@ -846,10 +1174,42 @@ mod tests {
                 false,
             ),
         ];
+        let now = presigned_signing_instant(PRESIGNED_AT)
+            .expect("the row states a signing instant")
+            + Duration::from_secs(1);
         for (case, uri, headers, expected) in rows {
-            let presented = presents_sigv4_credential(&request("GET", uri, headers));
+            let presented = states_a_complete_sigv4_presentation(&request("GET", uri, headers), now);
             assert_eq!(
                 presented, *expected,
+                "case {case:?}: expected presents-a-credential {expected}, got {presented}"
+            );
+        }
+    }
+
+    /// RULE: a presigned URL states a credential only INSIDE the window it states — before
+    /// the instant it was signed at and after that instant plus the seconds it asked for, it
+    /// states none.
+    #[test]
+    fn a_presigned_credential_is_one_only_inside_its_own_window() {
+        let uri = format!(
+            "/?X-Amz-Algorithm={SIGV4_ALGORITHM}&X-Amz-Credential=AKIDEXAMPLE%2F20260101\
+             %2Fus-east-1%2Flambda%2Faws4_request&X-Amz-Date={PRESIGNED_AT}&X-Amz-Expires=900\
+             &X-Amz-SignedHeaders=host&X-Amz-Signature=deadbeef"
+        );
+        let signed_at =
+            presigned_signing_instant(PRESIGNED_AT).expect("the URL states a signing instant");
+        // (case, the instant the request is read at, whether it presents a credential)
+        let rows: [(&str, SystemTime, bool); 5] = [
+            ("a minute before it was signed", signed_at - Duration::from_secs(60), false),
+            ("the instant it was signed at", signed_at, true),
+            ("inside its window", signed_at + Duration::from_secs(450), true),
+            ("the last instant of its window", signed_at + Duration::from_secs(900), true),
+            ("a second after its window", signed_at + Duration::from_secs(901), false),
+        ];
+        for (case, now, expected) in rows {
+            let presented = states_a_complete_sigv4_presentation(&request("GET", &uri, &[]), now);
+            assert_eq!(
+                presented, expected,
                 "case {case:?}: expected presents-a-credential {expected}, got {presented}"
             );
         }

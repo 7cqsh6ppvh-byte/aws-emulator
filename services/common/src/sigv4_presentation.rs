@@ -133,12 +133,205 @@ pub fn presents_a_security_token(security_token: Option<&str>, query: Option<&st
         .is_some_and(|token| !token.is_empty())
 }
 
+/// The one algorithm a SigV4 presigned URL states.
+pub const SIGV4_ALGORITHM: &str = "AWS4-HMAC-SHA256";
+
+/// The query fields a PRESIGNED request states its authorization in, beside the credential
+/// scope itself (AWS General Reference, *Authenticating requests: using query parameters*).
+pub const PRESIGNED_SIGNATURE: &str = "X-Amz-Signature";
+/// See [`PRESIGNED_SIGNATURE`].
+pub const PRESIGNED_ALGORITHM: &str = QUERY_PRESENTATION;
+/// See [`PRESIGNED_SIGNATURE`].
+pub const PRESIGNED_SIGNED_HEADERS: &str = "X-Amz-SignedHeaders";
+/// See [`PRESIGNED_SIGNATURE`].
+pub const PRESIGNED_DATE: &str = "X-Amz-Date";
+/// See [`PRESIGNED_SIGNATURE`].
+pub const PRESIGNED_EXPIRES: &str = "X-Amz-Expires";
+
+/// The longest validity window a SigV4 query authorization may state: "the maximum value is
+/// 604800 seconds (seven days)" (AWS General Reference, *Authenticating requests: using query
+/// parameters*, `X-Amz-Expires`). A URL stating more than that, or none at all, is not a
+/// presigned request.
+pub const MAX_PRESIGNED_WINDOW_SECONDS: u64 = 604_800;
+
+/// The form `X-Amz-Date` states an instant in: the basic ISO 8601 SigV4 writes.
+const PRESIGNED_DATE_FORMAT: &str = "%Y%m%dT%H%M%SZ";
+
+/// Whether `uri` STATES a complete SigV4 query presentation for `signing_name`, with a
+/// window that holds at `now`.
+///
+/// This reads WHAT the URL states and NOTHING about whether its signature is valid: the
+/// algorithm, a credential scope that names that service (through this crate's one reader of
+/// a presigned credential, [`crate::presigned_url_credential::signed_for`]), a signature
+/// FIELD that is not empty, and a window inside the bound a presigned request may ask for
+/// that contains `now`. No key id is resolved and no signature is recomputed here, so this is
+/// NOT an authorization decision and nothing may admit a caller on it alone: a surface that
+/// admits a caller against a credential verifies that credential, which for this emulator is
+/// the core's own verifier (`emulator_server::SigV4Authenticator`, the same verification its
+/// front door applies to a modelled operation's request).
+///
+/// What it IS for: deciding whether a URL is a presigned request AT ALL — the question a
+/// surface asks before it verifies anything, and the one a reader of a bearer token that IS a
+/// presigned request asks of the token. It lives here because the presentation and its window
+/// are the same wherever that question is asked.
+#[must_use]
+pub fn presigned_presentation_is_complete(
+    uri: &::http::Uri,
+    signing_name: &str,
+    now: ::std::time::SystemTime,
+) -> bool {
+    let query = uri.query().unwrap_or_default();
+    let parameter = |name: &str| crate::query_parameter(query, name);
+    let signed_for_the_service =
+        crate::presigned_url_credential::signed_for(uri).as_deref() == Some(signing_name);
+    let states_its_signature = parameter(QUERY_PRESENTATION) == Some(SIGV4_ALGORITHM)
+        && parameter(PRESIGNED_SIGNATURE).is_some_and(|signature| !signature.is_empty());
+    signed_for_the_service && states_its_signature && presigned_window_holds(query, now)
+}
+
+/// Whether `now` lies in the window a presigned `query` states: from the instant it was
+/// signed at ([`PRESIGNED_DATE`]) for the seconds it says it stays valid
+/// ([`PRESIGNED_EXPIRES`], inside [`MAX_PRESIGNED_WINDOW_SECONDS`]).
+///
+/// A query stating no instant, no window, or a window past the bound states no window that
+/// can hold, so neither does `now`. Like [`presigned_presentation_is_complete`], this reads
+/// what the URL states and verifies nothing.
+#[must_use]
+pub fn presigned_window_holds(query: &str, now: ::std::time::SystemTime) -> bool {
+    let parameter = |name: &str| crate::query_parameter(query, name);
+    let Some(signed_at) = parameter(PRESIGNED_DATE).and_then(presigned_signing_instant) else {
+        return false;
+    };
+    let Some(seconds) = parameter(PRESIGNED_EXPIRES)
+        .and_then(|expires| expires.parse::<u64>().ok())
+        .filter(|seconds| (1..=MAX_PRESIGNED_WINDOW_SECONDS).contains(seconds))
+    else {
+        return false;
+    };
+    (signed_at..=signed_at + ::std::time::Duration::from_secs(seconds)).contains(&now)
+}
+
+/// The instant `X-Amz-Date` names, in the basic ISO 8601 form SigV4 writes it in
+/// (`20260101T010203Z`), read through the calendar of the `chrono` crate rather than by hand.
+#[must_use]
+pub fn presigned_signing_instant(stamp: &str) -> Option<::std::time::SystemTime> {
+    let parsed = ::chrono::NaiveDateTime::parse_from_str(stamp, PRESIGNED_DATE_FORMAT).ok()?;
+    let seconds = u64::try_from(parsed.and_utc().timestamp()).ok()?;
+    Some(::std::time::SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(seconds))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         presenting_authorization, presents_a_credential, presents_a_security_token,
-        query_presents_a_credential, PresentedCredential,
+        presigned_presentation_is_complete, presigned_signing_instant,
+        query_presents_a_credential, PresentedCredential, MAX_PRESIGNED_WINDOW_SECONDS,
     };
+
+    /// The instant the presigned rows are signed at, and the window they state.
+    const SIGNED_AT: &str = "20260101T000000Z";
+
+    /// The query a complete presigned authorization for `service` carries, with `field`
+    /// replaced by `value` — or left out when `value` is empty.
+    fn presigned(service: &str, field: &str, value: &str) -> ::http::Uri {
+        let mut fields: Vec<(&str, String)> = vec![
+            ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_string()),
+            (
+                "X-Amz-Credential",
+                format!("AKIDEXAMPLE%2F20260101%2Fus-east-1%2F{service}%2Faws4_request"),
+            ),
+            ("X-Amz-Date", SIGNED_AT.to_string()),
+            ("X-Amz-Expires", "900".to_string()),
+            ("X-Amz-SignedHeaders", "host".to_string()),
+            ("X-Amz-Signature", "deadbeef".to_string()),
+        ];
+        fields.retain(|(name, _)| *name != field);
+        if !value.is_empty() {
+            fields.push((field, value.to_string()));
+        }
+        let query: Vec<String> = fields
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        format!("/?{}", query.join("&"))
+            .parse()
+            .expect("a request target")
+    }
+
+    /// RULE: a presigned URL STATES a presentation for a service only when it states the
+    /// whole of one for that service and the window it states holds — which is what the URL
+    /// says, not whether its signature is valid.
+    ///
+    /// The rows span what the rule generalises over: which field is missing, which service
+    /// the scope names, the window's published bound, and where the reading instant falls in
+    /// the window.
+    #[test]
+    fn a_presigned_presentation_is_complete_only_inside_its_own_window() {
+        let signed_at = presigned_signing_instant(SIGNED_AT).expect("the rows state an instant");
+        let inside = signed_at + ::std::time::Duration::from_secs(450);
+        // (case, the URL, the instant it is read at, whether it states a complete
+        // presentation for `lambda`)
+        let rows: [(&str, ::http::Uri, ::std::time::SystemTime, bool); 11] = [
+            ("the whole presentation", presigned("lambda", "", ""), inside, true),
+            (
+                "the longest window a presigned URL may state",
+                presigned("lambda", "X-Amz-Expires", &MAX_PRESIGNED_WINDOW_SECONDS.to_string()),
+                inside,
+                true,
+            ),
+            (
+                "a window of one second, read inside it",
+                presigned("lambda", "X-Amz-Expires", "1"),
+                signed_at,
+                true,
+            ),
+            ("a scope naming another service", presigned("s3", "", ""), inside, false),
+            (
+                "no algorithm",
+                presigned("lambda", "X-Amz-Algorithm", ""),
+                inside,
+                false,
+            ),
+            (
+                "no signature",
+                presigned("lambda", "X-Amz-Signature", ""),
+                inside,
+                false,
+            ),
+            ("no instant", presigned("lambda", "X-Amz-Date", ""), inside, false),
+            ("no window", presigned("lambda", "X-Amz-Expires", ""), inside, false),
+            (
+                "a window past the published bound",
+                presigned(
+                    "lambda",
+                    "X-Amz-Expires",
+                    &(MAX_PRESIGNED_WINDOW_SECONDS + 1).to_string(),
+                ),
+                inside,
+                false,
+            ),
+            (
+                "read before it was signed",
+                presigned("lambda", "", ""),
+                signed_at - ::std::time::Duration::from_secs(1),
+                false,
+            ),
+            (
+                "read after its window",
+                presigned("lambda", "", ""),
+                signed_at + ::std::time::Duration::from_secs(901),
+                false,
+            ),
+        ];
+        for (case, uri, now, expected) in rows {
+            let complete = presigned_presentation_is_complete(&uri, "lambda", now);
+            assert_eq!(
+                complete, expected,
+                "case {case:?}: expected the presentation to be complete == {expected}, got \
+                 {complete}"
+            );
+        }
+    }
 
     /// A request presents a SigV4 credential when a header names the AWS4 family or the query
     /// string names the algorithm, and presents none otherwise.

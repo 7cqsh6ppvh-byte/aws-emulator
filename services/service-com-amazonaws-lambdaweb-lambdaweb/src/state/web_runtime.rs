@@ -20,10 +20,12 @@
 //! ONE engine per request, built here and dropped with the run, so nothing of one request's
 //! memory is reachable from the next. Inside it the guest reaches the language, the modules
 //! this module implements for it ([`node_runtime`]: `http`, `events`, `path`, `url`,
-//! `querystring`, `util`, `os`, a console, timers and a `process` carrying the revision's
-//! own environment variables) and the two host functions those are built over — the
-//! response sink and the log writer — both deleted from the global object before any of the
-//! guest's own code is compiled, so only this module's closures still hold them.
+//! `querystring`, `util`, `os`, `buffer`, a console, timers and a `process` carrying the
+//! revision's own environment variables) and the host functions those are built over — the
+//! response sink, the log writer and the two text codings the byte container converts with
+//! ([`text_codings`]) — every one of them deleted from the global object before any of the
+//! guest's own code is compiled, so only this module's closures still hold them. None of
+//! them opens, resolves or reads anything of the host.
 //!
 //! Module resolution is this module's own ([`RuntimeResolver`], [`RuntimeLoader`], answered
 //! by the runtime's own registry): an `import` or `require` resolves to a file of THIS
@@ -79,11 +81,14 @@
 //!
 //! # What this layer carries
 //!
-//! A request's body reaches the code as TEXT and the body it answers with is the text it
-//! wrote: the bytes of a request that is not UTF-8 are not carried through this seam, and
-//! the guest is given no byte-buffer type to write one with. So this layer serves the text
-//! HTTP a web function framework answers with — HTML, JSON, plain text — and a binary
-//! request or response is not yet carried; nothing here pretends otherwise.
+//! A body is BYTES in both directions, which is what an HTTP body is: the bytes a client
+//! sent reach the code as the `Buffer` a Node.js server hands its request handler ("if no
+//! encoding is set, the data will be passed as a `Buffer`"), and the bytes the code wrote to
+//! its response are the bytes the client is served. Nothing is transcoded on the way through
+//! and nothing is decoded as text that the code did not ask to be decoded: a request body
+//! that is not UTF-8 — a PNG, a gzip stream, a UTF-16 document — reaches the code as the
+//! bytes it is, and a response body the code wrote as bytes is served as those bytes, so the
+//! `content-length` the code reads and the body beside it state the same request.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -99,6 +104,15 @@ use super::code_package::DeploymentPackage;
 /// The JavaScript the guest's modules run under: the core modules, the timers, the server
 /// it registers and the registry its own files are resolved in.
 mod node_runtime;
+
+/// The byte container a request body reaches the guest in and a response body is written
+/// with, which is also the `Buffer` a Node.js program finds already defined — the source
+/// this emulator keeps once, bound to this runtime's own coding seam.
+mod guest_buffer;
+
+/// The hex and base64 codings that container converts bytes with, computed by the crates
+/// this emulator links rather than written out in guest source.
+mod text_codings;
 
 #[cfg(test)]
 mod tests;
@@ -276,8 +290,10 @@ pub struct HandlerRequest {
     pub url: String,
     /// The headers the client sent, lowercased as a Node server reports them.
     pub headers: Vec<(String, String)>,
-    /// The request body, as the text the guest reads.
-    pub body: String,
+    /// The request body, as the BYTES the client sent: what a Node.js server hands its code
+    /// is the bytes it was sent ("if no encoding is set, the data will be passed as a
+    /// `Buffer`"), so nothing here is decoded as text on the way in.
+    pub body: Vec<u8>,
 }
 
 /// The response the guest answered with.
@@ -301,8 +317,14 @@ pub enum HandlerOutcome {
     NoResponse(String),
     /// A bound of this module stopped the run. The clause says which.
     Stopped(String),
-    /// Nothing of the guest ran at all — no slot was free, no thread could be started, or
-    /// the engine did not start. Nothing was learned about the code.
+    /// This process was already serving as many runs as it serves at once, so the request
+    /// reached no run at all. A SATURATION of the emulator rather than anything about the
+    /// revision: the same request is served when a run is free again, which is why it is
+    /// reported apart from [`Self::Unavailable`]. The clause says which ceiling was full.
+    Busy(String),
+    /// Nothing of the guest ran at all — no thread could be started, the engine did not
+    /// start, or the revision names no runtime this emulator runs an engine for. Nothing was
+    /// learned about the code.
     Unavailable(String),
 }
 
@@ -370,7 +392,7 @@ pub async fn serve_handler(
     // answered, on every path including the one that gives up on the run, so an abandoned
     // run cannot hold a slot a later request is served from.
     let Ok(serving) = Arc::clone(&run_slots()).try_acquire_owned() else {
-        return HandlerOutcome::Unavailable(format!(
+        return HandlerOutcome::Busy(format!(
             "the {MAX_LIVE_RUNS} web function runs this emulator serves at once were all busy"
         ));
     };
@@ -379,7 +401,7 @@ pub async fn serve_handler(
     // ends: that is what bounds how many abandoned runs this process can hold at once.
     let admission = run_admission();
     let Some(held) = admission.admit() else {
-        return HandlerOutcome::Unavailable(format!(
+        return HandlerOutcome::Busy(format!(
             "the {MAX_LIVE_RUN_THREADS} web function runs this emulator holds at once were all \
              live"
         ));
@@ -535,13 +557,15 @@ fn answer_in(
         };
         let headers =
             ::serde_json::to_string(&request.headers).unwrap_or_else(|_| "[]".to_string());
+        // The body crosses into the engine as the BYTES the client sent, which the runtime
+        // hands the code as the `Buffer` a Node server emits: nothing of it is decoded as
+        // text, so a body of any byte values is the body the code is handed.
+        let body = match ::rquickjs::TypedArray::<u8>::new(ctx.clone(), request.body.clone()) {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(error.to_string()),
+        };
         dispatch
-            .call::<_, bool>((
-                request.method.clone(),
-                request.url.clone(),
-                headers,
-                request.body.clone(),
-            ))
+            .call::<_, bool>((request.method.clone(), request.url.clone(), headers, body))
             .catch(&ctx)
             .map_err(|caught| raised_message(&caught))
     });
@@ -602,11 +626,16 @@ fn start_guest(
     // ([`::service_common::node_guest_modules`]): Node's resolution and its pure standard
     // library are the same for every service that runs Node.js code, so this runtime
     // compiles that source rather than a copy of its own.
-    let core: ::std::collections::BTreeMap<&str, &str> =
+    let mut core: ::std::collections::BTreeMap<&str, &str> =
         ::service_common::node_guest_modules::PURE_CORE_MODULES
             .iter()
             .copied()
             .collect();
+    // `buffer` is mounted beside them, with the seam it reaches its text codings through:
+    // the container is where a request body reaches the code and where a response body is
+    // written, so this runtime cannot hand a guest a body without it.
+    core.insert("buffer", guest_buffer::BUFFER_SOURCE);
+    core.insert(guest_buffer::CODINGS_MODULE, guest_buffer::CODINGS_SOURCE);
     let built = format!(
         "({runtime})({registry}, {core})",
         runtime = node_runtime::RUNTIME_SOURCE,
@@ -791,12 +820,14 @@ fn drain(
 ///
 /// They are the only host functions reachable from inside the engine, and the runtime
 /// source deletes their global bindings as soon as it holds them, so after it has run they
-/// are reachable from nothing but its own closures. Neither of them opens, resolves or
-/// reads anything of the host: one latches the response, the other collects a log line.
+/// are reachable from nothing but its own closures. None of them opens, resolves or reads
+/// anything of the host: one latches the response, one collects a log line, and the last two
+/// convert bytes to and from the hex and base64 the guest's byte container reads them in
+/// ([`text_codings`]).
 fn install_host_seams(ctx: &Ctx<'_>, seams: &Seams) -> Result<(), String> {
     let latch = Arc::clone(&seams.answered);
     let refused = Arc::clone(&seams.refused);
-    let respond = Func::from(move |status: i32, headers: String, body: String| {
+    let respond = Func::from(move |status: i32, headers: String, body: String, bytes: bool| {
         let mut held = latch.lock().unwrap_or_else(PoisonError::into_inner);
         if held.is_some() {
             // A guest that answers twice has answered once: the first response is the one
@@ -804,7 +835,17 @@ fn install_host_seams(ctx: &Ctx<'_>, seams: &Seams) -> Result<(), String> {
             // cannot take them back.
             return;
         }
-        let body = body.into_bytes();
+        let Some(body) = response_bytes(&body, bytes) else {
+            // A body the seam could not read back BYTE FOR BYTE is not the body the code
+            // wrote, so nothing is latched: the run reports a response it could not serve
+            // rather than serving a byte the code did not write.
+            *refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(
+                "the web function's response did not cross the host seam as the bytes it \
+                 wrote"
+                    .to_string(),
+            );
+            return;
+        };
         if body.len() > MAX_RESPONSE_BYTES {
             // Over the ceiling: nothing is latched, so the run reports the response it could
             // not serve rather than the part of it that fitted.
@@ -833,7 +874,40 @@ fn install_host_seams(ctx: &Ctx<'_>, seams: &Seams) -> Result<(), String> {
     globals
         .set(node_runtime::HOST_RESPOND, respond)
         .and_then(|()| globals.set(node_runtime::HOST_LOG, log))
+        .and_then(|()| {
+            globals.set(
+                node_runtime::HOST_ENCODE,
+                Func::from(|coding: String, bytes: Vec<u8>| text_codings::encode(&coding, bytes)),
+            )
+        })
+        .and_then(|()| {
+            globals.set(
+                node_runtime::HOST_DECODE,
+                Func::from(|coding: String, text: String| text_codings::decode(&coding, &text)),
+            )
+        })
         .map_err(|error| error.to_string())
+}
+
+/// The BYTES a response carries, in the form the run said it wrote them
+/// ([`node_runtime::RUNTIME_SOURCE`]'s response sink names it on the call), and `None` for a
+/// byte string that is not one.
+///
+/// A response the code wrote entirely as TEXT crosses the seam as that text, and the bytes
+/// it carries are the UTF-8 of it, which is what a Node server writes a string chunk as. One
+/// carrying BYTES crosses as a byte string — one code unit per byte, every unit a value a
+/// byte takes — so a handler that answered with a PNG, a gzip stream or a UTF-16 document
+/// serves exactly the bytes it wrote rather than the text they are not. A unit that is NO
+/// byte value answers `None`: the run then reports a response it could not serve, because a
+/// byte this side invented is not the byte the code wrote.
+fn response_bytes(written: &str, bytes: bool) -> Option<Vec<u8>> {
+    if !bytes {
+        return Some(written.as_bytes().to_vec());
+    }
+    written
+        .chars()
+        .map(|unit| u8::try_from(u32::from(unit)).ok())
+        .collect()
 }
 
 /// The message a raise carries: the error's own, as the guest's code worded it.

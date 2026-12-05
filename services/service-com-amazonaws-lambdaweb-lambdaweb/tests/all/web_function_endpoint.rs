@@ -1957,6 +1957,8 @@ async fn an_endpoint_created_on_a_stored_function_serves_its_own_address() {
         // (request case, the request's URI, its headers, the status the address answers)
         let authorized = 503;
         let unsigned = if auth_type == "IamAuth" { 403 } else { authorized };
+        // The other presentation a client authorizes with: a COMPLETE presigned request.
+        let presigned = format!("/?{}", super::endpoint_data_plane::presigned_query());
         let rows: &[AddressRow<'_>] = &[
             (
                 "a signed GET",
@@ -1964,12 +1966,7 @@ async fn an_endpoint_created_on_a_stored_function_serves_its_own_address() {
                 &[("authorization", SIGNED_AUTHORIZATION)],
                 authorized,
             ),
-            (
-                "a presigned GET",
-                "/?X-Amz-Credential=AKIDEXAMPLE&X-Amz-Signature=deadbeef",
-                &[],
-                authorized,
-            ),
+            ("a presigned GET", presigned.as_str(), &[], authorized),
             ("an unsigned GET", "/", &[], unsigned),
             ("an unsigned GET deeper in the path", "/items/42", &[], unsigned),
         ];
@@ -1983,6 +1980,19 @@ async fn an_endpoint_created_on_a_stored_function_serves_its_own_address() {
                 answered.status(),
                 String::from_utf8_lossy(answered.body())
             );
+            if *expected == authorized {
+                // The `503` an authorized request earns here is the one of an address whose
+                // endpoint serves no code: its own sentence says so, and asserting it keeps
+                // the row from being satisfied by the `503` of an emulator that was merely
+                // busy.
+                assert_eq!(
+                    String::from_utf8_lossy(answered.body()),
+                    "No web function code is serving this endpoint.\n",
+                    "case {case:?}/{request_case:?}: expected the sentence of an address with \
+                     no code, got {:?}",
+                    String::from_utf8_lossy(answered.body())
+                );
+            }
             if *expected == 403 {
                 // The refusal names the response it is, in its own header, and the page it
                 // serves states that same id.
