@@ -178,12 +178,20 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
                 }
             }
         };
-        // The Converse API does not serve every base model, and no model published on the
-        // bidirectional stream alone is served by a unary action at all: either way this
-        // action does not support the model it was named with.
-        if !model.supports_converse || !model.serves_unary_inference() {
+        // No model published on the bidirectional stream alone is served by this action at
+        // all: that class is the one every unary action states, so this surface states it
+        // too.
+        if !model.serves_unary_inference() {
             return Err(validation(
                 crate::state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
+            ));
+        }
+        // Every other model the Converse API does not serve is one this action cannot
+        // STREAM a turn against, which is the capability it needs — so it states its own
+        // sentence for that, not the unary surface's.
+        if !model.supports_converse {
+            return Err(validation(
+                crate::state::CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE.to_string(),
             ));
         }
         // The preconditions `Converse` decides too, over the submitted

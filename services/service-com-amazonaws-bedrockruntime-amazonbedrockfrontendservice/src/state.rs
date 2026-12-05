@@ -972,10 +972,27 @@ pub const INVALID_MODEL_IDENTIFIER_MESSAGE: &str = "The provided model identifie
 ///
 /// ONE spelling for every surface that states it — `Converse`, `ConverseStream`,
 /// `InvokeModel` and `InvokeModelWithResponseStream`, and every caller that reaches one of
-/// them on a client's behalf — so a client matching the rule matches one sentence.
+/// them on a client's behalf — so a client matching the rule matches one sentence. The one
+/// case a surface words on its own is the capability that surface alone needs: a model
+/// `ConverseStream` cannot STREAM a turn against, which states
+/// [`CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE`].
 pub const CONVERSE_UNSUPPORTED_MODEL_MESSAGE: &str =
     "This action doesn't support the model that you provided. Try again with a supported \
      text or chat model.";
+
+/// The service's fixed message for a call to the STREAMING surface of the Converse API
+/// naming a model it cannot stream a turn against ([`ModelEntry::supports_converse`]): what
+/// that surface states is that the model cannot be STREAMED, which is the capability the
+/// action needs and the one a client picks another model for. A model no unary action serves
+/// at all ([`ModelEntry::serves_unary_inference`]) is a different class, and that one states
+/// [`CONVERSE_UNSUPPORTED_MODEL_MESSAGE`] on this surface too.
+///
+/// RECORDED, not modelled: the model states only that `ConverseStream` answers a
+/// `ValidationException` for such a request, and this is the sentence that action puts on
+/// the wire for the class — read by every caller that streams a turn on a client's behalf,
+/// so the sentence a proxying caller reports is this one rather than the unary surface's.
+pub const CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE: &str =
+    "The model is unsupported for streaming.";
 
 /// The service's message for a model id whose model has reached end of life
 /// ("Model lifecycle" in the Amazon Bedrock User Guide).

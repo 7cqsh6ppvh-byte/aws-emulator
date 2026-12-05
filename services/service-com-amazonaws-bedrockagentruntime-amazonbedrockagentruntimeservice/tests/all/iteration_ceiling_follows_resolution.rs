@@ -44,9 +44,13 @@ fn knowledge_base_not_found(identifier: &str) -> String {
     format!("Knowledge Base with id {identifier} does not exist")
 }
 
-/// The sentence a retrieval asking for more planning than the service runs is refused with.
-fn iteration_ceiling_message() -> String {
-    format!("maxAgentIteration must not exceed {MAX_AGENT_ITERATION}.")
+/// The sentence a retrieval asking for more planning than the service runs is refused with:
+/// the count the request asked for and the maximum the service allows, both reported.
+fn iteration_ceiling_message(requested: i64) -> String {
+    format!(
+        "The max number of agent iterations ({requested}) exceeds the maximum allowed \
+         ({MAX_AGENT_ITERATION})."
+    )
 }
 
 /// One row: the knowledge base the retriever names, the iterations the request allows, and
@@ -103,14 +107,14 @@ fn rows() -> Vec<Row> {
             absent: None,
             iterations: MAX_AGENT_ITERATION + 1,
             status: 400,
-            message: Some(iteration_ceiling_message()),
+            message: Some(iteration_ceiling_message(MAX_AGENT_ITERATION + 1)),
         },
         Row {
             case: "a knowledge base this plane holds, beside a count far past the ceiling",
             absent: None,
             iterations: 1_000,
             status: 400,
-            message: Some(iteration_ceiling_message()),
+            message: Some(iteration_ceiling_message(1_000)),
         },
         Row {
             case: "a knowledge base this plane holds, beside the ceiling itself",

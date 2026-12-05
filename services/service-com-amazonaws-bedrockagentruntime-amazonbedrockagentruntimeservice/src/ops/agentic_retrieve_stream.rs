@@ -867,17 +867,26 @@ fn iteration_ceiling(
     configuration: &AgenticRetrieveConfiguration,
 ) -> Result<(), AgenticRetrieveStreamError> {
     if configuration.max_agent_iteration > MAX_AGENT_ITERATION {
-        return Err(validation(iteration_ceiling_message()));
+        return Err(validation(iteration_ceiling_message(
+            configuration.max_agent_iteration,
+        )));
     }
     Ok(())
 }
 
 /// The sentence a retrieval asking for more iterations than the service plans is refused
-/// with, as AWS words it for this error class: fixed text naming the modelled member and
-/// quoting the bound, which it takes FROM that bound ([`MAX_AGENT_ITERATION`]) rather than
-/// restating it, and nothing the request carried.
-fn iteration_ceiling_message() -> String {
-    format!("maxAgentIteration must not exceed {MAX_AGENT_ITERATION}.")
+/// with, as AWS words it for this error class.
+///
+/// Fixed text with TWO variable parts, and both are reported: `requested` is the count the
+/// request asked for, read from the request itself, and the maximum is the bound the service
+/// plans, taken FROM that bound ([`MAX_AGENT_ITERATION`]) rather than restated — so a client
+/// reading the refusal learns both the value that was rejected and the figure it has to come
+/// under.
+fn iteration_ceiling_message(requested: i32) -> String {
+    format!(
+        "The max number of agent iterations ({requested}) exceeds the maximum allowed \
+         ({MAX_AGENT_ITERATION})."
+    )
 }
 
 /// The sentence a retrieval that names an AgentCore memory without saying what it reads
@@ -885,13 +894,16 @@ fn iteration_ceiling_message() -> String {
 /// restored or which long-term NAMESPACES the agent may retrieve from, and one naming
 /// neither asks for a memory read with nothing to read.
 ///
-/// The model states both the rule and its wording
+/// The model states the RULE as prose
 /// (`smithy_query(query="shape",shape="AgenticRetrieveMemoryConfiguration")`: "Set
 /// sessionBinding to restore and continue a session. Set retrievalConfigs to let the agent
-/// retrieve from long-term memory. You must specify at least one of the two."), so the
-/// sentence is that one: fixed text stating the rule, carrying nothing taken from the
-/// request.
-const MEMORY_NEEDS_A_LEG: &str = "You must specify at least one of the two.";
+/// retrieve from long-term memory. You must specify at least one of the two.") but states no
+/// message, so the sentence is the one this error class is worded with on the wire: it names
+/// the member that was incomplete and each of the two alternatives that completes it, with
+/// what each one reads. Fixed text, carrying nothing taken from the request.
+const MEMORY_NEEDS_A_LEG: &str = "memoryConfiguration must include at least one of \
+                                 sessionBinding (short-term memory) or retrievalConfigs \
+                                 (long-term memory).";
 
 /// The sentence a retrieval that names one knowledge base TWICE is refused with: a
 /// retriever is one pass over the knowledge base it names, and two passes over one knowledge

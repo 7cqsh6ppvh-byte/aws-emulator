@@ -596,8 +596,11 @@ async fn a_request_past_the_iteration_ceiling_is_refused() {
         );
         assert_eq!(
             reply.message(case),
-            format!("maxAgentIteration must not exceed {MAX_AGENT_ITERATION}."),
-            "case {case:?}: expected the sentence stating the bound, got {:?}",
+            format!(
+                "The max number of agent iterations ({iterations}) exceeds the maximum \
+                 allowed ({MAX_AGENT_ITERATION})."
+            ),
+            "case {case:?}: expected the sentence reporting the count and the bound, got {:?}",
             reply.message(case)
         );
         assert_ne!(
@@ -622,8 +625,10 @@ async fn a_memory_configuration_has_to_say_what_it_reads() {
         (
             "a memory configuration naming neither leg",
             json!({ "memoryId": "Memory-abcdefghij" }),
-            // The sentence the model itself states for this rule.
-            "You must specify at least one of the two.",
+            // The sentence this error class is worded with on the wire, naming the member
+            // and both alternatives.
+            "memoryConfiguration must include at least one of sessionBinding (short-term \
+             memory) or retrievalConfigs (long-term memory).",
         ),
         (
             "a memory configuration naming the session to continue",
@@ -695,7 +700,7 @@ async fn a_model_the_planner_cannot_use_ends_the_stream_on_its_error_member() {
     let retired = service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::
         END_OF_LIFE_MESSAGE;
     let unsupported = service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::
-        CONVERSE_UNSUPPORTED_MODEL_MESSAGE;
+        CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE;
 
     /// One row of the planner table: the model the retrieval is planned with, and the
     /// member and the whole sentence the stream must end on — `None` where the planner can
@@ -723,7 +728,7 @@ async fn a_model_the_planner_cannot_use_ends_the_stream_on_its_error_member() {
             )),
         },
         Row {
-            case: "a model that is no text or chat model, so nothing streams against it",
+            case: "a model nothing streams a turn against, so the planner cannot stream",
             model: EMBEDDING_MODEL,
             refusal: Some((VALIDATION_EVENT, reported("ValidationException", unsupported))),
         },

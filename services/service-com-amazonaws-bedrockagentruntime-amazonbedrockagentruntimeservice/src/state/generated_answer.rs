@@ -222,9 +222,14 @@ pub const CONVERSE_STREAM_NOT_FOUND_ERROR: &str = "ResourceNotFoundException";
 /// * a model the catalogue DOES hold past its end of life is a resource that serves no
 ///   inference, which that plane reports as the missing resource it is, with its own reason
 ///   (`runtime_state::END_OF_LIFE_MESSAGE`);
-/// * a model the Converse API does not serve — every model that is not a text or chat
-///   model — is outside what the action accepts, with that plane's sentence for one
-///   (`runtime_state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE`).
+/// * a model that plane serves on the bidirectional stream ALONE is served by no unary
+///   action of it, which is the class every such action states one sentence for, and the
+///   call the planner made states it too
+///   (`runtime_state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE`);
+/// * every other model that plane cannot STREAM a turn against is outside what the call the
+///   planner made accepts, with that plane's sentence for the STREAMING surface it called
+///   (`runtime_state::CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE`), which is the capability
+///   the planner needs and the one worded differently from the unary surface's.
 ///
 /// READ-ONLY: the catalogue is published, not stored per account, so nothing is written.
 pub fn resolve_streaming_model<Eng: Send + Sync + 'static>(
@@ -251,10 +256,16 @@ pub fn resolve_streaming_model<Eng: Send + Sync + 'static>(
             runtime_state::END_OF_LIFE_MESSAGE,
         ));
     }
-    if !entry.supports_converse {
+    if !entry.serves_unary_inference() {
         return Err(refused(
             CONVERSE_STREAM_VALIDATION_ERROR,
             runtime_state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE,
+        ));
+    }
+    if !entry.supports_converse {
+        return Err(refused(
+            CONVERSE_STREAM_VALIDATION_ERROR,
+            runtime_state::CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE,
         ));
     }
     Ok(GenerationModel {

@@ -632,3 +632,86 @@ async fn a_range_refusal_quotes_a_submitted_float_the_way_the_service_writes_one
         );
     }
 }
+
+/// The models the Converse API serves no conversation against, spanning provider
+/// and modality. Source: the catalogue this service publishes
+/// (`state::model_catalog`), whose rows carry an embedding, an image and a
+/// reranking modality beside the text models.
+const UNSERVED_BY_CONVERSE: [(&str, &str); 4] = [
+    ("an Amazon text-embedding model", "amazon.titan-embed-text-v2:0"),
+    ("a Cohere text-embedding model", "cohere.embed-english-v3"),
+    ("an image-generation model", "amazon.titan-image-generator-v2:0"),
+    ("a reranking model", "amazon.rerank-v1:0"),
+];
+
+/// RULE: each SURFACE of the Converse API words a model it does not serve as its
+/// own action refuses it — the unary turn states that the action does not support
+/// the model given, and the streaming turn states that the model cannot be
+/// STREAMED, which is the capability that action needs — so a client reading the
+/// message learns which capability the model it named is missing.
+#[tokio::test]
+async fn each_converse_surface_words_a_model_it_does_not_serve_as_its_own_action_refuses_it() {
+    let router = emulator();
+
+    let conversation = json!({
+        "messages": [{"role": "user", "content": [{"text": "Name one planet."}]}],
+    });
+    // (the surface's path suffix, the sentence that surface states)
+    let surfaces: [(&str, &str); 2] = [
+        ("converse", state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE),
+        (
+            "converse-stream",
+            state::CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE,
+        ),
+    ];
+
+    for (surface, sentence) in surfaces {
+        for (model_case, model_id) in UNSERVED_BY_CONVERSE {
+            let case = format!("{surface}: {model_case}");
+            let call = post_json(
+                &router,
+                &format!("/model/{model_id}/{surface}"),
+                &conversation,
+            )
+            .await;
+            assert_eq!(
+                call.status,
+                400,
+                "case {case:?}: expected 400, got {} / {}",
+                call.status,
+                String::from_utf8_lossy(&call.body)
+            );
+            assert_eq!(
+                call.error_code(),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {:?}",
+                call.error_code()
+            );
+            let stated = call.json()["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert_eq!(
+                stated, sentence,
+                "case {case:?}: expected {sentence:?}, got {stated:?}"
+            );
+        }
+    }
+
+    // The two sentences are not one sentence: a client that branches on the
+    // message reads a different reason from each surface, and each surface's text
+    // is the one that surface states on the wire.
+    assert_eq!(
+        state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE,
+        "This action doesn't support the model that you provided. Try again with a \
+         supported text or chat model.",
+        "case \"the unary surface\": expected the sentence that action states, got {:?}",
+        state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE
+    );
+    assert_eq!(
+        state::CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE,
+        "The model is unsupported for streaming.",
+        "case \"the streaming surface\": expected the sentence that action states, got {:?}",
+        state::CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE
+    );
+}
