@@ -345,11 +345,13 @@ fn improvement_summary(
         pillar_id: Some(question.pillar_id.clone()),
         question_title: Some(question.title.clone()),
         risk: Some(risk.to_string()),
-        // `ImprovementPlanUrl` is the per-question improvement-plan DOCUMENT a lens
-        // publishes, which is not content this emulator's lens documents record — a lens
-        // declares its remediation per CHOICE — and the member is optional, so it is left
-        // off rather than filled with a URL that documents nothing.
-        improvement_plan_url: None,
+        // `ImprovementPlanUrl` is the per-question improvement-plan DOCUMENT the lens
+        // publishes, which is what the question itself carries for a lens that publishes
+        // its content (`crate::state::ReviewQuestion::improvement_plan_url`, the one place
+        // that document is addressed) and nothing for lens content that publishes no such
+        // document — a custom lens declares its remediation per CHOICE — in which case the
+        // optional member is left off rather than filled with a URL that documents nothing.
+        improvement_plan_url: question.improvement_plan_url.clone(),
         improvement_plans: improvement_plans(question, answer),
         // The integration state of this question's issue in the integrated service,
         // which exists once a sync has recorded one

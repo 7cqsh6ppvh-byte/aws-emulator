@@ -13,8 +13,8 @@
 //!    the description AWS's lens catalog publishes for it, which is that ROW's own text:
 //!    the catalog's short form (`state::CATALOG_DESCRIPTION_PREFIX` …
 //!    `state::CATALOG_DESCRIPTION_SUFFIX`) over the subject a `LensName` names for the
-//!    lenses AWS describes that way, and the paragraph the lens's own documentation opens
-//!    with for the rest. The versions are therefore NOT one value shared by the
+//!    lenses AWS describes that way, and the whole paragraph the lens's own documentation
+//!    opens with for the rest. The versions are therefore NOT one value shared by the
 //!    catalog: the lenses report more than one.
 //! 2. Every surface that echoes a lens's identity echoes THAT lens's row: `GetLens`, a
 //!    workload's `ListLensReviews` summary and `GetLensReview`, and a review template's
@@ -154,6 +154,15 @@ fn instant_epoch_seconds(stamp: &str) -> f64 {
     parsed.as_secs_f64()
 }
 
+/// The summary of ONE AWS-official lens among `summaries`, by the `LensAlias` that names it.
+fn official_summary(summaries: &[Value], alias: &str, case: &str) -> Value {
+    summaries
+        .iter()
+        .find(|summary| text(summary, "LensAlias") == alias)
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: the lens must be listed, got {summaries:?}"))
+}
+
 /// Rule 1, over the whole AWS-official catalog.
 #[tokio::test]
 async fn every_official_lens_is_listed_with_its_own_version_instants_and_description() {
@@ -163,14 +172,7 @@ async fn every_official_lens_is_listed_with_its_own_version_instants_and_descrip
     let mut versions: Vec<String> = Vec::new();
     for official in state::OFFICIAL_LENS_CATALOG {
         let case = official.alias;
-        let summary = summaries
-            .iter()
-            .find(|summary| text(summary, "LensAlias") == official.alias)
-            .cloned()
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: the lens must be listed, got {summaries:?}")
-            });
-
+        let summary = official_summary(&summaries, official.alias, case);
         assert_eq!(
             text(&summary, "LensVersion"),
             official.version,
@@ -347,11 +349,7 @@ async fn a_revised_lens_reports_a_later_update_than_its_creation() {
             official.first_published
         );
 
-        let summary = summaries
-            .iter()
-            .find(|summary| text(summary, "LensAlias") == alias)
-            .cloned()
-            .unwrap_or_else(|| panic!("case {case:?}: the lens must be listed, got {summaries:?}"));
+        let summary = official_summary(&summaries, alias, case);
         let created = summary.get("CreatedAt").and_then(Value::as_f64);
         let updated = summary.get("UpdatedAt").and_then(Value::as_f64);
         if revised {

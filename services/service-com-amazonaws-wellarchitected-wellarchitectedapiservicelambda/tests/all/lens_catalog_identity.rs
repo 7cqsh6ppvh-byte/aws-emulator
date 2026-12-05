@@ -503,18 +503,30 @@ async fn the_framework_lens_addresses_its_content_by_its_published_identifiers()
                 "case {case:?}: ChoiceId is @length{CHOICE_ID_LENGTH:?}, got {id:?}"
             );
             let description = text(choice, "Description");
-            assert!(
-                (CHOICE_DESCRIPTION_LENGTH.0..=CHOICE_DESCRIPTION_LENGTH.1)
-                    .contains(&description.len()),
-                "case {case:?}/{id:?}: the lens publishes prose for every best practice, \
-                 @length{CHOICE_DESCRIPTION_LENGTH:?}, got {choice:?}"
-            );
-            assert_ne!(
-                description,
-                text(choice, "Title"),
-                "case {case:?}/{id:?}: the prose describes the best practice rather than \
-                 repeating its title, got {choice:?}"
-            );
+            // The terminal "None of these" choice is not a best practice, so the lens
+            // publishes no prose for it and its `Description` carries none; every best
+            // practice carries the published sentence.
+            let terminal = text(choice, "Title") == state::NONE_OF_THESE_TITLE;
+            if terminal {
+                assert!(
+                    description.is_empty(),
+                    "case {case:?}/{id:?}: the terminal choice carries no published prose, \
+                     got {choice:?}"
+                );
+            } else {
+                assert!(
+                    (CHOICE_DESCRIPTION_LENGTH.0..=CHOICE_DESCRIPTION_LENGTH.1)
+                        .contains(&description.len()),
+                    "case {case:?}/{id:?}: the lens publishes prose for every best practice, \
+                     @length{CHOICE_DESCRIPTION_LENGTH:?}, got {choice:?}"
+                );
+                assert_ne!(
+                    description,
+                    text(choice, "Title"),
+                    "case {case:?}/{id:?}: the prose describes the best practice rather than \
+                     repeating its title, got {choice:?}"
+                );
+            }
         }
 
         // The id a client discovers is the id it may answer with, and the write is read

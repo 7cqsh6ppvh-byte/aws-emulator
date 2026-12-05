@@ -199,11 +199,13 @@ pub use trusted_advisor_checks::{
 };
 
 pub use official_lenses::{
-    framework_lens, framework_lens_published_at, improvement_plan_url_of, lens_metadata,
-    lens_pillars, lens_question, lens_question_count, lens_question_document_url, lens_questions,
-    official_lens, published_question_label, LensMetadata, OfficialLens,
+    framework_lens, framework_lens_published_at, lens_metadata, lens_pillars, lens_question,
+    lens_question_count, lens_question_document_url, lens_question_helpful_resource_url,
+    lens_question_improvement_plan_url, lens_questions, official_lens, LensMetadata, OfficialLens,
     AUTHORED_CONTENT_REVISION, CATALOG_DESCRIPTION_PREFIX, CATALOG_DESCRIPTION_SUFFIX,
-    IMPROVEMENT_PLAN_FRAGMENT, LENS_NAME_SUFFIX, OFFICIAL_LENS_CATALOG, WELL_ARCHITECTED_PILLARS,
+    HELPFUL_RESOURCES_DOCUMENT, IMPROVEMENT_PLAN_DOCUMENT, LENS_CONTENT_ROOT,
+    LENS_DOCUMENT_CONTENT_PATH, LENS_DOCUMENT_EXTENSION, LENS_NAME_SUFFIX, OFFICIAL_LENS_CATALOG,
+    WELL_ARCHITECTED_PILLARS,
 };
 
 use crate::ops::types::{
@@ -574,25 +576,27 @@ impl FrameworkQuestion {
     /// ([`Self::none_of_these_id`]): it is the only way to answer a question negatively,
     /// so a question that did not offer it could not be answered that way at all.
     ///
-    /// `lens` is the catalog row this question belongs to: a lens serves the document for
-    /// one of its questions under the label it publishes that question with
+    /// `lens` is the catalog row this question belongs to: a lens serves the documents for
+    /// one of its questions under its own content release
     /// ([`official_lenses::lens_question_document_url`]), so the question-level
     /// helpful-resource and improvement-plan URLs are that lens's published documents and
     /// are absent for a question whose content this emulator authored, which publishes none.
     pub fn to_review_question(&self, lens: &official_lenses::OfficialLens) -> ReviewQuestion {
-        // ONE resolution of the question's published document: the improvement plan is a
-        // section of that same document, so it is appended to what was resolved rather than
-        // resolved again.
-        let document = official_lenses::lens_question_document_url(lens, self.question_id);
         ReviewQuestion {
             pillar_id: self.pillar_id.to_string(),
             question_id: self.question_id.to_string(),
             title: self.title.to_string(),
             description: self.description.map(str::to_string),
-            improvement_plan_url: document
-                .as_deref()
-                .map(official_lenses::improvement_plan_url_of),
-            helpful_resource_url: document,
+            // The two documents the lens publishes for this question, each addressed on its
+            // own under the lens's content release.
+            improvement_plan_url: official_lenses::lens_question_improvement_plan_url(
+                lens,
+                self.question_id,
+            ),
+            helpful_resource_url: official_lenses::lens_question_helpful_resource_url(
+                lens,
+                self.question_id,
+            ),
             helpful_resource_display_text: None,
             best_practices: self
                 .best_practices
@@ -613,6 +617,8 @@ impl FrameworkQuestion {
             none_of_these: Some(LensChoice {
                 id: self.none_of_these_id(),
                 title: NONE_OF_THESE_TITLE.to_string(),
+                // The terminal choice is not a best practice, so the lens publishes no
+                // prose for it ([`NONE_OF_THESE_DESCRIPTION`]).
                 description: Some(NONE_OF_THESE_DESCRIPTION.to_string()),
                 helpful_resource: None,
                 improvement_plan: None,
@@ -627,10 +633,13 @@ impl FrameworkQuestion {
 /// about are in place.
 pub const NONE_OF_THESE_TITLE: &str = "None of these";
 
-/// `Choice$Description` of that terminal choice — what selecting it says about the
-/// workload.
-pub const NONE_OF_THESE_DESCRIPTION: &str =
-    "Choose this if your workload does not follow these best practices.";
+/// `Choice$Description` of that terminal choice: NO text.
+///
+/// A choice's description is the prose the lens publishes for a BEST PRACTICE, and the
+/// terminal choice is not one — it is the answer that none of them are in place — so the
+/// lens publishes no prose for it and the member is reported carrying none rather than
+/// filled with prose written here about what selecting it means.
+pub const NONE_OF_THESE_DESCRIPTION: &str = "";
 
 /// The suffix the terminal choice's `ChoiceId` ends in, inside the choice-id namespace of
 /// the question that offers it ([`FrameworkQuestion::none_of_these_id`]).

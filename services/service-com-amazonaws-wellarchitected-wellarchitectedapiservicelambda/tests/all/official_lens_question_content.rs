@@ -24,9 +24,10 @@
 //!    verbatim as fixed text: the same words on every path that projects the choice
 //!    (`GetAnswer`, `UpdateAnswer`, `ListAnswers`), for every workload, with no part of it
 //!    taken from the request or from the answer recorded against the question.
-//! 7. The documents an answer points at are addressed by the question's own PUBLISHED LABEL
-//!    rather than assembled from the lens's `LensVersion`, so a revision of the lens does
-//!    not move a document the lens publishes.
+//! 7. The documents an answer points at are the LENS's own, each served under the lens's
+//!    own content release and addressed by the lens's alias and the question's `QuestionId`
+//!    — the improvement plan a document of its own beside the question's helpful resources,
+//!    not a section of it.
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
@@ -43,6 +44,23 @@ use super::custom_lens_import::{import, imported_arn, lens_document};
 use super::workload_harness::{
     assert_fields_failed, created_id, encode_path_segment, minimal_create, Answer, Client,
 };
+
+/// The address a lens serves one of its per-question documents at, spelled out here in
+/// full rather than assembled from the crate's own constants, so this test pins the FORM:
+/// the host, the `/wellarchitected/` content root, the `TypeII/en` segments and the
+/// `.en.html` extension are the same for every one of them, and the lens's content
+/// release, its alias, the `QuestionId` and which of the two documents it is are what vary.
+///
+/// SOURCE: the document addresses the service reports for a question of a lens AWS
+/// publishes; the Smithy model states no URL for `Answer$HelpfulResourceUrl` or
+/// `$ImprovementPlanUrl` (`smithy_query(query="shape", shape="Answer")`), so the form is
+/// the service's own published behavior.
+fn published_document(release: &str, alias: &str, question_id: &str, document: &str) -> String {
+    format!(
+        "https://wa.aws.amazon.com/wellarchitected/{release}/TypeII/en/{alias}/\
+         {alias}.{question_id}.{document}.en.html"
+    )
+}
 
 /// `Answer$HelpfulResourceUrl` / `$ImprovementPlanUrl` are `@length(min: 1, max: 2048)` and
 /// `Answer$QuestionDescription` `@length(min: 1, max: 1024)`
@@ -241,8 +259,8 @@ async fn every_official_lens_question_offers_the_terminal_choice_after_its_best_
             assert_eq!(
                 descriptions.last().cloned().flatten().as_deref(),
                 Some(state::NONE_OF_THESE_DESCRIPTION),
-                "case {case:?}: the terminal choice says what selecting it means, got \
-                 {descriptions:?}"
+                "case {case:?}: the terminal choice is not a best practice, so it carries no \
+                 published prose, got {descriptions:?}"
             );
             assert!(
                 (CHOICE_ID_LENGTH.0..=CHOICE_ID_LENGTH.1).contains(&terminal.len()),
@@ -386,12 +404,10 @@ async fn a_questions_published_description_and_documents_are_reported_by_every_p
                     let improvement = improvement.unwrap_or_else(|| {
                         panic!("case {case:?}: a published question carries an improvement plan, got {answer:?}")
                     });
-                    // The document is the LENS's own, addressed by the label the lens
-                    // publishes the question under rather than by the version its content
-                    // is published at, so the document does not move when `LensVersion`
-                    // does; the improvement plan is a section of that same document.
-                    let label = state::published_question_label(lens, question_id)
-                        .unwrap_or_else(|| panic!("case {case:?}: a published question carries a label"));
+                    // The documents are the LENS's own: each is served under the lens's
+                    // content release and addressed by the lens's alias and the question's
+                    // own `QuestionId`, and the improvement plan is a document of its own
+                    // beside the question's helpful resources.
                     for (member, url) in [("HelpfulResourceUrl", &helpful), ("ImprovementPlanUrl", &improvement)] {
                         assert!(
                             url.starts_with("https://"),
@@ -403,22 +419,23 @@ async fn a_questions_published_description_and_documents_are_reported_by_every_p
                              character(s)",
                             url.len()
                         );
+                        for part in [lens.alias, question_id] {
+                            assert!(
+                                url.contains(part),
+                                "case {case:?}: {member} must address the lens's own content \
+                                 by the lens alias and the QuestionId, got {url:?}"
+                            );
+                        }
                         assert!(
-                            url.contains(&label),
-                            "case {case:?}: {member} must address the lens's own content by \
-                             the question's published label {label:?}, got {url:?}"
-                        );
-                        assert!(
-                            !url.contains(lens.version),
-                            "case {case:?}: {member} must not be assembled from the lens \
-                             version {:?}, got {url:?}",
-                            lens.version
+                            !url.contains('#'),
+                            "case {case:?}: {member} must be a document of its own rather \
+                             than a section of another, got {url:?}"
                         );
                     }
-                    assert!(
-                        improvement.starts_with(&helpful) && improvement.len() > helpful.len(),
-                        "case {case:?}: the improvement plan is a section of the question's \
-                         own document, got {improvement:?} against {helpful:?}"
+                    assert_ne!(
+                        improvement, helpful,
+                        "case {case:?}: the improvement plan and the helpful resources are \
+                         two documents, got {improvement:?} twice"
                     );
                     // One document per question: two questions of a lens cannot share one.
                     if projection == "read" {
@@ -908,13 +925,23 @@ async fn a_choice_description_is_the_lenss_published_prose_on_every_path() {
                      {reported:?}"
                 );
                 if let Some(prose) = reported {
-                    assert!(
-                        (CHOICE_DESCRIPTION_LENGTH.0..=CHOICE_DESCRIPTION_LENGTH.1)
-                            .contains(&prose.len()),
-                        "case {case:?}: Description is @length{CHOICE_DESCRIPTION_LENGTH:?}, \
-                         got {} character(s)",
-                        prose.len()
-                    );
+                    // A best practice's published prose sits inside the modelled bound;
+                    // the terminal choice is not a best practice and carries no prose.
+                    if choice_id.ends_with(state::NONE_OF_THESE_ID_SUFFIX) {
+                        assert!(
+                            prose.is_empty(),
+                            "case {case:?}: the terminal choice carries no published prose, \
+                             got {prose:?}"
+                        );
+                    } else {
+                        assert!(
+                            (CHOICE_DESCRIPTION_LENGTH.0..=CHOICE_DESCRIPTION_LENGTH.1)
+                                .contains(&prose.len()),
+                            "case {case:?}: Description is \
+                             @length{CHOICE_DESCRIPTION_LENGTH:?}, got {} character(s)",
+                            prose.len()
+                        );
+                    }
                     for borrowed in [answered.as_str(), untouched.as_str(), alias, question_id] {
                         assert!(
                             !prose.contains(borrowed),
@@ -928,47 +955,36 @@ async fn a_choice_description_is_the_lenss_published_prose_on_every_path() {
     }
 }
 
-/// Rule 7: the documents an answer points at are the LENS's own, addressed by the label the
-/// lens publishes the question under, and therefore unchanged when the lens's `LensVersion`
-/// moves.
+/// Rule 7: the documents an answer points at are the LENS's own — each served under the
+/// lens's own content release and addressed by the lens's alias and the question's
+/// `QuestionId`, with the improvement plan a document of its own beside the question's
+/// helpful resources.
 ///
-/// The rows are one question from each pillar of the framework lens, including the first and
-/// last published number of three of them (`SEC 1`, `REL 13`, `PERF 5`), beside a question
-/// of a lens whose content this emulator authored, which publishes no document.
-///
-/// SOURCE of the labels: the framework's own published question numbering (OPS 1-11,
-/// SEC 1-11, REL 1-13, PERF 1-5, COST 1-11, SUS 1-6), which is what
-/// `state::published_question_label` reads off the lens's question table.
+/// The rows are one question from each pillar of the framework lens, beside a question of a
+/// lens whose content this emulator authored, which publishes no document at all. Each
+/// expected address is spelled out by `published_document` rather than read back from the
+/// crate, so the form itself is what is pinned.
 #[tokio::test]
-async fn a_questions_documents_are_addressed_by_its_published_label_not_the_lens_version() {
-    let rows: [(&str, &str, Option<&str>); 7] = [
-        ("wellarchitected", "organization-priorities", Some("OPS_1")),
-        ("wellarchitected", "securely-operate", Some("SEC_1")),
-        ("wellarchitected", "plan-for-dr", Some("REL_13")),
-        ("wellarchitected", "performance-monitoring", Some("PERF_5")),
-        (
-            "wellarchitected",
-            "cloud-financial-management",
-            Some("COST_1"),
-        ),
-        ("wellarchitected", "region-selection", Some("SUS_1")),
-        ("serverless", "serverless-ops-01", None),
+async fn a_questions_documents_are_served_under_the_lenss_content_release() {
+    // (LensAlias, QuestionId)
+    let rows: [(&str, &str); 7] = [
+        ("wellarchitected", "organization-priorities"),
+        ("wellarchitected", "securely-operate"),
+        ("wellarchitected", "plan-for-dr"),
+        ("wellarchitected", "performance-monitoring"),
+        ("wellarchitected", "cloud-financial-management"),
+        ("wellarchitected", "region-selection"),
+        ("serverless", "serverless-ops-01"),
     ];
 
     let client = Client::new();
     let mut documents: BTreeSet<String> = BTreeSet::new();
-    for (alias, question_id, label) in rows {
+    for (alias, question_id) in rows {
         let case = format!("{alias}/{question_id}");
         let lens = state::official_lens(alias)
             .unwrap_or_else(|| panic!("case {case:?}: the catalog must carry the lens"));
         let question = state::lens_question(alias, question_id)
             .unwrap_or_else(|| panic!("case {case:?}: the lens must ask the question"));
-        assert_eq!(
-            state::published_question_label(lens, question_id).as_deref(),
-            label,
-            "case {case:?}: the question's published label must be the framework's own \
-             numbering"
-        );
 
         let workload_id = workload_reviewing(&client, alias, &case.replace('/', "-")).await;
         let read = get_answer(&client, &workload_id, alias, question_id).await;
@@ -991,8 +1007,12 @@ async fn a_questions_documents_are_addressed_by_its_published_label_not_the_lens
 
         // A question whose content this emulator authored publishes no document to point at,
         // so both members are left off rather than pointed at a page the lens does not serve.
-        let expected =
-            label.map(|label| format!("https://wa.aws.amazon.com/wat.question.{label}.en.html"));
+        let expected = lens.content_release.map(|release| {
+            (
+                published_document(release, alias, question_id, "helpful-resources"),
+                published_document(release, alias, question_id, "improvement-plan"),
+            )
+        });
         for (path, answer) in [
             ("GetAnswer", answer_of(&read)),
             ("UpdateAnswer", answer_of(&written)),
@@ -1001,58 +1021,68 @@ async fn a_questions_documents_are_addressed_by_its_published_label_not_the_lens
             let helpful = text(&answer, "HelpfulResourceUrl");
             let improvement = text(&answer, "ImprovementPlanUrl");
             assert_eq!(
-                helpful, expected,
-                "case {case:?}: HelpfulResourceUrl must be the document the lens publishes \
-                 for the question, got {answer:?}"
+                (helpful.as_deref(), improvement.as_deref()),
+                (
+                    expected.as_ref().map(|(resources, _)| resources.as_str()),
+                    expected.as_ref().map(|(_, plan)| plan.as_str()),
+                ),
+                "case {case:?}: the answer must point at the two documents the lens serves \
+                 for this question, got {answer:?}"
             );
-            assert_eq!(
-                improvement,
-                expected
-                    .as_ref()
-                    .map(|url| format!("{url}{}", state::IMPROVEMENT_PLAN_FRAGMENT)),
-                "case {case:?}: ImprovementPlanUrl must be the improvement plan of that same \
-                 document, got {answer:?}"
-            );
-            if let Some(url) = &helpful {
-                assert!(
-                    (URL_LENGTH.0..=URL_LENGTH.1).contains(&url.len()),
-                    "case {case:?}: HelpfulResourceUrl is @length{URL_LENGTH:?}, got {} \
-                     character(s)",
-                    url.len()
-                );
-                // The document is the lens's published one, so no part of the pair is
-                // assembled from the version string the lens happens to carry now.
-                assert!(
-                    !url.contains(lens.version),
-                    "case {case:?}: the document must not be assembled from the lens version \
-                     {:?}, got {url:?}",
-                    lens.version
-                );
+            for (member, url) in [
+                ("HelpfulResourceUrl", &helpful),
+                ("ImprovementPlanUrl", &improvement),
+            ] {
+                if let Some(url) = url {
+                    assert!(
+                        (URL_LENGTH.0..=URL_LENGTH.1).contains(&url.len()),
+                        "case {case:?}: {member} is @length{URL_LENGTH:?}, got {} character(s)",
+                        url.len()
+                    );
+                }
             }
         }
 
-        // One document per question: two questions of a lens cannot share one.
-        if let Some(url) = expected {
-            assert!(
-                documents.insert(url.clone()),
-                "case {case:?}: each question must address its own document, got {url:?} twice"
-            );
+        // One document per question and per kind: no two of them may share an address.
+        if let Some((resources, plan)) = expected {
+            for url in [resources, plan] {
+                assert!(
+                    documents.insert(url.clone()),
+                    "case {case:?}: each document must be addressed once, got {url:?} twice"
+                );
+            }
         }
     }
 
-    // And EVERY pillar the framework lens is organized into has published documents: a
-    // pillar whose questions carried no label would silently report no document at all.
-    for (pillar_id, pillar_name, _) in state::framework_lens().pillars() {
-        let first = state::FRAMEWORK_LENS_QUESTIONS
-            .iter()
-            .find(|question| question.pillar_id == pillar_id)
-            .unwrap_or_else(|| panic!("case {pillar_name:?}: the pillar must ask a question"));
-        assert!(
-            state::published_question_label(state::framework_lens(), first.question_id)
-                .is_some_and(|label| label.ends_with("_1")),
-            "case {pillar_name:?}: the pillar's first question must carry its published \
-             number, got {:?}",
-            state::published_question_label(state::framework_lens(), first.question_id)
-        );
+    // And EVERY question of a lens that publishes its content is served BOTH of its
+    // documents: a question served none would silently report no link at all.
+    let framework = state::framework_lens();
+    let mut addressed: BTreeSet<String> = BTreeSet::new();
+    for question in state::FRAMEWORK_LENS_QUESTIONS {
+        let case = question.question_id;
+        for (member, url) in [
+            (
+                "HelpfulResourceUrl",
+                state::lens_question_helpful_resource_url(framework, question.question_id),
+            ),
+            (
+                "ImprovementPlanUrl",
+                state::lens_question_improvement_plan_url(framework, question.question_id),
+            ),
+        ] {
+            let url = url.unwrap_or_else(|| {
+                panic!("case {case:?}: a published question is served its {member} document")
+            });
+            assert!(
+                url.contains(question.question_id),
+                "case {case:?}: {member} must address the question by its own QuestionId, \
+                 got {url:?}"
+            );
+            assert!(
+                addressed.insert(url.clone()),
+                "case {case:?}: {member} must be this question's own document, got {url:?} \
+                 twice"
+            );
+        }
     }
 }

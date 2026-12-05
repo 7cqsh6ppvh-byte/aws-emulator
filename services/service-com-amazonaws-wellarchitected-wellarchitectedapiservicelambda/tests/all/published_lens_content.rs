@@ -105,7 +105,7 @@ const PUBLISHED_CHOICE_PROSE: [(&str, &str); 3] = [
          necessary investment, quantifying business value allows you to explain the return \
          on investment to stakeholders. Quantifying business value can help you gain more \
          buy-in from stakeholders on future cost optimization investments, and provides a \
-         framework to measure the outcomes for your organization's cost optimization \
+         framework to measure the outcomes for your organization’s cost optimization \
          activities.",
     ),
     (

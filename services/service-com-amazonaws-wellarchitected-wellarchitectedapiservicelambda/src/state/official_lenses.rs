@@ -37,19 +37,23 @@
 //! The FRAMEWORK lens's content is the framework's own published content: its `question_id`s
 //! and its choices' `ChoiceId`s and prose are the ones the Well-Architected Framework lens
 //! publishes, carried verbatim (see [`super::FRAMEWORK_LENS_QUESTIONS`]) — a choice's
-//! `Description` is the whole published sentence of that best practice, never a summary of
-//! it written here, because it is fixed text with no part taken from a request or from
-//! state. A lens that publishes its question content also serves a document per question,
-//! which is what an answer's `HelpfulResourceUrl` and `ImprovementPlanUrl` address
-//! ([`lens_question_document_url`]): the document is addressed by the label the lens
-//! publishes the question under ([`published_question_label`]), so it stays where it is
-//! published when the lens's `LensVersion` moves.
+//! `Description` is the whole published sentence of that best practice, carried verbatim —
+//! its wording AND its punctuation, the typographic apostrophe the lens publishes included —
+//! never a summary or a re-typing of it written here, because it is fixed text with no part
+//! taken from a request or from state. A lens that publishes its question content also
+//! serves TWO documents per question, its helpful resources and its improvement plan, which
+//! is what an answer's `HelpfulResourceUrl` and `ImprovementPlanUrl` address
+//! ([`lens_question_helpful_resource_url`], [`lens_question_improvement_plan_url`]): each is
+//! a document of its OWN, served under the lens's content release
+//! ([`OfficialLens::content_release`]) and addressed by the lens's alias and the question's
+//! own `QuestionId` ([`lens_question_document_url`]).
 //!
 //! Every question of EVERY lens here also offers the terminal "None of these" choice after
 //! the best practices it asks about ([`super::FrameworkQuestion::none_of_these_id`]): it is
 //! the only way a client can answer a question negatively, and selecting it is what the
 //! lens's risk rules rate as leaving no best practice in place
-//! ([`super::official_lens_risk`]).
+//! ([`super::official_lens_risk`]). It is not a best practice, so the lens publishes no
+//! prose for it ([`super::NONE_OF_THESE_DESCRIPTION`]).
 //!
 //! Below each SPECIALISED lens, the pillars, questions and best practices are a question
 //! set written from that lens's published focus areas, under this emulator's own stable ids
@@ -78,8 +82,10 @@
 //! catalog's short form, `Best practices for <subject> workload` over the subject the
 //! `LensName` names ([`CATALOG_DESCRIPTION_PREFIX`] — the form the Connected Mobility lens
 //! is published with), and others with the paragraph that lens's own documentation opens
-//! with, so the form is a property of the lens and not of the catalog. The framework lens
-//! carries its own published sentence ([`super::FRAMEWORK_LENS_DESCRIPTION`]).
+//! with, so the form is a property of the lens and not of the catalog. A row described with
+//! a paragraph carries the WHOLE of it, to its last sentence, because a paragraph cut short
+//! reads as that lens's whole description. The framework lens carries its own published
+//! sentence ([`super::FRAMEWORK_LENS_DESCRIPTION`]).
 //!
 //! The catalog is extensible by construction: adding a lens AWS publishes is adding a row
 //! here and its alias to [`super::AWS_OFFICIAL_LENS_ALIASES`].
@@ -119,86 +125,81 @@ macro_rules! authored_question {
     };
 }
 
-/// Where the Well-Architected content a lens AWS publishes is served from: the root the
-/// per-question documents a lens review links to live under.
+/// Where the Well-Architected content a lens AWS publishes is served from: the root every
+/// per-question document a lens review links to lives under, one release of the content at
+/// a time.
 ///
-/// `Answer$HelpfulResourceUrl` and `$ImprovementPlanUrl` are documents of the LENS, named
-/// by the question's own PUBLISHED LABEL ([`published_question_label`]) rather than by the
-/// version the lens's content is published at: a published document keeps its address
-/// across revisions of the lens, so neither URL moves when the `LensVersion` string moves.
-pub const LENS_CONTENT_ROOT: &str = "https://wa.aws.amazon.com";
+/// `Answer$HelpfulResourceUrl` and `$ImprovementPlanUrl` are documents of the LENS, served
+/// under the release of the lens content they belong to
+/// ([`OfficialLens::content_release`]) and addressed by the lens's own alias and the
+/// question's own `QuestionId` ([`lens_question_document_url`]) — neither by the
+/// `LensVersion` string the lens carries nor by a numbering written here.
+pub const LENS_CONTENT_ROOT: &str = "https://wa.aws.amazon.com/wellarchitected";
 
-/// The fragment of a question's document that holds the improvement plan for it: the plan
-/// is a section of the question's own published document, which is what makes
-/// `Answer$ImprovementPlanUrl` and `$HelpfulResourceUrl` point into the same document
-/// ([`improvement_plan_url_of`]).
-pub const IMPROVEMENT_PLAN_FRAGMENT: &str = "#improvement-plan";
+/// The part of a question document's address that is the same for every lens, every
+/// question and every release: the form the lens content is served in, and the language it
+/// is served in.
+pub const LENS_DOCUMENT_CONTENT_PATH: &str = "TypeII/en";
 
-/// The abbreviation the framework numbers each pillar's questions under — `COST 1` is the
-/// first cost-optimization question of the Well-Architected Framework lens — which is the
-/// prefix of a question's published label ([`published_question_label`]).
+/// The extension every one of those documents is served under: the language again, this
+/// time in the document's own file name, and its type.
+pub const LENS_DOCUMENT_EXTENSION: &str = "en.html";
+
+/// The document of a question that holds the resources published as helpful for it — what
+/// `Answer$HelpfulResourceUrl` addresses.
+pub const HELPFUL_RESOURCES_DOCUMENT: &str = "helpful-resources";
+
+/// The document of a question that holds the improvement plan published for it — what
+/// `Answer$ImprovementPlanUrl` addresses. A document of its OWN beside the question's
+/// helpful resources rather than a section of that one, so the two are addressed alike and
+/// each resolves on its own.
+pub const IMPROVEMENT_PLAN_DOCUMENT: &str = "improvement-plan";
+
+/// The address of the `document` `lens` publishes for its question `question_id`:
+/// `<content root>/<content release>/TypeII/en/<alias>/<alias>.<QuestionId>.<document>.en.html`.
 ///
-/// SOURCE: the framework's own published numbering (OPS 1-11, SEC 1-11, REL 1-13,
-/// PERF 1-5, COST 1-11, SUS 1-6), stated here against the `PillarId` each abbreviation
-/// numbers ([`WELL_ARCHITECTED_PILLARS`]).
-pub const PILLAR_QUESTION_ABBREVIATIONS: &[(&str, &str)] = &[
-    ("operationalExcellence", "OPS"),
-    ("security", "SEC"),
-    ("reliability", "REL"),
-    ("performance", "PERF"),
-    ("costOptimization", "COST"),
-    ("sustainability", "SUS"),
-];
-
-/// The label the lens publishes the question `question_id` under: the pillar's
-/// abbreviation and the question's position in that pillar (`COST_1`), which is how the
-/// lens's own documents are addressed.
+/// The release, the lens's alias and the `QuestionId` are what vary from one document to
+/// the next; the rest of the address is the same for all of them
+/// ([`HELPFUL_RESOURCES_DOCUMENT`], [`IMPROVEMENT_PLAN_DOCUMENT`]).
 ///
-/// Read off the lens's question table rather than stored beside it, so a question cannot
-/// carry a label the lens's own numbering disagrees with. `None` for a question this lens
-/// does not ask, for a pillar the framework publishes no numbering for, and for a question
-/// whose content is this emulator's own rather than published (see this module's docs):
-/// such a question has no published numbering to be addressed by.
-pub fn published_question_label(lens: &OfficialLens, question_id: &str) -> Option<String> {
-    let question = lens
-        .questions
+/// `None` for a question the lens does not ask, for a question whose content is this
+/// emulator's own rather than published, and for a lens this catalog carries no content
+/// release for (see this module's docs): a document this emulator cannot address is left
+/// unreported rather than pointed at a page the lens does not serve.
+pub fn lens_question_document_url(
+    lens: &OfficialLens,
+    question_id: &str,
+    document: &str,
+) -> Option<String> {
+    let release = lens.content_release?;
+    lens.questions
         .iter()
         .find(|question| question.question_id == question_id)
         .filter(|question| question.publishes_content())?;
-    let (_, abbreviation) = PILLAR_QUESTION_ABBREVIATIONS
-        .iter()
-        .find(|(pillar_id, _)| *pillar_id == question.pillar_id)?;
-    // Numbered over the questions the lens PUBLISHES in that pillar, the same set the
-    // published numbering runs over, so a pillar that also held content this emulator
-    // authored could not shift the published numbers.
-    let position = lens
-        .questions
-        .iter()
-        .filter(|candidate| candidate.pillar_id == question.pillar_id)
-        .filter(|candidate| candidate.publishes_content())
-        .position(|candidate| candidate.question_id == question_id)?
-        .saturating_add(1);
-    Some(format!("{abbreviation}_{position}"))
+    let alias = lens.alias;
+    Some(format!(
+        "{LENS_CONTENT_ROOT}/{release}/{LENS_DOCUMENT_CONTENT_PATH}/{alias}/\
+         {alias}.{question_id}.{document}.{LENS_DOCUMENT_EXTENSION}"
+    ))
 }
 
-/// The document `lens` publishes for the question `question_id`:
-/// `Answer$HelpfulResourceUrl` (`@length(1, 2048)`), addressed by that question's
-/// published label.
-///
-/// `None` for a question the lens does not ask, and for a lens whose question content is
-/// this emulator's own rather than published (see this module's docs): a document this
-/// emulator cannot address is left unreported rather than pointed at a page the lens does
-/// not serve.
-pub fn lens_question_document_url(lens: &OfficialLens, question_id: &str) -> Option<String> {
-    let label = published_question_label(lens, question_id)?;
-    Some(format!("{LENS_CONTENT_ROOT}/wat.question.{label}.en.html"))
+/// The helpful-resources document `lens` publishes for `question_id`:
+/// `Answer$HelpfulResourceUrl` (`@length(1, 2048)`).
+pub fn lens_question_helpful_resource_url(
+    lens: &OfficialLens,
+    question_id: &str,
+) -> Option<String> {
+    lens_question_document_url(lens, question_id, HELPFUL_RESOURCES_DOCUMENT)
 }
 
-/// The improvement plan of the question whose published document is at `document`:
-/// `Answer$ImprovementPlanUrl` (`@length(1, 2048)`), the plan's section of that same
-/// document — so a caller that has resolved the document already does not resolve it twice.
-pub fn improvement_plan_url_of(document: &str) -> String {
-    format!("{document}{IMPROVEMENT_PLAN_FRAGMENT}")
+/// The improvement-plan document `lens` publishes for `question_id`:
+/// `Answer$ImprovementPlanUrl` (`@length(1, 2048)`) — the sibling of its helpful resources,
+/// addressed the same way.
+pub fn lens_question_improvement_plan_url(
+    lens: &OfficialLens,
+    question_id: &str,
+) -> Option<String> {
+    lens_question_document_url(lens, question_id, IMPROVEMENT_PLAN_DOCUMENT)
 }
 
 /// The six pillars of the AWS Well-Architected Framework, in the order the framework
@@ -310,10 +311,21 @@ pub struct OfficialLens {
     /// for, which reports the start of the day its version names.
     pub revised_at: Option<&'static str>,
     /// `LensSummary$Description` — the description AWS's lens catalog publishes for this
-    /// lens, within `LensDescription`'s modelled 1..1024 characters
-    /// (`smithy_query(query="shape", shape="LensSummary")`). A specialised lens is published
-    /// in the catalog's short form (see this module's docs).
+    /// lens, WHOLE, within `LensDescription`'s modelled 1..1024 characters
+    /// (`smithy_query(query="shape", shape="LensSummary")`): a lens published with a
+    /// paragraph carries that paragraph to its last sentence, never its opening sentence
+    /// alone, and a lens published in the catalog's short form carries that (see this
+    /// module's docs).
     pub description: &'static str,
+    /// The release of this lens's CONTENT the per-question documents it publishes are
+    /// served under ([`lens_question_document_url`]), `YYYY-MM-DDTHH-MM-SS` as a document
+    /// address spells an instant, and `None` for a lens whose question content is this
+    /// emulator's own rather than published, which publishes no documents to address.
+    ///
+    /// Its own datum rather than a reading of [`Self::version`]: the release is the instant
+    /// the content behind these documents was published, which the version string names
+    /// only the day of.
+    pub content_release: Option<&'static str>,
     /// The questions this lens asks, in the lens's own order (pillar by pillar, in
     /// [`WELL_ARCHITECTED_PILLARS`] order): what `ListAnswers` lists and what every risk
     /// and question roll-up of a review of this lens counts over.
@@ -400,6 +412,10 @@ impl OfficialLens {
     pub fn summary(&self) -> LensSummary {
         LensSummary {
             lens_arn: Some(official_lens_arn(self.alias)),
+            // Every row reports the alias it is named by on the wire beside the ARN whose
+            // last segment that alias is ([`official_lens_arn`]): "Each lens is identified
+            // by its `LensSummary$LensAlias`" (`smithy_query(query="doc",
+            // shape="GetLensReviewInput", member="LensAlias")`).
             lens_alias: Some(self.alias.to_string()),
             lens_name: Some(self.name.to_string()),
             lens_type: Some(LENS_TYPE_AWS_OFFICIAL.to_string()),
@@ -557,6 +573,10 @@ pub const FRAMEWORK_LENS: OfficialLens = OfficialLens {
     published_at: Some("2019-09-13T20:13:30Z"),
     revised_at: Some("2026-10-01T11:23:33Z"),
     description: FRAMEWORK_LENS_DESCRIPTION,
+    // The release of the framework lens's content the documents it publishes per question
+    // are served under: the instant that release was published, which is the day
+    // `FRAMEWORK_LENS_VERSION` names at the hour of day AWS released it.
+    content_release: Some("2025-02-25T08-00-00"),
     questions: FRAMEWORK_LENS_QUESTIONS,
 };
 
@@ -579,6 +599,9 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for Serverless workload",
+        // A lens whose question set is this emulator's own publishes no per-question
+        // document here, so there is no content release to address one under.
+        content_release: None,
         questions: SERVERLESS_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -591,6 +614,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for SaaS workload",
+        content_release: None,
         questions: SAAS_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -603,6 +627,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for IoT workload",
+        content_release: None,
         questions: IOT_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -615,19 +640,25 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for Machine Learning workload",
+        content_release: None,
         questions: MACHINE_LEARNING_LENS_QUESTIONS,
     },
     OfficialLens {
         alias: "dataanalytics",
         name: "Data Analytics Lens",
-        version: AUTHORED_CONTENT_REVISION,
+        // The day AWS publishes the Data Analytics lens at.
+        version: "2024-03-26",
         first_published: None,
         // The instants AWS's lens catalog publishes for this lens are not among the data
         // this catalog carries for it, so its row reports the day its version names.
         published_at: None,
         revised_at: None,
+        // The WHOLE paragraph AWS's lens catalog publishes about this lens, both of its
+        // sentences: a row carries its lens's published text to its last word, because a
+        // paragraph cut back to its first sentence reads as the whole description.
         description:
-            "The Data Analytics Lens contains insights that AWS has gathered from real-world case studies, and helps you learn the key design elements of well-architected analytics workloads along with recommendations for improvement.",
+            "The Data Analytics Lens contains insights that AWS has gathered from real-world case studies, and helps you learn the key design elements of well-architected analytics workloads along with recommendations for improvement. The document is intended for IT architects, developers, and team members who build and operate analytics systems.",
+        content_release: None,
         questions: ANALYTICS_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -640,6 +671,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for Financial Services Industry workload",
+        content_release: None,
         questions: FINANCIAL_SERVICES_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -652,6 +684,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for SAP workload",
+        content_release: None,
         questions: SAP_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -664,6 +697,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for Migration workload",
+        content_release: None,
         questions: MIGRATION_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -676,6 +710,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for Generative AI workload",
+        content_release: None,
         questions: GENERATIVE_AI_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -688,6 +723,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for Healthcare Industry workload",
+        content_release: None,
         questions: HEALTHCARE_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -702,6 +738,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: Some("2024-03-21T19:50:10Z"),
         revised_at: Some("2024-03-21T19:50:10Z"),
         description: "Best practices for Connected Mobility workload",
+        content_release: None,
         questions: CONNECTED_MOBILITY_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -715,12 +752,14 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // of the day the version names.
         published_at: Some("2024-03-26T14:34:29Z"),
         revised_at: Some("2024-03-26T14:34:29Z"),
-        // This lens is described in the catalog's LONG form — the sentence AWS's lens
-        // catalog publishes about what the lens covers — rather than in the short form
-        // [`CATALOG_DESCRIPTION_PREFIX`] spells: a row's description is that lens's own
-        // published text, so a row states it rather than deriving it from the name.
+        // This lens is described in the catalog's LONG form — the whole paragraph AWS's
+        // lens catalog publishes about what the lens covers and what it leaves to other
+        // publications — rather than in the short form [`CATALOG_DESCRIPTION_PREFIX`]
+        // spells: a row's description is that lens's own published text, carried to its
+        // last sentence, so a row states it rather than deriving it from the name.
         description:
-            "The Container Build Lens will focus specifically on the container design and build process.",
+            "The Container Build Lens will focus specifically on the container design and build process. Topics such as best practices for container orchestration architecture design principals and general best practices in software development are considered out of scope for this lens. These topics are addressed in other AWS publications. See the Resources sections under Pillars of the Well-Architected Framework for more information.",
+        content_release: None,
         questions: CONTAINER_BUILD_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -733,6 +772,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for DevOps workload",
+        content_release: None,
         questions: DEVOPS_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -745,6 +785,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         published_at: None,
         revised_at: None,
         description: "Best practices for Games Industry workload",
+        content_release: None,
         questions: GAMES_LENS_QUESTIONS,
     },
 ];

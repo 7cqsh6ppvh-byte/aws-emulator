@@ -27,7 +27,10 @@ use super::*;
 /// The Smithy model cannot supply it: it bounds a `QuestionId`
 /// and a `ChoiceId` only by length (`smithy_query(query="shape",
 /// shape="QuestionId,ChoiceId")`), so the content is written out here, the same way
-/// [`super::AWS_OFFICIAL_LENS_ALIASES`] writes out the published lens library.
+/// [`super::AWS_OFFICIAL_LENS_ALIASES`] writes out the published lens library. Each
+/// sentence is carried VERBATIM — its words and its punctuation, the typographic apostrophe
+/// (U+2019) the framework writes a possessive with included — because a choice's prose is
+/// fixed published text with no part taken from a request or from state.
 ///
 /// The terminal "None of these" choice every one of these questions also offers is NOT a
 /// row here: it is the answer that none of the question's best practices are in place
@@ -636,11 +639,11 @@ pub const FRAMEWORK_LENS_QUESTIONS: &[FrameworkQuestion] = &[
         c("cost_cloud_financial_management_scheduled", "Keep up-to-date with new service releases",
           "Consult regularly with experts or AWS Partners to consider which services and features provide lower cost. Review AWS blogs and other information sources."),
         c("cost_cloud_financial_management_quantify_value", "Quantify business value from cost optimization",
-          "Quantifying business value from cost optimization allows you to understand the entire set of benefits to your organization. Because cost optimization is a necessary investment, quantifying business value allows you to explain the return on investment to stakeholders. Quantifying business value can help you gain more buy-in from stakeholders on future cost optimization investments, and provides a framework to measure the outcomes for your organization's cost optimization activities."),
+          "Quantifying business value from cost optimization allows you to understand the entire set of benefits to your organization. Because cost optimization is a necessary investment, quantifying business value allows you to explain the return on investment to stakeholders. Quantifying business value can help you gain more buy-in from stakeholders on future cost optimization investments, and provides a framework to measure the outcomes for your organization’s cost optimization activities."),
         c("cost_cloud_financial_management_usage_report", "Report and notify on cost optimization",
           "Set up cloud budgets and configure mechanisms to detect anomalies in usage. Configure related tools for cost and usage alerts against pre-defined targets and receive notifications when any usage exceeds those targets. Have regular meetings to analyze the cost-effectiveness of your workloads and promote cost awareness."),
         c("cost_cloud_financial_management_culture", "Create a cost-aware culture",
-          "Implement changes or programs across your organization to create a cost-aware culture. It is recommended to start small, then as your capabilities increase and your organization's use of the cloud increases, implement large and wide reaching programs."),
+          "Implement changes or programs across your organization to create a cost-aware culture. It is recommended to start small, then as your capabilities increase and your organization’s use of the cloud increases, implement large and wide ranging programs."),
     ]),
     q("costOptimization", "govern-usage", "How do you govern usage?",
       "Establish policies and mechanisms to make sure that appropriate costs are incurred while objectives are achieved. By employing a checks-and-balances approach, you can innovate without overspending.", &[
