@@ -3,14 +3,14 @@
 //! What the `OperatorRole` permission gate is allowed to refuse on.
 //!
 //! The rule under test: the permission half of the `OperatorRole` gate decides on the
-//! identity-based policy documents IAM ANSWERED for the role, so a refusal needs a policy
-//! set this emulator READ that withholds the interface actions. A role IAM reports no
-//! identity-based policy for, and a role whose attachment resolves to a document this
-//! account does not hold, state nothing about the permissions in force on it — permissions
-//! are granted to a role out of band just as well — so such a create is ACCEPTED (HTTP 202,
-//! `State` `PENDING`) and the connector it minted is readable. Only a document set that was
-//! read and does not allow both `ec2:CreateNetworkInterface` and
-//! `ec2:DeleteNetworkInterface` earns the modelled `InvalidParameterValueException`.
+//! identity-based policy documents IAM ANSWERED for the role, and an IAM policy set grants
+//! only what one of its statements allows — so a set that was READ and allows neither
+//! `ec2:CreateNetworkInterface` nor `ec2:DeleteNetworkInterface`, the EMPTY set a role
+//! carrying no identity-based policy at all answers with included, withholds them and earns
+//! the modelled `InvalidParameterValueException`. Only a set this emulator could not read —
+//! an attachment that resolves to a document this account does not hold — states nothing
+//! about the permissions in force on the role, so such a create is ACCEPTED (HTTP 202,
+//! `State` `PENDING`) and the connector it minted is readable.
 //!
 //! The rows differ along what IAM holds for the role's permissions: nothing at all, an
 //! attachment whose document is unheld, an unheld attachment beside a readable grant, a
@@ -79,8 +79,8 @@ async fn a_create_is_served_unless_a_read_policy_set_withholds_the_interface_act
     );
     let configuration = vpc_egress(&[&subnets[0]], &[], None, None);
 
-    // A role IAM holds and reports no identity-based policy for: the state of a role whose
-    // permissions were granted somewhere this emulator cannot see.
+    // A role IAM holds and reports no identity-based policy for: it grants nothing, so the
+    // interface actions are withheld.
     let no_policy = wired
         .role("evidence-no-policy", "/", &trust(LAMBDA_PRINCIPAL), None)
         .await;
@@ -175,7 +175,7 @@ async fn a_create_is_served_unless_a_read_policy_set_withholds_the_interface_act
         Row {
             case: "a role IAM reports no identity-based policy for",
             operator_role: no_policy,
-            refusal: None,
+            refusal: Some(UNAUTHORIZED),
         },
         Row {
             case: "a role whose only attachment resolves to no document",
@@ -317,23 +317,29 @@ async fn a_create_is_served_unless_a_read_policy_set_withholds_the_interface_act
 }
 
 /// RULE, on the update: the same gate decides the `OperatorRole` an update hands a
-/// connector, so an update naming a role IAM reports no policy for is SERVED and appends
-/// the version it documents, while one naming a role whose read policy set withholds the
-/// actions changes nothing.
+/// connector, so an update naming a role whose policy set this emulator could not read is
+/// SERVED and appends the version it documents, while one naming a role whose read policy
+/// set withholds the actions changes nothing.
 #[tokio::test]
 async fn an_update_follows_the_same_evidence_rule() {
     let wired = Wired::new();
     let subnets = wired.subnets().await;
     let configuration = vpc_egress(&[&subnets[0]], &[], None, None);
     let usable = wired.usable_role("update-evidence-operator").await;
-    let no_policy = wired
+    let unreadable = wired
         .role(
-            "update-evidence-no-policy",
+            "update-evidence-unreadable",
             "/",
             &trust(LAMBDA_PRINCIPAL),
             None,
         )
         .await;
+    attach(
+        &wired,
+        "update-evidence-unreadable",
+        AWS_POLICY_WITHOUT_A_HELD_DOCUMENT,
+    )
+    .await;
     let withholding = wired
         .role(
             "update-evidence-withholding",
@@ -362,13 +368,13 @@ async fn an_update_follows_the_same_evidence_rule() {
     let served = crate::network_connector_lifecycle::update(
         &wired.router,
         "evidence-updated",
-        json!({ "OperatorRole": no_policy }),
+        json!({ "OperatorRole": unreadable }),
     )
     .await;
     assert_eq!(
         served.status, 202,
         "case {:?}: expected HTTP 202, got {} with {:?}",
-        "an update handing the connector a role IAM reports no policy for",
+        "an update handing the connector a role whose policy set could not be read",
         served.status,
         served.body
     );
@@ -379,7 +385,7 @@ async fn an_update_follows_the_same_evidence_rule() {
     .await;
     assert_eq!(
         text(&fetched.body, "/OperatorRole"),
-        no_policy,
+        unreadable,
         "an accepted update must hand the connector the role it named, got {:?}",
         at(&fetched.body, "/OperatorRole")
     );
@@ -404,7 +410,7 @@ async fn an_update_follows_the_same_evidence_rule() {
     let after = get(&wired.router, "evidence-updated").await;
     assert_eq!(
         text(&after.body, "/OperatorRole"),
-        no_policy,
+        unreadable,
         "a refused update must leave the previous OperatorRole standing, got {:?}",
         at(&after.body, "/OperatorRole")
     );

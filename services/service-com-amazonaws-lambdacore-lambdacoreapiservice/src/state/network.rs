@@ -265,11 +265,14 @@ fn unauthorized_operator_role() -> InvalidParameterValueException {
 /// admits the Lambda service principal), and the role has to GRANT the interface
 /// operations Lambda performs under it.
 ///
-/// The GRANT stage is decided only by a policy set this emulator READ: a role IAM reports
-/// no identity-based policy for states nothing about what it may do — a role's permissions
-/// are routinely granted out of band, and a document this emulator does not hold could be
-/// the very one that carries the grant — so an implicit deny is read off a policy set that
-/// was read and is NOT empty, and off nothing else.
+/// The GRANT stage is decided by the identity-based policy set IAM ANSWERED for the role
+/// this account HOLDS. IAM permissions are grant-only, so a set that allows the interface
+/// actions nowhere withholds them: a role carrying no identity-based policy AT ALL is
+/// included, because a role IAM holds is the authority on what may be done under it and an
+/// empty set of ITS is an answer about that role rather than about this store. Only a set
+/// this emulator could not READ — an attachment that resolves to no document, a role IAM
+/// holds nothing under, an emulator with no IAM to ask — states nothing, and nothing is
+/// what it refuses on.
 pub async fn unusable_operator_role(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -290,16 +293,12 @@ pub async fn unusable_operator_role(
     // policies this could not READ grounds no refusal, so only an enumeration IAM
     // ANSWERED decides this.
     let documents = role_identity_documents(ctx, region, role_arn).await?;
-    // An enumeration that reports NO identity-based policy for the role is evidence
-    // about this emulator's records and not about the permissions in force on it: a
-    // role carries permissions granted out of band just as well, so reading an
-    // implicit deny off an empty set would refuse a role the account can really use.
-    // What the documents DO state is decided below.
-    if documents.is_empty() {
-        return None;
-    }
     // The interfaces are provisioned in the caller's VPC, so what the role must grant is
-    // the interface actions on the account's own network interfaces.
+    // the interface actions on the account's own network interfaces. An IAM policy set
+    // grants only what one of its statements allows, so a set carrying no such statement —
+    // the EMPTY set a role with no identity-based policy carries included — leaves the
+    // actions withheld, and the call Lambda would make under the role is the unauthorized
+    // one.
     let resource = ::engine::emulator_arn("ec2", region, "network-interface/*");
     let granted = OPERATOR_ROLE_ACTIONS.iter().all(|action| {
         ::service_common::iam_authorization::identity_decision(
@@ -316,8 +315,8 @@ pub async fn unusable_operator_role(
 /// no role of this account, or an answer could not be read), which grounds no refusal.
 ///
 /// An enumeration that succeeds and reports NO policy is reported as the empty set, which
-/// is a role carrying no document THIS emulator holds; what that establishes about the
-/// role's permissions is [`unusable_operator_role`]'s to say.
+/// is a role carrying no document at all; what that establishes about the role's
+/// permissions is [`unusable_operator_role`]'s to say.
 async fn role_identity_documents(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,

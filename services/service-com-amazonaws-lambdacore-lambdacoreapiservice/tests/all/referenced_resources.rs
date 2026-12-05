@@ -580,8 +580,8 @@ async fn an_update_naming_an_ec2_resource_the_account_does_not_hold_changes_noth
 /// different EC2 action, one of the two actions, and a grant an explicit `Deny`
 /// overrides), a well-formed ARN naming no role of this account, and a role of ANOTHER
 /// account, which this emulator's IAM cannot answer for and so grounds no refusal. A role
-/// IAM reports no identity-based policy for at all states nothing about its permissions,
-/// so it is served — the rule the `operator_role_permission_evidence` suite covers.
+/// whose policy set this emulator could not READ states nothing about its permissions, so
+/// it is served — the rule the `operator_role_permission_evidence` suite covers.
 #[tokio::test]
 async fn a_create_is_refused_unless_iam_proves_the_operator_role_usable() {
     let wired = Wired::new();
