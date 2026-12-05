@@ -153,10 +153,12 @@ impl<Eng: Send + Sync + 'static> Service for ServedInCbor<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The same module the mounted service words a refusal through, so a refused request
-        // carries one sentence whichever encoding it arrived in.
+        // carries one sentence whichever encoding it arrived in. Like that seam, this one is
+        // handed no operation, so the clauses of the members one operation's input states
+        // differently from another's keep the form every input shares.
         match refusal {
             Refusal::Invalid(violations) => {
-                super::validation::refusal(violations, ::std::collections::HashMap::new)
+                super::validation::refusal(None, violations, ::std::collections::HashMap::new)
             }
             _ => None,
         }

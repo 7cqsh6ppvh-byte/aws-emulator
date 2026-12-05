@@ -2888,6 +2888,16 @@ pub fn implied_stream_mode(shard_count: Option<i32>) -> &'static str {
 pub const PROVISIONED_SHARD_COUNT_MESSAGE: &str =
     "ShardCount cannot be null when creating stream in PROVISIONED StreamMode";
 
+/// How `CreateStream` refuses a request that names a `RecordDistributionStrategy` for a stream
+/// whose capacity the CALLER provisions: the strategy "is only present for streams that use
+/// the on-demand capacity mode" (`StreamDescriptionSummary$RecordDistributionStrategy`), so the
+/// member is not one a provisioned create may carry. One sentence of FIXED text, like the two
+/// shard-count messages above — the member and the capacity mode that admits it are the only
+/// two things the refusal is about, and both are the same every time, so neither the strategy
+/// the request named nor the mode it is refused for is interpolated.
+pub const RECORD_DISTRIBUTION_STRATEGY_MODE_MESSAGE: &str =
+    "RecordDistributionStrategy can only be set for On-Demand streams";
+
 /// How an operation that only serves a provisioned stream refuses one whose shard count
 /// the service manages itself: "specifies that you tried to invoke this API for a data
 /// stream with the on-demand capacity mode. This API is only supported for data streams

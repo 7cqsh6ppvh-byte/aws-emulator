@@ -10,9 +10,9 @@
 //! operation over the same state, and is answered in the encoding it arrived in — a success,
 //! a modelled error and a refusal alike. A body value the member it is bound to cannot be
 //! read from is a SERIALIZATION fault rather than a constraint violation: `400`
-//! `SerializationException` whose capitalized `Message` quotes the value the request sent and
-//! names the type that value could not be converted to; a value that WAS read and then broke
-//! a declared rule stays this service's `ValidationException`.
+//! `SerializationException` whose capitalized `Message` names the CLASS of value the request
+//! sent and the modelled type that class could not be converted to; a value that WAS read and
+//! then broke a declared rule stays this service's `ValidationException`.
 //!
 //! The recorded flow this was derived from sends `DescribeStreamSummary`, `PutRecord` and
 //! `GetShardIterator` in the CBOR encoding and is a few rows of the tables below. The rows
@@ -652,15 +652,16 @@ struct Unreadable {
 
 /// RULE: a value the modelled member it is bound to cannot be read from never becomes a
 /// value, so it is refused at the deserialization layer with `400 SerializationException`
-/// whose capitalized `Message` quotes the value the request sent and names the type that
-/// value could not be converted to — in the encoding the request arrived in.
+/// whose capitalized `Message` names the CLASS of value the request sent and the modelled type
+/// that class could not be converted to — in the encoding the request arrived in.
 ///
 /// The rows differ along what the rule generalises over: the modelled type of the member
 /// (string, blob, integer), the class of value sent (text, number, flag), the operation, and
 /// the encoding — including the one class only CBOR has a form for, where the recorded case
-/// stands.
+/// stands. Two rows send DIFFERENT values of the same class at the same member and state the
+/// same sentence, because the sentence is about the class and never about the value.
 #[tokio::test]
-async fn an_unreadable_value_is_a_serialization_fault_naming_the_value_and_the_type() {
+async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_type() {
     let emulator = Emulator::new();
     let rows: &[Unreadable] = &[
         Unreadable {
@@ -668,14 +669,14 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_value_and_the_t
             representations: REPRESENTATIONS,
             operation: "DescribeStreamSummary",
             members: || vec![("StreamName", Member::Whole(12))],
-            message: "'12' can not be converted to a CharSequence",
+            message: "NUMBER_VALUE can not be converted to a String",
         },
         Unreadable {
             case: "a flag at a string member",
             representations: REPRESENTATIONS,
             operation: "DescribeStreamSummary",
             members: || vec![("StreamName", Member::Flag(true))],
-            message: "'true' can not be converted to a CharSequence",
+            message: "BOOLEAN_VALUE can not be converted to a String",
         },
         Unreadable {
             case: "a number at the stream name of a write",
@@ -688,7 +689,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_value_and_the_t
                     ("Data", Member::Bytes(b"payload".to_vec())),
                 ]
             },
-            message: "'-7' can not be converted to a CharSequence",
+            message: "NUMBER_VALUE can not be converted to a String",
         },
         Unreadable {
             // The recorded case: text where the blob of a write is carried as a byte string.
@@ -702,7 +703,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_value_and_the_t
                     ("Data", Member::text("notbytes")),
                 ]
             },
-            message: "'notbytes' can not be converted to a ByteBuffer",
+            message: "STRING_VALUE can not be converted to a Blob",
         },
         Unreadable {
             case: "a number at a blob member",
@@ -715,7 +716,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_value_and_the_t
                     ("Data", Member::Whole(5)),
                 ]
             },
-            message: "'5' can not be converted to a ByteBuffer",
+            message: "NUMBER_VALUE can not be converted to a Blob",
         },
         Unreadable {
             case: "text at an integer member",
@@ -727,7 +728,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_value_and_the_t
                     ("ShardCount", Member::text("two")),
                 ]
             },
-            message: "'two' can not be converted to an Integer",
+            message: "STRING_VALUE can not be converted to an Integer",
         },
         Unreadable {
             case: "a flag at an integer member",
@@ -739,7 +740,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_value_and_the_t
                     ("Limit", Member::Flag(false)),
                 ]
             },
-            message: "'false' can not be converted to an Integer",
+            message: "BOOLEAN_VALUE can not be converted to an Integer",
         },
         Unreadable {
             case: "a number past the width of an integer member",
@@ -751,7 +752,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_value_and_the_t
                     ("ShardCount", Member::Whole(i64::from(i32::MAX) + 1)),
                 ]
             },
-            message: "'2147483648' can not be converted to an Integer",
+            message: "NUMBER_VALUE can not be converted to an Integer",
         },
     ];
 
@@ -781,7 +782,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_value_and_the_t
             assert_eq!(
                 answer.body.text_at("Message"),
                 row.message,
-                "case {case}: expected the capitalized Message to state the value and the \
+                "case {case}: expected the capitalized Message to state the class and the \
                  type, got {:?}",
                 answer.body
             );

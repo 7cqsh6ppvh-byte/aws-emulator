@@ -7,12 +7,14 @@
 //! `ValidationException` with AWS's envelope — `<N> validation error(s) detected: ` over one
 //! clause per broken constraint — and a clause names the member's dotted path, the
 //! requirement it failed, and the value AS SUBMITTED: in full, with nothing elided or
-//! annotated. Three parts of that sentence are the service's own: a `@pattern` is quoted
-//! WITHOUT the `^`/`$` pair a model writes a whole-value match with and with every
-//! alternative the front door admits, an enumerated type's value set is listed in the order
+//! annotated. Three parts of that sentence are the service's own: a `@pattern` is quoted as
+//! the front door PUBLISHES it — which for every expression but the consumer-ARN grammar is
+//! without the `^`/`$` pair a model writes a whole-value match with, and with every
+//! alternative the front door admits — an enumerated type's value set is listed in the order
 //! the front door walks its own hash table of those values (neither the model's declaration
-//! order nor lexicographic), and the channel members' clauses — the channel's NAME and the
-//! channel's ARN — state no value at all, while every other member's clause, a `ConsumerARN`
+//! order nor lexicographic), and the clauses of the withheld members — the channel's NAME, the
+//! channel's ARN, the stream filter of a channel listing and a stream's record distribution
+//! strategy — state no value at all, while every other member's clause, a `ConsumerARN`
 //! included, echoes what was submitted. A
 //! collection is quoted as submitted, which for a collection the request carried NO element
 //! in is the empty rendering of its kind (`[]` for a list, `{}` for a map).
@@ -85,11 +87,11 @@ async fn refusal(emulator: &Emulator, case: &str, operation: &str, body: &Value)
     error_message(&response)
 }
 
-/// A `@pattern` requirement is quoted as the expression a value has to match — without the
-/// anchors the model writes the whole-value match with — and the clause's value half follows
-/// the member it is about.
+/// A `@pattern` requirement is quoted as the expression the front door publishes for that
+/// member — anchor-free where it publishes one so, and with the leading anchor where it
+/// publishes one anchored — and the clause's value half follows the member it is about.
 #[tokio::test]
-async fn a_pattern_requirement_is_quoted_without_the_models_anchors() {
+async fn a_pattern_requirement_is_quoted_as_the_front_door_publishes_it() {
     let emulator = Emulator::new();
     let malformed_resource = format!(
         "arn:aws:kinesis:{REGION}:{}:stream/",
@@ -159,13 +161,14 @@ async fn a_pattern_requirement_is_quoted_without_the_models_anchors() {
         ),
         (
             // The consumer's ARN is the contrast: an ARN member outside the withheld set is
-            // echoed like any other value.
+            // echoed like any other value, and the expression the front door publishes for it
+            // keeps the leading anchor of the whole-value match.
             "a consumer ARN that is no ARN at all",
             "DeregisterStreamConsumer",
             json!({ "ConsumerARN": "consumer-one" }),
             "Value 'consumer-one' at 'consumerARN' failed to satisfy constraint: Member must \
              satisfy regular expression pattern: \
-             (arn):aws.*:kinesis:.*:\\d{12}:.*stream\\/[a-zA-Z0-9_.-]+\\/consumer\\/\
+             ^(arn):aws.*:kinesis:.*:\\d{12}:.*stream\\/[a-zA-Z0-9_.-]+\\/consumer\\/\
              [a-zA-Z0-9_.-]+:[0-9]+"
                 .to_string(),
         ),
@@ -193,15 +196,29 @@ async fn a_pattern_requirement_is_quoted_without_the_models_anchors() {
     }
 }
 
+/// One row of the value-set table: a request whose enumerated member carries a value the type
+/// does not declare, and the clause it earns.
+struct OutOfSet {
+    case: &'static str,
+    operation: &'static str,
+    body: Value,
+    /// The member's dotted path, as a clause names it.
+    path: &'static str,
+    /// The value the request sent, and `None` where the member's clause states none.
+    value: Option<&'static str>,
+    /// The value set as a clause must list it.
+    listed: &'static str,
+}
+
 /// An enumerated type's value set is listed in AWS's order — the order the front door walks
 /// its own hash table of those values — whatever order the model declares its members in, and
-/// whichever member, operation and depth carries the value.
+/// whichever member, operation and depth carries the value; and the clause's value half
+/// follows the MEMBER, so the one enumerated member of the withheld set states none.
 #[tokio::test]
 async fn an_out_of_set_value_lists_the_value_set_in_aws_order() {
     let emulator = Emulator::new();
     let arn = stream_arn(REGION, "enum-order");
 
-    // (case, operation, body, member path, the rejected value, the set as it must be listed).
     // The sets the rows name are the model's own — `smithy_query(query="shape",
     // shape="com.amazonaws.kinesis#<Enum>")` declares StreamMode as [PROVISIONED, ON_DEMAND],
     // EncryptionType as [NONE, KMS], ShardIteratorType as [AT_SEQUENCE_NUMBER,
@@ -211,106 +228,125 @@ async fn an_out_of_set_value_lists_the_value_set_in_aws_order() {
     // RecordDistributionStrategy as [AUTO, USER_PARTITION_KEY] and ScalingType as
     // [UNIFORM_SCALING] — and are listed here in the one order the front door states, which
     // for two of them is the declaration's reverse and for two more is neither order.
-    let rows: Vec<(&str, &str, Value, &str, &str, &str)> = vec![
-        (
-            "a stream mode an update does not admit",
-            "UpdateStreamMode",
-            json!({ "StreamARN": arn, "StreamModeDetails": { "StreamMode": "BOGUS_MODE" } }),
-            "streamModeDetails.streamMode",
-            "BOGUS_MODE",
-            "[ON_DEMAND, PROVISIONED]",
-        ),
-        (
-            "a stream mode a create does not admit",
-            "CreateStream",
-            json!({
+    let rows: Vec<OutOfSet> = vec![
+        OutOfSet {
+            case: "a stream mode an update does not admit",
+            operation: "UpdateStreamMode",
+            body: json!({ "StreamARN": arn, "StreamModeDetails": { "StreamMode": "BOGUS_MODE" } }),
+            path: "streamModeDetails.streamMode",
+            value: Some("BOGUS_MODE"),
+            listed: "[ON_DEMAND, PROVISIONED]",
+        },
+        OutOfSet {
+            case: "a stream mode a create does not admit",
+            operation: "CreateStream",
+            body: json!({
                 "StreamName": "enum-order",
                 "StreamModeDetails": { "StreamMode": "on-demand" },
             }),
-            "streamModeDetails.streamMode",
-            "on-demand",
-            "[ON_DEMAND, PROVISIONED]",
-        ),
-        (
-            "an encryption type nothing encrypts with",
-            "StopStreamEncryption",
-            json!({ "StreamARN": arn, "EncryptionType": "AES256", "KeyId": "alias/aws/kinesis" }),
-            "encryptionType",
-            "AES256",
-            "[KMS, NONE]",
-        ),
-        (
-            "an iterator type naming no position",
-            "GetShardIterator",
-            json!({
+            path: "streamModeDetails.streamMode",
+            value: Some("on-demand"),
+            listed: "[ON_DEMAND, PROVISIONED]",
+        },
+        OutOfSet {
+            case: "an encryption type nothing encrypts with",
+            operation: "StopStreamEncryption",
+            body: json!({
+                "StreamARN": arn,
+                "EncryptionType": "AES256",
+                "KeyId": "alias/aws/kinesis",
+            }),
+            path: "encryptionType",
+            value: Some("AES256"),
+            listed: "[KMS, NONE]",
+        },
+        OutOfSet {
+            case: "an iterator type naming no position",
+            operation: "GetShardIterator",
+            body: json!({
                 "StreamName": "enum-order",
                 "ShardId": shard_id(0),
                 "ShardIteratorType": "SOMETIME",
             }),
-            "shardIteratorType",
-            "SOMETIME",
-            "[AFTER_SEQUENCE_NUMBER, LATEST, AT_TIMESTAMP, AT_SEQUENCE_NUMBER, TRIM_HORIZON]",
-        ),
-        (
+            path: "shardIteratorType",
+            value: Some("SOMETIME"),
+            listed: "[AFTER_SEQUENCE_NUMBER, LATEST, AT_TIMESTAMP, AT_SEQUENCE_NUMBER, \
+                     TRIM_HORIZON]",
+        },
+        OutOfSet {
             // A commitment status, two members deep, where the listing is the declaration's
             // reverse.
-            "a billing commitment status nothing admits",
-            "UpdateAccountSettings",
-            json!({ "MinimumThroughputBillingCommitment": { "Status": "NEGATIVE-1" } }),
-            "minimumThroughputBillingCommitment.status",
-            "NEGATIVE-1",
-            "[ENABLED, DISABLED]",
-        ),
-        (
-            "a lowercased billing commitment status",
-            "UpdateAccountSettings",
-            json!({ "MinimumThroughputBillingCommitment": { "Status": "enabled" } }),
-            "minimumThroughputBillingCommitment.status",
-            "enabled",
-            "[ENABLED, DISABLED]",
-        ),
-        (
+            case: "a billing commitment status nothing admits",
+            operation: "UpdateAccountSettings",
+            body: json!({ "MinimumThroughputBillingCommitment": { "Status": "NEGATIVE-1" } }),
+            path: "minimumThroughputBillingCommitment.status",
+            value: Some("NEGATIVE-1"),
+            listed: "[ENABLED, DISABLED]",
+        },
+        OutOfSet {
+            case: "a lowercased billing commitment status",
+            operation: "UpdateAccountSettings",
+            body: json!({ "MinimumThroughputBillingCommitment": { "Status": "enabled" } }),
+            path: "minimumThroughputBillingCommitment.status",
+            value: Some("enabled"),
+            listed: "[ENABLED, DISABLED]",
+        },
+        OutOfSet {
             // The widest set a nested member of this service carries, and the one whose
             // listing two pairs of its values decide between themselves.
-            "a shard filter naming no shard class",
-            "ListShards",
-            json!({ "StreamName": "enum-order", "ShardFilter": { "Type": "AT_SOME_SHARD" } }),
-            "shardFilter.type",
-            "AT_SOME_SHARD",
-            "[FROM_TIMESTAMP, AT_TIMESTAMP, AT_TRIM_HORIZON, AT_LATEST, FROM_TRIM_HORIZON, \
-             AFTER_SHARD_ID]",
-        ),
-        (
-            "a distribution strategy nothing distributes by",
-            "UpdateStreamRecordDistributionStrategy",
-            json!({
+            case: "a shard filter naming no shard class",
+            operation: "ListShards",
+            body: json!({ "StreamName": "enum-order", "ShardFilter": { "Type": "AT_SOME_SHARD" } }),
+            path: "shardFilter.type",
+            value: Some("AT_SOME_SHARD"),
+            listed: "[FROM_TIMESTAMP, AT_TIMESTAMP, AT_TRIM_HORIZON, AT_LATEST, \
+                     FROM_TRIM_HORIZON, AFTER_SHARD_ID]",
+        },
+        OutOfSet {
+            // The one enumerated member of the withheld set: the listing is the same and the
+            // clause states no value.
+            case: "a distribution strategy nothing distributes by",
+            operation: "UpdateStreamRecordDistributionStrategy",
+            body: json!({
                 "StreamARN": stream_arn(REGION, "enum-order"),
                 "RecordDistributionStrategy": "RANDOM",
             }),
-            "recordDistributionStrategy",
-            "RANDOM",
-            "[AUTO, USER_PARTITION_KEY]",
-        ),
-        (
+            path: "recordDistributionStrategy",
+            value: None,
+            listed: "[AUTO, USER_PARTITION_KEY]",
+        },
+        OutOfSet {
             // A set of ONE value is listed as the one value, there being nothing to order.
-            "a scaling type nothing scales by",
-            "UpdateShardCount",
-            json!({
+            case: "a scaling type nothing scales by",
+            operation: "UpdateShardCount",
+            body: json!({
                 "StreamName": "enum-order",
                 "TargetShardCount": 2,
                 "ScalingType": "NON_UNIFORM_SCALING",
             }),
-            "scalingType",
-            "NON_UNIFORM_SCALING",
-            "[UNIFORM_SCALING]",
-        ),
+            path: "scalingType",
+            value: Some("NON_UNIFORM_SCALING"),
+            listed: "[UNIFORM_SCALING]",
+        },
     ];
 
-    for (case, operation, body, path, value, listed) in rows {
+    for row in rows {
+        let OutOfSet {
+            case,
+            operation,
+            body,
+            path,
+            value,
+            listed,
+        } = row;
         let message = refusal(&emulator, case, operation, &body).await;
+        let subject = match value {
+            Some(value) => format!("Value '{value}' at '{path}'"),
+            None => format!("Value at '{path}'"),
+        };
         let clause = format!(
-            "Value '{value}' at '{path}' failed to satisfy constraint: Member must satisfy \
-             enum value set: {listed}"
+            "{subject} failed to satisfy constraint: Member must satisfy enum value set: \
+             {listed}"
         );
         assert_eq!(
             message,

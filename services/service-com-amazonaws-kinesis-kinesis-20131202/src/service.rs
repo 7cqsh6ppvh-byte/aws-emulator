@@ -384,7 +384,7 @@ fn stated_refusal<O: Operation>(
             quoting_the_submitted_collection(violation, echo)
         })
         .collect();
-    let stated = validation::refusal(&violations, || {
+    let stated = validation::refusal(Some(O::INPUT_SCHEMA), &violations, || {
         ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req).1
     })?;
     Some((violations, stated))
@@ -525,9 +525,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // An authentication refusal (HTTP 403) is not an input-constraint failure and keeps
         // the framework's wording.
+        //
+        // It is handed no OPERATION either, so the clauses of the members one operation's
+        // input states differently from another's keep the form every input shares
+        // (`validation::refusal`).
         match refusal {
             Refusal::Invalid(violations) => {
-                validation::refusal(violations, ::std::collections::HashMap::new)
+                validation::refusal(None, violations, ::std::collections::HashMap::new)
             }
             _ => None,
         }

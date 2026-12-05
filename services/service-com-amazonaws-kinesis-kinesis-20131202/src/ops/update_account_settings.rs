@@ -192,7 +192,10 @@ fn off_catalog_status(status: &str) -> UpdateAccountSettingsError {
         sensitive: false,
     };
     UpdateAccountSettingsErrorModeled::ValidationException(ValidationException {
-        message: crate::service::stated_constraint_message(&[violation]),
+        message: crate::service::stated_constraint_message(
+            crate::ops::types::UPDATE_ACCOUNT_SETTINGS_INPUT_SCHEMA,
+            &[violation],
+        ),
     })
     .into()
 }

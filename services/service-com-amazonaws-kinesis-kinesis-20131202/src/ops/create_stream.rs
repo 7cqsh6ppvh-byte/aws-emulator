@@ -364,13 +364,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The record distribution strategy is only supported for streams that use the
-        // on-demand capacity mode" (`CreateStreamInput$RecordDistributionStrategy`).
+        // on-demand capacity mode" (`CreateStreamInput$RecordDistributionStrategy`), so a
+        // create that names one for a provisioned stream is refused with the one FIXED
+        // sentence that rule has ([`crate::state::RECORD_DISTRIBUTION_STRATEGY_MODE_MESSAGE`]),
+        // naming neither the strategy the request carried nor the mode the create resolved to.
         if input.record_distribution_strategy.is_some() && !on_demand {
             audit(&akid, &region, "refused");
-            return Err(invalid_argument(format!(
-                "RecordDistributionStrategy is only supported for a {} stream",
-                crate::state::STREAM_MODE_ON_DEMAND
-            )));
+            return Err(invalid_argument(
+                crate::state::RECORD_DISTRIBUTION_STRATEGY_MODE_MESSAGE.to_string(),
+            ));
         }
 
         let created_at = ::std::time::SystemTime::now();
