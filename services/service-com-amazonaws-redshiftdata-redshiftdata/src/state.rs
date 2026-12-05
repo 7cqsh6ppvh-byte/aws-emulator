@@ -134,6 +134,10 @@ pub mod storage_blocks;
 /// is resolved by a keyed lookup instead of by enumerating their cross product.
 pub mod join_planning;
 
+/// How long one statement's work takes: the span a warehouse spends on the row
+/// combinations its predicates range over, which the execution is held for.
+pub mod statement_cost;
+
 /// The QUERY PLAN an `EXPLAIN` answers with: the steps the engine states for a
 /// statement, named in the warehouse's plan vocabulary, with each join carrying
 /// how the rows it needs are moved between the slices they are spread over.
@@ -1977,6 +1981,7 @@ fn run_sql(
         bound: guard.as_ref(),
         catalogue: Vec::new(),
         connection: ConnectionOutcome::default(),
+        combinations: 0,
     };
     let mut produced = Ok(Produced::Affected(0));
     if statements.len() > MAX_STATEMENTS_PER_SUBMISSION {
@@ -2014,6 +2019,17 @@ fn run_sql(
         if produced.is_err() {
             break;
         }
+    }
+    // The engine has the ANSWER; the submission's own work is not done until the
+    // row combinations its predicates range over have been: the join planning
+    // reached that answer by transposing an equality the warehouse can key
+    // neither side of, so the statement runs for as long as evaluating those
+    // combinations takes ([`statement_cost`]). A statement whose predicates
+    // range over nothing of the kind is not held at all, and neither is a
+    // submission that stopped at a failure, which did not do the work the rest
+    // of its plan carried.
+    if produced.is_ok() {
+        statement_cost::account_for_work(&guard, effects.combinations, started, timeout);
     }
     guard.disarm();
     let duration_nanos = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
@@ -2103,6 +2119,10 @@ struct RunEffects<'a> {
     catalogue: Vec<CatalogueEffect>,
     /// What they did to their connection.
     connection: ConnectionOutcome,
+    /// The row combinations the statements' predicates range over, which is the
+    /// work the submission asked the warehouse for and so how long it runs
+    /// ([`statement_cost`]).
+    combinations: u128,
 }
 
 impl RunEffects<'_> {
@@ -2267,12 +2287,18 @@ fn carry_out(
             schema: session_schema(database, plane, effects.scope.key()),
         },
     )?;
-    let translated = redshift_sql::translate(
-        read,
-        &database.schemas,
-        &effects.temp(),
-        &join_planning::EngineColumns::new(&database.connection),
-    );
+    // The work this statement asked the warehouse for is read off the planning:
+    // the row combinations the equalities it transposed range over, which is
+    // what the execution is held for ([`statement_cost`]). The engine's
+    // declarations are borrowed only while the statement is read, so the
+    // statement itself runs on the connection as it always did.
+    let (translated, combinations) = {
+        let columns = join_planning::EngineColumns::new(&database.connection);
+        let translated =
+            redshift_sql::translate(read, &database.schemas, &effects.temp(), &columns);
+        (translated, columns.combinations())
+    };
+    effects.combinations = effects.combinations.saturating_add(combinations);
     // Which statements CHANGE the database they run on: everything but a lock
     // and a transaction control, each of which acts on the connection rather
     // than on the data. A statement the engine answers with a result set read

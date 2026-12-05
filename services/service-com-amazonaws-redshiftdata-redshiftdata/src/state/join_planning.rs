@@ -19,6 +19,12 @@
 //! flipped. The statement runs with the same meaning and the engine plans it as
 //! the keyed join it is.
 //!
+//! Keying the join is what spares the ENGINE those comparisons; it does not
+//! spare the STATEMENT the work it asked for, which a warehouse really spends
+//! that time on. So an equality transposed here records the combinations it
+//! ranges over ([`DeclaredColumns::ranges_over`]), and the execution is held for
+//! as long as that work takes ([`super::statement_cost`]).
+//!
 //! Applied where it is EXACT and nowhere else. The terms it moves are integer
 //! literals and columns the relations declare with one of the warehouse's exact
 //! integer types, for which `x + y = z` and `x = z - y` admit exactly the same
@@ -29,7 +35,7 @@
 //! already key on: nothing is rewritten unless the rewrite is what lets the
 //! engine key the join.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::ops::ControlFlow;
 
@@ -51,13 +57,32 @@ pub fn declares_integer(declared: &str) -> bool {
     !declared.trim().is_empty() && TypeClass::of(declared) == TypeClass::Integer
 }
 
-/// What the engine declares about the columns of the relations a statement
-/// names, which is what decides whether transposing a term across an equality
-/// is exact.
+/// What the engine holds about the relations a statement names: what decides
+/// whether transposing a term across an equality is exact, how many rows each
+/// relation holds, and where the work a transposed equality ranges over is
+/// recorded.
 pub trait DeclaredColumns {
     /// Whether the relation held under the engine name `table` declares
     /// `column` with one of the warehouse's exact integer types.
     fn is_integer(&self, table: &str, column: &str) -> bool;
+
+    /// How many rows the relation held under the engine name `table` holds,
+    /// which is what the pairs a join of it ranges over are counted from.
+    ///
+    /// A plane that cannot count a relation's rows answers none, and a join of
+    /// it ranges over nothing this planning accounts for.
+    fn rows(&self, _table: &str) -> u64 {
+        0
+    }
+
+    /// Record that an equality this planning transposed ranges over
+    /// `combinations` row combinations — the work the warehouse itself has to
+    /// do for it, which keying the join is what spares the ENGINE
+    /// ([`super::statement_cost`]).
+    ///
+    /// Recorded by the plane that reports how long a statement RAN; one that
+    /// reports no such span has nothing to record and keeps the default.
+    fn ranges_over(&self, _combinations: u128) {}
 }
 
 /// The engine's own catalog, asked once per relation.
@@ -70,6 +95,10 @@ pub struct EngineColumns<'a> {
     /// The integer-typed columns of each relation already asked about, by
     /// lower-case relation name.
     integer: RefCell<HashMap<String, BTreeSet<String>>>,
+    /// How many rows each relation already counted holds, by the same name.
+    counted: RefCell<HashMap<String, u64>>,
+    /// The row combinations the equalities this planning transposed range over.
+    combinations: Cell<u128>,
 }
 
 impl<'a> EngineColumns<'a> {
@@ -78,7 +107,17 @@ impl<'a> EngineColumns<'a> {
         Self {
             connection,
             integer: RefCell::new(HashMap::new()),
+            counted: RefCell::new(HashMap::new()),
+            combinations: Cell::new(0),
         }
+    }
+
+    /// The row combinations the equalities this planning transposed range over,
+    /// summed over the statement: the work the statement submitted, which the
+    /// execution is held for ([`super::statement_cost`]).
+    #[must_use]
+    pub fn combinations(&self) -> u128 {
+        self.combinations.get()
     }
 
     /// Read the integer-typed columns of one relation off the engine, unless
@@ -112,6 +151,18 @@ impl<'a> EngineColumns<'a> {
 /// statement is planned.
 const MAX_PLANNED_RELATIONS: usize = 1_024;
 
+/// The most row combinations ONE statement records, however large the relations
+/// it joins and however many equalities of this kind it carries.
+///
+/// The product below is the caller's to grow — it is the rows the joined
+/// relations hold — so the quantity a statement can record is bounded here, as
+/// every other thing a statement can multiply in this module is
+/// ([`MAX_WALK_DEPTH`], [`MAX_TERMS`]). Far above the pairs a join of two
+/// relations an emulator holds ranges over, so what a real statement asked for
+/// is recorded as it is; the SPAN the execution is held for is bounded again,
+/// and in time, by [`super::statement_cost`].
+const MAX_RANGED_COMBINATIONS: u128 = 1_000_000_000_000;
+
 impl DeclaredColumns for EngineColumns<'_> {
     fn is_integer(&self, table: &str, column: &str) -> bool {
         let relation = table.to_ascii_lowercase();
@@ -121,6 +172,40 @@ impl DeclaredColumns for EngineColumns<'_> {
             .borrow()
             .get(&relation)
             .is_some_and(|columns| columns.contains(&column))
+    }
+
+    fn rows(&self, table: &str) -> u64 {
+        let relation = table.to_ascii_lowercase();
+        if let Some(counted) = self.counted.borrow().get(&relation) {
+            return *counted;
+        }
+        let quoted = table.replace('"', "\"\"");
+        // The engine's own count of the relation, read the way every other
+        // reader of it in this crate reads one; a relation it cannot count
+        // holds no rows this planning can charge for.
+        let counted = self
+            .connection
+            .query_row(&format!("SELECT count(*) FROM \"{quoted}\""), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .ok()
+            .and_then(|rows| u64::try_from(rows).ok())
+            .unwrap_or(0);
+        let mut held = self.counted.borrow_mut();
+        // Bounded exactly as the declarations above are.
+        if held.len() < MAX_PLANNED_RELATIONS {
+            held.insert(relation, counted);
+        }
+        counted
+    }
+
+    fn ranges_over(&self, combinations: u128) {
+        self.combinations.set(
+            self.combinations
+                .get()
+                .saturating_add(combinations)
+                .min(MAX_RANGED_COMBINATIONS),
+        );
     }
 }
 
@@ -290,6 +375,7 @@ fn transposed(expr: &Expr, scope: &Scope, columns: &dyn DeclaredColumns) -> Opti
     if named.len() != 2 {
         return None;
     }
+    let joined: Vec<&str> = named.iter().copied().collect();
     // The relation the lookup is keyed on has to be left ALONE on its side: one
     // bare column of it, which is what an engine can probe an index of.
     let keyed = named.into_iter().find(|relation| {
@@ -315,11 +401,32 @@ fn transposed(expr: &Expr, scope: &Scope, columns: &dyn DeclaredColumns) -> Opti
             ..term.clone()
         })
         .collect();
-    Some(Expr::BinaryOp {
+    let transposed = Expr::BinaryOp {
         left: Box::new(key),
         op: BinaryOperator::Eq,
         right: Box::new(sum(&rest)?),
-    })
+    };
+    // The equality as the caller WROTE it names both relations on one side, so a
+    // warehouse keys neither and evaluates one combination per pair of their
+    // rows. That is the work the statement asked for, whatever the rewrite below
+    // lets this engine do instead, so it is recorded before the rewrite is
+    // returned.
+    columns.ranges_over(combinations(&joined, scope, columns));
+    Some(transposed)
+}
+
+/// The row combinations a predicate over `joined` ranges over: one per
+/// combination of the rows those relations hold.
+fn combinations(joined: &[&str], scope: &Scope, columns: &dyn DeclaredColumns) -> u128 {
+    joined
+        .iter()
+        .fold(1_u128, |product, referred_to_as| {
+            let Some(table) = scope.get(*referred_to_as) else {
+                return 0;
+            };
+            product.saturating_mul(u128::from(columns.rows(table)))
+        })
+        .min(MAX_RANGED_COMBINATIONS)
 }
 
 /// Whether the engine can key this equality as the caller wrote it: one of its
