@@ -46,6 +46,23 @@
 //! ([`INTERFACE_ATTACH_LIFECYCLE`]), and the task is `PROVISIONING` until it is in place:
 //! Amazon ECS creates and attaches the volume before the task is launched.
 //!
+//! # What becomes of it when the task stops
+//!
+//! The volume is Amazon ECS's to manage for the life of the TASK it was created for ("one
+//! volume created for each task"), so the task reaching the terminal status is the end of it:
+//! `TaskManagedEBSVolumeTerminationPolicy$deleteOnTermination` is "whether the volume should
+//! be deleted on when the task stops. If a value of `true` is specified, Amazon ECS deletes
+//! the Amazon EBS volume on your behalf when the task goes into the `STOPPED` state. If no
+//! value is specified, the default value is `true` is used. When set to `false`, Amazon ECS
+//! leaves the volume in your account" ([`DEFAULT_DELETE_ON_TERMINATION`]). So Amazon ECS
+//! deletes the volume in the store that owns it — after which that service's own
+//! `DescribeVolumes` resolves the id no more, exactly as it resolves no other deleted volume —
+//! and a volume the policy LEAVES in the account is detached from the task instead, because a
+//! volume cannot stay attached to a task that no longer exists. Either way the attachment's
+//! own status says which
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::record_released_managed_ebs_volume`]),
+//! and it keeps the details it reported, as a stopped task's interface attachment does.
+//!
 //! LOCK ORDER: the pass below takes this store's lock, releases it, takes the Amazon EC2
 //! store's, releases that, and then takes this one's again to record what Amazon EC2 created
 //! — so no two store locks are ever held at once, the same contract
@@ -451,6 +468,80 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         });
         task.version += 1;
     }
+
+    /// Every managed Amazon EBS volume this store still holds for a task that has STOPPED:
+    /// the volume Amazon ECS created for that task, which it manages for the life of the
+    /// task, and whether the launch asked for it to be deleted with it.
+    ///
+    /// A task on its way out is not one of them: the volume is released once the task has
+    /// reached the terminal status, so a client watching the stop finds the volume it was
+    /// told about for as long as the task is still stopping. Nor is an attachment that was
+    /// never given a volume (the launch's volume was never created) or one this pass has
+    /// already released ([`AttachmentRecord::volume_released`]).
+    ///
+    /// A pass over the task map, which is bounded by [`MAX_TASKS`], so what one call costs
+    /// follows what the store HOLDS rather than anything in a request.
+    pub fn managed_volumes_awaiting_release(&self) -> Vec<ReleasedManagedVolume> {
+        self.tasks
+            .values()
+            .filter(|task| task.last_status == STATUS_STOPPED)
+            .flat_map(|task| {
+                task.attachments
+                    .iter()
+                    .filter(|attachment| attachment.is_managed_ebs_volume())
+                    .filter(|attachment| !attachment.volume_released())
+                    .filter_map(|attachment| {
+                        Some(ReleasedManagedVolume {
+                            task_arn: task.task_arn.clone(),
+                            attachment_id: attachment.id.clone(),
+                            volume_id: attachment.volume_id()?.to_string(),
+                            deletes_on_termination: attachment.deletes_volume_on_termination(),
+                        })
+                    })
+                    .collect::<Vec<ReleasedManagedVolume>>()
+            })
+            .collect()
+    }
+
+    /// Record that the volume one stopped task's attachment stood for has been released in
+    /// Amazon EC2 ([`settle_managed_ebs_volumes`]): the status that attachment reports is
+    /// what says so — [`ATTACHMENT_STATUS_DELETED`] for a volume that went with the task and
+    /// [`ATTACHMENT_STATUS_DETACHED`] for one Amazon ECS kept — and it is also what keeps a
+    /// later pass from releasing the same volume twice.
+    ///
+    /// The details are left as they stand: they are what a client reading a stopped task
+    /// resolves the volume it HELD by, exactly as the interface attachment of a stopped task
+    /// keeps the ones it reported ([`AttachmentRecord::begin_release`]).
+    ///
+    /// `Task$version`: "Every time a task experiences a change ... the version counter is
+    /// incremented" — the resource an attachment stood for being released is such a change.
+    pub fn record_released_managed_ebs_volume(
+        &mut self,
+        task_arn: &str,
+        attachment_id: &str,
+        deleted: bool,
+    ) {
+        let Some(task) = self.tasks.get_mut(task_arn) else {
+            return;
+        };
+        let Some(attachment) = task
+            .attachments
+            .iter_mut()
+            .find(|attachment| attachment.id == attachment_id)
+        else {
+            return;
+        };
+        if attachment.volume_released() {
+            return;
+        }
+        attachment.status = if deleted {
+            ATTACHMENT_STATUS_DELETED.to_string()
+        } else {
+            ATTACHMENT_STATUS_DETACHED.to_string()
+        };
+        attachment.next_status_due_at = None;
+        task.version += 1;
+    }
 }
 
 impl AttachmentRecord {
@@ -471,6 +562,27 @@ impl AttachmentRecord {
     /// details.
     pub fn volume_name(&self) -> Option<&str> {
         self.detail_value(ATTACHMENT_DETAIL_VOLUME_NAME)
+    }
+
+    /// Whether the volume this attachment stands for is DELETED when the task stops, read off
+    /// the detail the launch's own termination policy was recorded under
+    /// ([`ATTACHMENT_DETAIL_DELETE_ON_TERMINATION`]) rather than off the configuration again,
+    /// so the release and the attachment a client reads cannot disagree.
+    ///
+    /// An attachment carrying no such detail takes the documented default
+    /// ([`DEFAULT_DELETE_ON_TERMINATION`]), which is what a configuration stating no policy
+    /// asks for.
+    pub fn deletes_volume_on_termination(&self) -> bool {
+        self.detail_value(ATTACHMENT_DETAIL_DELETE_ON_TERMINATION)
+            .map_or(DEFAULT_DELETE_ON_TERMINATION, |policy| policy == "true")
+    }
+
+    /// Whether the volume this attachment stood for has already been released in Amazon EC2
+    /// ([`settle_managed_ebs_volumes`]), which is what its own status then reports: a volume
+    /// Amazon ECS deleted with the task is gone, and one it kept is no longer attached to a
+    /// task that no longer exists.
+    pub fn volume_released(&self) -> bool {
+        self.status == ATTACHMENT_STATUS_DELETED || self.status == ATTACHMENT_STATUS_DETACHED
     }
 
     /// The value the `Attachment$details` entry named `name` carries, and `None` when this
@@ -506,8 +618,29 @@ pub struct PendingManagedVolume {
     pub configuration: TaskManagedEBSVolumeConfiguration,
 }
 
+/// What ONE stopped task's managed Amazon EBS volume is owed in Amazon EC2: the volume
+/// itself, and whether the launch asked for it to go with the task.
+///
+/// Collected under this store's lock
+/// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::managed_volumes_awaiting_release`])
+/// and performed against the Amazon EC2 store under that store's own, so no two locks are
+/// held at once — the lock order the whole of this module keeps.
+#[derive(Debug, Clone)]
+pub struct ReleasedManagedVolume {
+    /// The task the volume was created for, which is the resource it is attached to.
+    pub task_arn: String,
+    /// `Attachment$id` of the attachment it stands for.
+    pub attachment_id: String,
+    /// The volume Amazon EC2 holds, as the attachment reported it.
+    pub volume_id: String,
+    /// Whether the volume is DELETED with the task
+    /// ([`AttachmentRecord::deletes_volume_on_termination`]), rather than detached and kept.
+    pub deletes_on_termination: bool,
+}
+
 /// Create in Amazon EC2 the managed Amazon EBS volume every task this store placed with a
-/// `configuredAtLaunch` volume is owed, and report each one on the attachment it stands for.
+/// `configuredAtLaunch` volume is owed, report each one on the attachment it stands for, and
+/// RELEASE the volume of every such task that has stopped.
 ///
 /// Called with NO guard of this service's store held, from the pass every operation that
 /// places a task takes and the clock pump drives ([`settle_task_launches`]): Amazon ECS
@@ -517,12 +650,25 @@ pub struct PendingManagedVolume {
 /// Nothing is created when the owning store cannot hold another volume: the attachment then
 /// reports the name, the role and the policy the launch supplied and no volume id, rather
 /// than naming a volume that does not exist.
+///
+/// The release is the other half of the same management: the volume is Amazon ECS's for the
+/// life of the TASK it was created for ("one volume created for each task"), so once that task
+/// has stopped the volume is deleted when the launch's termination policy says so
+/// ([`DEFAULT_DELETE_ON_TERMINATION`]) — `DescribeVolumes` then resolves it no more — and
+/// otherwise detached from the task and kept, because a volume cannot stay attached to a task
+/// that no longer exists ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::managed_volumes_awaiting_release`]).
 pub fn settle_managed_ebs_volumes<Eng: Send + Sync + 'static>(engine: &Eng) {
     let Some(state) = service_state(engine) else {
         return;
     };
-    let pending = state.lock().managed_volumes_awaiting_provisioning();
-    if pending.is_empty() {
+    let (pending, released) = {
+        let store = state.lock();
+        (
+            store.managed_volumes_awaiting_provisioning(),
+            store.managed_volumes_awaiting_release(),
+        )
+    };
+    if pending.is_empty() && released.is_empty() {
         return;
     }
     let Some(ec2_state) = ec2::service_state(engine) else {
@@ -530,6 +676,17 @@ pub fn settle_managed_ebs_volumes<Eng: Send + Sync + 'static>(engine: &Eng) {
     };
     let created: Vec<(PendingManagedVolume, String)> = {
         let mut ec2_store = ec2_state.lock();
+        // The volumes of tasks that have STOPPED go first, so the room they took in the
+        // owning store is free again before this pass creates one for a task that is
+        // starting.
+        for release in &released {
+            if release.deletes_on_termination {
+                ec2_store.remove_volume(&release.volume_id);
+            } else {
+                ec2_store
+                    .detach_volume_from_managed_resource(&release.volume_id, &release.task_arn);
+            }
+        }
         pending
             .into_iter()
             .filter_map(|wanted| {
@@ -537,12 +694,19 @@ pub fn settle_managed_ebs_volumes<Eng: Send + Sync + 'static>(engine: &Eng) {
             })
             .collect()
     };
-    if created.is_empty() {
+    if created.is_empty() && released.is_empty() {
         return;
     }
     let mut store = state.lock();
     for (wanted, volume_id) in created {
         store.record_managed_ebs_volume(&wanted.task_arn, &wanted.attachment_id, &volume_id);
+    }
+    for release in &released {
+        store.record_released_managed_ebs_volume(
+            &release.task_arn,
+            &release.attachment_id,
+            release.deletes_on_termination,
+        );
     }
 }
 

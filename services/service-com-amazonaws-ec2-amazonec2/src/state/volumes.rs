@@ -1738,6 +1738,43 @@ impl ComAmazonawsEc2Amazonec2State {
         true
     }
 
+    /// Take the attachment of the volume `volume_id` to the Amazon Web Services-managed
+    /// resource `associated_resource` down, for a volume a SERVICE of this account attached to
+    /// a resource of its own ([`Self::attach_volume_to_managed_resource`]), and answer whether
+    /// the volume held that attachment.
+    ///
+    /// The mirror of that attach, through the one writer of this move
+    /// ([`VolumeRecord::begin_detachment`]): such an attachment names no `InstanceId` and no
+    /// `Device` ("if the volume is attached to an Amazon Web Services-managed resource, this
+    /// parameter returns null"), so it is found by the resource it names
+    /// (`VolumeAttachment$AssociatedResource`) rather than by an instance of the account. The
+    /// attachment reads `detaching` from now and the clock owes its removal, exactly as
+    /// `ec2:DetachVolume` takes one down, after which the volume holds none and reports
+    /// `available`. `false` for a volume the account does not hold and for one holding no
+    /// attachment to that resource, so a caller cannot report a detach that removed nothing.
+    pub fn detach_volume_from_managed_resource(
+        &mut self,
+        volume_id: &str,
+        associated_resource: &str,
+    ) -> bool {
+        let now = Instant::now();
+        let Some(record) = self.volumes.get_mut(volume_id) else {
+            return false;
+        };
+        record.materialize_due_detachments(now);
+        record.materialize_due_attachments(now);
+        let Some(key) = record
+            .attachments_at(now)
+            .iter()
+            .find(|held| held.associated_resource.as_deref() == Some(associated_resource))
+            .map(VolumeRecord::attachment_key)
+        else {
+            return false;
+        };
+        record.begin_detachment(&key, now);
+        true
+    }
+
     /// Whether the volume `volume_id` holds an attachment to the instance `instance_id` at
     /// `device` at `now`.
     ///
