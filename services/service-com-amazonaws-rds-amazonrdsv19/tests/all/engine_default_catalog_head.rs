@@ -77,8 +77,7 @@ enum Line {
 /// The parameters the engine introduced in its 8.0 release line that fall inside the first
 /// page, each with the release that introduced it: the rows an 8.0-line family publishes and
 /// a 5.7-line family does not.
-const INTRODUCED_IN_8_0: [(&str, &str); 3] = [
-    ("activate_all_roles_on_login", "8.0.2"),
+const INTRODUCED_IN_8_0: [(&str, &str); 2] = [
     ("binlog_expire_logs_seconds", "8.0.1"),
     ("binlog_row_metadata", "8.0.1"),
 ];
@@ -90,8 +89,13 @@ const INTRODUCED_IN_8_0: [(&str, &str); 3] = [
 /// `MinimumEngineVersion` ([`INTRODUCED_IN`] is the other kind).
 ///
 /// Source: the published defaults of these families — the 5.7-line list carries no entry for
-/// the server's on-disk temporary-table choice, while the 8.0-line list carries it.
-const PUBLISHED_FROM_8_0: [(&str, &str); 1] = [("big_tables", "8.0")];
+/// the server's on-disk temporary-table choice, for the address the server listens on, or for
+/// the roles the later line activates on login, while the 8.0-line list carries all three.
+const PUBLISHED_FROM_8_0: [(&str, &str); 3] = [
+    ("activate_all_roles_on_login", "8.0"),
+    ("big_tables", "8.0"),
+    ("bind_address", "8.0"),
+];
 
 /// The parameters the engine DROPPED in its 8.4 release line, each with the release that
 /// dropped it: the rows every earlier family publishes and an 8.4-line family does not, the
@@ -113,6 +117,7 @@ const HEAD_8_0: [&str; PAGE] = [
     "back_log",
     "basedir",
     "big_tables",
+    "bind_address",
     "binlog_cache_size",
     "binlog_checksum",
     "binlog_error_action",
@@ -121,7 +126,6 @@ const HEAD_8_0: [&str; PAGE] = [
     "binlog_group_commit_sync_delay",
     "binlog_group_commit_sync_no_delay_count",
     "binlog_gtid_simple_recovery",
-    "binlog_max_flush_queue_time",
 ];
 
 /// The same page for a family of the 5.7 line: the same published order with the parameters
@@ -173,7 +177,7 @@ fn head(line: Line) -> Vec<&'static str> {
 
 /// The parameter that follows the 8.0 line's head, which is also the name the 8.4 line's
 /// removal pulls onto its own page.
-const AFTER_HEAD_8_0: &str = "binlog_order_commits";
+const AFTER_HEAD_8_0: &str = "binlog_max_flush_queue_time";
 
 /// The parameter that follows the head of `line`, so the page after the first page's
 /// `Marker` is asserted to continue the one ordered sequence.
@@ -181,7 +185,7 @@ fn after_head(line: Line) -> &'static str {
     match line {
         Line::Mysql5_7 => "binlog_stmt_cache_size",
         Line::Mysql8_0 | Line::Mariadb => AFTER_HEAD_8_0,
-        Line::Mysql8_4 => "binlog_row_image",
+        Line::Mysql8_4 => "binlog_order_commits",
     }
 }
 
@@ -216,7 +220,7 @@ type Declared = (
 /// catalog carries: a parameter the managed engine does not let a caller modify, an
 /// enumerated domain and a numeric range, a parameter the engine autosizes and so publishes
 /// no default for, and both apply types.
-const DECLARED: [Declared; 7] = [
+const DECLARED: [Declared; 8] = [
     (
         "allow-suspicious-udfs",
         APPLY_TYPE_STATIC,
@@ -230,7 +234,9 @@ const DECLARED: [Declared; 7] = [
         APPLY_TYPE_DYNAMIC,
         "integer",
         Some("1-65535"),
-        Some("1"),
+        // The published list states no value for the auto-increment pair, so no
+        // `ParameterValue` is reported for it.
+        None,
         true,
     ),
     (
@@ -250,6 +256,16 @@ const DECLARED: [Declared; 7] = [
         "string",
         None,
         Some("/rdsdbbin/mysql"),
+        false,
+    ),
+    (
+        // The address the managed service has its server listen on: it publishes no domain
+        // for an address, does not let a caller modify it, and carries no text for the entry.
+        "bind_address",
+        APPLY_TYPE_STATIC,
+        "string",
+        None,
+        Some("*"),
         false,
     ),
     (
@@ -383,25 +399,44 @@ async fn the_first_page_is_the_engines_first_published_defaults() {
         }
         for (published_from, from_line) in PUBLISHED_FROM_8_0 {
             let (removed, release) = REMOVED_IN_8_4[0];
-            assert_eq!(
-                published_from, removed,
-                "case {case:?}: both bounds below are about the one entry"
-            );
-            // The entry is bounded at BOTH ends: the published lists carry it from the 8.0
-            // line on and the engine dropped it in the 8.4 line, so exactly the lines in
-            // between publish it — and a family whose engine numbers its own releases
-            // against neither bound carries it either way.
+            // The published lists carry the entry from the 8.0 line on, so no earlier line
+            // publishes it; an entry the engine ALSO dropped later is published by the lines
+            // in between alone. A family whose engine numbers its own releases against
+            // neither bound carries it either way.
             let carried = walked_names.contains(&published_from);
-            let expected = matches!(line, Line::Mysql8_0 | Line::Mariadb);
+            let expected = if published_from == removed {
+                matches!(line, Line::Mysql8_0 | Line::Mariadb)
+            } else {
+                line != Line::Mysql5_7
+            };
             assert_eq!(
                 carried, expected,
                 "case {case:?}: the published lists carry {published_from} from the \
-                 {from_line} line on and the engine dropped it at {release}, got \
+                 {from_line} line on (and the engine dropped {removed} at {release}), got \
                  {walked_names:?}"
             );
         }
     }
 }
+
+/// Whether the published list of a family of `line` carries the entry `name`: an entry the
+/// lists only carry from the 8.0 line on is in no earlier line's list, and one the engine
+/// dropped later is in no list past that release ([`PUBLISHED_FROM_8_0`],
+/// [`REMOVED_IN_8_4`]). A family whose engine numbers its own releases is bounded by neither.
+fn publishes(line: Line, name: &str) -> bool {
+    if line == Line::Mariadb {
+        return true;
+    }
+    if line == Line::Mysql5_7 && PUBLISHED_FROM_8_0.iter().any(|(entry, _)| *entry == name) {
+        return false;
+    }
+    !(line == Line::Mysql8_4 && REMOVED_IN_8_4.iter().any(|(entry, _)| *entry == name))
+}
+
+/// The named rows the published list carries no text for, which therefore report no
+/// `Description` at all; see the crate's catalog for why an empty column is reported as an
+/// absent member.
+const NO_PUBLISHED_TEXT: [&str; 1] = ["bind_address"];
 
 /// Each named parameter reports the whole record its engine publishes for it, and a
 /// parameter the engine autosizes reports no `ParameterValue` at all rather than an empty
@@ -410,7 +445,7 @@ async fn the_first_page_is_the_engines_first_published_defaults() {
 async fn each_published_parameter_reports_its_own_declared_record() {
     let router = emulator();
 
-    for (family, _) in MYSQL_FAMILIES {
+    for (family, line) in MYSQL_FAMILIES {
         let case = format!("family {family}");
         // The named rows fall inside the published head, which the 8.0 line's own
         // additions push over one page boundary, so both pages of it are read.
@@ -418,6 +453,16 @@ async fn each_published_parameter_reports_its_own_declared_record() {
         let (second, _) = page(&router, &case, family, marker.as_deref()).await;
         let rows: Vec<Reported> = first.into_iter().chain(second).collect();
         for (name, apply_type, data_type, allowed_values, value, is_modifiable) in DECLARED {
+            // A row the published list of this family's line does not carry is reported by no
+            // page of it, which the first test is what asserts.
+            if !publishes(line, name) {
+                assert!(
+                    !rows.iter().any(|row| row.name == name),
+                    "case {case:?}: the published list of the {line:?} line does not carry \
+                     {name}"
+                );
+                continue;
+            }
             let row = rows
                 .iter()
                 .find(|row| row.name == name)
@@ -442,9 +487,11 @@ async fn each_published_parameter_reports_its_own_declared_record() {
                 "case {case:?}: {name} must report the record its engine publishes, got \
                  {found:?}"
             );
-            assert!(
+            assert_eq!(
                 row.description.as_ref().is_some_and(|text| !text.is_empty()),
-                "case {case:?}: {name} must report its Description, got {:?}",
+                !NO_PUBLISHED_TEXT.contains(&name),
+                "case {case:?}: {name} must report its Description unless the published list \
+                 carries none for it, got {:?}",
                 row.description
             );
         }

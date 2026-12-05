@@ -42,7 +42,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_engine_versions::all_versions_of;
 use crate::db_instances::{call, emulator, expect_error, expect_ok, optional_text, text};
-use crate::engine_default_parameters::{reported, Reported, DATA_TYPES};
+use crate::engine_default_parameters::{reported, Reported, DATA_TYPES, NO_PUBLISHED_VALUE};
 
 /// The operation under test.
 const ACTION: &str = "DescribeEngineDefaultClusterParameters";
@@ -200,9 +200,10 @@ async fn every_published_cluster_family_reports_its_engines_cluster_defaults() {
             );
             assert_eq!(
                 parameter.value.is_some(),
-                !names_an_iam_role(name),
+                !names_an_iam_role(name) && !NO_PUBLISHED_VALUE.contains(&name.as_str()),
                 "case {case:?}: {name} must report the value the cluster runs with unless its \
-                 value is an IAM role ARN the engine publishes no default for, got {:?}",
+                 value is an IAM role ARN the engine publishes no default for, or the \
+                 published list states no value for it, got {:?}",
                 parameter.value
             );
             assert!(

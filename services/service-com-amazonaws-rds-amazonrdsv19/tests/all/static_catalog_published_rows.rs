@@ -344,7 +344,7 @@ async fn a_create_is_held_to_the_documented_range_the_catalog_floor_does_not_wid
 /// `aurora_`/`aws_default_` role ARNs of its Amazon S3 and machine-learning integrations.
 const CLUSTER_LEVEL_SETTINGS: [&str; 6] = [
     "aurora_binlog_replication_max_yield_seconds",
-    "aurora_enable_zdr",
+    "aurora_full_double_precision_in_json",
     "aurora_load_from_s3_role",
     "aurora_parallel_query",
     "aws_default_lambda_role",

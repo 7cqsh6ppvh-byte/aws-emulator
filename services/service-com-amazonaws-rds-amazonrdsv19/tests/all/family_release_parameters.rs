@@ -99,11 +99,13 @@ struct Row {
 /// header for the sources.
 const ROWS: &[Row] = &[
     Row {
-        case: "a parameter the engine introduced in the line the family names",
+        case: "a parameter the published list of the earlier line does not carry",
         level: Level::Instance,
         family: "mysql8.0",
         parameter: "activate_all_roles_on_login",
-        introduced_in: Some("8.0.2"),
+        // The bound is the published CATALOG's rather than an engine release, so the entry
+        // names no introducing release and none is reported for it.
+        introduced_in: None,
         carried: true,
     },
     Row {
@@ -111,7 +113,7 @@ const ROWS: &[Row] = &[
         level: Level::Instance,
         family: "mysql5.7",
         parameter: "activate_all_roles_on_login",
-        introduced_in: Some("8.0.2"),
+        introduced_in: None,
         carried: false,
     },
     Row {
@@ -201,11 +203,11 @@ const ROWS: &[Row] = &[
         carried: true,
     },
     Row {
-        case: "a cluster parameter introduced in the later line",
+        case: "a cluster parameter the earlier line's published list does not carry",
         level: Level::Cluster,
         family: "aurora-mysql8.0",
         parameter: "activate_all_roles_on_login",
-        introduced_in: Some("8.0.2"),
+        introduced_in: None,
         carried: true,
     },
     Row {
@@ -213,7 +215,7 @@ const ROWS: &[Row] = &[
         level: Level::Cluster,
         family: "aurora-mysql5.7",
         parameter: "activate_all_roles_on_login",
-        introduced_in: Some("8.0.2"),
+        introduced_in: None,
         carried: false,
     },
     Row {

@@ -65,17 +65,29 @@ pub(crate) const DATA_TYPES: [&str; 4] = ["boolean", "float", "integer", "string
 /// published parameter must report the value its engine runs with — or, where the managed
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
-const NO_PUBLISHED_VALUE: [&str; 4] = [
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 6] = [
+    "auto_increment_increment",
+    "auto_increment_offset",
     "back_log",
     "completion_type",
     "concurrent_insert",
     "host_cache_size",
 ];
 
+/// The published parameters the list carries NO description for, and which therefore report
+/// no `Description` at all rather than the empty sentence: the MySQL-compatible engines'
+/// deprecated on-disk temporary-table switch and the address the managed server listens on,
+/// both rows the published list of the 8.0 release line carries without text. Every other
+/// published parameter must report its published sentence; these are the NAMED exceptions.
+///
+/// Source: recorded behaviour of those families' published defaults.
+pub(crate) const NO_PUBLISHED_DESCRIPTION: [&str; 2] = ["big_tables", "bind_address"];
+
 /// The published parameters whose reported value the managed SERVICE supplies rather than the
 /// engine's own build, and which a report therefore sources `system` with that value: the
 /// MySQL-compatible families' installation directory (`basedir`, whose value is the path the
-/// service installed the server in), the binary-log cache size its own default parameter
+/// service installed the server in), the binary-log cache
+/// size its own default parameter
 /// group pins, and the binary-log format that group pins (`MIXED`, where the engine's own
 /// build settles on row-based logging). Every other published parameter runs at the engine's
 /// own default and is sourced `engine-default`.
@@ -102,10 +114,12 @@ pub(crate) fn published_source(name: &str) -> &'static str {
 /// line that does carry it.
 ///
 /// Source: recorded behaviour of the MySQL families' published defaults — the 5.7-line list
-/// carries no entry for the server's on-disk temporary-table choice, while the 8.0-line list
-/// carries it and names no engine version for it. `pub(crate)` for the sibling suites that
-/// compare two lines of one engine.
-pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 1] = ["big_tables"];
+/// carries no entry for the server's on-disk temporary-table choice, for the address the
+/// server listens on, or for the roles the later line activates on login, while the 8.0-line
+/// list carries all three and names no engine version for any of them. `pub(crate)` for the
+/// sibling suites that compare two lines of one engine.
+pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 3] =
+    ["activate_all_roles_on_login", "big_tables", "bind_address"];
 
 /// The parameters the engine bounds by NOTHING it publishes, and which therefore report no
 /// `AllowedValues` at all: `basedir` is a path the managed service owns, so there is no
@@ -113,7 +127,7 @@ pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 1] = ["big_tables"];
 /// whole time-zone name table rather than an enumeration its published list carries. Every
 /// other published parameter must report the values it admits; these are the NAMED
 /// exceptions.
-const UNBOUNDED: [&str; 2] = ["basedir", "time_zone"];
+const UNBOUNDED: [&str; 3] = ["basedir", "bind_address", "time_zone"];
 
 /// One reported `<Parameter>`.
 ///
@@ -277,9 +291,11 @@ async fn every_published_family_reports_its_engines_defaults() {
                 "case {case:?}: {name} must never report an EMPTY value, got {:?}",
                 parameter.value
             );
-            assert!(
+            assert_eq!(
                 parameter.description.as_ref().is_some_and(|d| !d.is_empty()),
-                "case {case:?}: {name} must report a Description, got {:?}",
+                !NO_PUBLISHED_DESCRIPTION.contains(&name.as_str()),
+                "case {case:?}: {name} must report a Description unless it is one of \
+                 {NO_PUBLISHED_DESCRIPTION:?}, which report none, got {:?}",
                 parameter.description
             );
             assert!(

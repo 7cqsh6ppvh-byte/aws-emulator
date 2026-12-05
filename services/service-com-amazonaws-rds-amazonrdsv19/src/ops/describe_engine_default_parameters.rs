@@ -657,10 +657,14 @@ const REMOVED_PARAMETERS: &[(ParameterVocabulary, &str, &str)] = &[
 /// release the engine never named.
 ///
 /// Source: recorded behaviour of the MySQL-compatible families' published defaults, whose 5.7
-/// line's list carries no entry for the server's on-disk temporary-table choice while the 8.0
-/// line's does (and names no engine version for it).
-const CATALOG_PUBLISHED_FROM: &[(ParameterVocabulary, &str, &str)] =
-    &[(ParameterVocabulary::MysqlCompatible, "big_tables", "8.0")];
+/// line's list carries no entry for the server's on-disk temporary-table choice, for the
+/// address the server listens on, or for the roles the 8.0 line activates on login, while the
+/// 8.0 line's list carries all three (and names no engine version for any of them).
+const CATALOG_PUBLISHED_FROM: &[(ParameterVocabulary, &str, &str)] = &[
+    (ParameterVocabulary::MysqlCompatible, "activate_all_roles_on_login", "8.0"),
+    (ParameterVocabulary::MysqlCompatible, "big_tables", "8.0"),
+    (ParameterVocabulary::MysqlCompatible, "bind_address", "8.0"),
+];
 
 /// The release line from which the published list of a family of `engine` carries the entry
 /// `name`, or `None` for an entry every family's list carries
@@ -811,6 +815,12 @@ const MYSQL_CHARACTER_SETS: &str = "big5,dec8,cp850,hp8,koi8r,latin1,latin2,swe7
 /// Source: recorded behaviour of these engines' published defaults.
 const MYSQL_INSTALLATION_BASE_DIRECTORY: &str = "/rdsdbbin/mysql";
 
+/// The address the managed server listens on, as the value of the parameter that names it:
+/// every address of the host, which is the value the engine's own build settles on — the MySQL
+/// manual's "Server System Variables" gives this variable the default `*` — so the report
+/// carries it under `engine-default`.
+const MYSQL_LISTEN_ADDRESS: &str = "*";
+
 /// The domain the MySQL-compatible engines publish for the binary-log cache sizes, as their
 /// `AllowedValues` reports it: from the smallest cache the server admits up to the largest its
 /// 64-bit build does.
@@ -905,15 +915,18 @@ const MYSQL_BINLOG_CACHE_SIZES: &str = "4096-18446744073709547520";
 /// order the report is paginated in.
 pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
     parameter(
-        // Introduced in the 8.0 release line, so only a family of that line or a later one
-        // carries it ([`crate::state::family_carries_parameter`]).
+        // The published list of a family of the engine's 8.0 release line carries this entry
+        // and the lists of the earlier lines do not ([`CATALOG_PUBLISHED_FROM`]). That bound
+        // is the published CATALOG's rather than a release of the engine, so the record
+        // states no `MinimumEngineVersion` and none is reported
+        // ([`crate::state::engine_default_parameter_to_wire`]).
         "activate_all_roles_on_login",
         crate::state::APPLY_TYPE_DYNAMIC,
         "boolean",
         "0,1",
         "0",
         true,
-        "8.0.2",
+        "",
         // The published text of this parameter, which the cluster-level table of the same
         // engine already carries for it
         // (`super::describe_engine_default_cluster_parameters::MYSQL_CLUSTER_PARAMETERS`):
@@ -950,7 +963,10 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         crate::state::APPLY_TYPE_DYNAMIC,
         "integer",
         "1-65535",
-        "1",
+        // The published list states NO value for the auto-increment pair: the engine's own
+        // build settles both, so neither row reports a `ParameterValue` at all (see this
+        // table's docs on the empty `default_value` column).
+        "",
         true,
         "",
         "Intended for use with master-to-master replication, and can be used to control \
@@ -961,7 +977,7 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         crate::state::APPLY_TYPE_DYNAMIC,
         "integer",
         "1-65535",
-        "1",
+        "",
         true,
         "",
         "Determines the starting point for the AUTO_INCREMENT column value",
@@ -1041,9 +1057,31 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "boolean",
         "0,1",
         "0",
-        true,
+        // The managed engine keeps the deprecated on-disk temporary-table switch to itself,
+        // so a caller may not set it and a request that tries is refused rather than stored.
+        false,
         "",
-        "Whether all internal temporary tables are stored on disk rather than in memory.",
+        // The published list carries NO text for this entry, and an empty column is reported
+        // as no `Description` at all rather than as the empty sentence
+        // ([`crate::state::engine_default_parameter_to_wire`]).
+        "",
+    ),
+    parameter(
+        // The address the server listens on, whose published value is the engine's OWN
+        // default ([`MYSQL_LISTEN_ADDRESS`]) — the engine admits every address of the host
+        // unless something narrows it, and the managed service narrows nothing — so it is
+        // reported under `engine-default` rather than as a value the service supplies. The
+        // published lists carry it from the 8.0 line on ([`CATALOG_PUBLISHED_FROM`]), and
+        // carry no text and no domain for it, so neither member is reported.
+        "bind_address",
+        crate::state::APPLY_TYPE_STATIC,
+        "string",
+        "",
+        MYSQL_LISTEN_ADDRESS,
+        // The managed service does not let a caller move the address its server answers on.
+        false,
+        "",
+        "",
     ),
     parameter(
         "binlog_cache_size",
@@ -1168,8 +1206,12 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "1",
         true,
         "",
-        "Whether transactions are externalized in the same order they are written to the \
-         binary log.",
+        // The engine's own published description of the variable, which is the text these
+        // engines' published lists carry for it (the MySQL manual's "Server System
+        // Variables" states it per variable) rather than a re-wording of what the setting
+        // does.
+        "When this variable is enabled on a master (the default), transactions are \
+         externalized in the same order as they are written to the binary log.",
     ),
     parameter(
         "binlog_row_image",
@@ -1179,8 +1221,10 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "full",
         true,
         "",
-        "How much row image information is written to the binary log for row-based \
-         logging.",
+        // The engine's own published description of the variable; see
+        // `binlog_order_commits` above for the source of this and the next entry's text.
+        "For MySQL row-based replication, this variable determines how row images are \
+         written to the binary log.",
     ),
     parameter(
         // Introduced in the 8.0 release line.
@@ -1202,8 +1246,10 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "0",
         true,
         "",
-        "Whether the original query is written to the binary log in informational log \
-         events for row-based logging.",
+        // The engine's own published description of the variable, which names the release
+        // the informational events arrived in, as the published list writes it.
+        "When enabled, this variable causes a MySQL 5.6.2 or later server to write \
+         informational log events such as row query log events into its binary log.",
     ),
     parameter(
         "binlog_stmt_cache_size",

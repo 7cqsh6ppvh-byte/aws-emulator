@@ -327,6 +327,13 @@ pub(crate) fn engine_cluster_parameter_vocabulary(
 /// is bounded by no published domain and has no engine default, so its `allowed_values` and
 /// `default_value` columns are empty and the two members are reported absent.
 ///
+/// An `aurora_` setting of ONE instance is not one of them: how a DB instance of the cluster
+/// restarts — whether it keeps its client connections across the restart, and whether the
+/// readers restart together or at staggered times — is settled per instance and belongs to a DB
+/// parameter group, so this level publishes no entry for it. A name this catalog does not carry
+/// is still a setting of the engine ([`crate::state::engine_has_no_setting_named`]), so a
+/// caller may set it on a group; it is the published CLUSTER list it is not part of.
+///
 /// `minimum_engine_version` is the release of the engine's own version line that
 /// introduced the parameter, published only where that release is the same for every engine
 /// that shares this catalog. It is reported as `Parameter$MinimumEngineVersion` and it
@@ -341,15 +348,18 @@ pub(crate) fn engine_cluster_parameter_vocabulary(
 /// values, default value, modifiable, minimum engine version, description.
 pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
     parameter(
-        // Introduced in the engine's 8.0 release line, so a family of an earlier line does
-        // not carry it ([`crate::state::family_carries_parameter`]).
+        // The published list of a family of the engine's 8.0 release line carries this entry
+        // and the lists of the earlier lines do not, which is a bound on the published
+        // CATALOG rather than a release the entry names
+        // (`super::describe_engine_default_parameters::CATALOG_PUBLISHED_FROM`): the published
+        // record states no `MinimumEngineVersion` for it, so none is reported.
         "activate_all_roles_on_login",
         crate::state::APPLY_TYPE_DYNAMIC,
         "boolean",
         "0,1",
         "0",
         true,
-        "8.0.2",
+        "",
         "Automatically set all granted roles as active after the user has authenticated \
          successfully.",
     ),
@@ -430,28 +440,8 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "1",
         true,
         "",
-        "Compresses the replication payload the writer sends to the replicas of the \
-         cluster.",
-    ),
-    parameter(
-        "aurora_enable_staggered_replica_restart",
-        crate::state::APPLY_TYPE_DYNAMIC,
-        "boolean",
-        "0,1",
-        "1",
-        true,
-        "",
-        "Restarts the replicas of the cluster at staggered times rather than all at once.",
-    ),
-    parameter(
-        "aurora_enable_zdr",
-        crate::state::APPLY_TYPE_DYNAMIC,
-        "boolean",
-        "0,1",
-        "1",
-        true,
-        "",
-        "Preserves the client connections of a DB instance across a zero-downtime restart.",
+        "Enable compression of replication payloads to improve network bandwidth utilization \
+         between the master and Aurora replicas.",
     ),
     parameter(
         // The switch of the engine's ENHANCED binary log, published in the 8.0-line release
@@ -469,6 +459,22 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "Turns on the enhanced binary log for the DB cluster.",
     ),
     parameter(
+        // How the engine parses the floating-point numbers of a JSON document, published at
+        // the CLUSTER level because the parse applies to every instance of the cluster at
+        // once; the release it arrived in is the engine's own release string.
+        //
+        // Source: the recorded cluster-level defaults of the 5.7-compatible family, which
+        // report this entry with that release, the value below and this sentence.
+        "aurora_full_double_precision_in_json",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "0",
+        true,
+        "5.7.mysql_aurora.2.10.2",
+        "Enable parsing of floating point numbers in JSON documents with full precision",
+    ),
+    parameter(
         // Write forwarding from the secondary clusters of a global database: the parameters
         // of the WRITER are published under its own name per release line — the 5.7-line
         // engine publishes the `master` pair and the 8.0-line engine the `writer` pair — so
@@ -479,7 +485,9 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "1-86400",
         "60",
         true,
-        "",
+        // Write forwarding arrived in this release of the 5.7-compatible line, which is the
+        // earliest release the pair can apply to.
+        "5.7.mysql_aurora.2.08.1",
         "Number of seconds the writer waits for activity on a connection forwarded from a \
          secondary cluster before closing it.",
     ),
@@ -490,7 +498,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "0-90",
         "10",
         true,
-        "",
+        "5.7.mysql_aurora.2.08.1",
         "Upper limit, as a percentage of max_connections, on the connections the writer \
          uses for queries forwarded from secondary clusters.",
     ),
@@ -517,6 +525,23 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "8.0.mysql_aurora.3.01.0",
         "Upper limit, as a percentage of max_connections, on the connections the writer \
          uses for queries forwarded from secondary clusters.",
+    ),
+    parameter(
+        // The switch of the engine's lab mode, which turns on the features of the release that
+        // are not on by default; the server reads it at startup. Published at the CLUSTER
+        // level because lab mode is a property of the whole DB cluster.
+        //
+        // Source: the cluster-level rows of the Aurora MySQL parameter tables, as this
+        // catalog's own docs name them, which carry this entry and the one below for the
+        // 5.7-compatible release line.
+        "aurora_lab_mode",
+        crate::state::APPLY_TYPE_STATIC,
+        "boolean",
+        "0,1",
+        "0",
+        true,
+        "",
+        "Enable Aurora lab mode.",
     ),
     parameter(
         // An IAM role ARN rather than a value out of a domain: the engine publishes no
@@ -564,6 +589,19 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
          instance.",
     ),
     parameter(
+        // Whether the engine bounds the size of ONE temporary table rather than the storage
+        // the cluster gives all of them together; see `aurora_lab_mode` above for the source
+        // of both rows.
+        "aurora_tmptable_enable_per_table_limit",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "0",
+        true,
+        "",
+        "Enable the per-table size limit for temporary tables.",
+    ),
+    parameter(
         // A server system variable that applies to every instance of the cluster at once, so
         // it is published at the CLUSTER level; its published record is the engine's own, the
         // same one the per-instance catalog of this engine carries for it
@@ -573,7 +611,11 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         crate::state::APPLY_TYPE_DYNAMIC,
         "integer",
         "1-65535",
-        "1",
+        // The published list states NO value for the auto-increment pair: the engine's own
+        // build settles both, so neither row reports a `ParameterValue`
+        // (`super::describe_engine_default_parameters::MYSQL_PARAMETERS` carries the same
+        // record at the per-instance level — ONE parameter has ONE published record).
+        "",
         true,
         "",
         "Intended for use with master-to-master replication, and can be used to control \
@@ -584,7 +626,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         crate::state::APPLY_TYPE_DYNAMIC,
         "integer",
         "1-65535",
-        "1",
+        "",
         true,
         "",
         "Determines the starting point for the AUTO_INCREMENT column value",

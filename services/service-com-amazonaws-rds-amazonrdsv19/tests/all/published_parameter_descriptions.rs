@@ -159,7 +159,10 @@ const AT_BOTH_LEVELS: [(&str, &str); 2] = [
 
 /// The parameter-name filter this operation documents as its only supported filter, asking
 /// for exactly `name`.
-fn parameter_name_filter(name: &str) -> Vec<(String, String)> {
+///
+/// `pub(crate)` because the sibling suites read one named parameter out of the same door: one
+/// builder for that filter, not one per suite.
+pub(crate) fn parameter_name_filter(name: &str) -> Vec<(String, String)> {
     vec![
         (
             "Filters.Filter.1.Name".to_string(),

@@ -31,7 +31,9 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_instances::{call, emulator, expect_error, expect_ok, optional_text, text};
-use crate::engine_default_parameters::{published_source, reported, Reported};
+use crate::engine_default_parameters::{
+    published_source, reported, Reported, NO_PUBLISHED_DESCRIPTION,
+};
 
 /// The error code Amazon RDS answers a parameter value it cannot serve with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
@@ -256,9 +258,11 @@ async fn a_new_groups_parameter_report_publishes_each_parameters_declared_record
                 "case {case:?}: expected the declared record the family publishes, got \
                  {entry:?}"
             );
-            assert!(
+            assert_eq!(
                 entry.description.as_ref().is_some_and(|text| !text.is_empty()),
-                "case {case:?}: a published parameter reports its Description, got {:?}",
+                !NO_PUBLISHED_DESCRIPTION.contains(&spec.name),
+                "case {case:?}: a published parameter reports its Description unless the \
+                 published list carries none for it, got {:?}",
                 entry.description
             );
             // "ApplyMethod: indicates when to apply parameter updates" — and in a GROUP's

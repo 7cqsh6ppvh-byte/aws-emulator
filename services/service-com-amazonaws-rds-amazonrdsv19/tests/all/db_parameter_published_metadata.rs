@@ -97,11 +97,14 @@ const ROWS: &[MetadataRow] = &[
         carried_by_the_earlier_line: false,
     },
     MetadataRow {
+        // A row the published list of the earlier release line does not carry at all, and
+        // whose bound is the published CATALOG's rather than an engine release: no
+        // `MinimumEngineVersion` is published for it, so none is reported.
         case: "a row no issue cited",
         name: "activate_all_roles_on_login",
         description: "Automatically set all granted roles as active after the user has \
                       authenticated successfully.",
-        minimum_engine_version: Some("8.0.2"),
+        minimum_engine_version: None,
         carried_by_the_earlier_line: false,
     },
     MetadataRow {

@@ -38,7 +38,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_instances::{call, emulator, expect_error, expect_ok, subtrees, text, REGION};
 use crate::db_parameters::{create_group, describe, modify_in};
-use crate::engine_default_parameters::{published_source, reported, Reported, DATA_TYPES};
+use crate::engine_default_parameters::{
+    published_source, reported, Reported, DATA_TYPES, NO_PUBLISHED_DESCRIPTION,
+};
 
 /// The report under test.
 const ACTION: &str = "DescribeEngineDefaultParameters";
@@ -194,12 +196,14 @@ async fn every_published_family_publishes_its_instance_level_records() {
                 "case {case:?}: {name} must report whether a caller may set it, got {:?}",
                 parameter.is_modifiable
             );
-            assert!(
+            assert_eq!(
                 parameter
                     .description
                     .as_ref()
                     .is_some_and(|description| !description.is_empty()),
-                "case {case:?}: {name} must report the catalog's description, got {:?}",
+                !NO_PUBLISHED_DESCRIPTION.contains(&name.as_str()),
+                "case {case:?}: {name} must report the catalog's description unless the \
+                 published list carries none for it, got {:?}",
                 parameter.description
             );
             // The report is a discovery catalog, so the default it publishes for a parameter
