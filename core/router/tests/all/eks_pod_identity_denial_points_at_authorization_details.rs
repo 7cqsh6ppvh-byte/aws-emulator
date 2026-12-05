@@ -198,7 +198,7 @@ async fn authorization_details(router: &MultiServiceRouter, authorization_id: &s
 
 /// `POST /clusters/{cluster}/assume-role-for-pod-identity` with `token`: the exchange the
 /// EKS Pod Identity Agent makes, answered as the credential's access key id, the ARN of the
-/// session it speaks for and that session's unique id.
+/// permanent IAM role the answer reports it authenticates to, and that session's unique id.
 async fn exchange(
     router: &MultiServiceRouter,
     case: &str,
@@ -230,15 +230,15 @@ async fn exchange(
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the exchange must vend credentials, got {text}"))
         .to_string();
-    let session_arn = body["assumedRoleUser"]["arn"]
+    let reported_role_arn = body["assumedRoleUser"]["arn"]
         .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: the exchange must report the session, got {text}"))
+        .unwrap_or_else(|| panic!("case {case:?}: the exchange must report the role, got {text}"))
         .to_string();
     let assume_role_id = body["assumedRoleUser"]["assumeRoleId"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the exchange must report the id, got {text}"))
         .to_string();
-    (access_key_id, session_arn, assume_role_id)
+    (access_key_id, reported_role_arn, assume_role_id)
 }
 
 /// Program `associations` into the cluster's pod identity plane, as the EKS control plane
@@ -477,14 +477,22 @@ async fn a_pod_identity_refusal_points_at_the_authorization_details_of_that_requ
     for (index, row) in rows.iter().enumerate() {
         let service_account = format!("pointer-{index}");
         let token = pod_token(&engine, &service_account, &format!("{service_account}-pod"));
-        let (access_key_id, session_arn, assume_role_id) =
+        let (access_key_id, reported_role_arn, assume_role_id) =
             exchange(&router, row.case, CLUSTER, &token).await;
         let role_name = format!("pod-identity-pointer-{index}");
-        assert!(
-            session_arn.starts_with(&format!("arn:aws:sts::{account}:assumed-role/{role_name}/")),
-            "case {:?}: expected a session of the association's role, got {session_arn:?}",
+        assert_eq!(
+            reported_role_arn,
+            format!("arn:aws:iam::{account}:role/{role_name}"),
+            "case {:?}: expected the permanent IAM role ARN of the association's role, got \
+             {reported_role_arn:?}",
             row.case
         );
+        // The identity a request signed with that session is judged as: the role it speaks
+        // for and the session name the reported id names, which a refusal names it by.
+        let session_name = assume_role_id
+            .split_once(':')
+            .map_or("", |(_role_id, name)| name);
+        let session_arn = format!("arn:aws:sts::{account}:assumed-role/{role_name}/{session_name}");
 
         let params: Vec<(&str, &str)> = row
             .params

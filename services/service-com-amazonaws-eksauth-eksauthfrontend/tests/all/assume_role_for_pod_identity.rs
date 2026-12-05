@@ -333,22 +333,17 @@ async fn every_seeded_association_exchanges_its_token_for_credentials_from_state
             "case {seed:?}: expected a UUID after the pod name, got {uuid:?}"
         );
 
-        // `assumedRoleUser.arn` is the ARN of the SESSION the exchange vended — what AWS
-        // reports for an assumed-role identity — not the ARN of the role, which the
-        // caller already holds on the association: the credentials ARE a session of that
-        // role, so they speak under its assumed-role identity.
-        let role_name = seed
-            .role_arn
-            .rsplit_once('/')
-            .map(|(_path, name)| name)
-            .unwrap_or_default();
+        // `assumedRoleUser` is "an object with the permanent IAM role identity and the
+        // temporary session name", and this member is the PERMANENT half: "the ARN of the
+        // IAM role that the temporary credentials authenticate to". So it is the
+        // association's role ARN exactly as the association names it — path and all — and
+        // never the `sts` assumed-role identity of the session, which the temporary half
+        // (`assumeRoleId`) already carries.
         assert_eq!(
             body["assumedRoleUser"]["arn"].as_str(),
-            Some(
-                format!("arn:aws:sts::000000000000:assumed-role/{role_name}/{session_name}")
-                    .as_str()
-            ),
-            "case {seed:?}: expected the session's assumed-role ARN, got {}",
+            Some(association.role_arn.as_str()),
+            "case {seed:?}: expected the permanent IAM role ARN {:?}, got {}",
+            association.role_arn,
             body["assumedRoleUser"]["arn"]
         );
 

@@ -46,7 +46,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::eks_pod_identity_credentials_are_scoped_to_the_role::{
     create_role, exchange, kubernetes_client, pod_bound_token, provisioned_kubeconfig,
-    served_origin, NAMESPACE,
+    served_origin, session_arn, NAMESPACE,
 };
 use crate::eks_wire::{cluster_body, ec2, eks, iam_as, role_arn, send};
 use crate::iam_authorization_details_pointer::assert_identity_refusal;
@@ -344,14 +344,17 @@ fn a_pod_identity_refusal_points_at_authorization_details_that_resolve() {
                     &service_account,
                     &format!("{service_account}-pod"),
                 );
-                let (access_key_id, session_arn) =
+                let (access_key_id, reported_role_arn, session_name) =
                     exchange(&router, &runtime, case, cluster, &token);
-                let session_name = session_arn
-                    .rsplit_once('/')
-                    .map(|(_, name)| name.to_string())
-                    .unwrap_or_else(|| {
-                        panic!("case {case:?}: the exchange must report a session ARN, got {session_arn:?}")
-                    });
+                assert_eq!(
+                    reported_role_arn,
+                    role_arn(&role_name),
+                    "case {case:?}: the exchange must report the permanent IAM role ARN the \
+                     credentials authenticate to, got {reported_role_arn:?}"
+                );
+                // The identity the session SIGNS as, which a refusal of its request names it
+                // by — the role identity the exchange reports and the session name it reports.
+                let session_arn = session_arn(&role_name, &session_name);
 
                 // The call the pod then makes with that credential.
                 let answered = iam_as(&router, &runtime, &access_key_id, row.action, &[]);

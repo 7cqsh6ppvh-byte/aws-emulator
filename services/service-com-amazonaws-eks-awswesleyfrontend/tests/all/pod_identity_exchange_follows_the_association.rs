@@ -252,9 +252,23 @@ fn assert_session_of(
         "assumedRoleUser.arn",
         &answer.body["assumedRoleUser"]["arn"],
     );
+    // The permanent IAM role identity of the role the credentials authenticate to, which is
+    // that role's own ARN — the session half of the pair is `assumeRoleId`.
+    assert_eq!(
+        assumed, expected_role_arn,
+        "case {case:?}: the answer must name the IAM role {expected_role_arn}, got {assumed:?}"
+    );
+    let assume_role_id = str_member(
+        case,
+        "assumedRoleUser.assumeRoleId",
+        &answer.body["assumedRoleUser"]["assumeRoleId"],
+    );
     assert!(
-        assumed.contains(&format!("assumed-role/{role_name}/")),
-        "case {case:?}: the answer must name a session of {role_name}, got {assumed:?}"
+        assume_role_id
+            .split_once(':')
+            .is_some_and(|(role_id, session_name)| !role_id.is_empty() && !session_name.is_empty()),
+        "case {case:?}: the answer must name the session of {role_name} as the role's id, a \
+         colon and the session name, got {assume_role_id:?}"
     );
     session.access_key_id
 }

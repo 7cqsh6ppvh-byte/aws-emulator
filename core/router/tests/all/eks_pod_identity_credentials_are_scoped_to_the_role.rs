@@ -445,14 +445,15 @@ pub(crate) fn pod_bound_token(
 }
 
 /// Exchange `token` at `AssumeRoleForPodIdentity`, and answer the access key id of the
-/// session with the ARN that session is reported under.
+/// session, the ARN of the permanent IAM role the answer reports it authenticates to, and
+/// the role session name the answer's `assumeRoleId` names.
 pub(crate) fn exchange(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     case: &str,
     cluster: &str,
     token: &str,
-) -> (String, String) {
+) -> (String, String, String) {
     let answer = send(
         router,
         runtime,
@@ -470,11 +471,23 @@ pub(crate) fn exchange(
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no credentials in {}", answer.text))
         .to_string();
-    let session_arn = answer.body["assumedRoleUser"]["arn"]
+    let reported_role_arn = answer.body["assumedRoleUser"]["arn"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no assumedRoleUser in {}", answer.text))
         .to_string();
-    (access_key_id, session_arn)
+    // "A unique identifier that contains the role ID, a colon (:), and the role session
+    // name" — so the session name is the half after the colon.
+    let session_name = answer.body["assumedRoleUser"]["assumeRoleId"]
+        .as_str()
+        .and_then(|id| id.split_once(':').map(|(_role_id, name)| name.to_string()))
+        .unwrap_or_else(|| panic!("case {case:?}: no assumeRoleId in {}", answer.text));
+    (access_key_id, reported_role_arn, session_name)
+}
+
+/// The `sts` assumed-role identity of the session `session_name` of the role `role_name`,
+/// which is the principal a refusal of a request signed with that session names.
+pub(crate) fn session_arn(role_name: &str, session_name: &str) -> String {
+    format!("arn:aws:sts::{ACCOUNT}:assumed-role/{role_name}/{session_name}")
 }
 
 /// RULE: a client that does the documented thing — build a kubeconfig out of
@@ -594,15 +607,17 @@ fn a_pod_identity_credential_from_the_published_endpoint_carries_the_roles_permi
                     &service_account,
                     &format!("{service_account}-pod"),
                 );
-                let (access_key_id, session_arn) =
+                let (access_key_id, reported_role_arn, session_name) =
                     exchange(&router, &runtime, case, cluster, &token);
-                assert!(
-                    session_arn.starts_with(&format!(
-                        "arn:aws:sts::{ACCOUNT}:assumed-role/{role_name}/"
-                    )),
-                    "case {case:?}: the exchange must report a session of the association's \
-                     role, got {session_arn:?}"
+                assert_eq!(
+                    reported_role_arn,
+                    role_arn(&role_name),
+                    "case {case:?}: the exchange must report the permanent IAM role ARN the \
+                     credentials authenticate to, got {reported_role_arn:?}"
                 );
+                // The identity that session signs AS, which is not what the exchange reports:
+                // the role identity it reports and the session name it reports make it.
+                let session_arn = session_arn(&role_name, &session_name);
 
                 // The call the pod then makes with that credential.
                 let listed = iam_as(&router, &runtime, &access_key_id, "ListRoles", &[]);

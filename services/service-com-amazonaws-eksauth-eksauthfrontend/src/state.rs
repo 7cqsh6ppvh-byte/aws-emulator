@@ -1306,6 +1306,8 @@ pub struct PodIdentitySession {
     pub expiration: SystemTime,
     pub cluster_name: String,
     pub association_id: String,
+    /// The permanent IAM role the vended session speaks for: the role at the end of the
+    /// chain, which is the association's target role where it chains into one.
     pub assumed_role_arn: String,
     pub assume_role_id: String,
     pub namespace: String,

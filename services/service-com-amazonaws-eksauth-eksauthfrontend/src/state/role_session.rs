@@ -20,16 +20,21 @@
 //! out a session that speaks for nobody, and every service would serve it as the ambient
 //! identity — which can do anything.
 //!
-//! Two values follow from the session rather than from this service's own records:
+//! The answer reports that pair as one PERMANENT half and one TEMPORARY half, and both
+//! follow from the role the session was minted of rather than from the request:
 //!
-//! * `assumedRoleUser.arn` is the ARN of the SESSION,
-//!   `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`, which is
-//!   what AWS reports for an assumed-role identity — not the ARN of the role, which is the
-//!   `roleArn` the caller already holds on the association;
-//! * `assumedRoleUser.assumeRoleId` is "a unique identifier that contains the role ID, a
-//!   colon (:), and the role session name", so the role's OWN id is its first half: IAM's
-//!   id for the role when the account holds one, and the id this service minted for the
-//!   role otherwise ([`ComAmazonawsEksauthEksauthfrontendState::role_ids`]).
+//! * `assumedRoleUser.arn` is "the ARN of the IAM role that the temporary credentials
+//!   authenticate to" — the permanent half — so it is the ARN of the role the session
+//!   SPEAKS FOR, the target role where the association chains into one, spelled exactly as
+//!   the record that names that role spells it. The ARN of the session itself,
+//!   `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`, is the
+//!   identity the credential resolves to everywhere a request it signs is judged, and is
+//!   NOT what this member carries;
+//! * `assumedRoleUser.assumeRoleId` is the temporary half, "a unique identifier that
+//!   contains the role ID, a colon (:), and the role session name", so the role's OWN id is
+//!   its first half: IAM's id for the role when the account holds one, and the id this
+//!   service minted for the role otherwise
+//!   ([`ComAmazonawsEksauthEksauthfrontendState::role_ids`]).
 //!
 //! The session also carries the pod identity SESSION TAGS ([`session_tags`]) and the
 //! association's session policy, so an ABAC policy conditioned on
@@ -135,7 +140,13 @@ pub struct VendedSession {
     pub secret_access_key: String,
     pub session_token: String,
     pub expires_at: SystemTime,
-    /// `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`.
+    /// The ARN of the PERMANENT IAM role the session speaks for — the role at the END of
+    /// the chain, as the record naming it spells it — which is what the answer reports as
+    /// the role "the temporary credentials authenticate to".
+    pub role_arn: String,
+    /// `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`: the
+    /// identity of the SESSION, which is what a request signed with this credential is
+    /// judged as, not the role identity the answer reports.
     pub assumed_role_user_arn: String,
     /// `<role id>:<session name>`.
     pub assume_role_id: String,
@@ -313,6 +324,7 @@ fn mint<Eng: Send + Sync + 'static>(
         secret_access_key: minted.credentials.secret_access_key,
         session_token: minted.credentials.session_token,
         expires_at: minted.session.expires_at,
+        role_arn: role.arn.clone(),
         assumed_role_user_arn,
         assume_role_id,
     })

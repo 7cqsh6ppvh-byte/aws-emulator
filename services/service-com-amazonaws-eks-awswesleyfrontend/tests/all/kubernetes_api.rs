@@ -1046,10 +1046,12 @@ async fn a_pod_bound_token_is_exchanged_for_the_associated_role() {
             "case {label:?}: the exchange reports the pod identity audience, got {:?}",
             exchanged.body
         );
-        // The credentials ARE a session of the associated role: `assumedRoleUser` names
-        // that session, and the session itself is recorded where every service resolves a
-        // temporary credential's principal — carrying the pod identity session tags, so a
-        // policy conditioned on `aws:PrincipalTag/<key>` decides what the pod may do.
+        // The credentials ARE a session of the associated role: `assumedRoleUser` names the
+        // permanent IAM role identity of that role ("the ARN of the IAM role that the
+        // temporary credentials authenticate to") beside the temporary session name, and the
+        // session itself is recorded where every service resolves a temporary credential's
+        // principal — carrying the pod identity session tags, so a policy conditioned on
+        // `aws:PrincipalTag/<key>` decides what the pod may do.
         let assume_role_id = exchanged.body["assumedRoleUser"]["assumeRoleId"]
             .as_str()
             .unwrap_or_default()
@@ -1058,12 +1060,16 @@ async fn a_pod_bound_token_is_exchanged_for_the_associated_role() {
             .split_once(':')
             .map(|(_role_id, name)| name.to_string())
             .unwrap_or_default();
+        assert!(
+            !session_name.is_empty(),
+            "case {label:?}: the exchange names the session the credentials speak under, got \
+             {assume_role_id:?}"
+        );
         assert_eq!(
             exchanged.body["assumedRoleUser"]["arn"],
-            serde_json::json!(format!(
-                "arn:aws:sts::000000000000:assumed-role/PodIdentityRole/{session_name}"
-            )),
-            "case {label:?}: the exchange names the session of the associated role, got {:?}",
+            serde_json::json!(ROLE_ARN),
+            "case {label:?}: the exchange names the permanent IAM role of the association, got \
+             {:?}",
             exchanged.body
         );
         let access_key_id = exchanged.body["credentials"]["accessKeyId"]

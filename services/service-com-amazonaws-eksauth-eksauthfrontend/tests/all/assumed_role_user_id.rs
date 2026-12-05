@@ -71,7 +71,8 @@ impl Reply {
             .unwrap_or_default()
     }
 
-    /// `assumedRoleUser.arn`, as the response reports it.
+    /// `assumedRoleUser.arn`, as the response reports it: the ARN of the permanent IAM
+    /// role the vended session speaks for.
     fn assumed_role_user_arn(&self) -> &str {
         self.body["assumedRoleUser"]["arn"].as_str().unwrap_or_default()
     }
@@ -151,7 +152,10 @@ pub(crate) async fn iam_call(
 
 /// Create the role `name` with `trust` as its trust policy, and answer the role id IAM
 /// minted for it.
-async fn create_role(harness: &Harness, name: &str, trust: &str) -> String {
+///
+/// `pub(crate)` for the same reason as [`iam_call`]: a sibling suite needs roles IAM really
+/// holds, and the ids IAM minted for them, too.
+pub(crate) async fn create_role(harness: &Harness, name: &str, trust: &str) -> String {
     let body = iam_call(
         harness,
         "CreateRole",
@@ -174,12 +178,14 @@ async fn set_trust_policy(harness: &Harness, name: &str, trust: &str) {
 }
 
 /// The ARN of the role `name` in the account this emulator keeps IAM records for.
-fn role_arn(name: &str) -> String {
+/// `pub(crate)` for the same reason as [`iam_call`].
+pub(crate) fn role_arn(name: &str) -> String {
     format!("arn:aws:iam::{}:role/{name}", engine::emulator_account_id())
 }
 
 /// A trust policy admitting `sts:AssumeRole` to `principal`, with no condition at all.
-fn open_trust_policy(principal: &str) -> String {
+/// `pub(crate)` for the same reason as [`iam_call`].
+pub(crate) fn open_trust_policy(principal: &str) -> String {
     serde_json::json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -327,12 +333,11 @@ const CHAIN_ROWS: &[ChainRow] = &[
 /// (`AccessDeniedException` `@httpError(400)`).
 const ACCESS_DENIED_VERDICT: &str = "400 AccessDeniedException";
 
-/// The session name an assumed-role ARN names: everything after its last `/`.
-fn session_name_of(assumed_role_user_arn: &str) -> &str {
-    assumed_role_user_arn
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
+/// The role session name an assumed-role user id names: everything after its colon.
+fn session_name_of(assume_role_id: &str) -> &str {
+    assume_role_id
+        .split_once(':')
+        .map_or("", |(_role_id, session_name)| session_name)
 }
 
 /// One association as the control plane published it, for `program` below.
@@ -446,7 +451,7 @@ async fn one_assumed_role_user_id_answers_the_trust_policy_and_the_response() {
         "case {DIRECT_SERVICE_ACCOUNT:?}: expected the exchange to be served, got {:?}",
         direct.raw
     );
-    let direct_session = session_name_of(direct.assumed_role_user_arn()).to_string();
+    let direct_session = session_name_of(direct.assume_role_id()).to_string();
     assert_eq!(
         direct.assume_role_id(),
         format!("{association_role_id}:{direct_session}"),
@@ -479,7 +484,7 @@ async fn one_assumed_role_user_id_answers_the_trust_policy_and_the_response() {
             "case {:?}: expected the chain to be admitted, got {:?}",
             row.case, reply.raw
         );
-        let session = session_name_of(reply.assumed_role_user_arn()).to_string();
+        let session = session_name_of(reply.assume_role_id()).to_string();
         assert_eq!(
             reply.assume_role_id(),
             format!("{target_role_id}:{session}"),
@@ -490,8 +495,8 @@ async fn one_assumed_role_user_id_answers_the_trust_policy_and_the_response() {
         );
         assert_eq!(
             reply.assumed_role_user_arn(),
-            format!("arn:aws:sts::{account}:assumed-role/{}/{session}", row.target_role),
-            "case {:?}: expected the ARN of that session of the target role, got {:?}",
+            role_arn(row.target_role),
+            "case {:?}: expected the permanent IAM role ARN of the target role, got {:?}",
             row.case,
             reply.assumed_role_user_arn()
         );
@@ -608,7 +613,7 @@ async fn the_reported_user_id_is_the_roles_own_id_and_the_session_name() {
             "case {:?}: expected the exchange to be served, got {:?}",
             row.case, reply.raw
         );
-        let session = session_name_of(reply.assumed_role_user_arn()).to_string();
+        let session = session_name_of(reply.assume_role_id()).to_string();
         assert_eq!(
             reply.assume_role_id(),
             format!("{expected_id}:{session}"),
@@ -618,11 +623,8 @@ async fn the_reported_user_id_is_the_roles_own_id_and_the_session_name() {
         );
         assert_eq!(
             reply.assumed_role_user_arn(),
-            format!(
-                "arn:{}:sts::{account}:assumed-role/{}/{session}",
-                row.partition, row.role_name
-            ),
-            "case {:?}: expected the ARN of that session of the role, got {:?}",
+            association.role_arn,
+            "case {:?}: expected the permanent IAM role ARN the association names, got {:?}",
             row.case,
             reply.assumed_role_user_arn()
         );

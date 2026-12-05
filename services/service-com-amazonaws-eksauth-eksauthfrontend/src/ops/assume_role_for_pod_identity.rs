@@ -406,7 +406,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             expiration,
             cluster_name: input.cluster_name.clone(),
             association_id: association.association_id.clone(),
-            assumed_role_arn: association.role_arn.clone(),
+            // The role the session SPEAKS FOR — the end of the chain, which is the target
+            // role for an association that chains into one, and the association's own role
+            // otherwise. The same value the answer reports for the session.
+            assumed_role_arn: vended.role_arn.clone(),
             assume_role_id: vended.assume_role_id.clone(),
             namespace: identity.namespace.clone(),
             service_account: identity.service_account.clone(),
@@ -448,10 +451,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 association_id: association.association_id,
             },
             assumed_role_user: AssumedRoleUser {
-                // The ARN of the SESSION, which is what AWS reports for an assumed-role
-                // identity — the role's own ARN is the `roleArn` the caller already holds
-                // on the association.
-                arn: vended.assumed_role_user_arn,
+                // "An object with the permanent IAM role identity and the temporary session
+                // name": the PERMANENT half is this member, "the ARN of the IAM role that
+                // the temporary credentials authenticate to" — so it is the ARN of the role
+                // the vended session speaks for, the target role where the association
+                // chains into one. The session's own `sts` assumed-role identity is not a
+                // role ARN at all; the temporary half of the pair is `assumeRoleId`.
+                arn: vended.role_arn,
                 assume_role_id: vended.assume_role_id,
             },
             credentials: Credentials {

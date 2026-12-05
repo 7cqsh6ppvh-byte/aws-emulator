@@ -1305,14 +1305,14 @@ async fn each_failed_precondition_gets_the_modelled_error_of_its_class() {
                 );
                 let body: serde_json::Value =
                     serde_json::from_str(&reply.body).unwrap_or(serde_json::Value::Null);
-                // The vended session is a session of the END of the chain, so its ARN
-                // names that role — which is how a chain that silently fell back to the
-                // association's own role would be caught.
-                let expected_prefix = format!("arn:aws:sts::{account}:assumed-role/{role_name}/");
+                // The vended session is a session of the END of the chain, and the answer
+                // reports the permanent role identity of that end — which is how a chain
+                // that silently fell back to the association's own role would be caught.
+                let expected = chain_role_arn(role_name);
                 let reported = body["assumedRoleUser"]["arn"].as_str().unwrap_or_default();
-                assert!(
-                    reported.starts_with(&expected_prefix),
-                    "case {:?}: expected a session of {role_name} ({expected_prefix}…), got \
+                assert_eq!(
+                    reported, expected,
+                    "case {:?}: expected the IAM role ARN of {role_name} ({expected}), got \
                      {reported:?}",
                     row.case
                 );
