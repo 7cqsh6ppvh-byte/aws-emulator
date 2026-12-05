@@ -123,7 +123,10 @@ impl Wired {
     }
 
     /// The security groups EC2 answers for in this Region, as EC2 reported them.
-    async fn security_groups(&self) -> Vec<String> {
+    ///
+    /// `pub(crate)` with the rest of this harness: a sibling suite whose rows name a real
+    /// security group reads the account's groups from EC2 the same way.
+    pub(crate) async fn security_groups(&self) -> Vec<String> {
         self.ec2
             .describe_security_groups()
             .send()

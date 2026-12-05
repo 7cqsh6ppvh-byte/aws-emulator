@@ -64,7 +64,9 @@ use super::network_connector_lifecycle::{
 /// A bare number is exactly the defect this pins — the restJson1 default for a timestamp
 /// whose member schema reports no format — so the string check comes first and names what
 /// it saw.
-fn assert_iso8601(case: &str, body: &Value, pointer: &str) {
+/// `pub(crate)`: a sibling suite that has to assert the wire form of a `date-time` member
+/// asserts it through this one statement of the rule rather than keeping a second copy.
+pub(crate) fn assert_iso8601(case: &str, body: &Value, pointer: &str) {
     let value = at(body, pointer);
     let Some(rendered) = value.as_str() else {
         panic!(

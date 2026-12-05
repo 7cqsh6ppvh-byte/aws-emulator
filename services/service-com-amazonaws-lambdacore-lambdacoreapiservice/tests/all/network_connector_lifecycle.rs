@@ -220,7 +220,11 @@ pub(crate) fn assert_conflict(case: &str, answer: &Answer, message: &str) {
 }
 
 /// The names `ListNetworkConnectors` reported, in the order it reported them.
-fn listed_names(answer: &Answer) -> Vec<String> {
+///
+/// `pub(crate)` with the rest of the harness: a sibling suite that has to say which
+/// connectors the catalog reported reads them the same way rather than keeping a second
+/// copy.
+pub(crate) fn listed_names(answer: &Answer) -> Vec<String> {
     answer.body["NetworkConnectors"]
         .as_array()
         .unwrap_or_else(|| {
