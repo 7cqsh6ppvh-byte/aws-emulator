@@ -241,17 +241,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 };
-                if requested_token.as_deref() != Some(existing.update_token.as_str()) {
-                    return Err(PutAppsListErrorModeled::InvalidOperationException(
-                        InvalidOperationException {
-                            message: Some(
-                                "the ListUpdateToken in the request does not match the \
-                                 ListUpdateToken of the current applications list version"
-                                    .to_string(),
-                            ),
-                        },
-                    )
-                    .into());
+                // The one required-update-token rule, applied from the store's
+                // single copy of it
+                // ([`crate::state::stale_update_token_refusal`], which documents
+                // it); the member and the version it names are this
+                // operation's own.
+                if let Some(refusal) = crate::state::stale_update_token_refusal(
+                    requested_token.as_deref(),
+                    &existing.update_token,
+                    "ListUpdateToken",
+                    "applications list",
+                ) {
+                    return Err(PutAppsListErrorModeled::InvalidOperationException(refusal).into());
                 }
 
                 // `PreviousAppsList` is "a map of previous version numbers to

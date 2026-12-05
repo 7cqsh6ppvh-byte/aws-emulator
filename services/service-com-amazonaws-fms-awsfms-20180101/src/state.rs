@@ -2631,6 +2631,47 @@ pub fn archive_superseded_list_version<T: Clone>(
     history
 }
 
+/// Why a write may not update the stored version the token `requested_token`
+/// names, or `None` when that token IS the one the stored version holds.
+///
+/// The rule, in one sentence: where a document's update token is REQUIRED on an
+/// update — "when you update the list, the update token must match the token of
+/// the current version" (`AppsListData$ListUpdateToken`,
+/// `ProtocolsListData$ListUpdateToken`, `Policy$PolicyUpdateToken`) — the token
+/// the request carries must EQUAL the stored one, so an absent token is as stale
+/// as a wrong one (no token at all cannot be the current one), and a write that
+/// does not carry it is refused with the modelled `InvalidOperationException`
+/// ("the operation failed because … the operation wasn't possible") before
+/// anything is written.
+///
+/// `token_member` is the member the token travels in and `resource_version`
+/// names the version it belongs to, because the refusal has to tell the caller
+/// which value of which member to read back before retrying — the two words that
+/// differ between the writers, nothing else.
+///
+/// The ONE copy of the rule, which every writer of such a document applies, so
+/// no two of them can disagree about what counts as the current token or about
+/// how the refusal is worded. A document whose update token is OPTIONAL on an
+/// update follows a DIFFERENT rule — a token that is sent makes the update
+/// conditional, an absent one leaves it unconditional — and that writer decides
+/// it for itself rather than from here.
+pub fn stale_update_token_refusal(
+    requested_token: Option<&str>,
+    stored_token: &str,
+    token_member: &str,
+    resource_version: &str,
+) -> Option<InvalidOperationException> {
+    if requested_token == Some(stored_token) {
+        return None;
+    }
+    Some(InvalidOperationException {
+        message: Some(format!(
+            "the {token_member} in the request does not match the {token_member} of the current \
+             {resource_version} version"
+        )),
+    })
+}
+
 /// Merge `added` into `existing` the way a tag write does: a key already present
 /// takes the new value in place, a key that is new is appended.
 ///

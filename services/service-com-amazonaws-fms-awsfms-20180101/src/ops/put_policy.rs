@@ -577,17 +577,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(refusal) = store.policy_mutation_refusal(existing, now) {
                     return Err(PutPolicyErrorModeled::InvalidOperationException(refusal).into());
                 }
-                if requested_token.as_deref() != Some(existing.update_token.as_str()) {
-                    return Err(PutPolicyErrorModeled::InvalidOperationException(
-                        InvalidOperationException {
-                            message: Some(
-                                "the PolicyUpdateToken in the request does not match the \
-                                 PolicyUpdateToken of the current policy version"
-                                    .to_string(),
-                            ),
-                        },
-                    )
-                    .into());
+                // The one required-update-token rule, applied from the store's
+                // single copy of it
+                // ([`crate::state::stale_update_token_refusal`], which documents
+                // it); the member and the version it names are this
+                // operation's own.
+                if let Some(refusal) = crate::state::stale_update_token_refusal(
+                    requested_token.as_deref(),
+                    &existing.update_token,
+                    "PolicyUpdateToken",
+                    "policy",
+                ) {
+                    return Err(PutPolicyErrorModeled::InvalidOperationException(refusal).into());
                 }
                 crate::state::PolicyRecord {
                     policy_id,

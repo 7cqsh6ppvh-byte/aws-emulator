@@ -830,6 +830,364 @@ async fn a_resource_set_update_follows_the_update_token_rules() {
     );
 }
 
+/// One Firewall Manager document writer whose update token is REQUIRED on an
+/// update, i.e. one of the three that apply the stale-token rule from the
+/// store's single copy of it ([`state::stale_update_token_refusal`]).
+///
+/// The contrasting writer is `PutResourceSet`, whose `UpdateToken` is OPTIONAL
+/// on an update, so an absent token updates the set unconditionally — the
+/// deliberately DIFFERENT rule
+/// [`a_resource_set_update_follows_the_update_token_rules`] above pins.
+struct RequiredTokenWriter {
+    /// Names the row in every assertion message.
+    name: &'static str,
+    writer: &'static str,
+    reader: &'static str,
+    /// The member the resource document travels in: in the request, in the
+    /// writer's response and in the reader's.
+    document: &'static str,
+    /// The members of that document naming the resource and the stored
+    /// version's token.
+    id: &'static str,
+    token: &'static str,
+    /// The member of the reader's request that names the resource.
+    reader_id: &'static str,
+    /// How the refusal words the version the stored token belongs to.
+    resource_version: &'static str,
+    /// The member whose value differs from one revision of the document to the
+    /// next, so an update that was refused is visible as one that changed
+    /// nothing.
+    revision_member: &'static str,
+    /// Revision `n` of a document of this writer's kind: every required member
+    /// of the modelled shape, with `revision_member` carrying `n`.
+    revision: fn(&str, usize) -> Value,
+}
+
+/// Revision `revision` of a policy document: the minimal document every other
+/// suite writes, with `ResourceTags` — "the resource tags that Firewall Manager
+/// uses to determine if a particular resource should be included or excluded"
+/// (`Policy$ResourceTags`) — carrying the revision.
+fn policy_revision(name: &str, revision: usize) -> Value {
+    let mut policy = crate::tagging_and_managing_admins::minimal_policy(name);
+    policy["ResourceTags"] = json!([{ "Key": "revision", "Value": revision.to_string() }]);
+    policy
+}
+
+/// Revision `revision` of an applications list document, the revision in the
+/// `AppName` of its single `App` (`Protocol` is `com.amazonaws.fms#Protocol`,
+/// `Port` is `com.amazonaws.fms#IPPortNumber`).
+fn apps_list_revision(name: &str, revision: usize) -> Value {
+    json!({
+        "ListName": name,
+        "AppsList": [{ "AppName": format!("app-{revision}"), "Protocol": "tcp", "Port": 443 }],
+    })
+}
+
+/// Revision `revision` of a protocols list document: the revision as the IANA
+/// protocol NUMBER `com.amazonaws.fms#Protocol` documents beside the keywords.
+fn protocols_list_revision(name: &str, revision: usize) -> Value {
+    json!({ "ListName": name, "ProtocolsList": [revision.to_string()] })
+}
+
+/// The three writers whose update token is required on an update — the three
+/// former copies of the stale-token rule.
+fn required_token_writers() -> Vec<RequiredTokenWriter> {
+    vec![
+        RequiredTokenWriter {
+            name: "policy",
+            writer: "PutPolicy",
+            reader: "GetPolicy",
+            document: "Policy",
+            id: "PolicyId",
+            token: "PolicyUpdateToken",
+            reader_id: "PolicyId",
+            resource_version: "policy",
+            revision_member: "ResourceTags",
+            revision: policy_revision,
+        },
+        RequiredTokenWriter {
+            name: "applications list",
+            writer: "PutAppsList",
+            reader: "GetAppsList",
+            document: "AppsList",
+            id: "ListId",
+            token: "ListUpdateToken",
+            reader_id: "ListId",
+            resource_version: "applications list",
+            revision_member: "AppsList",
+            revision: apps_list_revision,
+        },
+        RequiredTokenWriter {
+            name: "protocols list",
+            writer: "PutProtocolsList",
+            reader: "GetProtocolsList",
+            document: "ProtocolsList",
+            id: "ListId",
+            token: "ListUpdateToken",
+            reader_id: "ListId",
+            resource_version: "protocols list",
+            revision_member: "ProtocolsList",
+            revision: protocols_list_revision,
+        },
+    ]
+}
+
+/// One write through `writer`: a create when `id` is `None`, otherwise an update
+/// of that resource — carrying `token`, with the token member omitted entirely
+/// when `token` is `None`.
+fn token_write_body(
+    writer: &RequiredTokenWriter,
+    name: &str,
+    revision: usize,
+    id: Option<&str>,
+    token: Option<&str>,
+) -> Value {
+    let mut document = (writer.revision)(name, revision);
+    if let Some(id) = id {
+        document[writer.id] = json!(id);
+    }
+    if let Some(token) = token {
+        document[writer.token] = json!(token);
+    }
+    let mut body = json!({});
+    body[writer.document] = document;
+    body
+}
+
+/// The refusal `writer` has to answer, word for word: the one template the three
+/// writers share, with the member the token travels in and the version that
+/// token belongs to filled in.
+fn stale_token_message(writer: &RequiredTokenWriter) -> String {
+    format!(
+        "the {token} in the request does not match the {token} of the current {version} version",
+        token = writer.token,
+        version = writer.resource_version
+    )
+}
+
+/// The tokens an update can carry that are NOT the stored version's: the class
+/// the refusal ranges over.
+///
+/// The rows differ in FORM — absent, the shortest and the longest value the
+/// modelled `com.amazonaws.fms#UpdateToken` accepts (length 1..1024) — and in
+/// PROVENANCE: a value this service never minted, the current token of ANOTHER
+/// resource of the same kind, and this resource's own token from before its last
+/// update. Each is paired with a name for the assertion messages.
+fn stale_tokens(another_resources: &str, superseded: &str) -> Vec<(&'static str, Option<String>)> {
+    vec![
+        ("no token at all", None),
+        ("a one-character token", Some("x".to_string())),
+        (
+            "a token of the modelled maximum length",
+            Some("t".repeat(1024)),
+        ),
+        (
+            "another resource's current token",
+            Some(another_resources.to_string()),
+        ),
+        (
+            "the token the last successful update superseded",
+            Some(superseded.to_string()),
+        ),
+    ]
+}
+
+/// The ONE stale-update-token rule, asserted through every writer whose update
+/// token is required on an update: a token that is not the stored version's —
+/// an absent token included — is refused with the modelled
+/// `InvalidOperationException` naming that writer's token member and version,
+/// nothing is written and the token is not rotated, while the current token
+/// updates the document.
+///
+/// The table is two-dimensional, and that is what shows the rule is shared
+/// rather than hand-copied: every row of the token class ([`stale_tokens`]) is
+/// asserted on every writer of [`required_token_writers`], whose documents,
+/// token members and refusal wordings all differ.
+#[tokio::test]
+async fn an_update_whose_token_is_not_the_stored_one_is_refused_by_every_writer_requiring_it() {
+    let (router, _engine) = emulator_with_engine();
+    associate_admin(&router).await;
+
+    for writer in required_token_writers() {
+        let name = "token-rule";
+        let expected_message = stale_token_message(&writer);
+
+        // The resource under test.
+        let (status, created) = call(
+            &router,
+            writer.writer,
+            &token_write_body(&writer, name, 1, None, None),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected the create to answer 200, got {status} with {created}",
+            writer.name
+        );
+        let id = created[writer.document][writer.id]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the create must mint {}, got {created}",
+                    writer.name, writer.id
+                )
+            })
+            .to_string();
+        let first_token = created[writer.document][writer.token]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the create must mint {}, got {created}",
+                    writer.name, writer.token
+                )
+            })
+            .to_string();
+
+        // A SECOND resource of the same kind, so one row of the class carries a
+        // token this service really minted for this kind of document — just not
+        // for this resource.
+        let (status, other) = call(
+            &router,
+            writer.writer,
+            &token_write_body(&writer, "token-rule-other", 1, None, None),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected the second create to answer 200, got {status} with {other}",
+            writer.name
+        );
+        let another_resources_token = other[writer.document][writer.token]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the second create must mint {}, got {other}",
+                    writer.name, writer.token
+                )
+            })
+            .to_string();
+
+        // One accepted update, so the resource holds revision 2 and the token
+        // the create minted is superseded.
+        let (status, updated) = call(
+            &router,
+            writer.writer,
+            &token_write_body(&writer, name, 2, Some(&id), Some(&first_token)),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: an update carrying the current token must answer 200, got {status} with \
+             {updated}",
+            writer.name
+        );
+        let current_token = updated[writer.document][writer.token]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: every write must report {}, got {updated}",
+                    writer.name, writer.token
+                )
+            })
+            .to_string();
+        assert_ne!(
+            current_token, first_token,
+            "case {:?}: a successful update must rotate {}, got {current_token:?}",
+            writer.name, writer.token
+        );
+        let stored_revision = (writer.revision)(name, 2)[writer.revision_member].clone();
+        assert_eq!(
+            updated[writer.document][writer.revision_member], stored_revision,
+            "case {:?}: the accepted update must store what it sent, got {updated}",
+            writer.name
+        );
+
+        for (row, token) in stale_tokens(&another_resources_token, &first_token) {
+            let case = format!("{} / {row}", writer.name);
+            let (status, body) = call(
+                &router,
+                writer.writer,
+                &token_write_body(&writer, name, 3, Some(&id), token.as_deref()),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "InvalidOperationException"),
+                "case {case:?}: expected 400 InvalidOperationException, got {status} with {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                expected_message,
+                "case {case:?}: expected the refusal to name the token member and the version, \
+                 got {body}"
+            );
+
+            // Nothing was written: the reader still reports the revision the
+            // accepted update stored, under the token that update minted — so
+            // the refusal did not rotate it either.
+            let mut read = json!({});
+            read[writer.reader_id] = json!(id);
+            let (status, got) = call(&router, writer.reader, &read).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected {} to answer 200, got {status} with {got}",
+                writer.reader
+            );
+            assert_eq!(
+                got[writer.document][writer.revision_member], stored_revision,
+                "case {case:?}: a refused update must leave the stored document alone, got {got}"
+            );
+            assert_eq!(
+                got[writer.document][writer.token].as_str(),
+                Some(current_token.as_str()),
+                "case {case:?}: a refused update must not rotate {}, got {got}",
+                writer.token
+            );
+        }
+
+        // The other half of the rule: the token none of those refusals could
+        // supersede still updates the document.
+        let (status, body) = call(
+            &router,
+            writer.writer,
+            &token_write_body(&writer, name, 3, Some(&id), Some(&current_token)),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: the current token must still update the document, got {status} with \
+             {body}",
+            writer.name
+        );
+        assert_eq!(
+            body[writer.document][writer.revision_member],
+            (writer.revision)(name, 3)[writer.revision_member],
+            "case {:?}: the accepted update must store the revision it sent, got {body}",
+            writer.name
+        );
+    }
+}
+
+/// The shared refusal template, pinned as a WHOLE literal for one writer: the
+/// table above builds its expectation with [`stale_token_message`], so a drift
+/// in the template itself would move both sides of those assertions together —
+/// this is the assertion that would not move with it.
+#[test]
+fn the_shared_stale_token_refusal_is_worded_as_the_service_words_it() {
+    let writers = required_token_writers();
+    let policy = writers
+        .iter()
+        .find(|writer| writer.writer == "PutPolicy")
+        .expect("the table names the policy writer");
+    let message = stale_token_message(policy);
+    assert_eq!(
+        message,
+        "the PolicyUpdateToken in the request does not match the PolicyUpdateToken of the \
+         current policy version",
+        "the shared template must word the refusal as the service does, got {message:?}"
+    );
+}
+
 /// One row of the item-classification table: a URI and the `FailedItemReason` it
 /// must be reported with, or `None` when it must be associated.
 struct ItemCase {
