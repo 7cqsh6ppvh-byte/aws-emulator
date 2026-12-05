@@ -2631,28 +2631,24 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 const MAX_REGION_LABEL: usize = 32;
 
 /// The endpoint host an address this service REPORTS for one of its own resources is
-/// composed on: the endpoint host the request reached this service at, so the address a
-/// caller is handed leads back to where it is already talking rather than naming some
-/// other listener this process happens to answer on.
+/// composed on: this service's own published endpoint for `region`,
+/// `bedrock-agentcore.<region>.amazonaws.com` — its `endpointPrefix`, which is also the
+/// host [`crate::service`] claims a request at, so the address names the endpoint this
+/// service answers for that region however the call that minted it arrived.
 ///
-/// The reading is the workspace's one
-/// ([`::service_common::data_plane_addressing::reached_endpoint_host`]): the host the
-/// request addressed — its `Host` header, or the authority of an absolute-form request
-/// target for a request that carries its endpoint there — when it is shaped like a host,
-/// and otherwise this service's own resolved endpoint host for the region the request was
-/// signed for, `bedrock-agentcore.<region>.amazonaws.com` (its `endpointPrefix`, which is
-/// also the host [`crate::service`] claims a request at, so a caller that resolves AWS's
-/// own names reaches the resource there).
-pub fn reported_endpoint_host(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-) -> String {
-    ::service_common::data_plane_addressing::reached_endpoint_host(
-        &ctx.parts().uri.to_string(),
-        ctx.parts()
-            .headers
-            .get(::http::header::HOST)
-            .and_then(|value| value.to_str().ok()),
+/// What such a member states is WHERE a resource of this service lives — which service,
+/// in which region — and that is the same for every caller and at every later read. A
+/// reported address is also written into the record ONCE, by the call that created the
+/// resource, and read back by calls that may address this service at some other host, so
+/// composing it from the one request that happened to create the resource would make a
+/// stored address depend on who created it. RECORDED: a started browser session's stream
+/// endpoints come back on this service's own regional endpoint, not on the address the
+/// start was sent to.
+///
+/// The name itself is composed by the workspace's one composer of it
+/// ([`::service_common::data_plane_addressing::service_endpoint_host`]).
+pub fn reported_endpoint_host(region: &str) -> String {
+    ::service_common::data_plane_addressing::service_endpoint_host(
         crate::service::ENDPOINT_PREFIX,
         region,
     )
@@ -2661,19 +2657,12 @@ pub fn reported_endpoint_host(
 /// The `iss` of a workload access token this service issues: the AgentCore endpoint of
 /// the region the request was signed for, which is the authority that issued it.
 ///
-/// This is the endpoint IDENTITY of this service in a region, not an address a caller
-/// dials, so it is this service's own published endpoint name whatever host the request
-/// that minted the token arrived on
-/// ([`::service_common::data_plane_addressing::service_endpoint_host`], the workspace's
-/// one composer of that name).
+/// This is the endpoint IDENTITY of this service in a region — the same reading every
+/// other address this service reports for one of its own resources is composed on
+/// ([`reported_endpoint_host`]) — so it is this service's own published endpoint name
+/// whatever host the request that minted the token arrived on.
 pub fn workload_access_token_issuer(region: &str) -> String {
-    format!(
-        "https://{}",
-        ::service_common::data_plane_addressing::service_endpoint_host(
-            crate::service::ENDPOINT_PREFIX,
-            region
-        )
-    )
+    format!("https://{}", reported_endpoint_host(region))
 }
 
 /// The workload identity a `workloadName` addresses, in the token vault's `default`

@@ -70,9 +70,9 @@ pub(crate) mod map_entry_constraints;
 /// if either name ever does.
 ///
 /// `pub(crate)` because it is also what an address this service REPORTS for one of its
-/// own resources is composed on when the request names no host of its own
-/// (`crate::state::reported_endpoint_host`): the endpoint a caller addresses this service
-/// at and the endpoint it is told to come back to are the same endpoint.
+/// own resources is composed on (`crate::state::reported_endpoint_host`): the endpoint a
+/// caller addresses this service at for a region and the endpoint a resource of that
+/// region is reported on are the same endpoint.
 pub(crate) const ENDPOINT_PREFIX: &str = "bedrock-agentcore";
 
 /// The segments of `InvokeCodeInterpreter`'s modelled URI,

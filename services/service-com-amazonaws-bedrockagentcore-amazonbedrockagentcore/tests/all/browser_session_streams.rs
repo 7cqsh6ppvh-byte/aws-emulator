@@ -17,10 +17,10 @@
 //!   conflict because a stopped session cannot be restarted.
 //! * `UpdateBrowserStream` moves the automation stream's status, and that status is what
 //!   every later read reports; the endpoints stay the session's own.
-//! * Both endpoints are addressed on the endpoint host the caller addressed this service
-//!   at — and on this service's own endpoint host for the region the request was signed
-//!   for when the caller states none — beneath which the layout, the `wss` automation
-//!   scheme and the `https` live-view scheme are fixed.
+//! * Both endpoints are addressed on this service's own endpoint host for the region the
+//!   session lives in — the region its start was signed for — whatever host that start
+//!   was addressed at, beneath which the layout, the `wss` automation scheme and the
+//!   `https` live-view scheme are fixed.
 //! * Every answer that models a `BrowserSessionStream` reports one populated — the
 //!   `@required` `automationStream` with both of its own `@required` members — for a
 //!   session in EVERY status `BrowserSessionStatus` names and however it reached that
@@ -963,9 +963,14 @@ async fn a_replayed_start_token_answers_with_the_streams_it_already_materialised
 /// at (source: smithy_query query="service_info", `awsService.endpointPrefix`).
 const ENDPOINT_PREFIX: &str = "bedrock-agentcore";
 
-/// One row of [`a_sessions_streams_are_addressed_on_the_endpoint_the_caller_reached`]:
-/// how the caller ADDRESSED the start, and the authority its streams are therefore
-/// reported on.
+/// The region this service answers a call that presents no SigV4 credential scope in
+/// (`crate::state::DEFAULT_REGION`), which is therefore the region such a call's session
+/// lives in.
+const DEFAULT_REGION: &str = "us-east-1";
+
+/// One row of [`a_sessions_streams_are_addressed_on_this_services_regional_endpoint`]:
+/// how the caller ADDRESSED the start, which region it signed for, and the browser the
+/// session runs on.
 struct AddressingCase {
     case: &'static str,
     /// The authority the caller stated, or `None` for a client that states none.
@@ -973,10 +978,14 @@ struct AddressingCase {
     /// The region the request was signed for, or `None` for a call that presents no
     /// credential scope at all.
     region: Option<&'static str>,
-    /// The authority both stream endpoints are expected to be addressed on: the host the
-    /// caller stated when it stated one, and this service's own endpoint host for the
-    /// region the request was signed for otherwise.
-    expected_authority: &'static str,
+    /// The region the session therefore lives in — the signed one, or
+    /// [`DEFAULT_REGION`] for a call that signs for none — whose endpoint host both
+    /// stream endpoints are expected to be addressed on, whatever the caller stated.
+    expected_region: &'static str,
+    /// Whether the session runs on a browser this case creates through the control plane
+    /// rather than on the one the service itself provides, so the `browserIdentifier` in
+    /// the announced path varies with the rows.
+    custom_browser: bool,
 }
 
 /// Send one request ADDRESSED as a case states it: `stated_host` is the authority the
@@ -1016,79 +1025,109 @@ async fn send_addressed(
     (status, parsed)
 }
 
-/// A session's stream endpoints are addressed on the endpoint host the caller addressed
-/// this service at — and, for a caller that states none, on this service's own endpoint
-/// host for the region the request was signed for
-/// (`<endpointPrefix>.<region>.amazonaws.com`) — never on some other listener this process
-/// happens to answer on, which the caller never addressed.
+/// A session's stream endpoints are addressed on THIS SERVICE's own endpoint host for the
+/// region the session lives in — `<endpointPrefix>.<region>.amazonaws.com`, the region the
+/// start was signed for and the emulator's default region for a start that signs for none
+/// — whatever host the caller addressed the start at, because what the member states is
+/// where the session's streams live rather than the address of the one call that started
+/// it (RECORDED: a start signed for a region comes back with both endpoints on that
+/// region's AgentCore endpoint).
 ///
-/// Rows differ along WHAT the caller addressed and WHICH region it signed for: the
-/// service's endpoint host in two regions, one carrying an explicit port, this emulator's
-/// own address literal, a client that states no host (answered on the endpoint host of the
-/// region it signed for), a client that presents no credential scope and is routed by its
-/// host alone, and a stated value that is no host. Beneath that authority the layout is fixed —
+/// Rows differ along WHAT the caller addressed, WHICH region it signed for and WHICH
+/// browser the session runs on: the service's endpoint host in the region signed for, the
+/// endpoint host of a DIFFERENT region from the one signed for, a host carrying an
+/// explicit port, this emulator's own address literal on two different ports, another
+/// service's endpoint host, a client that states no host, a client that presents no
+/// credential scope and is routed by its host alone, and a stated value that is no host.
+/// Beneath that authority the layout is fixed —
 /// `/browser-streams/{browserIdentifier}/sessions/{sessionId}/automation|live-view`, `wss`
 /// for the automation stream and `https` for the live view (source: the `streamEndpoint`
 /// docs of smithy_query query="shape" shape="AutomationStream,LiveViewStream", a WebSocket
 /// connection for the one and an ordinary connection to this service's endpoint for the
 /// other).
 #[tokio::test]
-async fn a_sessions_streams_are_addressed_on_the_endpoint_the_caller_reached() {
+async fn a_sessions_streams_are_addressed_on_this_services_regional_endpoint() {
     let router = emulator();
+    let custom = create_browser(&router, CUSTOM_BROWSER_NAME).await;
 
     let cases = [
         AddressingCase {
-            case: "the service's own endpoint host",
+            case: "the service's own endpoint host in the region signed for",
             stated_host: Some("bedrock-agentcore.us-west-2.amazonaws.com"),
             region: Some("us-west-2"),
-            expected_authority: "bedrock-agentcore.us-west-2.amazonaws.com",
+            expected_region: "us-west-2",
+            custom_browser: false,
         },
         AddressingCase {
-            case: "the service's endpoint host in another region",
-            stated_host: Some("bedrock-agentcore.eu-central-1.amazonaws.com"),
+            case: "the endpoint host of another region than the one signed for",
+            stated_host: Some("bedrock-agentcore.us-west-2.amazonaws.com"),
             region: Some("eu-central-1"),
-            expected_authority: "bedrock-agentcore.eu-central-1.amazonaws.com",
+            expected_region: "eu-central-1",
+            custom_browser: true,
         },
         AddressingCase {
             case: "an endpoint host carrying an explicit port",
             stated_host: Some("bedrock-agentcore.ap-southeast-2.amazonaws.com:443"),
             region: Some("ap-southeast-2"),
-            expected_authority: "bedrock-agentcore.ap-southeast-2.amazonaws.com:443",
+            expected_region: "ap-southeast-2",
+            custom_browser: false,
         },
         AddressingCase {
             case: "a client pointed straight at this emulator's own address",
             stated_host: Some("127.0.0.1:9297"),
             region: Some("us-east-1"),
-            expected_authority: "127.0.0.1:9297",
+            expected_region: "us-east-1",
+            custom_browser: false,
+        },
+        AddressingCase {
+            case: "the same client on another port of the same address",
+            stated_host: Some("127.0.0.1:44003"),
+            region: Some("us-west-2"),
+            expected_region: "us-west-2",
+            custom_browser: true,
+        },
+        AddressingCase {
+            case: "another service's endpoint host",
+            stated_host: Some("s3.us-west-2.amazonaws.com"),
+            region: Some("sa-east-1"),
+            expected_region: "sa-east-1",
+            custom_browser: false,
         },
         AddressingCase {
             case: "a client that states no host",
             stated_host: None,
             region: Some("sa-east-1"),
-            expected_authority: "bedrock-agentcore.sa-east-1.amazonaws.com",
+            expected_region: "sa-east-1",
+            custom_browser: false,
         },
         AddressingCase {
             case: "a client that presents no credential scope, routed by its host",
             stated_host: Some("bedrock-agentcore.eu-west-3.amazonaws.com"),
             region: None,
-            expected_authority: "bedrock-agentcore.eu-west-3.amazonaws.com",
+            expected_region: DEFAULT_REGION,
+            custom_browser: false,
         },
         AddressingCase {
             case: "a stated value that is no host at all",
             stated_host: Some("not a host"),
             region: Some("us-west-1"),
-            expected_authority: "bedrock-agentcore.us-west-1.amazonaws.com",
+            expected_region: "us-west-1",
+            custom_browser: true,
         },
     ];
 
     for row in &cases {
         let case = row.case;
+        let browser = match row.custom_browser {
+            true => custom.clone(),
+            false => SYSTEM_BROWSER.to_string(),
+        };
         let (status, started) = send_addressed(
             &router,
             row.stated_host,
             row.region,
             "PUT",
-            &format!("/browsers/{SYSTEM_BROWSER}/sessions/start"),
+            &format!("/browsers/{browser}/sessions/start"),
             Some(json!({"sessionTimeoutSeconds": 600})),
         )
         .await;
@@ -1097,15 +1136,10 @@ async fn a_sessions_streams_are_addressed_on_the_endpoint_the_caller_reached() {
             "case {case:?}: expected HTTP 200 from StartBrowserSession, got {status} with {started:?}"
         );
         let session_id = text(&started, "sessionId").to_string();
-        let session_path = format!("browser-streams/{SYSTEM_BROWSER}/sessions/{session_id}");
-        let expected_automation = format!(
-            "wss://{}/{session_path}/automation",
-            row.expected_authority
-        );
-        let expected_live_view = format!(
-            "https://{}/{session_path}/live-view",
-            row.expected_authority
-        );
+        let session_path = format!("browser-streams/{browser}/sessions/{session_id}");
+        let expected_authority = format!("{ENDPOINT_PREFIX}.{}.amazonaws.com", row.expected_region);
+        let expected_automation = format!("wss://{expected_authority}/{session_path}/automation");
+        let expected_live_view = format!("https://{expected_authority}/{session_path}/live-view");
 
         assert_eq!(
             automation_endpoint(&started),
@@ -1131,13 +1165,21 @@ async fn a_sessions_streams_are_addressed_on_the_endpoint_the_caller_reached() {
                 Some("bedrock-agentcore.ca-central-1.amazonaws.com"),
                 Some("ca-central-1"),
             ),
+            // A reader addressed at this emulator's own address, which names no service,
+            // so its credential scope is what routes it: the row's own when it signs for
+            // one, and otherwise the region such a call is answered in.
+            (
+                "read-from-this-emulators-address",
+                Some("127.0.0.1:9297"),
+                Some(row.region.unwrap_or(DEFAULT_REGION)),
+            ),
         ] {
             let (status, read) = send_addressed(
                 &router,
                 reader_host,
                 reader_region,
                 "GET",
-                &format!("/browsers/{SYSTEM_BROWSER}/sessions/get?sessionId={session_id}"),
+                &format!("/browsers/{browser}/sessions/get?sessionId={session_id}"),
                 None,
             )
             .await;
@@ -1151,5 +1193,26 @@ async fn a_sessions_streams_are_addressed_on_the_endpoint_the_caller_reached() {
                 "case {case:?} {round:?}: expected the endpoints the start materialised, got {read:?}"
             );
         }
+
+        // `UpdateBrowserStream` reports the same record, so the third operation that
+        // carries a `BrowserSessionStream` cannot announce a different authority either.
+        let (status, updated) = send_addressed(
+            &router,
+            row.stated_host,
+            row.region,
+            "PUT",
+            &format!("/browsers/{browser}/sessions/streams/update?sessionId={session_id}"),
+            Some(json!({"streamUpdate": {"automationStreamUpdate": {"streamStatus": DISABLED}}})),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateBrowserStream, got {status} with {updated:?}"
+        );
+        assert_eq!(
+            (automation_endpoint(&updated), live_view_endpoint(&updated)),
+            (expected_automation.as_str(), expected_live_view.as_str()),
+            "case {case:?}: expected the update to report the endpoints the start materialised, got {updated:?}"
+        );
     }
 }

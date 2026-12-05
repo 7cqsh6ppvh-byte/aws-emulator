@@ -6,8 +6,8 @@
 //! registered here by the first `StartBrowserSession` that names it — the same way a
 //! code interpreter is registered by the first session started on it. The record a start
 //! writes ([`BrowserSessionRecord`]) is exactly what `GetBrowserSession` reports back:
-//! its streams ([`BrowserSessionStreamRecord`]) are materialised by the start, on the
-//! endpoint host that call reached this service at
+//! its streams ([`BrowserSessionStreamRecord`]) are materialised by the start, on this
+//! service's own endpoint host for the region the session is started in
 //! ([`crate::state::reported_endpoint_host`]), and its
 //! status is read off the stop that terminated it or off the clock against the session's
 //! effective time-to-live ([`BrowserSessionRecord::status_as_of`]), so no call is needed
@@ -158,8 +158,8 @@ pub struct BrowserSessionStreamRecord {
 
 impl BrowserSessionStreamRecord {
     /// The streams a session gets when it is started: an endpoint per stream on
-    /// `endpoint_host` — the endpoint host this service is addressed at, which is the
-    /// authority a stream of one of its sessions is dialled on
+    /// `endpoint_host` — this service's own endpoint host for the region the session is
+    /// started in, which is the authority a stream of one of its sessions is addressed on
     /// ([`crate::state::reported_endpoint_host`]) — and an automation stream the started
     /// session can be driven over.
     ///
