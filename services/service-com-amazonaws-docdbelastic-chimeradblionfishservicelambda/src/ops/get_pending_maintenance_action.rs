@@ -151,17 +151,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Reporting only, so nothing here writes. A pending maintenance action belongs
-        // to a cluster, so an ARN no cluster carries is the cluster not-found refusal;
-        // a cluster that exists with nothing pending is reported as an EMPTY details
-        // list, which is the service's "no pending maintenance action" answer.
-        let guard = store.lock();
-        let Some(record) = guard.clusters.get(&input.resource_arn) else {
+        // Reporting only: a pending maintenance action belongs to a cluster, so an ARN
+        // no cluster carries is the cluster not-found refusal; a cluster that exists with
+        // nothing pending is reported as an EMPTY details list, which is the service's
+        // "no pending maintenance action" answer.
+        let mut guard = store.lock();
+        let Some(record) = guard.clusters.get_mut(&input.resource_arn) else {
             return Err(GetPendingMaintenanceActionErrorModeled::ResourceNotFoundException(
                 state::not_found(state::ResourceKind::Cluster, &input.resource_arn),
             )
             .into());
         };
+        // The only write a reporting call makes: it completes the move the clock owed
+        // this cluster from the moment the call that started it answered, exactly as the
+        // other reads of a cluster do, so which read a client happens to make never
+        // decides what status its next call meets.
+        record.settle_reported();
         let resource_pending_maintenance_action = record.as_resource_pending_maintenance_action();
         drop(guard);
 
