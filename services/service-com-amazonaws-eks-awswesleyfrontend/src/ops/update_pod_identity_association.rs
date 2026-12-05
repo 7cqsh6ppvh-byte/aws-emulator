@@ -126,23 +126,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-eks-awswesleyfrontend.j
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// Two classes are widened in through `extra_errors`: this SERVICE models both shapes
-// and many of its operations declare them, but this one lists neither.
-// `ClientException` is the class every operation of the Amazon EKS-managed plane
-// refuses a cluster this service does not manage with
-// ([`crate::state::connected_cluster_refusal`]), and `AccessDeniedException` — 403 —
-// is the class the pass-role authorization of `roleArn` answers with, the same one
+// ONE class is widened in through `extra_errors`: `AccessDeniedException` — 403 — is
+// the class the pass-role authorization of `roleArn` answers with, the same one
 // `CreatePodIdentityAssociation` widens in for the same question
 // ([`crate::state::pass_role_refusal`]): an update hands Amazon EKS a role exactly as
-// a create does.
+// a create does. The connected-cluster gate needs NO widening here: this operation
+// models `InvalidRequestException`, the shape that family's refusal carries
+// ([`crate::state::connected_cluster_refusal_invalid_request`]).
 #[smithy_macros::operation_error(
     "com.amazonaws.eks#UpdatePodIdentityAssociation",
-    extra_errors = ["ClientException", "AccessDeniedException"]
+    extra_errors = ["AccessDeniedException"]
 )]
 #[derive(Debug)]
 pub enum UpdatePodIdentityAssociationErrorModeled {
     AccessDeniedException(AccessDeniedException),
-    ClientException(ClientException),
     InvalidParameterException(InvalidParameterException),
     InvalidRequestException(InvalidRequestException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -433,7 +430,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// writes — a cluster this store does not hold is the not-found the operation models
 /// ([`crate::state::cluster_not_found`]), and a cluster `RegisterCluster` connected has
 /// no Amazon EKS-managed plane for EKS Pod Identity to hand credentials through
-/// ([`crate::state::connected_cluster_refusal`]) — in this operation's own error channel.
+/// ([`crate::state::connected_cluster_refusal_invalid_request`]) — in this operation's own
+/// error channel.
 ///
 /// ONE reading, shared by the resolution that precedes the role's trust question and the
 /// one the writing guard repeats, so the two cannot answer differently.
@@ -450,8 +448,8 @@ fn cluster_refusal(
         );
     };
     cluster.is_connected().then(|| {
-        UpdatePodIdentityAssociationErrorModeled::ClientException(
-            crate::state::connected_cluster_refusal(cluster_name),
+        UpdatePodIdentityAssociationErrorModeled::InvalidRequestException(
+            crate::state::connected_cluster_refusal_invalid_request(cluster_name),
         )
         .into()
     })

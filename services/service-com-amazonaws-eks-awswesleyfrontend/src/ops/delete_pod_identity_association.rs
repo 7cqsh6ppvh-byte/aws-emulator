@@ -67,17 +67,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-eks-awswesleyfrontend.j
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// `ClientException` is widened in through `extra_errors`: this SERVICE models that
-// shape and many of its operations declare it, but this one does not list it — and it
-// is the class every operation of the Amazon EKS-managed plane refuses a cluster this
-// service does not manage with ([`crate::state::connected_cluster_refusal`]).
-#[smithy_macros::operation_error(
-    "com.amazonaws.eks#DeletePodIdentityAssociation",
-    extra_errors = ["ClientException"]
-)]
+// NOTHING is widened in through `extra_errors`: the connected-cluster gate this
+// operation answers carries the shape its own model declares,
+// `InvalidRequestException`, as every operation of the EKS Pod Identity family does
+// ([`crate::state::connected_cluster_refusal_invalid_request`]).
+#[smithy_macros::operation_error("com.amazonaws.eks#DeletePodIdentityAssociation")]
 #[derive(Debug)]
 pub enum DeletePodIdentityAssociationErrorModeled {
-    ClientException(ClientException),
     InvalidParameterException(InvalidParameterException),
     InvalidRequestException(InvalidRequestException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -199,10 +195,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does not apply to it. The gate is a fact about the CLUSTER, so it precedes
         // resolving the association id.
         if cluster.is_connected() {
-            return Err(DeletePodIdentityAssociationErrorModeled::ClientException(
-                crate::state::connected_cluster_refusal(&input.cluster_name),
-            )
-            .into());
+            return Err(
+                DeletePodIdentityAssociationErrorModeled::InvalidRequestException(
+                    crate::state::connected_cluster_refusal_invalid_request(&input.cluster_name),
+                )
+                .into(),
+            );
         }
 
         let key = (

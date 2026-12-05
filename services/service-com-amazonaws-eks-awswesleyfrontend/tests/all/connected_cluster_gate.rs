@@ -5,8 +5,11 @@
 //! binary mounts:
 //!
 //! 1. every operation whose subject is a resource of the Amazon EKS-managed plane
-//!    of a cluster refuses a cluster `RegisterCluster` connected with HTTP 400
-//!    `ClientException`, as soon as the cluster is resolved;
+//!    of a cluster refuses a cluster `RegisterCluster` connected with HTTP 400 and
+//!    one fixed sentence, as soon as the cluster is resolved, carrying the error
+//!    shape that operation's own error channel declares for it — `ClientException`,
+//!    or `InvalidRequestException` for the EKS Pod Identity family, whose model
+//!    declares no `ClientException` at all;
 //! 2. `ListClusters` matches its `include` projection as an exact set membership
 //!    test, refusing every other token set — a case variant included — with one
 //!    `InvalidRequestException`;
@@ -67,14 +70,32 @@ async fn register(router: &MultiServiceRouter, name: &str) -> Answer {
     .await
 }
 
-/// One probe of the EKS-managed plane: the operation, and the request it makes
-/// against the cluster named `cluster`.
+/// One probe of the EKS-managed plane: the operation, the request it makes against
+/// the cluster named `cluster`, and the error code the gate answers it with.
 struct Probe {
     case: &'static str,
     method: &'static str,
     uri: String,
     body: String,
+    /// The `Error.Code` a connected cluster refuses THIS operation with: the shape
+    /// the operation's own model declares for a cluster whose state puts it out of
+    /// reach. Every row but the EKS Pod Identity family carries
+    /// [`GATE_CLIENT_EXCEPTION`]; that family carries [`GATE_INVALID_REQUEST`].
+    code: &'static str,
 }
+
+/// The gate's shape for every managed-plane family whose operations declare it.
+const GATE_CLIENT_EXCEPTION: &str = "ClientException";
+
+/// The gate's shape for the EKS Pod Identity association operations, the family
+/// whose modelled errors are `InvalidParameterException`, `InvalidRequestException`,
+/// `ResourceNotFoundException` and `ServerException` (plus `ResourceInUseException`
+/// and `ResourceLimitExceededException` on the create) and never `ClientException`
+/// — `smithy_query query="operation"
+/// operation="CreatePodIdentityAssociation,ListPodIdentityAssociations,\
+/// DescribePodIdentityAssociation,UpdatePodIdentityAssociation,\
+/// DeletePodIdentityAssociation"`.
+const GATE_INVALID_REQUEST: &str = "InvalidRequestException";
 
 /// Every operation of the Amazon EKS-managed plane this crate implements, as a
 /// request against `cluster`.
@@ -100,7 +121,18 @@ fn probes(cluster: &str) -> Vec<Probe> {
         method,
         uri,
         body,
+        code: GATE_CLIENT_EXCEPTION,
     };
+    // The EKS Pod Identity rows: same gate, same sentence, same 400 — the shape a
+    // client of that family can catch is the one difference.
+    let pod_identity_probe =
+        |case: &'static str, method: &'static str, uri: String, body: String| Probe {
+            case,
+            method,
+            uri,
+            body,
+            code: GATE_INVALID_REQUEST,
+        };
     vec![
         probe(
             "CreateAddon",
@@ -270,7 +302,7 @@ fn probes(cluster: &str) -> Vec<Probe> {
             format!("/clusters/{label}/identity-provider-configs"),
             String::new(),
         ),
-        probe(
+        pod_identity_probe(
             "CreatePodIdentityAssociation",
             "POST",
             format!("/clusters/{label}/pod-identity-associations"),
@@ -281,25 +313,25 @@ fn probes(cluster: &str) -> Vec<Probe> {
             })
             .to_string(),
         ),
-        probe(
+        pod_identity_probe(
             "DescribePodIdentityAssociation",
             "GET",
             format!("/clusters/{label}/pod-identity-associations/{ASSOCIATION_ID}"),
             String::new(),
         ),
-        probe(
+        pod_identity_probe(
             "UpdatePodIdentityAssociation",
             "POST",
             format!("/clusters/{label}/pod-identity-associations/{ASSOCIATION_ID}"),
             serde_json::json!({ "roleArn": role_arn("probePodIdentityRole") }).to_string(),
         ),
-        probe(
+        pod_identity_probe(
             "DeletePodIdentityAssociation",
             "DELETE",
             format!("/clusters/{label}/pod-identity-associations/{ASSOCIATION_ID}"),
             String::new(),
         ),
-        probe(
+        pod_identity_probe(
             "ListPodIdentityAssociations",
             "GET",
             format!("/clusters/{label}/pod-identity-associations"),
@@ -383,9 +415,10 @@ async fn run(router: &MultiServiceRouter, probe: &Probe) -> Answer {
 // of a cluster does not apply to a cluster Amazon EKS does not manage (one
 // `RegisterCluster` connected), so it is refused — as soon as the cluster is
 // resolved, and whatever the request body or the child resource it names — with
-// HTTP 400 `ClientException` and the one fixed sentence that refusal carries. A
-// cluster the region does not hold is still a 404, and an Amazon EKS cluster is
-// never answered this refusal.
+// HTTP 400, the one fixed sentence that refusal carries, and the error shape the
+// refused operation's own error channel declares for a cluster whose state puts it
+// out of reach. A cluster the region does not hold is still a 404, and an Amazon EKS
+// cluster is never answered this refusal.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -408,9 +441,10 @@ async fn every_eks_managed_plane_operation_refuses_a_connected_cluster() {
         );
         assert_eq!(
             error_code(&refused),
-            "ClientException",
-            "case {:?}: expected ClientException, got {:?} ({refused:?})",
+            probe.code,
+            "case {:?}: expected {:?}, got {:?} ({refused:?})",
             probe.case,
+            probe.code,
             error_code(&refused)
         );
         assert_eq!(
@@ -489,8 +523,8 @@ async fn an_unknown_cluster_is_still_not_found_and_an_eks_cluster_is_never_gated
     for probe in probes(managed) {
         let answer = run(&router, &probe).await;
         assert_ne!(
-            error_code(&answer),
-            "ClientException",
+            (error_code(&answer).as_str(), answer.message().as_str()),
+            (probe.code, CONNECTED_CLUSTER_REFUSAL_MESSAGE),
             "case {:?}: an Amazon EKS cluster must never be answered the connected-cluster \
              refusal, got {answer:?}",
             probe.case

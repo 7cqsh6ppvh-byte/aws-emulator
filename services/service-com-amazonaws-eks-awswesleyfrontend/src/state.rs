@@ -136,7 +136,7 @@ use crate::ops::types::{
     EncryptionConfig, FargateProfile, FargateProfileHealth,
     FargateProfileSelector, Identity, KubeApiServerConfigResponse,
     KubeControllerManagerConfigResponse, KubeSchedulerConfigResponse,
-    InsightStatus, InsightSummary, Insight, InsightResourceDetail,
+    InsightStatus, InsightSummary, Insight, InsightResourceDetail, InvalidRequestException,
     KubernetesNetworkConfigResponse, LaunchTemplateSpecification, Logging, MarketplaceInformation,
     NodeRepairConfig,
     Nodegroup, NodegroupHealth, NodegroupScalingConfig, NodegroupUpdateConfig,
@@ -1234,20 +1234,48 @@ pub fn subscription_not_found() -> ResourceNotFoundException {
 pub const CONNECTED_CLUSTER_REFUSAL_MESSAGE: &str =
     "This operation is not supported for connected clusters";
 
-/// The `ClientException` payload every EKS-managed-plane operation answers for a
-/// cluster [`ClusterRecord::is_connected`] reports.
+/// The `ClientException` payload the EKS-managed-plane operations that model that
+/// class answer for a cluster [`ClusterRecord::is_connected`] reports.
 ///
 /// `ClientException` is "usually caused by a client action... using an action or
 /// resource on behalf of an IAM principal that doesn't have permissions to use the
 /// action or resource or specifying an identifier that is not valid" — the modelled
-/// class for "this action does not apply to the resource you named", which is exactly
-/// what a connected cluster is for these operations. It is deliberately NOT
-/// `InvalidRequestException` ("the request is invalid given the STATE of the
-/// cluster"), which a client or waiter reads as transient and retries.
+/// class for "this action does not apply to the resource you named", which is what a
+/// connected cluster is for these operations.
+///
+/// The gate's STATUS (400) and its one fixed sentence are the same for every operation
+/// it guards; what the guarded operation's own error channel decides is the SHAPE a
+/// client catches, because that is what an SDK branches on. The EKS Pod Identity
+/// operations are the family whose channel has no `ClientException` in it, and they
+/// answer [`connected_cluster_refusal_invalid_request`] instead.
 ///
 /// Shared here so no two operations can word or classify the gate differently.
 pub fn connected_cluster_refusal(cluster_name: &str) -> ClientException {
     ClientException {
+        cluster_name: Some(cluster_name.to_string()),
+        message: Some(CONNECTED_CLUSTER_REFUSAL_MESSAGE.to_string()),
+        ..Default::default()
+    }
+}
+
+/// The `InvalidRequestException` payload the EKS Pod Identity association operations
+/// answer for a cluster [`ClusterRecord::is_connected`] reports.
+///
+/// Same gate, same 400 and same [`CONNECTED_CLUSTER_REFUSAL_MESSAGE`] as
+/// [`connected_cluster_refusal`] — only the shape differs, because the shape is the
+/// one thing a generated client can catch. Every pod-identity-association operation
+/// (`CreatePodIdentityAssociation`, `DescribePodIdentityAssociation`,
+/// `UpdatePodIdentityAssociation`, `DeletePodIdentityAssociation`,
+/// `ListPodIdentityAssociations`) models `InvalidRequestException` — "The request is
+/// invalid given the state of the cluster. Check the state of the cluster and the
+/// associated operations." — and none of them models `ClientException` at all, so
+/// `InvalidRequestException` is the only shape a client of this family can catch for a
+/// cluster whose state puts the whole family out of reach.
+///
+/// Shared here so no two operations of that family can word or classify the gate
+/// differently.
+pub fn connected_cluster_refusal_invalid_request(cluster_name: &str) -> InvalidRequestException {
+    InvalidRequestException {
         cluster_name: Some(cluster_name.to_string()),
         message: Some(CONNECTED_CLUSTER_REFUSAL_MESSAGE.to_string()),
         ..Default::default()
