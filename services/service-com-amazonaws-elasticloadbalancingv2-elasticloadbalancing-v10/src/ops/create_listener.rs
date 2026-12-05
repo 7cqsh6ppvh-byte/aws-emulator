@@ -258,6 +258,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
+        // The rules every tag write holds a `Tags` list to, read off the request alone too,
+        // so a listener the tags alone make unstorable is never created
+        // ([`crate::state::requested_tags`]).
+        crate::state::check_requested_tags(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(refuse_tags)?;
+
         // The default certificate belongs to the listeners the model brackets it for,
         // and only to those. Checked before anything is looked up, because it reads
         // the request alone.
@@ -696,4 +705,22 @@ fn check_default_certificate(
         )));
     }
     Ok(())
+}
+
+/// The refusal a `Tags` rule in `crate::state` answered, under the code Elastic Load
+/// Balancing answers that CLASS of rule with: a key the caller may not assign is a
+/// `ValidationError`, while a list past the tags one resource carries is the modelled
+/// `TooManyTagsException`.
+fn refuse_tags(refusal: crate::state::RequestedTagsRefusal) -> CreateListenerError {
+    match refusal {
+        crate::state::RequestedTagsRefusal::Reserved(message) => {
+            crate::scaffolded::Scaffolded::validation_error(message)
+        }
+        crate::state::RequestedTagsRefusal::TooMany => {
+            CreateListenerErrorModeled::TooManyTagsException(TooManyTagsException {
+                message: Some(crate::state::TOO_MANY_TAGS_MESSAGE.to_string()),
+            })
+            .into()
+        }
+    }
 }

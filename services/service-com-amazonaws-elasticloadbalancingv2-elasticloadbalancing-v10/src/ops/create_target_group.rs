@@ -245,6 +245,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // message names the value and the limit, because that is what the caller fixes.
         validate_name(&input.name)?;
 
+        // The rules every tag write holds a `Tags` list to, read before anything is
+        // resolved or minted so a target group the tags alone make unstorable is never
+        // created ([`crate::state::requested_tags`]).
+        crate::state::check_requested_tags(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(refuse_tags)?;
+
         // The modelled default for `TargetType`: "the default is instance".
         let target_type = input
             .target_type
@@ -644,6 +653,24 @@ fn stated_protocol_version(input: &CreateTargetGroupInput) -> Option<&str> {
         .protocol_version
         .as_deref()
         .filter(|version| !version.is_empty())
+}
+
+/// The refusal a `Tags` rule in `crate::state` answered, under the code Elastic Load
+/// Balancing answers that CLASS of rule with: a key the caller may not assign is a
+/// `ValidationError`, while a list past the tags one resource carries is the modelled
+/// `TooManyTagsException`.
+fn refuse_tags(refusal: crate::state::RequestedTagsRefusal) -> CreateTargetGroupError {
+    match refusal {
+        crate::state::RequestedTagsRefusal::Reserved(message) => {
+            crate::scaffolded::Scaffolded::validation_error(message)
+        }
+        crate::state::RequestedTagsRefusal::TooMany => {
+            CreateTargetGroupErrorModeled::TooManyTagsException(TooManyTagsException {
+                message: Some(crate::state::TOO_MANY_TAGS_MESSAGE.to_string()),
+            })
+            .into()
+        }
+    }
 }
 
 /// The tags to store. `CreateTargetGroup` models no duplicate-key error, so a

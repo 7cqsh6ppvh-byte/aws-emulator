@@ -373,6 +373,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refuse(refusal));
         }
+        // And the node a load balancer puts in a subnet is reached at an address OF that
+        // subnet, so an address a mapping pins outside the subnet's own range is refused
+        // before anything is written — the same reading `CreateLoadBalancer` applies to the
+        // mappings a load balancer STARTS with ([`crate::state::check_mapped_addresses`]).
+        crate::state::check_mapped_addresses(subnet_mappings, resolved_subnets.as_deref())
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         let zones = crate::state::availability_zone_records(
             subnets,
             subnet_mappings,

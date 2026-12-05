@@ -277,6 +277,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::check_load_balancer_name(&input.name)
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
+        // The rules every tag write holds a `Tags` list to, read here BEFORE anything is
+        // resolved or minted, so a load balancer the tags alone make unstorable is never
+        // created and its name stays free ([`crate::state::requested_tags`]): a list naming
+        // more tags than one resource carries is the modelled quota refusal, and a key in
+        // the namespace Amazon Web Services keeps for its own tags is one no CLIENT may
+        // assign, while a service provisioning a resource on a caller's behalf is what sets
+        // such a tag ([`crate::state::tag_key_origin`]).
+        crate::state::check_requested_tags(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(refuse_tags)?;
+
         // The modelled defaults: "the default is application" (`Type`) and `ipv4` for
         // `IpAddressType`. Resolved before anything is judged, because every rule below is
         // about the load balancer the request asks for rather than about what it spelled
@@ -465,6 +478,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(refuse(refusal));
         }
+        // And the node a load balancer puts in a subnet is reached at an address OF that
+        // subnet, so an address a mapping pins outside the subnet's own range is refused
+        // rather than persisted — the same reading `SetSubnets` applies to the mappings that
+        // REPLACE these ([`crate::state::check_mapped_addresses`]).
+        crate::state::check_mapped_addresses(subnet_mappings, resolved_subnets.as_deref())
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // "Every DescribeLoadBalancers entry carries the VpcId the load balancer's
         // subnets belong to": the VPC of the subnets it was created in, reported only
         // when the subnets agree on one — which is the only case AWS creates at all.
@@ -703,6 +722,25 @@ fn invalid_configuration(message: &str) -> CreateLoadBalancerError {
         },
     )
     .into()
+}
+
+/// The refusal a `Tags` rule in `crate::state` answered, under the code Elastic Load
+/// Balancing answers that CLASS of rule with: a key the caller may not assign is a
+/// `ValidationError`, while a list past the tags one resource carries is the modelled
+/// `TooManyTagsException`, worded as every tag refusal of this service words it
+/// (`crate::state::TOO_MANY_TAGS_MESSAGE`).
+fn refuse_tags(refusal: crate::state::RequestedTagsRefusal) -> CreateLoadBalancerError {
+    match refusal {
+        crate::state::RequestedTagsRefusal::Reserved(message) => {
+            crate::scaffolded::Scaffolded::validation_error(message)
+        }
+        crate::state::RequestedTagsRefusal::TooMany => {
+            CreateLoadBalancerErrorModeled::TooManyTagsException(TooManyTagsException {
+                message: Some(crate::state::TOO_MANY_TAGS_MESSAGE.to_string()),
+            })
+            .into()
+        }
+    }
 }
 
 /// The tags to store, refusing a list that names one key twice.

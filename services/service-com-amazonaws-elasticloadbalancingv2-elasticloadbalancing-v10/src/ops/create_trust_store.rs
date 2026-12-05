@@ -162,16 +162,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
 
         // The tags FIRST: a list naming one key twice does not say what that key's value
-        // is, so nothing is read or minted for a request that carries one.
+        // is, so nothing is read or minted for a request that carries one. The rules every
+        // tag write holds a list to are read here too ([`crate::state::requested_tags`]):
+        // more tags than one resource carries, and a key in the namespace Amazon Web
+        // Services keeps for its own tags, which no caller may assign.
+        crate::state::check_requested_tags(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(refuse_tags)?;
         let tags = tag_map(input.tags.as_deref())?;
-        if tags.len() > crate::state::TAGS_PER_RESOURCE {
-            return Err(CreateTrustStoreErrorModeled::TooManyTagsException(
-                TooManyTagsException {
-                    message: Some(crate::state::TOO_MANY_TAGS_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        }
 
         // The name is unique per Region — "This name must be unique per region and can't
         // be changed after creation" — so a name this account already holds a trust store
@@ -301,6 +301,24 @@ fn bundle_refusal(refusal: crate::state::CaCertificatesBundleRefusal) -> CreateT
 /// The tags to store, refusing a list that names one key twice — the modelled
 /// `DuplicateTagKeys`, worded as every other `Tags`-taking operation of this service words
 /// it.
+/// The refusal a `Tags` rule in `crate::state` answered, under the code Elastic Load
+/// Balancing answers that CLASS of rule with: a key the caller may not assign is a
+/// `ValidationError`, while a list past the tags one resource carries is the modelled
+/// `TooManyTagsException`.
+fn refuse_tags(refusal: crate::state::RequestedTagsRefusal) -> CreateTrustStoreError {
+    match refusal {
+        crate::state::RequestedTagsRefusal::Reserved(message) => {
+            crate::scaffolded::Scaffolded::validation_error(message)
+        }
+        crate::state::RequestedTagsRefusal::TooMany => {
+            CreateTrustStoreErrorModeled::TooManyTagsException(TooManyTagsException {
+                message: Some(crate::state::TOO_MANY_TAGS_MESSAGE.to_string()),
+            })
+            .into()
+        }
+    }
+}
+
 fn tag_map(
     tags: Option<&[Tag]>,
 ) -> Result<std::collections::HashMap<String, String>, CreateTrustStoreError> {

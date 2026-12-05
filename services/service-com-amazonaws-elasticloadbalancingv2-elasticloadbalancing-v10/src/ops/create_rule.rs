@@ -194,7 +194,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Only reachable on an engine that is not the shared `InMemoryEngine`,
             // which this service has no store on — so nothing is implemented for it.
@@ -206,6 +205,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and whether a rule's own shape holds together does not depend on the store.
         crate::state::check_listener_arn(&input.listener_arn)
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        // The rules every tag write holds a `Tags` list to, read off the request alone
+        // too, so a rule the tags alone make unstorable is never created
+        // ([`crate::state::requested_tags`]).
+        crate::state::check_requested_tags(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(refuse_tags)?;
         // The clauses the model states about a rule's conditions and transforms, read
         // once for every operation that SETS them ([`crate::state`]).
         //
@@ -445,5 +452,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(CreateRuleOutput {
             rules: Some(vec![stored]),
         })
+    }
+}
+
+/// The refusal a `Tags` rule in `crate::state` answered, under the code Elastic Load
+/// Balancing answers that CLASS of rule with: a key the caller may not assign is a
+/// `ValidationError`, while a list past the tags one resource carries is the modelled
+/// `TooManyTagsException`.
+fn refuse_tags(refusal: crate::state::RequestedTagsRefusal) -> CreateRuleError {
+    match refusal {
+        crate::state::RequestedTagsRefusal::Reserved(message) => {
+            crate::scaffolded::Scaffolded::validation_error(message)
+        }
+        crate::state::RequestedTagsRefusal::TooMany => {
+            CreateRuleErrorModeled::TooManyTagsException(TooManyTagsException {
+                message: Some(crate::state::TOO_MANY_TAGS_MESSAGE.to_string()),
+            })
+            .into()
+        }
     }
 }

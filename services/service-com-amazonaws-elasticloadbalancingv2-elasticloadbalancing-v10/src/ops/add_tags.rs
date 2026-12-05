@@ -10,7 +10,10 @@
 //! for that kind, and a string that is not an Elastic Load Balancing resource ARN is
 //! refused as a malformed request. The whole request is checked before the first write,
 //! so a refused call stores nothing; a key the resource already carries takes the
-//! request's value, as the model documents. Both of the caller's lists are bounded before
+//! request's value, as the model documents. A key in the namespace Amazon Web Services
+//! keeps for its own tags is one no CLIENT may assign, while a service provisioning a
+//! resource on a caller's behalf is what sets such a tag
+//! ([`crate::state::requested_tags`]). Both of the caller's lists are bounded before
 //! any per-element work: the resources one call may name, and the tags one resource may
 //! hold.
 //!
@@ -162,7 +165,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Only reachable on an engine that is not the shared `InMemoryEngine`,
             // which this service has no store on — so nothing is implemented for it.
@@ -192,12 +194,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.resource_arns.len()
             )));
         }
-        // More keys than one resource can hold can never be stored, whichever resources
-        // the call names, so it is the modelled quota refusal rather than a malformed
-        // request — the same refusal the per-resource check below answers.
-        if input.tags.len() > crate::state::TAGS_PER_RESOURCE {
-            return Err(too_many_tags());
-        }
+        // Both rules every tag write holds a `Tags` list to, stated once for all of them
+        // ([`crate::state::requested_tags`]): more keys than one resource can hold can never
+        // be stored, whichever resources the call names, so it is the modelled quota refusal
+        // rather than a malformed request — the same refusal the per-resource check below
+        // answers — and a key in the namespace Amazon Web Services keeps for its own tags is
+        // one no CLIENT may assign, while a service provisioning a resource on a caller's
+        // behalf is what sets such a tag ([`crate::state::tag_key_origin`]).
+        crate::state::check_requested_tags(&input.tags, crate::state::tag_key_origin(ctx))
+            .map_err(refuse_tags)?;
 
         // What to store, in the order the request named it: a list that names one key
         // twice does not say which value that key takes, which is the modelled duplicate
@@ -295,6 +300,19 @@ fn too_many_tags() -> AddTagsError {
         message: Some(crate::state::TOO_MANY_TAGS_MESSAGE.to_string()),
     })
     .into()
+}
+
+/// The refusal a `Tags` rule in `crate::state` answered, under the code Elastic Load
+/// Balancing answers that CLASS of rule with: a key the caller may not assign is a
+/// `ValidationError`, while a list past the tags one resource carries is the modelled quota
+/// refusal.
+fn refuse_tags(refusal: crate::state::RequestedTagsRefusal) -> AddTagsError {
+    match refusal {
+        crate::state::RequestedTagsRefusal::Reserved(message) => {
+            crate::scaffolded::Scaffolded::validation_error(message)
+        }
+        crate::state::RequestedTagsRefusal::TooMany => too_many_tags(),
+    }
 }
 
 /// The modelled refusal for an ARN this store holds no resource for: the `NotFound`

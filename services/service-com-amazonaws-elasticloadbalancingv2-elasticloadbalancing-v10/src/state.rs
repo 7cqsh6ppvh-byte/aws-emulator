@@ -338,6 +338,15 @@ pub use identifier_syntax::{
     SELECTED_TARGET_GROUP_NAME_SUBJECT, TARGET_GROUP_NAME_SUBJECT,
 };
 
+/// The rules every operation that writes tags holds a caller's `Tags` list to: the reserved
+/// key namespace, and how many tags one resource carries.
+pub mod requested_tags;
+
+pub use requested_tags::{
+    check_requested_tags, is_reserved_tag_key, reserved_tag_key_message, tag_key_origin,
+    RequestedTagsRefusal, TagKeyOrigin, RESERVED_TAG_KEY_PREFIX,
+};
+
 /// The attribute catalogs this service's collections are read against: which keys exist, on
 /// which resources, with which domains and defaults.
 mod attribute_catalogs;
@@ -2050,6 +2059,86 @@ pub fn check_subnet_mapping(
                 family_type_name(family)
             )
         });
+    }
+    Ok(())
+}
+
+/// The words Elastic Load Balancing refuses an address a `SubnetMapping` pins OUTSIDE the
+/// range of the subnet it pins it in with: the address family, the address the request
+/// carried, and the range named as the subnet's own — recorded behaviour, fixed text with
+/// the address as its only variable part.
+///
+/// `family` is how the member the address came on names it (`PrivateIPv4Address`'s "IPv4",
+/// `IPv6Address`'s "IPv6"), because that is the family of range the address has to come out
+/// of.
+pub fn address_outside_subnet_message(family: &str, address: &str) -> String {
+    format!(
+        "{family} address {address} does not belong to the cidr block associated with the subnet"
+    )
+}
+
+/// Whether every address a `SubnetMapping` pins lies inside the matching range of the SUBNET
+/// it pins it in, and — when one does not — the rule the request broke.
+///
+/// A load balancer's node in a subnet is reached at an address of that subnet: the private
+/// IPv4 address `PrivateIPv4Address` pins is "the private IPv4 address for an internal load
+/// balancer" in that subnet and the one `IPv6Address` pins is its IPv6 address there, so an
+/// address outside the subnet's own range names nothing the node could answer on and the
+/// whole request is refused rather than persisted. Only the ranges of the ADDRESS's own
+/// family can hold it, so an IPv4 address is judged against the subnet's IPv4 blocks and an
+/// IPv6 address against its IPv6 blocks.
+///
+/// Which ranges a subnet holds is EC2's to say, so the rule is judged on what EC2 reported
+/// (`resolved`); with no EC2 to ask, and for a subnet EC2 reported no range of that family
+/// for, nothing is known and nothing is refused, because a refusal has to be grounded in what
+/// EC2 reported rather than assumed from silence. A value that is no IP address at all is not
+/// this rule's to judge either: it names no address inside OR outside a range.
+///
+/// The ONE reading of that rule, called by `CreateLoadBalancer` for the mappings a load
+/// balancer starts with and by `SetSubnets` for the mappings that replace them, beside the
+/// readings of the VPC and the zones those subnets have to satisfy
+/// ([`check_subnet_vpcs`], [`check_subnet_zones`]).
+pub fn check_mapped_addresses(
+    mappings: &[SubnetMapping],
+    resolved: Option<&[network::SubnetFacts]>,
+) -> Result<(), String> {
+    let Some(resolved) = resolved else {
+        return Ok(());
+    };
+    for mapping in mappings {
+        let Some(subnet_id) = mapping.subnet_id.as_deref() else {
+            continue;
+        };
+        let Some(facts) = resolved.iter().find(|facts| facts.subnet_id == subnet_id) else {
+            continue;
+        };
+        // The two members that pin an ADDRESS, each named as the family of range it has to
+        // come out of. `SourceNatIpv6Prefix` pins a prefix rather than an address, and
+        // `AllocationId` names an Elastic IP EC2 holds the address of, so neither is judged
+        // against the subnet's ranges here.
+        for (family, pinned) in [
+            ("IPv4", mapping.private_i_pv4_address.as_deref()),
+            ("IPv6", mapping.i_pv6_address.as_deref()),
+        ] {
+            let Some(value) = pinned.map(str::trim).filter(|value| !value.is_empty()) else {
+                continue;
+            };
+            let Ok(address) = value.parse::<::std::net::IpAddr>() else {
+                continue;
+            };
+            let blocks: Vec<::ipnet::IpNet> = facts
+                .cidrs
+                .iter()
+                .copied()
+                .filter(|block| block.addr().is_ipv4() == address.is_ipv4())
+                .collect();
+            if blocks.is_empty() {
+                continue;
+            }
+            if !network::inside_any(&blocks, address) {
+                return Err(address_outside_subnet_message(family, value));
+            }
+        }
     }
     Ok(())
 }
