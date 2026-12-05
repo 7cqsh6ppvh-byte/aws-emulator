@@ -379,10 +379,11 @@ async fn the_hosting_loop_runs_end_to_end_against_stored_state() {
         attributes["CreationTime"]
     );
     // "This list includes an entry for the fleet's home Region. For fleets with no
-    // remote locations, only one entry … is returned." Its status is the fleet's.
+    // remote locations, only one entry … is returned." Its status is the fleet's, and player
+    // gateway is available in none of a fleet's locations unless the fleet turns it on.
     assert_eq!(
         created["LocationStates"],
-        json!([{"Location": REGION, "Status": "NEW"}]),
+        json!([{"Location": REGION, "Status": "NEW", "PlayerGatewayStatus": "DISABLED"}]),
         "CreateFleet: LocationStates must carry the home Region, got {}",
         created["LocationStates"]
     );
@@ -1438,9 +1439,9 @@ async fn a_remote_location_game_session_carries_the_location_in_its_id() {
     assert_eq!(
         created["LocationStates"],
         json!([
-            {"Location": REGION, "Status": "NEW"},
-            {"Location": "us-east-1", "Status": "NEW"},
-            {"Location": "eu-west-1", "Status": "NEW"},
+            {"Location": REGION, "Status": "NEW", "PlayerGatewayStatus": "DISABLED"},
+            {"Location": "us-east-1", "Status": "NEW", "PlayerGatewayStatus": "DISABLED"},
+            {"Location": "eu-west-1", "Status": "NEW", "PlayerGatewayStatus": "DISABLED"},
         ]),
         "CreateFleet: LocationStates must carry the home Region once, then each remote location, got {}",
         created["LocationStates"]

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteFleetLocations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteFleetLocations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteFleetLocations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes remote locations from one stored fleet, with everything hosted there, so every
+//! read of that fleet's locations stops reporting them and a call that names one is refused
+//! as naming a location the fleet does not have.
 //!
 //! ## Shape of an operation
 //!
@@ -168,20 +163,122 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteFleetLocations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteFleetLocationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteFleetLocations"))
+        use crate::state::{FLEET_STATUS_DELETING, WORKFLOW_DELAY};
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteFleetLocationsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        let now = ::std::time::SystemTime::now();
+        state.tick(now);
+
+        // "A unique identifier for the fleet to delete locations for. You can use either the
+        // fleet ID or ARN value": both forms select the same fleet, and a fleet this service
+        // does not hold is the modelled `NotFoundException`.
+        let not_found = || -> Self::Error {
+            DeleteFleetLocationsErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::fleet_not_found_message(&input.fleet_id)),
+            })
+            .into()
+        };
+        let fleet_id = state
+            .resolve_fleet_id(&input.fleet_id)
+            .ok_or_else(not_found)?;
+        let fleet = state.fleets.get(&fleet_id).ok_or_else(not_found)?;
+
+        // Every named location is resolved against the locations the fleet HAS before
+        // anything is shut down, so a refused call leaves the fleet exactly as it was.
+        let home_location = fleet.home_location.clone();
+        let mut requested: Vec<(String, String)> = Vec::new();
+        for location in &input.locations {
+            // "Removes locations from a MULTI-LOCATION fleet": the home Region is where the
+            // fleet itself lives rather than a remote location of it, so it cannot be taken
+            // away — the request names a value this call cannot act on.
+            if location == &home_location {
+                return Err(DeleteFleetLocationsErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(format!(
+                            "Location {location} is the home Region of fleet {} and cannot be \
+                             deleted.",
+                            fleet.fleet_id
+                        )),
+                    },
+                )
+                .into());
+            }
+            // A location this fleet does not deploy to is a resource that is not there, in
+            // the one sentence this service answers a fleet queried at a location it does not
+            // have with (`DescribeFleetLocationAttributes` answers it the same way).
+            let Some(held) = fleet
+                .locations
+                .iter()
+                .find(|held| &held.location == location)
+            else {
+                return Err(DeleteFleetLocationsErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(crate::state::fleet_location_not_found_message(
+                            &input.fleet_id,
+                            location,
+                        )),
+                    },
+                )
+                .into());
+            };
+            if !requested.iter().any(|(named, _)| named == location) {
+                requested.push((location.clone(), held.player_gateway_status.clone()));
+            }
+        }
+
+        // "GameLift sets the location status to DELETING, and begins to shut down existing
+        // server processes and terminate instances in each location being deleted": only a
+        // fleet whose instances the service owns has anything to shut down there, so only
+        // that deletion takes time. A fleet with no managed instances has nothing left to
+        // tear down when the call arrives, so its location — and everything hosted in it —
+        // leaves state before this call returns, which is why a read that follows no longer
+        // reports that location. This is how `DeleteFleet` already tells the two apart.
+        let hosts_managed_instances = fleet.hosts_managed_instances();
+        let reported_fleet_id = fleet.fleet_id.clone();
+        let fleet_arn = fleet.fleet_arn.clone();
+        if hosts_managed_instances {
+            let fleet = state.fleets.get_mut(&fleet_id).ok_or_else(not_found)?;
+            for location in &mut fleet.locations {
+                if requested
+                    .iter()
+                    .any(|(named, _)| named == &location.location)
+                {
+                    location.status = FLEET_STATUS_DELETING.to_string();
+                    location.active_at = None;
+                    location.purge_at = Some(now + WORKFLOW_DELAY);
+                }
+            }
+        } else {
+            for (location, _) in &requested {
+                state.remove_fleet_location(&fleet_id, location);
+            }
+        }
+
+        // "The remote locations that are being deleted, with each location status set to
+        // DELETING": one entry per location the request named, in the order it named them.
+        Ok(DeleteFleetLocationsOutput {
+            fleet_id: Some(reported_fleet_id),
+            fleet_arn: Some(fleet_arn),
+            location_states: Some(
+                requested
+                    .iter()
+                    .map(|(location, player_gateway_status)| LocationState {
+                        location: Some(location.clone()),
+                        status: Some(FLEET_STATUS_DELETING.to_string()),
+                        player_gateway_status: Some(player_gateway_status.clone()),
+                    })
+                    .collect(),
+            ),
+        })
     }
 }

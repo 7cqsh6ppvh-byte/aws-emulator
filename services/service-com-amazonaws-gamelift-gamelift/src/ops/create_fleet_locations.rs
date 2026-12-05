@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateFleetLocations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateFleetLocations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateFleetLocations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds remote locations to one stored fleet, so every read of that fleet's locations —
+//! `DescribeFleetLocationAttributes` and the fleet's own attributes — reports the same one
+//! record this call wrote.
 //!
 //! ## Shape of an operation
 //!
@@ -192,20 +187,110 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateFleetLocations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateFleetLocationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateFleetLocations"))
+        use crate::state::{FLEET_STATUS_ACTIVE, FLEET_STATUS_NEW, WORKFLOW_DELAY};
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateFleetLocationsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        let now = ::std::time::SystemTime::now();
+        state.tick(now);
+
+        // "A unique identifier for the fleet to add locations to. You can use either the
+        // fleet ID or ARN value": both forms select the same fleet, and a fleet this service
+        // does not hold is the modelled `NotFoundException`.
+        let not_found = || -> Self::Error {
+            CreateFleetLocationsErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::fleet_not_found_message(&input.fleet_id)),
+            })
+            .into()
+        };
+        let fleet_id = state
+            .resolve_fleet_id(&input.fleet_id)
+            .ok_or_else(not_found)?;
+        let fleet = state.fleets.get_mut(&fleet_id).ok_or_else(not_found)?;
+
+        // Adding a location "begins populating the new locations with instances", which a
+        // fleet that is still being created or is being torn down cannot do: the modelled
+        // `InvalidFleetStatusException`, in the one sentence this service answers a call that
+        // needs a live fleet with (`CreateGameSession` answers it the same way).
+        if fleet.status != FLEET_STATUS_ACTIVE {
+            return Err(
+                CreateFleetLocationsErrorModeled::InvalidFleetStatusException(
+                    InvalidFleetStatusException {
+                        message: Some(format!(
+                            "The target fleet must be in ACTIVE status; fleet {} is in {} status.",
+                            fleet.fleet_id, fleet.status
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A new location runs the same server processes as every other location of this
+        // fleet, since they all "conform to the fleet's instance type, auto-scaling, and
+        // other configuration settings".
+        let server_processes = crate::state::server_processes_per_location(
+            &fleet.compute_type,
+            crate::state::configured_server_processes(fleet.runtime_configuration.as_ref()),
+        );
+
+        // "If successful, this operation returns the list of added locations with their
+        // status set to NEW. Amazon GameLift Servers initiates the process of starting an
+        // instance in each added location" — so a location whose instances the service
+        // starts is being prepared, and becomes `ACTIVE` when that comes due. A fleet whose
+        // compute the service neither owns nor launches has no instance to start in a new
+        // location, so that location is ready as soon as it is added: the reading
+        // `CreateFleet` already applies to an Anywhere fleet's own locations.
+        let (status, active_at) = if fleet.hosts_managed_instances() {
+            (FLEET_STATUS_NEW, Some(now + WORKFLOW_DELAY))
+        } else {
+            (FLEET_STATUS_ACTIVE, None)
+        };
+
+        // Player gateway availability is a property of the location for this fleet, decided
+        // by the mode the fleet carries (see `crate::state::player_gateway_status`), so a
+        // location added later carries the same reading as the ones the create wrote.
+        let player_gateway_status =
+            crate::state::player_gateway_status(fleet.player_gateway_mode.as_deref());
+
+        // "This list does not include the fleet home Region or any remote locations that were
+        // already added to the fleet": a location the fleet already deploys to is left
+        // exactly as it is — its life cycle, and anything hosted there, is not restarted —
+        // and it is no part of what this call reports adding. The home Region is one of the
+        // fleet's locations, so the same check covers it.
+        let mut added: Vec<LocationState> = Vec::new();
+        for configured in &input.locations {
+            if fleet.has_location(&configured.location) {
+                continue;
+            }
+            fleet.locations.push(crate::state::FleetLocation {
+                location: configured.location.clone(),
+                status: status.to_string(),
+                server_processes,
+                player_gateway_status: player_gateway_status.clone(),
+                active_at,
+                purge_at: None,
+            });
+            added.push(LocationState {
+                location: Some(configured.location.clone()),
+                status: Some(status.to_string()),
+                player_gateway_status: Some(player_gateway_status.clone()),
+            });
+        }
+
+        Ok(CreateFleetLocationsOutput {
+            fleet_id: Some(fleet.fleet_id.clone()),
+            fleet_arn: Some(fleet.fleet_arn.clone()),
+            location_states: Some(added),
+        })
     }
 }

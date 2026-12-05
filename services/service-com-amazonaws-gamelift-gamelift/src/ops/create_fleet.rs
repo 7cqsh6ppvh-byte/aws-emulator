@@ -493,6 +493,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let server_processes =
             crate::state::server_processes_per_location(&compute_type, configured_processes);
 
+        // `PlayerGatewayMode` doc: "DISABLED (default) -- Game clients connect to the game
+        // server endpoint." The mode the service decided for the fleet is what decides
+        // whether player gateway is available in each of its locations.
+        let player_gateway_mode = input
+            .player_gateway_mode
+            .clone()
+            .unwrap_or_else(|| PLAYER_GATEWAY_MODE_DISABLED.to_string());
+        let location_player_gateway_status =
+            crate::state::player_gateway_status(Some(player_gateway_mode.as_str()));
+
         // `CreateFleetOutput$LocationStates` doc: "This list includes an entry for the
         // fleet's home Region. For fleets with no remote locations, only one entry,
         // representing the home Region, is returned."
@@ -500,6 +510,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             location: region.clone(),
             status: status.to_string(),
             server_processes,
+            player_gateway_status: location_player_gateway_status.clone(),
+            active_at,
+            purge_at: None,
         }];
         for configured in input.locations.iter().flatten() {
             if !locations
@@ -510,6 +523,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     location: configured.location.clone(),
                     status: status.to_string(),
                     server_processes,
+                    player_gateway_status: location_player_gateway_status.clone(),
+                    active_at,
+                    purge_at: None,
                 });
             }
         }
@@ -552,12 +568,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             anywhere_configuration: input.anywhere_configuration.clone(),
             // `PlayerGatewayMode` doc: "DISABLED (default) -- Game clients connect to
             // the game server endpoint."
-            player_gateway_mode: Some(
-                input
-                    .player_gateway_mode
-                    .clone()
-                    .unwrap_or_else(|| PLAYER_GATEWAY_MODE_DISABLED.to_string()),
-            ),
+            player_gateway_mode: Some(player_gateway_mode),
             player_gateway_configuration: input.player_gateway_configuration.clone(),
             instance_role_arn: input.instance_role_arn.clone(),
             instance_role_credentials_provider: input.instance_role_credentials_provider.clone(),

@@ -687,9 +687,9 @@ async fn a_gamelift_estate_declaration_is_deployed_in_the_owning_service() {
 /// asked for.
 ///
 /// The rows differ along what the read generalises over: the whole set asked for with no
-/// `Locations` at all, one location named, several named in an order of the caller's own, a
-/// location the fleet does not have, the fleet's own HOME Region (which is not a remote
-/// location of it), and a fleet that service does not hold.
+/// `Locations` at all, one location named, several named in an order of the caller's own, and
+/// the fleet's own HOME Region (which is not a remote location of it). A location the fleet
+/// does not have, and a fleet that service does not hold, are both refusals rather than rows.
 #[tokio::test]
 async fn a_deployed_fleet_reports_the_locations_it_was_declared_with() {
     let router = build_router();
@@ -791,11 +791,6 @@ async fn a_deployed_fleet_reports_the_locations_it_was_declared_with() {
             json!({"FleetId": &fleet_id, "Locations": [REGION]}),
             Vec::new(),
         ),
-        (
-            "a location the fleet does not have, which reports nothing",
-            json!({"FleetId": &fleet_id, "Locations": ["custom-site-three"]}),
-            Vec::new(),
-        ),
     ];
     for (row, request, expected) in rows {
         let (status, answered) =
@@ -815,6 +810,31 @@ async fn a_deployed_fleet_reports_the_locations_it_was_declared_with() {
             "case {row:?}: expected the answer to name the fleet it is about, got {answered}"
         );
     }
+
+    // A location the fleet does not deploy to is a resource that is not there, so the filter
+    // that names it is refused rather than narrowed to nothing: the caller can tell "this is
+    // not a location of the fleet" from "this location reported nothing".
+    let (status, refused) = gamelift(
+        &router,
+        "DescribeFleetLocationAttributes",
+        &json!({"FleetId": &fleet_id, "Locations": ["custom-site-three"]}),
+    )
+    .await;
+    let code = refused
+        .get("__type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let message = refused
+        .get("Message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        status == 400
+            && code.ends_with("NotFoundException")
+            && message == format!("Fleet {fleet_id} is not present in location custom-site-three"),
+        "case \"a location the fleet does not have\": expected the modelled NotFoundException \
+         naming that location, got {status} with {refused}"
+    );
 
     // A fleet that service does not hold is its modelled `NotFoundException`, not an empty
     // page: the caller named a resource that is not there.

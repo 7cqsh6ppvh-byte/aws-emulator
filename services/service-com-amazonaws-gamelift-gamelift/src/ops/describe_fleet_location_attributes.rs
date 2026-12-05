@@ -230,28 +230,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not a remote location of it, so it is no part of what this operation reports — the
         // asymmetry its own model states, since `CreateFleetOutput$LocationStates` is
         // documented the other way ("This list includes an entry for the fleet's home
-        // Region"). So a request that names the home Region reports nothing for it, exactly as
-        // one naming a location the fleet does not have does.
+        // Region"). The home Region is still a location the fleet deploys to, so naming it
+        // selects a location of the fleet and reports nothing for it; naming a location the
+        // fleet does NOT deploy to is the refusal below.
         let remote = |location: &&crate::state::FleetLocation| -> bool {
             location.location != fleet.home_location
         };
 
         // "To get data for specific locations, provide a fleet identifier and a list of
-        // locations. Location data is returned in the order that it is requested… If the fleet
-        // does not have a requested location, no information is returned." "To get data for
-        // all locations, provide a fleet identifier only."
+        // locations. Location data is returned in the order that it is requested." "To get
+        // data for all locations, provide a fleet identifier only."
         let attributes: Vec<LocationAttributes> = match input.locations.as_deref() {
-            Some(requested) => requested
-                .iter()
-                .filter_map(|location| {
-                    fleet
-                        .locations
-                        .iter()
-                        .find(|held| &held.location == location)
-                        .filter(remote)
-                })
-                .map(location_attributes)
-                .collect(),
+            Some(requested) => {
+                // `Locations` selects AMONG the locations of the fleet, so an entry naming a
+                // location the fleet does not deploy to — one never added, or one a delete
+                // took away — is a resource the caller asked about that is not there: the
+                // modelled `NotFoundException` this operation declares for exactly that,
+                // rather than a success that reports nothing, which a caller cannot tell from
+                // "this location is one of the fleet's and had nothing to report". Refused on
+                // the FIRST such entry, walking the list in the order the request names it.
+                if let Some(absent) = requested
+                    .iter()
+                    .find(|location| !fleet.has_location(location))
+                {
+                    return Err(
+                        DescribeFleetLocationAttributesErrorModeled::NotFoundException(
+                            NotFoundException {
+                                message: Some(crate::state::fleet_location_not_found_message(
+                                    &input.fleet_id,
+                                    absent,
+                                )),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                requested
+                    .iter()
+                    .filter_map(|location| {
+                        fleet
+                            .locations
+                            .iter()
+                            .find(|held| &held.location == location)
+                            .filter(remote)
+                    })
+                    .map(location_attributes)
+                    .collect()
+            }
             None => fleet
                 .locations
                 .iter()
@@ -270,7 +295,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// What this operation reports for ONE location of the fleet: "a fleet location and its
-/// current life-cycle state", which is the stored location's own status.
+/// current life-cycle state", which is the stored location's own status, beside "the current
+/// status of player gateway in this location for this fleet" as that location holds it.
 ///
 /// `StoppedActions` is "a list of fleet actions that have been suspended in the fleet
 /// location" and `UpdateStatus` says that "`StopFleetActions` or `StartFleetActions` has been
@@ -282,7 +308,7 @@ fn location_attributes(location: &crate::state::FleetLocation) -> LocationAttrib
         location_state: Some(LocationState {
             location: Some(location.location.clone()),
             status: Some(location.status.clone()),
-            player_gateway_status: None,
+            player_gateway_status: Some(location.player_gateway_status.clone()),
         }),
         stopped_actions: None,
         update_status: None,

@@ -194,6 +194,31 @@ pub const CERTIFICATE_TYPE_DISABLED: &str = "DISABLED";
 /// (default) -- Game clients connect to the game server endpoint."
 pub const PLAYER_GATEWAY_MODE_DISABLED: &str = "DISABLED";
 
+/// The `PlayerGatewayStatus` of a fleet location player gateway is not available at:
+/// "`DISABLED` -- Player gateway is not available for this fleet location."
+pub const PLAYER_GATEWAY_STATUS_DISABLED: &str = "DISABLED";
+
+/// The `PlayerGatewayStatus` of a fleet location player gateway is available at:
+/// "`ENABLED` -- Player gateway is available for this fleet location."
+pub const PLAYER_GATEWAY_STATUS_ENABLED: &str = "ENABLED";
+
+/// The `PlayerGatewayStatus` a location of a fleet whose `PlayerGatewayMode` is `mode`
+/// carries: "the current status of player gateway in this location for this fleet".
+///
+/// A fleet that does not turn player gateway on has it available in none of its locations,
+/// and one that does has it available in the locations that support it — every location of
+/// this emulator's own fleets, since the availability its doc warns about ("even if a fleet
+/// has PlayerGatewayMode configured as ENABLED, player gateway might not be available in a
+/// specific location") is a property of the real Regions rather than of the fleet. The
+/// member is per LOCATION, so each location carries the value it was added with.
+pub fn player_gateway_status(mode: Option<&str>) -> String {
+    if mode.is_some_and(|mode| mode != PLAYER_GATEWAY_MODE_DISABLED) {
+        PLAYER_GATEWAY_STATUS_ENABLED.to_string()
+    } else {
+        PLAYER_GATEWAY_STATUS_DISABLED.to_string()
+    }
+}
+
 /// The CloudWatch metric group a fleet created without one is added to.
 ///
 /// `FleetAttributes$MetricGroups`' doc: "Name of a metric group that metrics for this
@@ -745,6 +770,11 @@ pub struct Fleet {
 }
 
 /// One location a fleet deploys to, and that location's own life-cycle status.
+///
+/// A location has a life cycle of its own, which is why it carries its own due instants:
+/// `LocationState`'s doc — "life-cycle state tracks the progress of launching the first
+/// instance in a new location and preparing it for game hosting" — so a location added to a
+/// fleet that is already live is prepared on its own clock rather than the fleet's.
 #[derive(Debug, Clone)]
 pub struct FleetLocation {
     pub location: String,
@@ -753,6 +783,15 @@ pub struct FleetLocation {
     /// game session, i.e. this location's game-session capacity. See
     /// [`server_processes_per_location`] for where the number comes from.
     pub server_processes: usize,
+    /// "The current status of player gateway in this location for this fleet" (see
+    /// [`player_gateway_status`]).
+    pub player_gateway_status: String,
+    /// When this location's `NEW` becomes `ACTIVE`, i.e. when the instances being started
+    /// here are ready for game hosting; `None` once it is no longer being prepared.
+    pub active_at: Option<SystemTime>,
+    /// When a `DELETING` location leaves the fleet, i.e. when the server processes and
+    /// instances still active here have been shut down; `None` while it is not being deleted.
+    pub purge_at: Option<SystemTime>,
 }
 
 /// How many server processes a fleet location runs, and so how many game sessions that
@@ -851,7 +890,7 @@ impl Fleet {
             .map(|location| LocationState {
                 location: Some(location.location.clone()),
                 status: Some(location.status.clone()),
-                player_gateway_status: None,
+                player_gateway_status: Some(location.player_gateway_status.clone()),
             })
             .collect()
     }
@@ -1003,6 +1042,18 @@ fn port_span(range: &(i32, i32)) -> usize {
 /// sentence, and is the one place that sentence is written.
 pub fn fleet_not_found_message(id_or_arn: &str) -> String {
     format!("Cannot find fleet with ID {id_or_arn}")
+}
+
+/// What the service answers when a request names a LOCATION of a fleet that the fleet does
+/// not deploy to — the message of the modelled `NotFoundException`, in the template recorded
+/// for a per-location read of a fleet queried at a location it does not have.
+///
+/// Both variable parts are the request's own: the fleet identifier exactly as the caller
+/// supplied it (either form `FleetIdOrArn` accepts selects the same fleet) and the location
+/// name exactly as the caller named it, since those are what the caller has to recognise in
+/// the refusal.
+pub fn fleet_location_not_found_message(id_or_arn: &str, location: &str) -> String {
+    format!("Fleet {id_or_arn} is not present in location {location}")
 }
 
 /// What the service answers when the fleet holds no compute under the `ComputeNameOrArn`
@@ -2770,7 +2821,39 @@ impl ComAmazonawsGameliftGameliftState {
                 fleet.status = FLEET_STATUS_ACTIVE.to_string();
                 fleet.active_at = None;
                 for location in &mut fleet.locations {
+                    if location.status == FLEET_STATUS_NEW {
+                        location.status = FLEET_STATUS_ACTIVE.to_string();
+                        location.active_at = None;
+                    }
+                }
+            }
+        }
+
+        // A location of its own: one added to a fleet that is already live is prepared for
+        // hosting on its own clock, and one being deleted leaves the fleet once the server
+        // processes and instances there have been shut down. Both are owed by the clock
+        // whether or not anybody called, so every read agrees on which locations a fleet has.
+        let purged_locations: Vec<(String, String)> = self
+            .fleets
+            .values()
+            .flat_map(|fleet| {
+                fleet
+                    .locations
+                    .iter()
+                    .filter(|location| location.purge_at.is_some_and(|due| now >= due))
+                    .map(|location| (fleet.fleet_id.clone(), location.location.clone()))
+            })
+            .collect();
+        for (fleet_id, location) in purged_locations {
+            self.remove_fleet_location(&fleet_id, &location);
+        }
+        for fleet in self.fleets.values_mut() {
+            for location in &mut fleet.locations {
+                if location.status == FLEET_STATUS_NEW
+                    && location.active_at.is_some_and(|due| now >= due)
+                {
                     location.status = FLEET_STATUS_ACTIVE.to_string();
+                    location.active_at = None;
                 }
             }
         }
@@ -3116,6 +3199,35 @@ impl ComAmazonawsGameliftGameliftState {
             .game_sessions
             .iter()
             .filter(|(_, session)| session.fleet_id == fleet_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for game_session_id in &sessions {
+            self.game_sessions.remove(game_session_id);
+            self.player_sessions
+                .retain(|_, player| &player.game_session_id != game_session_id);
+        }
+        self.idempotency_tokens
+            .retain(|_, game_session_id| !sessions.contains(game_session_id));
+    }
+
+    /// Take `location` out of the fleet `fleet_id`, with the game sessions placed there, the
+    /// player slots reserved in them and the computes registered there.
+    ///
+    /// `DeleteFleetLocations`' doc: "when deleting a location, all game server processes and
+    /// all instances that are still active in the location are shut down" — so once the
+    /// location is gone, nothing that was hosted there is readable either, exactly as
+    /// [`Self::remove_fleet`] leaves nothing of a deleted fleet. The fleet's other locations
+    /// and everything on them are untouched.
+    pub fn remove_fleet_location(&mut self, fleet_id: &str, location: &str) {
+        if let Some(fleet) = self.fleets.get_mut(fleet_id) {
+            fleet.locations.retain(|held| held.location != location);
+        }
+        self.computes
+            .retain(|(fleet, _), compute| fleet != fleet_id || compute.location != location);
+        let sessions: HashSet<String> = self
+            .game_sessions
+            .iter()
+            .filter(|(_, session)| session.fleet_id == fleet_id && session.location == location)
             .map(|(id, _)| id.clone())
             .collect();
         for game_session_id in &sessions {
