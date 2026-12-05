@@ -2204,6 +2204,22 @@ pub const MAX_ALIAS_ADDITIONAL_VERSIONS: usize = 1;
 /// for itself ([`is_alias_name`]) — which page token `ListAliases` can resume from.
 pub const ALIAS_NAME_PATTERN: &str = r"^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$";
 
+/// The model's `VersionWithLatestPublished` pattern, which the version a listing filters by
+/// carries (`smithy_query(query="operation", operation="ListAliases")`).
+///
+/// Held beside its siblings for the same reason [`ALIAS_NAME_PATTERN`] is: the front door
+/// states the requirement, and the constant is where the shape's expression is written once
+/// — which is also the key the clause ORDER of this shape's refusals is read by
+/// (`crate::service`).
+pub const VERSION_WITH_LATEST_PUBLISHED_PATTERN: &str = r"^(\$LATEST(\.PUBLISHED)?|[0-9]+)$";
+
+/// The model's `LayerPermissionAllowedAction` pattern: the one action a layer-version
+/// permission may allow (`smithy_query(query="operation",
+/// operation="AddLayerVersionPermission")`).
+///
+/// Held beside its siblings for the same reason [`ALIAS_NAME_PATTERN`] is.
+pub const LAYER_PERMISSION_ALLOWED_ACTION_PATTERN: &str = r"^lambda:GetLayerVersion$";
+
 /// Whether `name` is a name an alias may carry.
 ///
 /// An alias shares the qualifier namespace with a function's published version numbers,

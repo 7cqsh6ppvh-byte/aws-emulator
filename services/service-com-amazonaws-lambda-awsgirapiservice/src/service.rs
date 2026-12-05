@@ -150,6 +150,10 @@ pub mod management_events;
 /// module's own header.
 mod invoke_media_type;
 
+/// The ORDER the clauses about ONE member are stated in, which is a property of the shape the
+/// member targets; see the module's own header.
+mod clause_order;
+
 /// The members of this model whose broken constraint is stated as AWS's own fixed sentence
 /// rather than as the constraint envelope, because AWS keeps the value opaque; see the
 /// module's own header.
@@ -643,9 +647,10 @@ impl<O> StatedPerOperation<O> {
 /// (`service_common::unapplied_patterns`, which reads which members carry one off this
 /// operation's own input schema) and stated together with what the walk itself found, in the
 /// order this service's validator aggregates one request's clauses in: the members as the
-/// input shape declares them, and the clauses about ONE member in the order that validator
-/// EVALUATES them — the bound on the value before the expression it has to match
-/// (`service_common::unapplied_patterns::stated_together_keeping_clause_order`).
+/// input shape declares them
+/// (`service_common::unapplied_patterns::stated_together_keeping_clause_order`), and the
+/// clauses about ONE member in the order that validator EVALUATES that member's own
+/// requirements ([`clause_order`], applied where the refusal is worded).
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -691,9 +696,10 @@ fn stated_refusal<O: Operation>(
 /// has, neither of which AWS discloses.
 ///
 /// The ORDER the clauses about ONE member are stated in is the order this service's validator
-/// EVALUATES them — the BOUND on the value (`@length`, `@range`) before the expression it has
-/// to match — which is what its recordings show for a value outside both, so nothing reorders
-/// the clauses the collecting walk already placed.
+/// EVALUATES that member's requirements, which is a property of the SHAPE the member targets:
+/// the bound on the value (`@length`, `@range`) before the expression it has to match for most
+/// shapes of this model, and the expression first for the few whose recordings show that order
+/// ([`clause_order`]).
 ///
 /// A constraint one of a COLLECTION's elements broke is stated at the COLLECTION member,
 /// over the whole set of requirements an element of it has ([`validation`]) and quoting what
@@ -716,12 +722,14 @@ fn stated_violations(
     if let Some(opaque) = opaque_members::opaque_refusal(violations) {
         return Some(opaque);
     }
-    // The clauses are stated in the order they were collected: the members as the walk
-    // reached them, and the clauses about ONE member in the order this service's validator
-    // evaluates them — the BOUND on the value before the expression it has to match, which
-    // is the order the collecting walk reports and the order this service's recordings show
-    // for a value outside both. Nothing is reordered here.
-    let restated: Vec<Violation> = violations
+    // The MEMBERS are stated in the order they were collected — the order the operation's
+    // input shape declares them — and the clauses about ONE member in the order this
+    // service's validator evaluates that member's own requirements
+    // ([`clause_order`], which is where the few shapes whose expression is evaluated before
+    // their bound are named; every other member keeps the bound-first order the collecting
+    // walk placed).
+    let ordered = clause_order::as_the_validator_evaluates_them(violations);
+    let restated: Vec<Violation> = ordered
         .iter()
         .enumerate()
         .map(|(position, violation)| {

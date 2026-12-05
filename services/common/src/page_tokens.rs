@@ -334,9 +334,10 @@ mod tests {
     /// assemble.
     #[test]
     fn a_sealed_cursor_round_trips_and_discloses_nothing() {
-        /// How many characters a value has to be before finding it inside base64 text says
-        /// anything: a short run of base64 characters occurs in any rendering by chance,
-        /// while a word does not.
+        /// How many characters a value has to be before finding it inside a token says
+        /// anything: a short run of base64 characters occurs in any rendering by chance, and
+        /// a short run of bytes in a sealed token's random-looking bytes, while a word does
+        /// not.
         const MEANINGFUL_DISCLOSURE: usize = 4;
 
         let key = PageTokenKey::new();
@@ -366,19 +367,31 @@ mod tests {
             let bytes = ::aws_smithy_types::base64::decode(&token)
                 .unwrap_or_else(|error| panic!("cursor {cursor:?}: token is base64 ({error})"));
             if !cursor.is_empty() {
-                // A word of several characters cannot appear in the rendering by chance,
-                // where a single character can, so the rendering is checked for the words
-                // and the BYTES for every cursor.
+                // The seal is never the value itself, in either rendering — the statement
+                // that holds for a cursor of ANY width, because it is about the transform
+                // rather than about where bytes happen to fall.
                 assert!(
-                    cursor.len() < MEANINGFUL_DISCLOSURE || !token.contains(cursor),
-                    "cursor {cursor:?}: must not be readable in {token:?}"
+                    bytes != cursor.as_bytes()
+                        && token != ::aws_smithy_types::base64::encode(cursor),
+                    "cursor {cursor:?}: the token must not carry the value itself, got {token:?}"
                 );
-                assert!(
-                    !bytes
-                        .windows(cursor.len())
-                        .any(|window| window == cursor.as_bytes()),
-                    "cursor {cursor:?}: must not be readable in the token's bytes"
-                );
+                // A run shorter than MEANINGFUL_DISCLOSURE occurs in a rendering, and in a
+                // sealed token's bytes, BY CHANCE — a single byte turns up in forty random
+                // ones about one run in seven — so finding one discloses nothing and only a
+                // run long enough to mean something is required to be absent, from the
+                // rendering and from the bytes it renders alike.
+                if cursor.len() >= MEANINGFUL_DISCLOSURE {
+                    assert!(
+                        !token.contains(cursor),
+                        "cursor {cursor:?}: must not be readable in {token:?}"
+                    );
+                    assert!(
+                        !bytes
+                            .windows(cursor.len())
+                            .any(|window| window == cursor.as_bytes()),
+                        "cursor {cursor:?}: must not be readable in the token's bytes"
+                    );
+                }
             }
             // One position of one listing always travels as the same token, so a read
             // repeated answers the same way.

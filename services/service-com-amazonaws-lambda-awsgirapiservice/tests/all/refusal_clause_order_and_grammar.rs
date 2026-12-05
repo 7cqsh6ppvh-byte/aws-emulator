@@ -5,10 +5,12 @@
 //!
 //! Three rules are under test, each a property of the REFUSAL rather than of one operation:
 //!
-//! 1. the clauses about ONE member state that member's `@length`/`@range` BOUND first and the
-//!    `@pattern` GRAMMAR after — the order this service's validator evaluates them in — so a
-//!    client that reads the first reported constraint of a value outside both is told about
-//!    the bound;
+//! 1. the clauses about ONE member state that member's requirements in the order the
+//!    service's validator evaluates them, which is a property of the SHAPE the member targets
+//!    rather than a rule over the whole service: the `@length`/`@range` BOUND first for most
+//!    shapes of this model, and the `@pattern` GRAMMAR first for the few whose recorded
+//!    refusals state it there, so a client that reads the first reported constraint is told
+//!    what AWS tells it for that member;
 //! 2. a member's declared `@pattern` is applied to every value, whatever regular-expression
 //!    constructs the expression is written with — a look-around included — so a value the
 //!    expression does not admit is refused with the grammar clause rather than admitted;
@@ -42,7 +44,7 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 const CAPACITY_PROVIDERS_URI: &str = "/2025-11-30/capacity-providers";
 
 /// The `message` a refusal carries, under either casing the JSON envelope uses.
-fn message(answer: &Answer) -> String {
+pub(crate) fn message(answer: &Answer) -> String {
     answer
         .string("message")
         .or_else(|| answer.string("Message"))
@@ -50,12 +52,12 @@ fn message(answer: &Answer) -> String {
 }
 
 /// The whole body, for a failing assertion.
-fn text(answer: &Answer) -> String {
+pub(crate) fn text(answer: &Answer) -> String {
     String::from_utf8_lossy(&answer.body).to_string()
 }
 
 /// The envelope AWS states `clauses` in: the count, then one clause per broken requirement.
-fn envelope(clauses: &[String]) -> String {
+pub(crate) fn envelope(clauses: &[String]) -> String {
     let detected = if clauses.len() == 1 {
         "1 validation error detected".to_string()
     } else {
@@ -66,18 +68,18 @@ fn envelope(clauses: &[String]) -> String {
 
 /// One clause: the value the request carried, the member it carried it in, and the
 /// requirement that value broke.
-fn clause(value: &str, member: &str, requirement: &str) -> String {
+pub(crate) fn clause(value: &str, member: &str, requirement: &str) -> String {
     format!("Value '{value}' at '{member}' failed to satisfy constraint: {requirement}")
 }
 
 /// The `@pattern` requirement quoting `expression`, as every clause of this service quotes
 /// one: the model's text without the whole-value anchor pair.
-fn grammar(expression: &str) -> String {
+pub(crate) fn grammar(expression: &str) -> String {
     format!("Member must satisfy regular expression pattern: {expression}")
 }
 
 /// Create one settled zip-package function named `name`, through the real `CreateFunction`.
-async fn given_function(
+pub(crate) async fn given_function(
     engine: &Arc<engine::InMemoryEngine>,
     router: &MultiServiceRouter,
     name: &str,
@@ -116,18 +118,20 @@ struct OrderCase {
 }
 
 /// RULES 1 and 2 together: a value outside BOTH one of its member's bounds and that member's
-/// grammar is refused with the bound clause first and the grammar clause second — the order
-/// this service's validator evaluates the two requirements in — and the grammar clause is
-/// stated even where the expression carries a look-around, which is the construct the
+/// grammar is refused with both clauses, in the order the service's validator evaluates that
+/// member's SHAPE — the bound clause first for most shapes of this model and the grammar
+/// clause first for the shapes whose recorded refusals state it there — and the grammar clause
+/// is stated even where the expression carries a look-around, which is the construct the
 /// boundary's own engine cannot compile.
 ///
 /// The rows span the model's own surface: the member's binding (a request body member, a
 /// member of a nested structure in the body, a URI label, a query parameter, a bound HEADER),
-/// WHICH bound was broken (a `@length` maximum and a `@length` minimum), and whether the
-/// expression carries a look-around — which decides whether the grammar clause comes from the
-/// framework's walk or is merged in beside it.
+/// WHICH bound was broken (a `@length` maximum and a `@length` minimum), which order the
+/// member's shape is evaluated in, and whether the expression carries a look-around — which
+/// decides whether the grammar clause comes from the framework's walk or is merged in beside
+/// it.
 #[tokio::test]
-async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
+async fn one_members_clauses_are_stated_in_the_order_its_shape_is_evaluated() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     given_function(&engine, &router, "clause-order").await;
@@ -202,7 +206,8 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
         OrderCase {
             // `Action` is `@length(min: 0, max: 22)`, `@pattern("^lambda:GetLayerVersion$")`
             // (`smithy_query(query="operation", operation="AddLayerVersionPermission")`): a
-            // value of 23 characters breaks both.
+            // value of 23 characters breaks both, and this shape's recorded refusal states
+            // the grammar clause first.
             label: "a layer-permission action outside its grammar and past its maximum",
             method: "POST",
             uri: "/2018-10-31/layers/clause-order-layer/versions/1/policy".to_string(),
@@ -216,12 +221,12 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
                 clause(
                     "lambda:GetLayerVersions",
                     "action",
-                    "Member must have length less than or equal to 22",
+                    &grammar("lambda:GetLayerVersion"),
                 ),
                 clause(
                     "lambda:GetLayerVersions",
                     "action",
-                    &grammar("lambda:GetLayerVersion"),
+                    "Member must have length less than or equal to 22",
                 ),
             ],
         },
@@ -229,7 +234,8 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
             // `FunctionVersion` is `@length(min: 1, max: 1024)`,
             // `@pattern("^(\$LATEST(\.PUBLISHED)?|[0-9]+)$")`
             // (`smithy_query(query="operation", operation="ListAliases")`): the empty value
-            // breaks both, and it arrives as a QUERY parameter.
+            // breaks both, it arrives as a QUERY parameter, and this shape's recorded refusal
+            // states the grammar clause first.
             label: "an alias listing's function version, empty, in a query parameter",
             method: "GET",
             uri: format!("{FUNCTIONS_URI}/clause-order/aliases?FunctionVersion="),
@@ -239,12 +245,12 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
                 clause(
                     "",
                     "functionVersion",
-                    "Member must have length greater than or equal to 1",
+                    &grammar(r"(\$LATEST(\.PUBLISHED)?|[0-9]+)"),
                 ),
                 clause(
                     "",
                     "functionVersion",
-                    &grammar(r"(\$LATEST(\.PUBLISHED)?|[0-9]+)"),
+                    "Member must have length greater than or equal to 1",
                 ),
             ],
         },
@@ -252,20 +258,21 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
             // `Qualifier` is `@length(min: 1, max: 128)`,
             // `@pattern("^((?!^\d+$)^[0-9a-zA-Z-_]+$)$")`
             // (`smithy_query(query="operation", operation="DeleteFunctionUrlConfig")`): the
-            // expression carries a negative look-around, and the empty value breaks the
-            // minimum and the grammar both.
+            // expression carries a negative look-around, the empty value breaks the minimum
+            // and the grammar both, and this shape's recorded refusal states the grammar
+            // clause first.
             label: "a function-url qualifier, empty, against a look-around expression",
             method: "DELETE",
             uri: "/2021-10-31/functions/clause-order/url?Qualifier=".to_string(),
             body: Value::Null,
             headers: Vec::new(),
             clauses: vec![
+                clause("", "qualifier", &grammar(r"((?!^\d+$)^[0-9a-zA-Z-_]+$)")),
                 clause(
                     "",
                     "qualifier",
                     "Member must have length greater than or equal to 1",
                 ),
-                clause("", "qualifier", &grammar(r"((?!^\d+$)^[0-9a-zA-Z-_]+$)")),
             ],
         },
         OrderCase {
@@ -302,8 +309,9 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
             // `Name` targets `Alias`, `@length(min: 1, max: 128)`,
             // `@pattern("^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$")`
             // (`smithy_query(query="operation", operation="CreateAlias")`): an all-digit
-            // name of 129 characters is past the maximum and outside the look-around, and it
-            // arrives in the request BODY.
+            // name of 129 characters is past the maximum and outside the look-around, it
+            // arrives in the request BODY, and this shape's recorded refusal states the
+            // grammar clause first.
             label: "an alias name, all digits and one past its maximum, in the body",
             method: "POST",
             uri: format!("{FUNCTIONS_URI}/clause-order/aliases"),
@@ -313,12 +321,30 @@ async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
                 clause(
                     &"9".repeat(129),
                     "name",
-                    "Member must have length less than or equal to 128",
+                    &grammar(r"(?!^[0-9]+$)([a-zA-Z0-9-_]+)"),
                 ),
                 clause(
                     &"9".repeat(129),
                     "name",
-                    &grammar(r"(?!^[0-9]+$)([a-zA-Z0-9-_]+)"),
+                    "Member must have length less than or equal to 128",
+                ),
+            ],
+        },
+        OrderCase {
+            // The same `Alias` shape under its OTHER bound: an EMPTY name is under the
+            // minimum and outside the look-around, so the shape's two clauses are stated for
+            // a value at the other end of its range, grammar clause first.
+            label: "an alias name, empty, in the body",
+            method: "POST",
+            uri: format!("{FUNCTIONS_URI}/clause-order/aliases"),
+            body: json!({ "Name": "", "FunctionVersion": "$LATEST" }),
+            headers: Vec::new(),
+            clauses: vec![
+                clause("", "name", &grammar(r"(?!^[0-9]+$)([a-zA-Z0-9-_]+)")),
+                clause(
+                    "",
+                    "name",
+                    "Member must have length greater than or equal to 1",
                 ),
             ],
         },
