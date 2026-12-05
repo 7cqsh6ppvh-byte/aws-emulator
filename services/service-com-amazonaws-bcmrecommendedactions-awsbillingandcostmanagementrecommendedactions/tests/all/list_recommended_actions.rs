@@ -2451,11 +2451,9 @@ async fn the_reason_states_whether_the_refused_value_could_be_read() {
         });
     }
 
-    // CLASS 2 — a value this service DID read and then refused: a token whose
-    // fingerprint it split out and compared, naming a selection other than the one
-    // the request names. Rows: every ordered pair of different selections, plus
-    // token-shaped values of the right length and alphabet whose fingerprint names no
-    // selection at all, at several offsets.
+    // CLASS 2 — a value this service DID read and then refused: a token it minted,
+    // whose position it read back and whose fingerprint names a selection other than
+    // the one the request names. Rows: every ordered pair of different selections.
     for (minted_label, _, token) in &tokens {
         for (presented_label, presented_selection) in &selections {
             if minted_label == presented_label {
@@ -2476,12 +2474,37 @@ async fn the_reason_states_whether_the_refused_value_could_be_read() {
             });
         }
     }
-    for offset in ["00000000", "00000001", "ffffffff"] {
-        let synthetic = format!("{}{offset}", "0123456789abcdef".repeat(2));
+    // Values of a minted token's exact LENGTH and alphabet that this service did not
+    // mint: one whose authenticator a caller wrote, and a real token with its
+    // trailing position digits rewritten. Neither carries a position this service
+    // could read — only the authenticator tells them from a token it issued — so each
+    // is the same class 1 refusal as the damaged rows above.
+    let last = first_token
+        .chars()
+        .next_back()
+        .expect("a minted token is not empty");
+    let rewritten_digit = if last == '0' { '1' } else { '0' };
+    for (label, token) in [
+        (
+            "a token-length value whose authenticator a caller wrote".to_string(),
+            "0123456789abcdef"
+                .chars()
+                .cycle()
+                .take(first_token.len())
+                .collect::<String>(),
+        ),
+        (
+            "a real token with its trailing position digit rewritten".to_string(),
+            format!(
+                "{}{rewritten_digit}",
+                &first_token[..first_token.len() - 1]
+            ),
+        ),
+    ] {
         cases.push(ReasonCase {
-            case: format!("a well-formed token whose fingerprint names no selection, offset {offset}"),
-            request: with_member("synthetic token", &first_selection, "nextToken", json!(synthetic)),
-            reason: "fieldValidationFailed",
+            case: format!("{label} (presented with {first_label:?})"),
+            request: with_member(&label, &first_selection, "nextToken", json!(token)),
+            reason: "cannotParse",
             field: "nextToken",
         });
     }
@@ -2592,6 +2615,279 @@ async fn the_reason_states_whether_the_refused_value_could_be_read() {
             "case {case:?}: a refused request must not return a listing, got {body}"
         );
     }
+}
+
+/// How many characters of a minted `nextToken` are its AUTHENTICATOR: the whole tag
+/// the shared minting computes over the position a token names
+/// (`bcm::state::AUTHENTICATOR_BYTES` bytes, the width stated once by the module the
+/// listing mints through), rendered as the two characters this service spells a byte
+/// in.
+const AUTHENTICATOR_CHARS: usize = 2 * bcm::state::AUTHENTICATOR_BYTES;
+
+/// How many trailing characters of a minted `nextToken` carry the resume OFFSET: the
+/// eight hex digits a position spells an offset in, each rendered as the two
+/// characters this service spells a byte in.
+const OFFSET_CHARS: usize = 2 * 8;
+
+/// The value a caller gets by rewriting ONLY the offset a token it legitimately
+/// received names: the token's leading characters, then `offset` as the eight hex
+/// digits a position spells it in, each digit rendered as the two characters the
+/// token spells its byte in.
+fn with_offset(token: &str, offset: u32) -> String {
+    let digits: String = format!("{offset:08x}")
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{}{digits}", &token[..token.len() - OFFSET_CHARS])
+}
+
+/// The same token with its first authenticator character changed to another hex
+/// digit — a one-character difference, which is all a value a caller assembled has to
+/// be.
+fn with_changed_authenticator(token: &str) -> String {
+    let first = token.chars().next().expect("a minted token is not empty");
+    let changed = if first == '0' { '1' } else { '0' };
+    format!("{changed}{}", &token[1..])
+}
+
+/// The `nextToken` `request` hands back, asserting the page that mints it is served.
+async fn minted_token(emulator: &Emulator, case: &str, request: &Value) -> String {
+    let (status, body) = emulator.list(request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: minting a token expected 200, got {status} with {body}"
+    );
+    body.get("nextToken")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a nextToken, got {body}"))
+        .to_string()
+}
+
+/// Assert the refusal of a `nextToken` this service did not issue: HTTP 400
+/// `ValidationException` whose modelled `reason` says the value could not be READ at
+/// all (`cannotParse`), naming `nextToken`, reporting no page and handing back no
+/// token of its own.
+fn assert_token_refused(case: &str, status: u16, body: &Value) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with {body}"
+    );
+    assert_eq!(
+        error_code(case, body),
+        "ValidationException",
+        "case {case:?}: expected a ValidationException, got {body}"
+    );
+    assert_eq!(
+        body.get("reason").and_then(Value::as_str),
+        Some("cannotParse"),
+        "case {case:?}: expected reason cannotParse, got {body}"
+    );
+    let names: Vec<&str> = body
+        .get("fieldList")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a fieldList array, got {body}"))
+        .iter()
+        .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        names,
+        vec!["nextToken"],
+        "case {case:?}: expected the refusal to name nextToken, got {names:?} in {body}"
+    );
+    assert!(
+        body.get("recommendedActions").is_none(),
+        "case {case:?}: a position this service never offered must not be served, got {body}"
+    );
+    assert!(
+        body.get("nextToken").is_none(),
+        "case {case:?}: a refused token must not hand back another, got {body}"
+    );
+}
+
+/// THE RULE: a paginated read resumes only at a position it ISSUED a token for. The
+/// position travels inside the token, so the token carries an authenticator over it
+/// computed under a secret the store never reveals, and any other value — the same
+/// token with the offset it names rewritten included — names no position at all and
+/// is refused, instead of serving a page from a position the service never offered.
+///
+/// The rows differ along the offset a caller names: before the position the token was
+/// issued for, at it, after it, the last offset of the selection, one past the end,
+/// far past the end and the largest an offset can be written as; and the whole table
+/// runs over two selections, an unfiltered one and a filtered one, because the
+/// position a token names belongs to a selection.
+#[tokio::test]
+async fn only_the_offset_a_token_was_issued_for_is_honoured() {
+    let emulator = Emulator::empty();
+    emulator.seed(fixture());
+
+    let selections: Vec<(&str, Value, Vec<String>)> = vec![
+        ("unfiltered", json!({}), fixture_ids()),
+        (
+            "SEVERITY NOT_EQUALS [INFO]",
+            json!({"filter": {"actions": [
+                {"key": "SEVERITY", "matchOption": "NOT_EQUALS", "values": ["INFO"]}
+            ]}}),
+            vec![
+                "ra-budget-create".to_string(),
+                "ra-budget-exceeded".to_string(),
+                "ra-payment-due".to_string(),
+                "ra-anomaly-review".to_string(),
+            ],
+        ),
+    ];
+
+    for (label, selection, ids) in selections {
+        // One record a page, so the token the first page hands back names offset 1 of
+        // this selection.
+        let issued_offset = 1_u32;
+        let paged = with_member(label, &selection, "maxResults", json!(1));
+        let token = minted_token(&emulator, label, &paged).await;
+
+        let end = u32::try_from(ids.len()).expect("the fixture's size fits a u32");
+        for offset in [0, issued_offset, 2, end - 1, end, end + 1, 0x0000_000f, u32::MAX] {
+            let case = format!("{label}: the issued token's offset rewritten to {offset}");
+            let presented = with_offset(&token, offset);
+            let request = with_member(&case, &paged, "nextToken", json!(presented.clone()));
+            let (status, body) = emulator.list(&request).await;
+
+            if offset == issued_offset {
+                // Naming the position the token WAS issued for reproduces the token
+                // itself: the control row, which is what makes the refusals above
+                // about the position named rather than about how it was spelled.
+                assert_eq!(
+                    presented, token,
+                    "case {case:?}: rewriting a token to its own offset must reproduce it, got \
+                     {presented:?}"
+                );
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the issued token must resume the listing, got {status} with \
+                     {body}"
+                );
+                assert_eq!(
+                    ids_of(&case, &body),
+                    vec![ids[1].clone()],
+                    "case {case:?}: expected the record after the first, got {body}"
+                );
+            } else {
+                assert_ne!(
+                    presented, token,
+                    "case {case:?}: this row must present a value other than the issued token"
+                );
+                assert_token_refused(&case, status, &body);
+            }
+        }
+
+        // The refusals changed nothing a later caller sees: the issued token still
+        // resumes the listing, and the selection still reports every record in order.
+        let resumed = with_member(label, &selection, "nextToken", json!(token));
+        let (status, body) = emulator.list(&resumed).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the issued token must still resume after the refusals, got {status} \
+             with {body}"
+        );
+        assert_eq!(
+            ids_of(label, &body),
+            ids[1..].to_vec(),
+            "case {label:?}: expected the records after the first, got {body}"
+        );
+    }
+}
+
+/// THE SAME RULE, over the other half of a token: a value whose AUTHENTICATOR this
+/// store did not compute names no position either — so a caller cannot carry a
+/// position over from another token, write an authenticator of its own, or present a
+/// token another store minted.
+///
+/// The rows differ along which part of a real token the presented value keeps: a
+/// whole token from another store (same records, same selection, its own secret),
+/// each half of two real tokens of this store crossed over, an authenticator a caller
+/// wrote (all-zero, and one character changed), and a value of a token's exact length
+/// and alphabet written from scratch.
+#[tokio::test]
+async fn a_token_whose_authenticator_this_store_did_not_compute_names_no_position() {
+    let emulator = Emulator::empty();
+    emulator.seed(fixture());
+
+    let unfiltered = json!({"maxResults": 1});
+    let filtered = json!({"maxResults": 1, "filter": {"actions": [
+        {"key": "SEVERITY", "matchOption": "NOT_EQUALS", "values": ["INFO"]}
+    ]}});
+    let issued = minted_token(&emulator, "unfiltered", &unfiltered).await;
+    let other = minted_token(&emulator, "a filtered selection", &filtered).await;
+
+    // Another emulator holding the same records: its store drew its own secret, so a
+    // token it minted for the same selection is not one this store issued.
+    let another_store = Emulator::empty();
+    another_store.seed(fixture());
+    let foreign = minted_token(&another_store, "another store", &unfiltered).await;
+
+    let rows: Vec<(&str, String)> = vec![
+        ("another store's token for the same selection", foreign),
+        (
+            "this token's authenticator over another token's position",
+            format!(
+                "{}{}",
+                &issued[..AUTHENTICATOR_CHARS],
+                &other[AUTHENTICATOR_CHARS..]
+            ),
+        ),
+        (
+            "another token's authenticator over this token's position",
+            format!(
+                "{}{}",
+                &other[..AUTHENTICATOR_CHARS],
+                &issued[AUTHENTICATOR_CHARS..]
+            ),
+        ),
+        (
+            "this token with one authenticator character changed",
+            with_changed_authenticator(&issued),
+        ),
+        (
+            "this token's position under an all-zero authenticator",
+            format!(
+                "{}{}",
+                "0".repeat(AUTHENTICATOR_CHARS),
+                &issued[AUTHENTICATOR_CHARS..]
+            ),
+        ),
+        (
+            "a value of a token's length and alphabet, written by a caller",
+            "0123456789abcdef"
+                .chars()
+                .cycle()
+                .take(issued.len())
+                .collect(),
+        ),
+    ];
+
+    for (case, presented) in rows {
+        assert_ne!(
+            presented, issued,
+            "case {case:?}: this row must present a value other than the issued token"
+        );
+        let (status, body) = emulator
+            .list(&json!({"maxResults": 1, "nextToken": presented}))
+            .await;
+        assert_token_refused(case, status, &body);
+    }
+
+    // The token this store did issue still resumes, so the refusals are about the
+    // authenticator and not about the listing having moved on.
+    let (status, body) = emulator
+        .list(&json!({"maxResults": 1, "nextToken": issued}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the issued token\": expected the listing to resume, got {status} with {body}"
+    );
+    assert_eq!(
+        ids_of("the issued token", &body),
+        vec![fixture_ids()[1].clone()],
+        "case \"the issued token\": expected the record after the first, got {body}"
+    );
 }
 
 /// WHO may read the inventory, over the same awsJson1_0 wire path the cases above

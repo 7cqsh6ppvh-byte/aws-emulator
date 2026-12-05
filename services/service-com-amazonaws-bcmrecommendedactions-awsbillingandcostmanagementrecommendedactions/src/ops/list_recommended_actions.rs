@@ -72,9 +72,18 @@
 //!   (`crate::state::FilterName::VALUE_SET_ORDER`), which is not the model's
 //!   declaration order.
 //! * **Pagination.** Records are reported in store (insertion) order, so a page
-//!   boundary is stable. `nextToken` is opaque: a 128-bit fingerprint of the
-//!   SELECTION the token was issued over (the filter) followed by the offset to
-//!   resume at. The fingerprint names the selection and nothing else: the filters
+//!   boundary is stable. `nextToken` is opaque and AUTHENTICATED: it renders, in
+//!   hex, the authenticator this store's secret computes over the position the
+//!   token names ([`crate::state::RecommendedActionsStore::page_token_key`])
+//!   followed by that position — a 128-bit fingerprint of the SELECTION the token
+//!   was issued over (the filter) and the offset to resume at. The position travels
+//!   inside the token and every part of it is caller-derivable, so the
+//!   authenticator is the only thing that tells a token this service ISSUED from a
+//!   value a caller built: the secret is drawn from the system's randomness when
+//!   the store is built and never leaves it, so a token whose offset digits were
+//!   rewritten, or one another store minted, names no position at all and is
+//!   refused instead of resuming the listing at a position this service never
+//!   offered. The fingerprint names the selection and nothing else: the filters
 //!   are reduced to a set (so listing them in another order, or listing one of them
 //!   twice, resumes the same listing) and the fingerprinted encoding is
 //!   length-prefixed (so a `values` element carrying any character cannot make one
@@ -164,7 +173,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{member_strings, FilterName, MatchOption, StoredAction};
+use crate::state::{member_strings, FilterName, MatchOption, PageTokenKey, StoredAction};
 use aws_smithy_schema_server::constraints;
 use base64::Engine as _;
 use sha2::Digest;
@@ -254,12 +263,24 @@ const MAX_RESULTS_RANGE: (i32, i32) = (1, 1000);
 /// reporting an unbounded set no page size permits.
 const DEFAULT_PAGE_SIZE: usize = MAX_RESULTS_RANGE.1 as usize;
 
-/// Hex characters of the query fingerprint a `nextToken` carries (128 bits).
+/// Hex characters of the query fingerprint a `nextToken`'s position carries (128
+/// bits).
 const TOKEN_FINGERPRINT_LEN: usize = 32;
-/// Hex characters of the resume offset a `nextToken` carries.
+/// Hex characters of the resume offset a `nextToken`'s position carries.
 const TOKEN_OFFSET_LEN: usize = 8;
+/// Hex characters of the POSITION a `nextToken` carries: the selection's
+/// fingerprint followed by the offset to resume at, each at a fixed width, so one
+/// position reads back as exactly one offset of exactly one selection.
+const TOKEN_CURSOR_LEN: usize = TOKEN_FINGERPRINT_LEN + TOKEN_OFFSET_LEN;
+/// Hex characters of the AUTHENTICATOR a `nextToken` leads with: the whole tag the
+/// shared minting computes over a position, two characters per byte.
+const TOKEN_AUTHENTICATOR_LEN: usize = 2 * service_common::page_tokens::AUTHENTICATOR_BYTES;
+/// Hex characters a `nextToken` renders its position in: the position is itself hex
+/// text ([`TOKEN_CURSOR_LEN`] characters) and the token renders the BYTES the
+/// minting authenticated, two characters per byte.
+const TOKEN_POSITION_LEN: usize = 2 * TOKEN_CURSOR_LEN;
 /// Total length of a `nextToken` this service mints.
-const TOKEN_LEN: usize = TOKEN_FINGERPRINT_LEN + TOKEN_OFFSET_LEN;
+const TOKEN_LEN: usize = TOKEN_AUTHENTICATOR_LEN + TOKEN_POSITION_LEN;
 
 /// A 400 `ValidationException` stating `violations` the way this service's input
 /// validator states them.
@@ -827,8 +848,22 @@ fn query_fingerprint(filters: &[CompiledFilter]) -> String {
     digest[..TOKEN_FINGERPRINT_LEN].to_string()
 }
 
-/// The opaque token that resumes this query at `offset`.
-fn mint_token(fingerprint: &str, offset: usize) -> String {
+/// The opaque token that resumes this query at `offset`: the position that names,
+/// authenticated under the secret THIS store holds, rendered as the lower-case hex
+/// this service spells a token in.
+///
+/// How the authenticated bytes are rendered is this service's own; WHAT is rendered
+/// is the shared minting's ([`PageTokenKey::mint`]), so the values this listing
+/// continues from are exactly the ones it issued and a caller cannot assemble
+/// another.
+fn mint_token(key: &PageTokenKey, fingerprint: &str, offset: usize) -> String {
+    hex::encode(key.mint(&token_cursor(fingerprint, offset)))
+}
+
+/// The position a token names: the selection's fingerprint, then the offset, each at
+/// its fixed width ([`TOKEN_CURSOR_LEN`]) — so the two are read apart by their
+/// widths and no offset can be read as part of a fingerprint.
+fn token_cursor(fingerprint: &str, offset: usize) -> String {
     format!("{fingerprint}{offset:0width$x}", width = TOKEN_OFFSET_LEN)
 }
 
@@ -912,9 +947,19 @@ const BASE64_ZERO_BITS: char = 'A';
 /// The offset `token` resumes at, or a `ValidationException` when it is not a token
 /// this service minted over this selection.
 ///
+/// `key` is the secret THIS store authenticates its own tokens under, which is what
+/// makes the refusal above possible at all: the position a token names travels
+/// inside it and is built out of request text, so a check over the token's SHAPE, or
+/// over the selection fingerprint a caller can copy off a token it legitimately
+/// received, honours a position this service never offered — an offset rewritten to
+/// any value, under the fingerprint of a real token. Only the authenticator
+/// distinguishes the two, and it is verified here before any part of the position is
+/// read.
+///
 /// `operation` is the operation the token was presented to, named in the refusal of
 /// a token whose payload could not be used (see [`pagination_token_exception`]).
 fn parse_token(
+    key: &PageTokenKey,
     token: &str,
     fingerprint: &str,
     operation: &str,
@@ -926,11 +971,31 @@ fn parse_token(
     if token.len() != TOKEN_LEN || !token.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
         return Err(malformed());
     }
+    // The position is read ONLY out of a token this store MINTED: the authenticator
+    // the token leads with is verified against the position it travels with, under a
+    // secret no caller holds, so a value a caller assembled — any token with its
+    // offset digits rewritten, a position under a fingerprint copied off a real
+    // token, a token another store minted — carries no position this service could
+    // read, and is refused as the undecodable payload it is. A token this store did
+    // mint always carries a position of one width, so a position of any other width
+    // is likewise not one of ours.
+    let cursor = hex::decode(token)
+        .ok()
+        .and_then(|bytes| key.cursor_of(&bytes))
+        .filter(|cursor| cursor.len() == TOKEN_CURSOR_LEN)
+        .ok_or_else(malformed)?;
     // READ, then refused: the token parsed into a fingerprint and an offset, and the
     // fingerprint names another selection — a value this member does not accept for
     // THIS request, not a value the service could not read. So it is stated as the
     // member-level validation failure it is, never as `cannotParse`.
-    let (token_fingerprint, offset) = token.split_at(TOKEN_FINGERPRINT_LEN);
+    //
+    // Read apart by their widths rather than by indexing, so no value — however this
+    // store's own position were ever respelled — can split the two anywhere but where
+    // one ends and the other begins.
+    let (token_fingerprint, offset) = cursor
+        .get(..TOKEN_FINGERPRINT_LEN)
+        .zip(cursor.get(TOKEN_FINGERPRINT_LEN..))
+        .ok_or_else(malformed)?;
     if token_fingerprint != fingerprint {
         return Err(member_value_refused(
             "The nextToken was issued for a different request. Repeat the original filter when paginating.",
@@ -1045,16 +1110,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => DEFAULT_PAGE_SIZE,
         };
 
-        let resume_at = match input.next_token.as_deref() {
-            Some(token) => parse_token(token, &fingerprint, Self::NAME)?,
-            None => 0,
-        };
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             internal_server_error(
                 "the recommended-actions store is unavailable on this engine".to_string(),
             )
         })?;
+
+        // The secret this store's tokens are authenticated under, taken off the store
+        // before the records are read: `PageTokenKey` is `Copy`, so nothing of the
+        // guard outlives this line and the walk below takes its own.
+        let token_key = state.lock().recommended_actions.page_token_key();
+
+        let resume_at = match input.next_token.as_deref() {
+            Some(token) => parse_token(&token_key, token, &fingerprint, Self::NAME)?,
+            None => 0,
+        };
 
         // The matching records, in store (insertion) order, so the page boundary a
         // token names stays on the same record across calls.
@@ -1077,8 +1147,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = matching[start..end].to_vec();
         // A token is owed only when this page made progress AND records remain, so no
         // answer can ever hand back a token that would repeat the same page.
-        let next_token =
-            (end > start && end < matching.len()).then(|| mint_token(&fingerprint, end));
+        let next_token = (end > start && end < matching.len())
+            .then(|| mint_token(&token_key, &fingerprint, end));
 
         Ok(ListRecommendedActionsOutput {
             recommended_actions: page,

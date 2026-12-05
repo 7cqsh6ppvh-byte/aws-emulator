@@ -21,6 +21,12 @@
 //! and a stable order is what makes its `nextToken` resume exactly where the
 //! previous page stopped without duplicating or skipping a record.
 //!
+//! A position in that order travels INSIDE the `nextToken` a page hands back, so the
+//! store also holds the secret its tokens are authenticated under
+//! ([`RecommendedActionsStore::page_token_key`]): that secret is what lets the
+//! listing tell a token it ISSUED from a value a caller assembled, which a check
+//! over a token's shape alone cannot do.
+//!
 //! WHO may read those records is a different question from what they are, and it is
 //! decided before the store is reached: see [`authorization`].
 
@@ -29,6 +35,12 @@
 pub mod authorization;
 
 use std::collections::BTreeMap;
+
+/// The secret one store's page tokens are authenticated under, and how many bytes of
+/// authenticator a minted token carries — the workspace's one reading of a
+/// continuation token, re-exported so this service's listing and the suites that
+/// drive it name the same type and the same width.
+pub use ::service_common::page_tokens::{PageTokenKey, AUTHENTICATOR_BYTES};
 
 /// Declare a Smithy `enum` shape as a Rust enum plus its wire spelling.
 ///
@@ -394,6 +406,10 @@ fn computed_recommendations() -> Vec<StoredAction> {
 #[derive(Debug)]
 pub struct RecommendedActionsStore {
     actions: Vec<StoredAction>,
+    /// The secret this store's continuation tokens are authenticated under: drawn
+    /// from the system's randomness when the store is built, held only in memory and
+    /// never reported ([`PageTokenKey`], whose own `Debug` renders nothing of it).
+    page_token_key: PageTokenKey,
 }
 
 impl Default for RecommendedActionsStore {
@@ -406,6 +422,8 @@ impl Default for RecommendedActionsStore {
     fn default() -> Self {
         Self {
             actions: computed_recommendations(),
+            // One key per store, from the system's randomness: see [`PageTokenKey`].
+            page_token_key: PageTokenKey::new(),
         }
     }
 }
@@ -436,6 +454,17 @@ impl RecommendedActionsStore {
     /// The held actions, in insertion order.
     pub fn actions(&self) -> &[StoredAction] {
         &self.actions
+    }
+
+    /// The secret this store's continuation tokens are authenticated under.
+    ///
+    /// Handed out by value — [`PageTokenKey`] is `Copy` — so a listing takes the key
+    /// off the store and goes on to borrow the records it is about to report in the
+    /// same call. Re-seeding or clearing the inventory leaves it alone: the key
+    /// identifies the STORE, not the records, so a token stays readable while the
+    /// records it was minted over are recomputed.
+    pub fn page_token_key(&self) -> PageTokenKey {
+        self.page_token_key
     }
 
     /// How many actions are held.

@@ -5,6 +5,11 @@
 //! unchanged records twice must answer identically, down to the order the keys of
 //! each record's `RecommendedAction$context` map are written in.
 //!
+//! The one member a store itself decides is `nextToken`: a page authenticates the
+//! position it hands back under the secret that store drew, so two independently
+//! built stores answer one request with the same records under two different tokens
+//! — which is why the cross-store comparison below is over the reported records.
+//!
 //! The suite drives real awsJson1_0 requests through [`MultiServiceRouter::dispatch`]
 //! and asserts on the RAW response text, because a parsed `serde_json::Value` holds
 //! an object's members in sorted order whatever order the wire carried them in and
@@ -258,9 +263,13 @@ async fn identical_requests_over_unchanged_records_answer_with_identical_bytes()
     ];
 
     for (case, request) in requests {
-        // Two emulators built independently, each seeded with the same records:
-        // the bytes may not depend on which process, store or map instance
-        // answered, only on the records and the request.
+        // Two emulators built independently, each seeded with the same records: the
+        // bytes the RECORDS decide may not depend on which process, store or map
+        // instance answered, only on the records and the request. The one member two
+        // independently built stores answer differently is `nextToken`, which each
+        // page authenticates under the secret its OWN store drew
+        // (`RecommendedActionsStore::page_token_key`), so it is compared within an
+        // emulator and excluded from the comparison across them.
         let first = Emulator::empty();
         first.seed(records.clone());
         let second = Emulator::empty();
@@ -282,18 +291,49 @@ async fn identical_requests_over_unchanged_records_answer_with_identical_bytes()
         }
 
         for repeat in 0..4 {
-            for (which, emulator) in [("first", &first), ("second", &second)] {
-                let (status, body) = emulator.list_raw(&request).await;
-                assert_eq!(
-                    status, 200,
-                    "case {case:?} ({which} emulator, repeat {repeat}): expected 200, got {status} with {body}"
-                );
-                assert_eq!(
-                    body, expected,
-                    "case {case:?} ({which} emulator, repeat {repeat}): expected byte-identical bytes, got {body}"
-                );
-            }
+            let (status, body) = first.list_raw(&request).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} (first emulator, repeat {repeat}): expected 200, got {status} with {body}"
+            );
+            assert_eq!(
+                body, expected,
+                "case {case:?} (first emulator, repeat {repeat}): expected byte-identical bytes, got {body}"
+            );
+
+            let (status, other) = second.list_raw(&request).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} (second emulator, repeat {repeat}): expected 200, got {status} with {other}"
+            );
+            assert_eq!(
+                reported_records(&other),
+                reported_records(&expected),
+                "case {case:?} (second emulator, repeat {repeat}): expected byte-identical records, got {other}"
+            );
+            assert_eq!(
+                other.contains(NEXT_TOKEN_MEMBER),
+                expected.contains(NEXT_TOKEN_MEMBER),
+                "case {case:?} (second emulator, repeat {repeat}): expected the same page to owe \
+                 a token from either store, got {other}"
+            );
         }
+    }
+}
+
+/// Where a response's `nextToken` member begins, as the wire writes it after the
+/// reported records.
+const NEXT_TOKEN_MEMBER: &str = ",\"nextToken\":";
+
+/// The response bytes the RECORDS decide: everything up to the `nextToken` member.
+///
+/// A token is authenticated under the secret its own store drew, so it is the one
+/// part of a page two independently built stores answer differently; everything
+/// before it is a function of the records and the request alone.
+fn reported_records(body: &str) -> &str {
+    match body.find(NEXT_TOKEN_MEMBER) {
+        Some(at) => &body[..at],
+        None => body,
     }
 }
 
