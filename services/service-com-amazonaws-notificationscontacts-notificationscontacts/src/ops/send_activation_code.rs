@@ -194,12 +194,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // This call is going to record a code, so now — and only now — it draws the
         // values it persists, under the same store guard the lookup above used. The
-        // issue instant is what the code's documented lifetime runs from and it is
-        // PERSISTED on the record, so it comes from the store's instant accessor like
-        // every other instant this service records: strictly later than every instant
-        // the store has already handed out, so a send that lands in the same
-        // millisecond as another write is still stamped after it.
-        let code = store.fresh_activation_code();
+        // code is the value this service withholds — the caller learns it only from the
+        // mailbox the contact names — so it is drawn from the system's random generator,
+        // and a generator that cannot be read is a server error rather than a code that
+        // could be reconstructed. The issue instant is what the code's documented
+        // lifetime runs from and it is PERSISTED on the record, so it comes from the
+        // store's instant accessor like every other instant this service records:
+        // strictly later than every instant the store has already handed out, so a send
+        // that lands in the same millisecond as another write is still stamped after it.
+        let code = crate::state::fresh_activation_code().ok_or_else(|| {
+            SendActivationCodeErrorModeled::InternalServerException(InternalServerException {
+                message: "the activation code could not be generated".to_string(),
+            })
+        })?;
         let issued_at = store.next_instant_millis();
         // The same record the lookup above resolved — nothing can have removed it, the
         // one guard has been held throughout — taken mutably to persist the code on it.

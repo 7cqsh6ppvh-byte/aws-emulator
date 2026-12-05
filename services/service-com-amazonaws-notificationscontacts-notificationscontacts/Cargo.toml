@@ -29,6 +29,9 @@ hex = { workspace = true }
 # `@pattern` expression, and the schema layer's property-count finding) and the
 # page-token authenticator a listing tells its own continuation tokens apart by.
 service-common = { path = "../common" }
+# The system's random generator, which the activation code this service withholds is
+# drawn from.
+ring = "0.17"
 # User Notifications holds the channel associations an email contact can be the
 # channel of, so deleting a contact drops them from the store that owns them.
 service-com-amazonaws-notifications-notifications = { path = "../service-com-amazonaws-notifications-notifications" }

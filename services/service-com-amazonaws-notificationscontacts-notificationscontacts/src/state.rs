@@ -84,6 +84,13 @@ pub const ARN_SERVICE: &str = "notifications-contacts";
 /// `smithy_query(query="operation",operation="ActivateEmailContact")`.
 pub const ACTIVATION_CODE_LEN: usize = 7;
 
+/// The characters an activation code is built from: the class the modelled `Token`
+/// pattern `^[a-z0-9]{7}$` admits (`smithy_query(query="shape",shape="Token")`), which
+/// is the same class the contact id's own pattern names — so the two name ONE alphabet
+/// rather than two copies of it. What they do NOT share is where their characters come
+/// from: see [`fresh_activation_code`].
+const ACTIVATION_CODE_ALPHABET: &[u8] = CONTACT_ID_ALPHABET;
+
 /// How long an issued activation code stays usable, in milliseconds.
 ///
 /// `ActivateEmailContactRequest$code` documents the lifetime — "Activation codes
@@ -594,8 +601,9 @@ pub struct ComAmazonawsNotificationscontactsNotificationscontactsState {
     /// walks a stable, total order and a page token can name the last ARN the page that
     /// cut it reported, the position the next page resumes strictly beyond.
     pub contacts: BTreeMap<String, EmailContactRecord>,
-    /// Mixed into each generated id and activation code so two calls in the same
-    /// nanosecond differ.
+    /// Mixed into each generated contact id so two creates in the same nanosecond
+    /// differ. It is an id generator's sequence number and nothing else: no value this
+    /// service WITHHOLDS is drawn from it (see [`fresh_activation_code`]).
     id_counter: u64,
     /// The last instant this store handed out, so a change recorded after an
     /// earlier one always carries a strictly later timestamp — the real service's
@@ -664,10 +672,6 @@ impl ComAmazonawsNotificationscontactsNotificationscontactsState {
         self.page_token_key
     }
 
-    /// A fresh `^[a-z0-9]{7}$` activation code.
-    pub fn fresh_activation_code(&mut self) -> String {
-        self.draw(ACTIVATION_CODE_LEN)
-    }
 
     /// Now, in milliseconds since the Unix epoch, and strictly later than every
     /// instant this store has already handed out.
@@ -687,7 +691,14 @@ impl ComAmazonawsNotificationscontactsNotificationscontactsState {
         now_epoch_millis().max(self.last_instant_millis)
     }
 
-    /// `len` characters drawn from [`CONTACT_ID_ALPHABET`].
+    /// `len` characters for a PUBLIC identifier, drawn from [`CONTACT_ID_ALPHABET`].
+    ///
+    /// What an identifier owes its holder is that no two name one resource, which is
+    /// what the per-store sequence number and the clock reading below give it; being
+    /// hard to GUESS is not one of its requirements, because the service hands every id
+    /// it mints straight back to the caller that asked for it. A value the service
+    /// withholds instead has exactly that requirement, and does not come from here:
+    /// [`fresh_activation_code`] draws one from the system's random generator.
     fn draw(&mut self, len: usize) -> String {
         self.id_counter = self.id_counter.wrapping_add(1);
         let mut state = now_nanos() ^ self.id_counter.rotate_left(17);
@@ -698,6 +709,62 @@ impl ComAmazonawsNotificationscontactsNotificationscontactsState {
             })
             .collect()
     }
+}
+
+/// The byte values a uniform draw over [`ACTIVATION_CODE_ALPHABET`] uses: the whole
+/// multiples of the alphabet's size that fit in one byte. A byte at or above this is
+/// discarded, which is what makes every character of a code equally likely.
+const UNIFORM_DRAW_CEILING: usize = 256 - 256 % ACTIVATION_CODE_ALPHABET.len();
+
+/// How many rounds of [`ACTIVATION_CODE_LEN`] random bytes a draw may ask for before it
+/// gives up and reports that the generator could not be read.
+///
+/// A round is short of a full code only when one of its bytes was discarded, so the
+/// rounds here leave an enormous margin over the one round a code needs; the bound is
+/// here so the draw terminates whatever the generator answers, not because it is
+/// expected to be reached.
+const UNIFORM_DRAW_ROUNDS: usize = 16;
+
+/// A fresh `^[a-z0-9]{7}$` activation code, or `None` when the system's random
+/// generator could not be read — which a handler answers with a modelled server error
+/// rather than with a code a caller could have produced.
+///
+/// The code is the ONE value this service mints and then WITHHOLDS: the real service
+/// delivers it only to the mailbox the contact names, and presenting it is what proves a
+/// caller reached that mailbox. So every character of it comes from the system's random
+/// generator — the same source this store's other withheld value, the secret its
+/// continuation tokens are authenticated under, is filled from — and none of it from the
+/// clock or from a sequence number, both of which a caller can reconstruct.
+///
+/// The characters are drawn UNIFORMLY over [`ACTIVATION_CODE_ALPHABET`]: a byte that
+/// does not fall in a whole number of alphabets is discarded ([`UNIFORM_DRAW_CEILING`])
+/// rather than folded in with `%`, which would make the first few characters of the
+/// alphabet likelier than the rest and shrink the space a guess has to cover below the
+/// `36^7` the modelled pattern describes.
+pub fn fresh_activation_code() -> Option<String> {
+    let mut code = String::with_capacity(ACTIVATION_CODE_LEN);
+    // Bounded, so an exhausted generator can never spin here: every round asks for
+    // enough bytes to fill a whole code, and a round yields a character for all but
+    // `256 - UNIFORM_DRAW_CEILING` of the 256 byte values.
+    for _ in 0..UNIFORM_DRAW_ROUNDS {
+        if code.len() == ACTIVATION_CODE_LEN {
+            break;
+        }
+        let mut bytes = [0_u8; ACTIVATION_CODE_LEN];
+        ::ring::rand::SecureRandom::fill(&::ring::rand::SystemRandom::new(), &mut bytes).ok()?;
+        for byte in bytes {
+            if code.len() == ACTIVATION_CODE_LEN {
+                break;
+            }
+            let roll = usize::from(byte);
+            if roll < UNIFORM_DRAW_CEILING {
+                code.push(char::from(
+                    ACTIVATION_CODE_ALPHABET[roll % ACTIVATION_CODE_ALPHABET.len()],
+                ));
+            }
+        }
+    }
+    (code.len() == ACTIVATION_CODE_LEN).then_some(code)
 }
 
 /// The ARN of the email contact `id`.

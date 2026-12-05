@@ -32,6 +32,13 @@ use smithy_server_runtime::MultiServiceRouter;
 #[path = "email_contacts/state_change_attribution.rs"]
 mod state_change_attribution;
 
+/// Where the bytes of an activation code come from, as far as a caller can observe it.
+/// A child module of this suite for the same reason the sibling above is one: the code
+/// exists ONLY in the store this harness hands out, because the service never puts one
+/// on the wire, so the cases read it the one way this suite already reads it.
+#[path = "email_contacts/activation_code_entropy.rs"]
+mod activation_code_entropy;
+
 /// The region every request below signs for. The modelled `EmailContactArn` carries
 /// an EMPTY region field, so no ARN may mention it.
 const REGION: &str = "us-west-2";

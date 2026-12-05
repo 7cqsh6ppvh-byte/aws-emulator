@@ -20003,6 +20003,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "ring",
  "serde_json",
  "service-com-amazonaws-notifications-notifications",
  "service-common",
