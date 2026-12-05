@@ -88,6 +88,14 @@ fn payload(name: &str, index: usize, filler: usize) -> String {
     format!("{name}-record-{index}-{}", "x".repeat(filler))
 }
 
+/// [`payload`] as a JSON document, which is what a source read in the `JSON` record format
+/// carries: a record its format cannot read is not delivered to the destination at all but to
+/// the dead-letter prefix, which is the subject of
+/// `kinesis_channel_dead_letter_delivery.rs` rather than of this suite.
+fn json_payload(name: &str, index: usize) -> String {
+    serde_json::json!({ "record": payload(name, index, 0) }).to_string()
+}
+
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -102,7 +110,7 @@ fn rows() -> Vec<Row> {
             name: "batched",
             record_format: "JSON",
             template: None,
-            payloads: (0..5).map(|index| payload("batched", index, 0)).collect(),
+            payloads: (0..5).map(|index| json_payload("batched", index)).collect(),
         },
         Row {
             case: "payloads of a few kilobytes each",

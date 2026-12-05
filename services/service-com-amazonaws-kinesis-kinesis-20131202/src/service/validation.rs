@@ -215,14 +215,19 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// named, and neither the submitted bytes nor the `null` an absent member is stated with
 /// appears.
 ///
-/// A channel's name, a channel's ARN and a channel listing's stream filter are the three such
-/// members of this service: a refusal of a `ChannelName` or a `ChannelARN` outside its
-/// expression — or past its length — and of a `StreamFilter` outside its length names the member
-/// and the requirement alone. Every other member, the `ConsumerARN` of a consumer operation, the
-/// resource ARN a tagging call carries and the metric list an enhanced-monitoring change carries
-/// included, is quoted back with the value that was submitted — a LIST member with the list
-/// itself, the empty one included — so the set is a property of the MEMBER and not of the
-/// constraint class, of the kind of shape or of the request.
+/// A channel's name, a channel's ARN, a channel listing's stream filter and a destination's
+/// expected bucket owner are the four such members of this service: a refusal of a
+/// `ChannelName` or a `ChannelARN` outside its expression — or past its length — of a
+/// `StreamFilter` outside its length, and of an `ExpectedBucketOwner` outside its length or its
+/// expression names the member and the requirement alone. The last of them is "the Amazon Web
+/// Services account ID of the expected owner of the destination bucket"
+/// (`S3StorageConfiguration$ExpectedBucketOwner`), and an account identifier is a value this
+/// service keeps out of its error text, whichever configuration of whichever operation carried
+/// it. Every other member, the `ConsumerARN` of a consumer operation, the resource ARN a
+/// tagging call carries and the metric list an enhanced-monitoring change carries included, is
+/// quoted back with the value that was submitted — a LIST member with the list itself, the
+/// empty one included — so the set is a property of the MEMBER and not of the constraint
+/// class, of the kind of shape or of the request.
 ///
 /// The usual source for this set is the model, which marks a member whose value is not to be
 /// disclosed `@sensitive` — `service_common::sensitive_members::WithheldMembers::from_model`
@@ -230,7 +235,12 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// cannot answer these rows: this model marks no member `@sensitive`, so the set is this
 /// service's recorded behaviour and lives here. The path rule below is the shared one's, so
 /// the two cannot disagree about which clause a member's name decides.
-const WITHHELD_VALUE_MEMBERS: &[&str] = &["channelARN", "channelName", "streamFilter"];
+const WITHHELD_VALUE_MEMBERS: &[&str] = &[
+    "channelARN",
+    "channelName",
+    "expectedBucketOwner",
+    "streamFilter",
+];
 
 /// Whether the clause for the member at `path` states no value ([`WITHHELD_VALUE_MEMBERS`]).
 ///

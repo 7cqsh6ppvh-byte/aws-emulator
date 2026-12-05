@@ -20,12 +20,25 @@
 //!   blob "is both opaque and immutable to Kinesis Data Streams, which does not inspect,
 //!   interpret, or change the data in the blob in any way", `Record$Data`), one record per
 //!   line, compressed as the destination's `CompressionType` asks;
+//! * a record whose bytes the format its source states cannot READ — "the format of records
+//!   on the source stream" (`RecordConfiguration$RecordFormatType`) — is a record that cannot
+//!   be delivered, so it goes to the destination's DEAD-LETTER queue instead of to the
+//!   destination: "the dead-letter queue configuration for records that cannot be delivered"
+//!   (`S3DestinationConfiguration$DeadLetterQueueS3Configuration`), written into that
+//!   configuration's own bucket under "the Amazon S3 key prefix for error records"
+//!   (`DeadLetterQueueS3Configuration$ErrorOutputPrefix`), which is where a client recovers
+//!   it from ([`DeliveryPath`]);
 //! * the object is written into the destination bucket THROUGH Amazon S3's own data plane,
 //!   over the emulator's in-process transport, so a delivered object is an object that
 //!   service holds and `GetObject` / `ListObjectsV2` read it back like any other;
 //! * the cursor advances only once Amazon S3 has TAKEN the object, so a destination that
 //!   cannot take it (a bucket that does not exist, a bucket owned by another account) leaves
 //!   the records undelivered for a later attempt instead of losing them.
+//!
+//! One flush carries the records of ONE path, and a shard contributes a CONTIGUOUS run of its
+//! undelivered records to it: the cursor is one high-water mark per shard, so a record bound
+//! for the other path ends that shard's contribution and is carried by the next flush. Both
+//! paths therefore keep a delivery exactly-once, and no record of either path is dropped.
 //!
 //! `DataFreshnessInSeconds` is "the maximum age, in seconds, of undelivered data before the
 //! channel delivers it to the destination" — an upper bound on how long a record may wait, not
@@ -77,9 +90,174 @@ const MAX_DELIVERY_WAKE_UPS: usize = 4_000;
 /// were encoded with is stated by the object's content coding instead.
 const DELIVERED_CONTENT_TYPE: &str = "application/octet-stream";
 
+/// The media type an object on the dead-letter path is stored with: its bytes are the entry
+/// describing the record that could not be delivered ([`dead_letter_entry`]), which is a JSON
+/// document rather than the record's opaque bytes.
+const DEAD_LETTER_CONTENT_TYPE: &str = "application/json";
+
+/// The media type an object written on `path` carries.
+fn content_type_of(path: DeliveryPath) -> &'static str {
+    match path {
+        DeliveryPath::Destination => DELIVERED_CONTENT_TYPE,
+        DeliveryPath::DeadLetter => DEAD_LETTER_CONTENT_TYPE,
+    }
+}
+
 /// What separates two records inside one delivered object, so an object holding a flush of
 /// several records is readable as one record per line.
 const RECORD_DELIMITER: &[u8] = b"\n";
+
+/// The record formats whose bytes have to PARSE before a record can be delivered, as
+/// `RecordConfiguration$RecordFormatType` spells them: "JSON - Supported for both general
+/// purpose Amazon S3 and streaming table destinations", "GSR_JSON - Supported only for
+/// streaming table (Amazon S3 Tables) destinations" — a record of either names a JSON
+/// document, so bytes that are not one cannot be read in that format.
+const RECORD_FORMAT_JSON: &str = "JSON";
+const RECORD_FORMAT_GSR_JSON: &str = "GSR_JSON";
+
+/// The format whose records are text: "STRING - Supported only for general purpose Amazon S3
+/// destinations" (`RecordConfiguration$RecordFormatType`), so bytes that are not a valid
+/// encoding of text cannot be read in it either. `BYTE_ARRAY` states no shape at all — every
+/// byte sequence is one — so a record of that format always reads.
+const RECORD_FORMAT_STRING: &str = "STRING";
+
+/// WHERE one record of a channel's source goes: the destination it configures, or the
+/// dead-letter queue that destination configures "for records that cannot be delivered"
+/// (`S3DestinationConfiguration$DeadLetterQueueS3Configuration`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeliveryPath {
+    /// The destination's own bucket, under the key its `OutputKeyTemplate` renders.
+    Destination,
+    /// The dead-letter queue's bucket, under its `ErrorOutputPrefix`.
+    DeadLetter,
+}
+
+/// Both paths, in the order one wake-up flushes them.
+const DELIVERY_PATHS: [DeliveryPath; 2] = [DeliveryPath::Destination, DeliveryPath::DeadLetter];
+
+/// Whether `data` is a record the format `record_format` can READ ([`RECORD_FORMAT_JSON`],
+/// [`RECORD_FORMAT_STRING`]). A format this service does not know the shape of states no
+/// shape to fail, so its records read: the delivery never dead-letters a record on a rule it
+/// cannot state.
+fn reads_as(data: &[u8], record_format: &str) -> bool {
+    match record_format {
+        RECORD_FORMAT_JSON | RECORD_FORMAT_GSR_JSON => {
+            ::serde_json::from_slice::<::serde_json::Value>(data).is_ok()
+        }
+        RECORD_FORMAT_STRING => ::std::str::from_utf8(data).is_ok(),
+        _ => true,
+    }
+}
+
+/// Where a record of `record_format` carrying `data` goes ([`reads_as`]).
+fn path_of(data: &[u8], record_format: &str) -> DeliveryPath {
+    if reads_as(data, record_format) {
+        DeliveryPath::Destination
+    } else {
+        DeliveryPath::DeadLetter
+    }
+}
+
+/// How many times a record a channel cannot deliver is attempted: reading it in the format
+/// its source states is what fails, so every attempt fails the same way and the record is
+/// dead-lettered on the FIRST one.
+const DEAD_LETTER_ATTEMPTS_MADE: u32 = 1;
+
+/// What the entry of a dead-lettered record states went wrong: the code names what the record
+/// failed to BE, which is what the format its source states asked of it.
+///
+/// A format that names JSON documents refuses a record that is not one as invalid JSON, which
+/// is the code the service answers; the code for the format that names TEXT is the same
+/// family's — AWS publishes no code for it, so that one is this emulator's own, as is the
+/// SENTENCE each of them carries.
+const DEAD_LETTER_INVALID_JSON_CODE: &str = "Record.InvalidJson";
+const DEAD_LETTER_INVALID_STRING_CODE: &str = "Record.InvalidString";
+
+/// The code and the sentence the entry of a record `record_format` could not read states
+/// ([`DEAD_LETTER_INVALID_JSON_CODE`]).
+fn dead_letter_fault(record_format: &str) -> (&'static str, &'static str) {
+    match record_format {
+        RECORD_FORMAT_STRING => (
+            DEAD_LETTER_INVALID_STRING_CODE,
+            "The record could not be read as a string.",
+        ),
+        _ => (
+            DEAD_LETTER_INVALID_JSON_CODE,
+            "The record could not be parsed as JSON.",
+        ),
+    }
+}
+
+/// ONE dead-lettered record, as the object written for it holds it: a JSON document carrying
+/// the record's own bytes — which is what a client recovers the record FROM — beside what
+/// could not be done with them, the source stream and the record's own sequence number it came
+/// from, when the record arrived and when the attempt ended.
+fn dead_letter_entry(
+    record: &super::DataRecord,
+    stream_arn: &str,
+    record_format: &str,
+    at: SystemTime,
+) -> Vec<u8> {
+    let (error_code, error_message) = dead_letter_fault(record_format);
+    let entry = ::serde_json::json!({
+        "attemptsMade": DEAD_LETTER_ATTEMPTS_MADE,
+        // The one reading of an instant as epoch milliseconds this tree has
+        // ([`stated_millis`]), so an instant a document states and an instant a token carries
+        // cannot disagree.
+        "arrivalTimestamp": stated_millis(record.arrived_at),
+        "attemptEndingTimestamp": stated_millis(at),
+        "errorCode": error_code,
+        "errorMessage": error_message,
+        "rawData": ::aws_smithy_types::base64::encode(record.data.as_slice()),
+        "sequenceNumber": record.sequence_number,
+        "streamArn": stream_arn,
+    });
+    entry.to_string().into_bytes()
+}
+
+/// This tree's ONE reading of an instant as epoch milliseconds (`super::epoch_millis`),
+/// narrowed to the number a JSON document states one as; `0` for an instant no number of
+/// milliseconds reaches, which no record of this store carries.
+fn stated_millis(at: SystemTime) -> u64 {
+    u64::try_from(super::epoch_millis(at)).unwrap_or_default()
+}
+
+/// The bucket a flush on `path` is written into, its expected owner, and the key prefix every
+/// key it writes carries. `None` for a path whose configured `BucketARN` names no bucket,
+/// which delivers nothing rather than writing somewhere else.
+///
+/// The dead-letter prefix is the configured one — "the Amazon S3 key prefix for error records"
+/// (`DeadLetterQueueS3Configuration$ErrorOutputPrefix`) — and, for a configuration that names
+/// none, the prefix the dead-letter queue a destination gets BY DEFAULT carries
+/// ([`super::DEFAULT_ERROR_OUTPUT_PREFIX`]): the dead-letter bucket may be the destination
+/// bucket itself, so an error record always lands under a prefix of its own rather than among
+/// the delivered objects.
+fn target_of(
+    destination: &crate::ops::types::S3DestinationDescription,
+    path: DeliveryPath,
+) -> Option<(&str, &str, &str)> {
+    match path {
+        DeliveryPath::Destination => {
+            let storage = &destination.storage_configuration;
+            Some((
+                bucket_name(&storage.bucket_arn)?,
+                storage.expected_bucket_owner.as_str(),
+                "",
+            ))
+        }
+        DeliveryPath::DeadLetter => {
+            let queue = &destination.dead_letter_queue_s3_configuration;
+            Some((
+                bucket_name(&queue.bucket_arn)?,
+                queue.expected_bucket_owner.as_str(),
+                queue
+                    .error_output_prefix
+                    .as_deref()
+                    .unwrap_or(super::DEFAULT_ERROR_OUTPUT_PREFIX),
+            ))
+        }
+    }
+}
 
 /// The template a destination that names no `OutputKeyTemplate` delivers under: "If not
 /// specified, a default template is used" (`S3StorageConfiguration$OutputKeyTemplate`), whose
@@ -371,6 +549,8 @@ struct PendingDelivery {
     /// The object's bytes, already encoded, and the coding they carry.
     body: Vec<u8>,
     content_encoding: Option<String>,
+    /// The media type the object's bytes carry, before the coding above is applied.
+    content_type: &'static str,
     /// "The Amazon S3 storage class for delivered objects"
     /// (`S3StorageConfiguration$StorageClass`), when the destination names one.
     storage_class: Option<String>,
@@ -378,9 +558,32 @@ struct PendingDelivery {
     cursors: Vec<(String, String)>,
 }
 
-/// Every object the store owes its destinations at `now`, read from the channels and the
-/// streams as they stand. Writes nothing: the cursor advances only once the destination has
-/// taken the object ([`deliver_due`]).
+/// ONE object's worth of records, before the destination's compression is applied to it: the
+/// bytes it holds, where each shard's cursor stands once it has been taken, and the sequence
+/// number of the first record it carries, which is what its key is rendered from.
+#[derive(Debug)]
+struct Flush {
+    body: Vec<u8>,
+    cursors: Vec<(String, String)>,
+    first: String,
+}
+
+/// One record a channel has not delivered yet, beside the cursor of the shard it sits in.
+struct Candidate<'store> {
+    cursor: String,
+    record: &'store super::DataRecord,
+    /// The ARN of the source stream the record was read from
+    /// (`ChannelStreamConfiguration$StreamARN`).
+    stream_arn: &'store str,
+    /// "The format of records on the source stream"
+    /// (`RecordConfiguration$RecordFormatType`) the record was read in.
+    record_format: &'store str,
+}
+
+/// Every object the store owes at `now`, read from the channels and the streams as they
+/// stand: the one its destination is owed, and one per record it cannot deliver, which its
+/// dead-letter queue is owed. Writes nothing: the cursor advances only once the write has
+/// been taken ([`deliver_due`]).
 fn take_due(
     store: &ComAmazonawsKinesisKinesis20131202State,
     now: SystemTime,
@@ -399,60 +602,132 @@ fn take_due(
             continue;
         };
         let storage = &destination.storage_configuration;
-        let Some(bucket) = bucket_name(&storage.bucket_arn) else {
-            continue;
-        };
-        let (body, cursors, first) = undelivered(store, channel, now);
-        let Some(first) = first else {
-            continue;
-        };
-        let Some((body, content_encoding)) = compressed(body, &storage.compression_type) else {
-            ::tracing::warn!(
-                channel = %channel.name,
-                compression_type = ?storage.compression_type,
-                "no content coding is known for this destination's compression type, so \
-                 nothing was delivered for it"
-            );
-            continue;
-        };
-        pending.push(PendingDelivery {
-            channel: key.clone(),
-            bucket: bucket.to_string(),
-            expected_bucket_owner: storage.expected_bucket_owner.clone(),
-            key: delivery_key(
-                storage
-                    .output_key_template
-                    .as_deref()
-                    .unwrap_or(DEFAULT_OUTPUT_KEY_TEMPLATE),
-                KeyParts {
-                    channel_name: &channel.name,
-                    channel_id: &channel.id,
-                    sequence_number: &first,
-                    extension: object_extension(&storage.compression_type),
-                    at: now,
-                },
-            ),
-            body,
-            content_encoding,
-            storage_class: storage.storage_class.clone(),
-            cursors,
-        });
+        for path in DELIVERY_PATHS {
+            let Some((bucket, expected_bucket_owner, prefix)) = target_of(destination, path) else {
+                continue;
+            };
+            for flush in flushes(store, channel, now, path) {
+                let Some((body, content_encoding)) =
+                    compressed(flush.body, &storage.compression_type)
+                else {
+                    ::tracing::warn!(
+                        channel = %channel.name,
+                        compression_type = ?storage.compression_type,
+                        "no content coding is known for this destination's compression type, so \
+                         nothing was delivered for it"
+                    );
+                    continue;
+                };
+                // The key the destination's own template renders, under the path's prefix: the
+                // dead-letter configuration states a prefix rather than a template, so an
+                // error record's key is that prefix followed by the key this flush would have
+                // been delivered under — which is what keeps two flushes of one channel at two
+                // keys on either path.
+                let rendered = delivery_key(
+                    storage
+                        .output_key_template
+                        .as_deref()
+                        .unwrap_or(DEFAULT_OUTPUT_KEY_TEMPLATE),
+                    KeyParts {
+                        channel_name: &channel.name,
+                        channel_id: &channel.id,
+                        sequence_number: &flush.first,
+                        extension: object_extension(&storage.compression_type),
+                        at: now,
+                    },
+                );
+                pending.push(PendingDelivery {
+                    channel: key.clone(),
+                    bucket: bucket.to_string(),
+                    expected_bucket_owner: expected_bucket_owner.to_string(),
+                    key: format!("{prefix}{rendered}"),
+                    body,
+                    content_encoding,
+                    content_type: content_type_of(path),
+                    // The storage class the configuration states is the destination's, and it
+                    // is stated for "delivered objects"
+                    // (`S3StorageConfiguration$StorageClass`) — so the object carrying records
+                    // that could not be delivered is written under it too, there being no
+                    // other class configured.
+                    storage_class: storage.storage_class.clone(),
+                    cursors: flush.cursors,
+                });
+            }
+        }
     }
     pending
 }
 
-/// What `channel` has not delivered yet: the bytes of those records, where each shard's cursor
-/// would then stand, and the sequence number of the FIRST of them (`None` when there is
-/// nothing to deliver).
-fn undelivered(
+/// Every object `channel` owes on `path` at `now`, in the order its records sit in the shard:
+/// ONE object for everything the destination is owed, and one object PER record the
+/// dead-letter queue is owed, because an error record is written as a document of its own
+/// ([`dead_letter_entry`]).
+fn flushes(
     store: &ComAmazonawsKinesisKinesis20131202State,
     channel: &Channel,
     now: SystemTime,
-) -> (Vec<u8>, Vec<(String, String)>, Option<String>) {
-    let mut body = Vec::new();
-    let mut cursors = Vec::new();
-    let mut first = None;
-    let mut records = 0usize;
+    path: DeliveryPath,
+) -> Vec<Flush> {
+    let taken = undelivered(store, channel, now, path);
+    match path {
+        DeliveryPath::Destination => {
+            let Some(first) = taken.first() else {
+                return Vec::new();
+            };
+            let mut body = Vec::new();
+            // One cursor per shard, standing at the LAST record of that shard this object
+            // carries; the walk visits a shard's records in order, so the last one wins.
+            let mut cursors: ::std::collections::BTreeMap<String, String> =
+                ::std::collections::BTreeMap::new();
+            let first = first.record.sequence_number.clone();
+            for candidate in &taken {
+                body.extend_from_slice(&candidate.record.data);
+                body.extend_from_slice(RECORD_DELIMITER);
+                cursors.insert(
+                    candidate.cursor.clone(),
+                    candidate.record.sequence_number.clone(),
+                );
+            }
+            vec![Flush {
+                body,
+                cursors: cursors.into_iter().collect(),
+                first,
+            }]
+        }
+        DeliveryPath::DeadLetter => taken
+            .into_iter()
+            .map(|candidate| Flush {
+                body: dead_letter_entry(
+                    candidate.record,
+                    candidate.stream_arn,
+                    candidate.record_format,
+                    now,
+                ),
+                cursors: vec![(
+                    candidate.cursor,
+                    candidate.record.sequence_number.clone(),
+                )],
+                first: candidate.record.sequence_number.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// What `channel` has not delivered yet ON `path`, in shard order and bounded by what one
+/// wake-up carries ([`MAX_RECORDS_PER_DELIVERY`], [`MAX_BYTES_PER_DELIVERY`]).
+///
+/// A shard contributes a CONTIGUOUS run of its undelivered records, because the cursor is one
+/// high-water mark per shard: the first record bound for the other path ends this shard's
+/// contribution, and the flush of that path carries it. So the two paths never claim one
+/// record and never leave one behind.
+fn undelivered<'store>(
+    store: &'store ComAmazonawsKinesisKinesis20131202State,
+    channel: &'store Channel,
+    now: SystemTime,
+    path: DeliveryPath,
+) -> Vec<Candidate<'store>> {
+    let mut taken: Vec<Candidate<'store>> = Vec::new();
+    let mut bytes = 0usize;
     for source in &channel.streams {
         // A source stream this account and region no longer hold has nothing to read: a
         // stream that was deleted takes its records with it.
@@ -460,12 +735,15 @@ fn undelivered(
             continue;
         };
         let trim_horizon = stream.trim_horizon(now);
+        // "The format of records on the source stream"
+        // (`RecordConfiguration$RecordFormatType`), which is what decides whether a record of
+        // this source reads at all.
+        let record_format = source.record_configuration.record_format_type.as_str();
         for shard in &stream.shards {
             let cursor = cursor_key(&source.stream_arn, &shard.shard_id);
             let delivered = channel.delivered.get(&cursor);
-            let mut last = None;
             for record in shard.retained(trim_horizon) {
-                if records >= MAX_RECORDS_PER_DELIVERY || body.len() >= MAX_BYTES_PER_DELIVERY {
+                if taken.len() >= MAX_RECORDS_PER_DELIVERY || bytes >= MAX_BYTES_PER_DELIVERY {
                     break;
                 }
                 // The channel reads its streams from the instant it was created: a record
@@ -478,24 +756,29 @@ fn undelivered(
                 {
                     continue;
                 }
-                if first.is_none() {
-                    first = Some(record.sequence_number.clone());
+                if path_of(&record.data, record_format) != path {
+                    break;
                 }
-                body.extend_from_slice(&record.data);
-                body.extend_from_slice(RECORD_DELIMITER);
-                records += 1;
-                last = Some(record.sequence_number.clone());
-            }
-            if let Some(last) = last {
-                cursors.push((cursor, last));
+                bytes += record.data.len();
+                taken.push(Candidate {
+                    cursor: cursor.clone(),
+                    record,
+                    stream_arn: &source.stream_arn,
+                    record_format,
+                });
             }
         }
     }
-    (body, cursors, first)
+    taken
 }
 
-/// Write every object the store owes at `now` into its destination bucket, and advance the
+/// Write every object the store owes at `now` into the bucket of its path, and advance the
 /// cursor of each channel whose object Amazon S3 took.
+///
+/// A channel's objects are written in the order its records sit in the shard, and the FIRST
+/// one a destination does not take ends that channel's wake-up: the cursor is one high-water
+/// mark per shard, so writing a later record while an earlier one is still undelivered would
+/// move the cursor past the undelivered one and lose it.
 pub async fn deliver_due<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
@@ -506,7 +789,11 @@ pub async fn deliver_due<Eng: Send + Sync + 'static>(
     };
     // The guard is taken to read what is owed and RELEASED before Amazon S3 is called.
     let pending = take_due(&state.lock(), now);
+    let mut stalled: ::std::collections::HashSet<RegionalName> = ::std::collections::HashSet::new();
     for mut delivery in pending {
+        if stalled.contains(&delivery.channel) {
+            continue;
+        }
         let region = delivery.channel.region.clone();
         // The body is MOVED into the request, so the object's bytes are held once.
         let body = ::std::mem::take(&mut delivery.body);
@@ -519,7 +806,7 @@ pub async fn deliver_due<Eng: Send + Sync + 'static>(
             .bucket(&delivery.bucket)
             .key(&delivery.key)
             .body(::aws_sdk_s3::primitives::ByteStream::from(body))
-            .content_type(DELIVERED_CONTENT_TYPE)
+            .content_type(delivery.content_type)
             .set_content_encoding(delivery.content_encoding.take())
             .set_storage_class(
                 delivery
@@ -550,6 +837,7 @@ pub async fn deliver_due<Eng: Send + Sync + 'static>(
             }
             Err(error) => {
                 channel.delivery_retry_at = Some(now + DELIVERY_RETRY_SPAN);
+                stalled.insert(delivery.channel.clone());
                 ::tracing::warn!(
                     channel = %channel.name,
                     bucket = %delivery.bucket,
@@ -916,6 +1204,81 @@ mod tests {
                 bucket_name(arn),
                 bucket,
                 "case {arn:?}: expected the bucket {bucket:?}"
+            );
+        }
+    }
+
+    /// Which path a record takes follows the format its source states and nothing else: a
+    /// record the format can read goes to the destination, one it cannot goes to the
+    /// dead-letter queue. Every format the model declares is a row
+    /// (`RecordConfiguration$RecordFormatType`), against payloads of each shape.
+    #[test]
+    fn a_record_the_source_format_cannot_read_takes_the_dead_letter_path() {
+        // (case, the record's bytes, the path each format sends it down, in the order of
+        // `crate::ops::types::RECORD_FORMAT_TYPE_VALUES`: BYTE_ARRAY, GSR_JSON, JSON, STRING).
+        let destination = DeliveryPath::Destination;
+        let dead_letter = DeliveryPath::DeadLetter;
+        let rows: [(&str, &[u8], [DeliveryPath; 4]); 7] = [
+            (
+                "a JSON object",
+                br#"{"a":1}"#,
+                [destination, destination, destination, destination],
+            ),
+            (
+                "a JSON array",
+                b"[1,2,3]",
+                [destination, destination, destination, destination],
+            ),
+            (
+                "a bare JSON number, which is a JSON document too",
+                b"42",
+                [destination, destination, destination, destination],
+            ),
+            (
+                "text that is no JSON document",
+                b"a-record",
+                [destination, dead_letter, dead_letter, destination],
+            ),
+            (
+                "an unterminated JSON object",
+                br#"{"a":1"#,
+                [destination, dead_letter, dead_letter, destination],
+            ),
+            (
+                "no bytes at all",
+                b"",
+                [destination, dead_letter, dead_letter, destination],
+            ),
+            (
+                "bytes that are not an encoding of text",
+                &[0xff, 0xfe, 0x80],
+                [destination, dead_letter, dead_letter, dead_letter],
+            ),
+        ];
+        for (case, data, paths) in rows {
+            for (format, expected) in crate::ops::types::RECORD_FORMAT_TYPE_VALUES
+                .iter()
+                .zip(paths)
+            {
+                let taken = path_of(data, format);
+                assert_eq!(
+                    taken, expected,
+                    "case {case:?} read as {format}: expected {expected:?}, got {taken:?}"
+                );
+            }
+        }
+    }
+
+    /// A format this service does not know the shape of states no shape to fail, so its
+    /// records are delivered rather than dead-lettered on a rule nothing states.
+    #[test]
+    fn a_format_this_service_does_not_know_dead_letters_nothing() {
+        for data in [b"anything".as_slice(), &[0xff, 0x00]] {
+            let taken = path_of(data, "PARQUET");
+            assert_eq!(
+                taken,
+                DeliveryPath::Destination,
+                "case {data:?}: expected the destination path, got {taken:?}"
             );
         }
     }

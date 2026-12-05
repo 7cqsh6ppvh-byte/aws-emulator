@@ -45,7 +45,7 @@ use crate::stream_tags::{
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// AWS's envelope around the clauses of ONE refusal.
-fn envelope(clauses: &[&str]) -> String {
+pub(crate) fn envelope(clauses: &[&str]) -> String {
     match clauses {
         [only] => format!("1 validation error detected: {only}"),
         many => format!(
