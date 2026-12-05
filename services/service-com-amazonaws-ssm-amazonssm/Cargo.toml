@@ -167,6 +167,10 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # Logs' own `DescribeLogStreams` and `GetLogEvents`, so that service is mounted on the same
 # engine the way the assembled router mounts it.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# The suite about the STATUS-CHANGE EVENTS Run Command publishes (`state::command_events`)
+# reads them off an Amazon SQS queue that a rule of the account's default event bus delivers
+# to, so EventBridge is mounted on the same engine the way the assembled router mounts it.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 
 [lints]
 workspace = true

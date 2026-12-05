@@ -228,6 +228,16 @@ mod rest_api_stage;
 #[path = "put_events/app_sync.rs"]
 mod app_sync;
 
+/// The AWS Systems Manager half of the delivery pass: the command a rule SENDS to the nodes
+/// a Run Command document target describes, and the execution it STARTS of an
+/// automation-definition target's runbook.
+///
+/// The `#[path]` is what points the child at `ops/put_events/`, for the reason the
+/// api-destination module above gives. Its items are reached through the module name rather
+/// than through a glob, for the reason the API Gateway module above gives.
+#[path = "put_events/ssm_target.rs"]
+mod ssm_target;
+
 /// The CloudWatch Logs half of the delivery pass: the log event a rule writes
 /// into the log group a target names, what the documents in force over that
 /// group admit of it, and the retries of a write that group would not take.
@@ -1841,6 +1851,12 @@ pub(crate) struct CompiledTarget {
     /// its ARN names ([`app_sync::execute_graphql_operation`]). `None` for a
     /// target that is not one, and for one carrying no `AppSyncParameters`.
     graphql_operation: Option<String>,
+    /// `RunCommandParameters$RunCommandTargets`: "the criteria (either `InstanceIds` or a
+    /// tag) used to specify which EC2 instances are to be sent the command" — which nodes
+    /// the `SendCommand` a Run Command document target is delivered by addresses
+    /// ([`ssm_target::send_command`]). `None` for a target that is not one, and for one
+    /// carrying no `RunCommandParameters`.
+    run_command_targets: Option<Vec<RunCommandTarget>>,
 }
 
 impl CompiledTarget {
@@ -2004,6 +2020,11 @@ pub(crate) fn compiled_targets(
                 .app_sync_parameters
                 .as_ref()
                 .and_then(|parameters| parameters.graph_ql_operation.clone()),
+            run_command_targets: target
+                .raw
+                .run_command_parameters
+                .as_ref()
+                .map(|parameters| parameters.run_command_targets.clone()),
         })
         .collect()
 }
@@ -3321,6 +3342,14 @@ enum TargetKind {
     /// API with what the target receives as the operation's variables (see
     /// [`app_sync::execute_graphql_operation`]).
     GraphqlApiField,
+    /// An AWS Systems Manager COMMAND document: the `ssm:SendCommand` that sends that
+    /// command to the nodes the target's `RunCommandParameters` describe, with what the
+    /// target receives as the document's parameters (see [`ssm_target::send_command`]).
+    RunCommandDocument,
+    /// An AWS Systems Manager AUTOMATION DEFINITION: the `ssm:StartAutomationExecution`
+    /// that starts one execution of that runbook, with what the target receives as the
+    /// runbook's parameters (see [`ssm_target::start_automation_execution`]).
+    AutomationDefinition,
 }
 
 /// The ARN namespace of Amazon SQS, whose queues a rule delivers to.
@@ -4534,6 +4563,7 @@ pub(crate) struct Clients {
     lambda: Option<(String, ::aws_sdk_lambda::Client)>,
     sns: Option<(String, ::aws_sdk_sns::Client)>,
     sfn: Option<(String, ::aws_sdk_sfn::Client)>,
+    ssm: Option<(String, ::aws_sdk_ssm::Client)>,
     kinesis: Option<(String, ::aws_sdk_kinesis::Client)>,
     codepipeline: Option<(String, ::aws_sdk_codepipeline::Client)>,
     logs: Option<(String, ::aws_sdk_cloudwatchlogs::Client)>,
@@ -4624,6 +4654,7 @@ impl Clients {
     callback_client!(logs, aws_sdk_cloudwatchlogs, "logs");
     callback_client!(firehose, aws_sdk_firehose, "firehose");
     callback_client!(ecs, aws_sdk_ecs, "ecs");
+    callback_client!(ssm, aws_sdk_ssm, "ssm");
 
     /// The attributes that decide a delivery to the queue at `queue_url`, read
     /// from the Amazon SQS store on first use and then remembered for the rest of

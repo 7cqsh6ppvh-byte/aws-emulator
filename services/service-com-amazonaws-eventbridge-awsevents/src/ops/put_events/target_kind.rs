@@ -121,6 +121,25 @@ impl TargetKind {
             app_sync::APPSYNC_ARN_NAMESPACE if app_sync::addressed(arn).is_some() => {
                 Some(Self::GraphqlApiField)
             }
+            // The ONE service EventBridge addresses two kinds of resource of, each by its
+            // own call: a COMMAND document is sent to nodes and an AUTOMATION DEFINITION is
+            // started as an execution ([`ssm_target`]). An ARN naming any other resource of
+            // that service — or naming no document at all — addresses nothing a rule runs.
+            ssm_target::SSM_ARN_NAMESPACE
+                if ssm_target::named_document(arn, ssm_target::DOCUMENT_RESOURCE_TYPE)
+                    .is_some() =>
+            {
+                Some(Self::RunCommandDocument)
+            }
+            ssm_target::SSM_ARN_NAMESPACE
+                if ssm_target::named_document(
+                    arn,
+                    ssm_target::AUTOMATION_DEFINITION_RESOURCE_TYPE,
+                )
+                .is_some() =>
+            {
+                Some(Self::AutomationDefinition)
+            }
             _ => None,
         }
     }
@@ -145,6 +164,8 @@ impl TargetKind {
             Self::EcsTask => crate::state::ecs_target::RUN_TASK_ACTION,
             Self::RestApiStage => rest_api_stage::INVOKE_ACTION,
             Self::GraphqlApiField => app_sync::GRAPHQL_ACTION,
+            Self::RunCommandDocument => ssm_target::SEND_COMMAND_ACTION,
+            Self::AutomationDefinition => ssm_target::START_AUTOMATION_EXECUTION_ACTION,
         }
     }
 
@@ -504,6 +525,17 @@ impl TargetKind {
                 // socket is opened ([`app_sync`]).
                 app_sync::execute_graphql_operation(callback, stores, region, handover, body).await
             }
+            // Reading the delivered text back as the document's parameters is CPU work on
+            // this worker, so both branches yield first, as the stream branch above does.
+            Self::RunCommandDocument => {
+                ::tokio::task::yield_now().await;
+                ssm_target::send_command(callback, clients, region, handover, body).await
+            }
+            Self::AutomationDefinition => {
+                ::tokio::task::yield_now().await;
+                ssm_target::start_automation_execution(callback, clients, region, handover, body)
+                    .await
+            }
         })
     }
 
@@ -523,6 +555,9 @@ impl TargetKind {
             Self::EcsTask => ECS_ARN_NAMESPACE,
             Self::RestApiStage => rest_api_stage::EXECUTE_API_ARN_NAMESPACE,
             Self::GraphqlApiField => app_sync::APPSYNC_ARN_NAMESPACE,
+            Self::RunCommandDocument | Self::AutomationDefinition => {
+                ssm_target::SSM_ARN_NAMESPACE
+            }
         }
     }
 }

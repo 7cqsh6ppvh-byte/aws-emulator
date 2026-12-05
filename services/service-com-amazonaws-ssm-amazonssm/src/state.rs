@@ -291,6 +291,10 @@ pub mod command_deliveries;
 /// group that configuration names, and the two streams one invocation writes into it.
 pub mod command_cloudwatch_output;
 
+/// The EventBridge events Run Command publishes when a command, or one node's invocation of
+/// it, reaches a new status.
+pub mod command_events;
+
 /// An automation execution a caller started, the step executions it is made of, and the
 /// walk through them the clock owes.
 pub mod automation;

@@ -20,16 +20,20 @@
 //! command's invocations after the command itself was dropped.
 //!
 //! Every invocation is minted `Pending` — "the command hasn't been sent to the managed
-//! node" (`CommandInvocation$StatusDetails`) — and stays there: delivering a command is
-//! the SSM Agent's own poll from the node, and this emulator runs no agent on any node,
-//! so nothing picks an invocation up. Nothing therefore reports an exit code, output or
-//! an execution window for a step that never ran; the command's counts are COUNTED from
-//! the invocations the store holds ([`CommandRecord::completed_count`] and its siblings)
-//! rather than asserted.
+//! node" (`CommandInvocation$StatusDetails`) — and moves off it when the agent in the node's
+//! guest has run the document's script ([`super::guest_execution`]), at the instant the
+//! clock owes that move ([`INVOCATION_COMPLETES_AFTER`]): what the invocation then reports
+//! is that run's own exit code and output. An invocation nothing ran reports no exit code,
+//! no output and no execution window; the command's counts are COUNTED from the invocations
+//! the store holds ([`CommandRecord::completed_count`] and its siblings) rather than
+//! asserted.
 //!
 //! The one write a read makes is the drop the clock already owes: Run Command retains a
 //! command's history for [`COMMAND_HISTORY_RETENTION`], after which the command is gone
 //! whether or not anybody called.
+//!
+//! Each status a command and its invocations reach is also an EventBridge event
+//! ([`super::command_events`]), published by whichever request next reports the command.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -181,6 +185,10 @@ pub struct CommandInvocationRecord {
     /// after it, and nothing a step did moves it on — "the command was terminated before
     /// it was completed" ([`CommandInvocationRecord::materialize_due`]).
     pub cancel_settles_at: Option<SystemTime>,
+    /// The status this invocation last published a status-change event for, which is the
+    /// status it was MINTED with until it moves off it
+    /// ([`super::command_events::take_command_status_changes`]).
+    pub published_status: String,
 }
 
 /// The script one node's agent has not picked up yet, kept so that the agent runs THAT script
@@ -497,6 +505,9 @@ impl CommandInvocationRecord {
             outcome: None,
             awaiting: None,
             cancel_settles_at: None,
+            // The status a send ANSWERED is the status the caller already read, so the first
+            // event this invocation publishes is the first status it moves to.
+            published_status: COMMAND_STATUS_PENDING.to_string(),
         }
     }
 
@@ -636,9 +647,28 @@ pub struct CommandRecord {
     /// cancelled and for one cancelled on some of its nodes only, whose status is still
     /// read off the invocations it holds ([`Self::materialize_due`]).
     pub cancel_settles_at: Option<SystemTime>,
+    /// The status this command last published a status-change event for, which is the status
+    /// the send answered until the command moves off it
+    /// ([`super::command_events::take_command_status_changes`]).
+    pub published_status: String,
 }
 
 impl CommandRecord {
+    /// The NAME of the document this command runs, whichever spelling the send named it by.
+    ///
+    /// `Command$DocumentName` reports the document as the REQUEST named it — a send may name
+    /// it by its ARN and reads that ARN back — so the name itself is read out of that
+    /// spelling where the name is what is needed: the log group a command's output is
+    /// streamed into is named for the DOCUMENT
+    /// ([`super::command_cloudwatch_output::log_group`]), which is one document whichever
+    /// spelling reached it. Read through the one reader of "a name or an ARN" this service
+    /// resolves every such member with ([`super::parse_document_query`]).
+    pub fn document(&self) -> &str {
+        super::parse_document_query(&self.document_name)
+            .map(|named| named.name)
+            .unwrap_or(&self.document_name)
+    }
+
     /// When the command expires: "`ExpiresAfter` is calculated based on the total timeout
     /// for the overall command" (`Command$ExpiresAfter`), which is the delivery timeout
     /// the send ran with, measured from the request.

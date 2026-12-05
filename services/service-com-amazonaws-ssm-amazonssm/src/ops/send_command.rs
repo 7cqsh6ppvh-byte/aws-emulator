@@ -730,9 +730,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::commands::CommandRecord {
             command_id,
             region: region.clone(),
-            // `Command$DocumentName` is a document NAME, so the name the document is held
-            // under is reported whichever spelling the request named it by.
-            document_name: document.name.clone(),
+            // `Command$DocumentName` is "the name of the document requested for execution",
+            // and `SendCommandRequest$DocumentName` is the name OR the ARN of the document to
+            // run ("you must specify the complete SSM document ARN" for one another account
+            // shared) — so the command reports the document AS THE REQUEST NAMED IT, which is
+            // the spelling a client that sent an ARN reads back. Which document that resolved
+            // to is the store's answer, taken above; this is what the request asked for.
+            document_name: input.document_name.clone(),
             document_version,
             step_names: version.parsed.step_names.clone(),
             comment: input.comment.clone(),
@@ -762,6 +766,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invocations: ::std::collections::BTreeMap::new(),
             // Nobody has cancelled a command that is only now being sent.
             cancel_settles_at: None,
+            // The status this send ANSWERS is the one its caller already read, so the first
+            // status-change event this command publishes is the first status it moves to
+            // (`crate::state::command_events`).
+            published_status: crate::state::commands::COMMAND_STATUS_PENDING.to_string(),
         };
         (invocations, scripts, patch_baseline_runs, record)
         };
@@ -793,7 +801,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which delivers nothing anywhere.
         let cloud_watch_log_group = crate::state::command_cloudwatch_output::log_group(
             record.cloud_watch_output_config.as_ref(),
-            &record.document_name,
+            record.document(),
         );
         // What the GUEST PROGRAMS of this one request may spend between them
         // (`crate::state::guest_python::ProgramAllowance`): made here, before the first

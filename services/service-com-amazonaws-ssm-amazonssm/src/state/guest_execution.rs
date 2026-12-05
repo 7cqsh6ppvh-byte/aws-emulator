@@ -48,16 +48,33 @@ use crate::ops::types::DocumentParameter;
 use super::document_references::whole_reference;
 use super::{load_single_document, mapping_get, scalar_string};
 
-/// The input of a command document's step that carries the script it runs: "commands" is
-/// the input `aws:runShellScript` and `aws:runPowerShellScript` both take the script in
-/// (the Systems Manager command document plugin reference).
+/// The input of a command document's step that carries the script it runs, under the
+/// spelling a document may also give it: `commands` is the name the parameter a published
+/// command document takes a caller's script in carries, and a document written against
+/// that spelling declares the script under it (the Systems Manager command document plugin
+/// reference).
 pub const COMMANDS_INPUT: &str = "commands";
 
-/// The same input under its schema 1.2 spelling: a schema 1.2 document declares its steps
-/// as `runtimeConfig` plugin entries, and the plugin property that carries the script
-/// there is `runCommand` (the "SSM document schema 1.2" plugin reference) — so both
+/// The input `aws:runShellScript` and `aws:runPowerShellScript` DOCUMENT the script as:
+/// `runCommand` is the plugin input that carries it, in a schema 2.x step's `inputs` and in
+/// a schema 1.2 `runtimeConfig` plugin entry's `properties` alike (the
+/// `aws:runShellScript` and "SSM document schema 1.2" plugin references) — so both
 /// spellings name the script of the one step a node's agent performs.
 pub const RUN_COMMAND_PROPERTY: &str = "runCommand";
+
+/// The script the mapping `members` declares — a step's `inputs` or a schema 1.2 plugin
+/// entry's `properties` — or `None` when it declares none.
+///
+/// The plugin's own input name comes first ([`RUN_COMMAND_PROPERTY`], the one both script
+/// plugins document), with [`COMMANDS_INPUT`] after it; a step declaring neither has
+/// nothing for the guest's shell to perform. Read HERE for every schema a command document
+/// is written in, so the script of a step is found under the same two spellings whichever
+/// schema declared it: the plugin that performs it is the same plugin either way, and a
+/// document whose step carries a script the agent would run must not be delivered as a
+/// command with nothing to run.
+fn declared_script(members: &::yaml_rust2::yaml::Hash) -> Option<&::yaml_rust2::Yaml> {
+    mapping_get(members, RUN_COMMAND_PROPERTY).or_else(|| mapping_get(members, COMMANDS_INPUT))
+}
 
 /// Where a schema 1.2 plugin entry declares the properties one invocation of it runs
 /// with: "properties" holds either one property mapping or a list of them.
@@ -114,7 +131,7 @@ fn main_steps_script(
             continue;
         }
         let inputs = mapping_get(step, "inputs").and_then(::yaml_rust2::Yaml::as_hash);
-        let Some(script) = inputs.and_then(|inputs| mapping_get(inputs, COMMANDS_INPUT)) else {
+        let Some(script) = inputs.and_then(declared_script) else {
             // A step of this document that takes no script is one with nothing for the
             // guest's shell to perform; another step of the same document may still have
             // one.
@@ -160,9 +177,7 @@ fn runtime_config_script(
             continue;
         };
         for properties in plugin_properties(plugin) {
-            let Some(script) = mapping_get(properties, RUN_COMMAND_PROPERTY)
-                .or_else(|| mapping_get(properties, COMMANDS_INPUT))
-            else {
+            let Some(script) = declared_script(properties) else {
                 continue;
             };
             let commands = resolved_commands(script, values);

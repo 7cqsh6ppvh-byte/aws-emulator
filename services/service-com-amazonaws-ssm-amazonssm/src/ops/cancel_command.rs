@@ -188,48 +188,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names against the inventory, so it is materialised before anything here resolves
         // one — the same reading `SendCommand` resolves its nodes through.
         crate::state::node_registration::settle_registrations(&*self.engine, &region);
-        let mut store = state.lock();
-        // The moves the clock already owed: a command whose history is no longer retained,
-        // and an invocation whose run had finished — so what this cancel sees of a command
-        // is what a read of it would have reported at this instant.
-        store.materialize_due(now);
+        // The store's guard is taken for the cancel alone and released with this block: the
+        // events the cancel's own moves produce are published after it, and reaching
+        // EventBridge with this guard held would deadlock a rule's target that calls back.
+        {
+            let mut store = state.lock();
+            // The moves the clock already owed: a command whose history is no longer
+            // retained, and an invocation whose run had finished — so what this cancel sees
+            // of a command is what a read of it would have reported at this instant.
+            store.materialize_due(now);
 
-        if store.command(&region, &input.command_id).is_none() {
-            // "The specified command ID isn't valid": the refusal names the id that
-            // resolved no command, which is the one the request carried.
-            return Err(crate::scaffolded::Scaffolded::invalid_command_id(
-                crate::state::commands::command_not_found(&input.command_id),
-            ));
-        }
-        // "(Optional) A list of managed node IDs on which you want to cancel the command":
-        // an id is an identity, so it is named once — the one thing this cancel refuses a
-        // node id for.
-        let named: Vec<String> = input.instance_ids.clone().unwrap_or_default();
-        for (position, id) in named.iter().enumerate() {
-            if named[..position].contains(id) {
-                // The modelled `DuplicateInstanceId` declares no message member, and the
-                // service does word this refusal with the id that was repeated, so it
-                // travels through the channel that carries such a sentence
-                // (`crate::state::commands::duplicate_instance_id`).
-                return Err(crate::scaffolded::Scaffolded::duplicate_instance_id(
-                    crate::state::commands::duplicate_instance_id(id),
+            if store.command(&region, &input.command_id).is_none() {
+                // "The specified command ID isn't valid": the refusal names the id that
+                // resolved no command, which is the one the request carried.
+                return Err(crate::scaffolded::Scaffolded::invalid_command_id(
+                    crate::state::commands::command_not_found(&input.command_id),
                 ));
             }
-        }
-        // Nothing else about a named node is resolved. "Attempts to cancel the command
-        // specified by the Command ID" (`CancelCommand`) is a best-effort stop of work IN
-        // FLIGHT, and the ids name which of THIS COMMAND's invocations to stop — not nodes
-        // the call acts on in their own right — so an id this command holds no invocation
-        // for has nothing to cancel and the attempt is answered rather than refused,
-        // whatever state the node it names is in or whether the Region holds one at all.
+            // "(Optional) A list of managed node IDs on which you want to cancel the
+            // command": an id is an identity, so it is named once — the one thing this
+            // cancel refuses a node id for.
+            let named: Vec<String> = input.instance_ids.clone().unwrap_or_default();
+            for (position, id) in named.iter().enumerate() {
+                if named[..position].contains(id) {
+                    // The modelled `DuplicateInstanceId` declares no message member, and the
+                    // service does word this refusal with the id that was repeated, so it
+                    // travels through the channel that carries such a sentence
+                    // (`crate::state::commands::duplicate_instance_id`).
+                    return Err(crate::scaffolded::Scaffolded::duplicate_instance_id(
+                        crate::state::commands::duplicate_instance_id(id),
+                    ));
+                }
+            }
+            // Nothing else about a named node is resolved. "Attempts to cancel the command
+            // specified by the Command ID" (`CancelCommand`) is a best-effort stop of work
+            // IN FLIGHT, and the ids name which of THIS COMMAND's invocations to stop — not
+            // nodes the call acts on in their own right — so an id this command holds no
+            // invocation for has nothing to cancel and the attempt is answered rather than
+            // refused, whatever state the node it names is in or whether the Region holds
+            // one at all.
 
-        // The cancel itself, decided and recorded by the store that owns the command: the
-        // invocations still running stop, and the command reports the cancel a caller asked
-        // for. Nothing is refused for a command or an invocation that has already finished —
-        // the attempt is answered, and what had finished keeps the status it reached.
-        if let Some(command) = store.command_mut(&region, &input.command_id) {
-            command.cancel(&named, now);
+            // The cancel itself, decided and recorded by the store that owns the command:
+            // the invocations still running stop, and the command reports the cancel a
+            // caller asked for. Nothing is refused for a command or an invocation that has
+            // already finished — the attempt is answered, and what had finished keeps the
+            // status it reached.
+            if let Some(command) = store.command_mut(&region, &input.command_id) {
+                command.cancel(&named, now);
+            }
         }
+        // The cancel MOVED the command and its invocations, so the statuses they reached are
+        // published as every other move of theirs is (`crate::state::command_events`).
+        crate::state::command_events::publish_due_command_events(
+            &self.engine,
+            ctx.callback(),
+            &region,
+        )
+        .await;
 
         Ok(CancelCommandOutput {})
     }

@@ -356,7 +356,7 @@ fn owed_deliveries(store: &ComAmazonawsSsmAmazonssmState, region: &str) -> Vec<O
                         due_at: awaited.due_at,
                         log_group: super::command_cloudwatch_output::log_group(
                             command.cloud_watch_output_config.as_ref(),
-                            &command.document_name,
+                            command.document(),
                         ),
                     })
                 })

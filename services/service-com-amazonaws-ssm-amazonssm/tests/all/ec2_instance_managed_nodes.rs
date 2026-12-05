@@ -20,6 +20,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328 as logs;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
+use service_com_amazonaws_eventbridge_awsevents as eventbridge;
 use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_route53_awsdnsv20130401 as route53;
 use service_com_amazonaws_route53resolver_route53resolver as route53resolver;
@@ -44,6 +45,11 @@ const STS_API_VERSION: &str = "2011-06-15";
 /// The Amazon SQS `X-Amz-Target` prefix, from that crate's `OPERATIONS.md` wire-protocol
 /// section (`awsJson1_0`, `POST /` with `X-Amz-Target: AmazonSQS.<OperationName>`).
 const SQS_TARGET_PREFIX: &str = "AmazonSQS";
+
+/// The Amazon EventBridge `X-Amz-Target` prefix, from that crate's `OPERATIONS.md`
+/// wire-protocol section (`awsJson1_1`, `POST /` with
+/// `X-Amz-Target: AWSEvents.<OperationName>`).
+const EVENTS_TARGET_PREFIX: &str = "AWSEvents";
 
 /// The CloudWatch Logs `X-Amz-Target` prefix, from that crate's `OPERATIONS.md`
 /// wire-protocol section (`awsJson1_1`, `POST /` with
@@ -127,6 +133,11 @@ impl Emulator {
         // really did.
         router.register_service(s3::EmulatedService::new(Arc::clone(&engine)));
         router.register_service(sqs::EmulatedService::new(Arc::clone(&engine)));
+        // Amazon EventBridge, for the suite about the status-change events Run Command
+        // publishes: a rule of the account's default bus is what routes one to a target, and
+        // the targets are queues of the service mounted above — which is how a client
+        // observes a command finishing without polling for it.
+        router.register_service(eventbridge::EmulatedService::new(Arc::clone(&engine)));
         // CloudWatch Logs, for the suite about the output a command whose send enabled
         // CloudWatch output streams: the log group it is delivered into and the events in it
         // are that service's own, read back through its own front door.
@@ -319,6 +330,33 @@ impl Emulator {
         assert_eq!(
             status, 200,
             "case {case:?}: Amazon SQS {operation} must be served, got {status}: {text}"
+        );
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    /// One Amazon EventBridge call over that service's `awsJson1_1` wire.
+    pub(crate) async fn events(&self, case: &str, operation: &str, body: &Value) -> Value {
+        let host = format!("events.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", host)
+            .header("content-type", "application/x-amz-json-1.1")
+            .header(
+                "x-amz-target",
+                format!("{EVENTS_TARGET_PREFIX}.{operation}"),
+            )
+            .header("authorization", authorization("events", REGION))
+            .body(Bytes::from(
+                serde_json::to_vec(body).expect("serialize the request body"),
+            ))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(response.body()).to_string();
+        assert_eq!(
+            status, 200,
+            "case {case:?}: Amazon EventBridge {operation} must be served, got {status}: {text}"
         );
         serde_json::from_str(&text).unwrap_or(Value::Null)
     }

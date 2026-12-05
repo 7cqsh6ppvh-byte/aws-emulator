@@ -916,9 +916,12 @@ async fn a_document_the_region_holds_none_of_or_a_version_it_lacks_is_refused() 
                     "case {case:?}: expected the send to be served, got {status} with {parsed:?}"
                 );
                 let reported = text(&parsed["Command"], "DocumentName");
-                assert!(
-                    !reported.starts_with("arn:"),
-                    "case {case:?}: a command reports the document's NAME, got {reported:?}"
+                let named = text(&body, "DocumentName");
+                assert_eq!(
+                    reported, named,
+                    "case {case:?}: a command reports the document AS THE REQUEST NAMED IT \
+                     — `SendCommandRequest$DocumentName` takes the name or the ARN, and the \
+                     spelling that was sent is the one read back — got {reported:?}"
                 );
             }
             Some((code, states_a_message)) => {

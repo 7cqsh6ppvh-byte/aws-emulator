@@ -280,10 +280,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // guest came up at the instant Amazon EC2 owed its boot, whether or not anybody called
         // — is materialised before the store is read, with no guard of it held.
         crate::state::command_deliveries::settle_due_deliveries(&self.engine, ctx, &region).await;
-        let mut store = state.lock();
-        // The one write a report makes: the drop the clock already owed of a command whose
-        // history is no longer retained.
-        store.materialize_due(::std::time::SystemTime::now());
+        // The moves the clock already owed are then materialised — the drop of a command
+        // whose history is no longer retained, and the status each command and invocation
+        // has reached — and the status changes that materialisation left behind are
+        // published before this read reports any of them
+        // (`crate::state::command_events`), so no caller reads a status whose own event has
+        // not left yet. The guard is taken there and released again, because reaching
+        // EventBridge with this store's guard held would deadlock a rule's target that
+        // calls back.
+        crate::state::command_events::publish_due_command_events(
+            &self.engine,
+            ctx.callback(),
+            &region,
+        )
+        .await;
+        let store = state.lock();
 
         // "(Optional) If provided, lists only the specified command"
         // (`ListCommandsRequest$CommandId`): a command id NAMES a command, so an id no

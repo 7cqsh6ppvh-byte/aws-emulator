@@ -89,6 +89,12 @@ aws-sdk-firehose = { version = "1", default-features = false }
 # callback; the revision that run hands its roles over from is read back through
 # `DescribeTaskDefinition`.
 aws-sdk-ecs = { version = "1", default-features = false }
+# A Systems Manager target is delivered to by making that service's own call over the same
+# in-process callback: a Run Command document target SENDS the command to the nodes the
+# target's `RunCommandParameters` describe (`SendCommand`), and an automation-definition
+# target STARTS an execution of that runbook (`StartAutomationExecution`)
+# (`ops::put_events::ssm_target`).
+aws-sdk-ssm = { version = "1", default-features = false }
 # `FailedInvocations`, the metric EventBridge counts an undeliverable event on,
 # is appended to the CloudWatch store in the SAME shared engine (the `AWS/Events`
 # namespace). CloudWatch refuses a `PutMetricData` into a reserved `AWS/`

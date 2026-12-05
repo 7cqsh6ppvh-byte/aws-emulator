@@ -120,12 +120,37 @@ pub fn rule_in_resource(resource: &str) -> Option<(&str, &str)> {
 ///
 /// For a member the model constrains by LENGTH alone: nothing about the resource
 /// it names is documented beyond its being an ARN, so the form every ARN shares
-/// is the whole check — read through `::service_common::arn::parse`, this tree's
-/// one parse of a caller-supplied ARN.
+/// is the whole check ([`is_well_formed_arn`]).
 pub fn arn_form_violation(value: &str) -> Option<String> {
-    ::service_common::arn::parse(value)
-        .is_none()
-        .then(|| super::invalid_arn_violation(value))
+    (!is_well_formed_arn(value)).then(|| super::invalid_arn_violation(value))
+}
+
+/// Whether `value` is a well-formed ARN — in every FIELD it carries, not only in the
+/// count of them.
+///
+/// The six fields are read through `::service_common::arn::parse`, this tree's one
+/// parse of a caller-supplied ARN: the first field is literally `arn` and the
+/// partition, the vendor and the resource are non-empty. The field that parse
+/// deliberately leaves to its caller is the ACCOUNT one ([`is_arn_account`]), because
+/// what a well-formed account field holds is fixed: an account ID, or nothing at all
+/// for a resource no account owns. A value carrying anything else there — a wildcard,
+/// a template that was never substituted, a partial id — names no resource of any
+/// account, so it is no ARN and is refused as one rather than read as an ARN of some
+/// OTHER account, which would answer a caller that mistyped a field with a verdict
+/// about access it never asked for.
+pub fn is_well_formed_arn(value: &str) -> bool {
+    ::service_common::arn::parse(value).is_some_and(|arn| is_arn_account(arn.account))
+}
+
+/// Whether an ARN's ACCOUNT field names ONE account, or no account at all.
+///
+/// Every AWS account is identified by exactly twelve digits
+/// (`::service_common::arn::is_account_id`, the one reading of that form), and an ARN
+/// of a partition- or Region-global resource leaves the field empty
+/// (`arn:aws:s3:::bucket`), which is well formed. Nothing else is a Region's, an
+/// account's or a partition's identifier, so nothing else belongs in the field.
+fn is_arn_account(account: &str) -> bool {
+    account.is_empty() || ::service_common::arn::is_account_id(account)
 }
 
 /// What a refusal states for a member documented as the ARN of an EVENT BUS that
@@ -310,11 +335,27 @@ mod tests {
             );
         }
 
-        let refused: [(&str, &str); 4] = [
+        let refused: [(&str, &str); 8] = [
             ("text that is no ARN at all", "q"),
             ("the empty value", ""),
             ("too few fields", "arn:aws:events:us-west-2:000000000000"),
             ("no vendor", "arn:aws::us-west-2:000000000000:event-bus/b"),
+            (
+                "a wildcard where the account id belongs",
+                "arn:aws:ssm:us-west-2:*:automation-definition/restart",
+            ),
+            (
+                "an unsubstituted template where the account id belongs",
+                "arn:aws:sqs:us-west-2:${AccountId}:orders",
+            ),
+            (
+                "an account id one digit short",
+                "arn:aws:sqs:us-west-2:00000000000:orders",
+            ),
+            (
+                "an account field that is not digits at all",
+                "arn:aws:sqs:us-west-2:my-account:orders",
+            ),
         ];
         for (case, value) in refused {
             let refusal = arn_form_violation(value);

@@ -4093,24 +4093,14 @@ pub fn log_config_violation(config: &LogConfig) -> Option<String> {
 
 /// Whether `value` is a well-formed ARN: the six colon-separated fields
 /// `arn:<partition>:<service>:<region>:<account>:<resource>`, with a partition,
-/// a service and a resource.
+/// a service and a resource, and an account field that names one account or none
+/// ([`arn_form::is_well_formed_arn`], the one reading of that form in this crate).
 ///
 /// What a target points at is outside this service, so only the ARN's own shape
 /// can be checked — and `TargetArn` is modelled as a plain 1..1600 string, so
 /// the boundary validator does not check even that.
 pub fn is_arn(value: &str) -> bool {
-    let mut fields = value.splitn(6, ':');
-    let (Some("arn"), Some(partition), Some(service), Some(_region), Some(_account), Some(resource)) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    ) else {
-        return false;
-    };
-    !partition.is_empty() && !service.is_empty() && !resource.is_empty()
+    arn_form::is_well_formed_arn(value)
 }
 
 /// Why a `PutTargets` request's `Targets` list names no single state to reach,
