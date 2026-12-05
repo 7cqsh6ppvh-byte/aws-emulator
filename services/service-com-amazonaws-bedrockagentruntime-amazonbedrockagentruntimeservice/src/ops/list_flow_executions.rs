@@ -12,9 +12,17 @@
 //! come to: the status the clock owes is materialised before the page is composed, so a run
 //! whose span has passed is listed in the status it finished in and never still `Running`.
 //!
+//! The FLOW the path addresses is not this plane's, so whether it exists is read in the plane
+//! that owns it (`crate::state::flow_invocation::resolve_execution_scope`) before the
+//! execution index is read at all: an index of a flow's executions exists only for a flow
+//! that exists, so the empty page this listing serves means "this flow has started nothing"
+//! and a flow nothing created is the modelled `ResourceNotFoundException` instead.
+//!
 //! `flowAliasIdentifier` is modelled as a query member rather than a label, so it NARROWS
 //! the listing: a request naming an alias lists the executions started on that alias, and one
-//! naming none lists every execution of the flow, whichever of its aliases started them.
+//! naming none lists every execution of the flow, whichever of its aliases started them. It
+//! is resolved the same way, so an alias the addressed flow does not carry is a not-found for
+//! the alias rather than an empty page.
 //!
 //! The page bound is the model's own: `flowExecutionSummaries` is `@length(max: 10)`, so a
 //! page carries at most that many however large a `maxResults` asks for, and a listing with
@@ -194,29 +202,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ListFlowExecutionsErrorModeled::AccessDeniedException(denied).into());
         }
 
-        // The flow, and the alias the request narrowed to when it named one, resolved without
-        // reading the build-time plane: this operation lists a resource of this plane's OWN
-        // store, and an execution of a flow that plane does not hold is one nothing here
-        // started.
-        let not_found = || {
-            ListFlowExecutionsErrorModeled::ResourceNotFoundException(
-                crate::state::flow_resource_not_found(flows::FlowResourceType::Flow.as_wire()),
-            )
+        // The flow, and the alias the request narrowed the listing to when it named one,
+        // resolved in the plane that OWNS them BEFORE this plane's execution index is read:
+        // an index of a flow's executions exists only for a flow that exists, so a request
+        // naming one nothing created is answered the modelled not-found rather than the empty
+        // page a flow with no executions earns.
+        let resolved = match flows::resolve_execution_scope(
+            &*self.engine,
+            ctx,
+            &input.flow_identifier,
+            input.flow_alias_identifier.as_deref(),
+        ) {
+            Ok(resolved) => resolved,
+            Err(unresolved) => return Err(unresolved_scope(unresolved)),
         };
-        let Ok(flow_id) = flows::flow_placement(&*self.engine, ctx, &input.flow_identifier) else {
-            return Err(not_found().into());
-        };
-        let alias_id = match input.flow_alias_identifier.as_deref() {
-            None => None,
-            Some(identifier) => {
-                let Ok(placed) =
-                    flows::placement(&*self.engine, ctx, &input.flow_identifier, identifier)
-                else {
-                    return Err(not_found().into());
-                };
-                Some(placed.alias_id)
-            }
-        };
+        let (flow_id, alias_id) = (resolved.flow_id, resolved.alias_id);
 
         let mut guard = state.lock();
         // The status the clock already owes, materialised before the page is composed, so a
@@ -287,6 +287,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
+}
+
+/// The modelled error a listing whose flow — or whose named alias of it — did not resolve is
+/// answered with: the not-found naming the resource the resolution failed on, stated through
+/// the ONE frame this plane's flow surface words every unresolved resource with
+/// (`crate::state::flow_resource_not_found`, as the start of a run states it), or the server
+/// error for a store this engine does not carry. Nothing of the wording is spelled here.
+fn unresolved_scope(unresolved: flows::UnresolvedFlow) -> ListFlowExecutionsError {
+    match unresolved {
+        flows::UnresolvedFlow::NotFound(resource) => {
+            ListFlowExecutionsErrorModeled::ResourceNotFoundException(
+                crate::state::flow_resource_not_found(resource.as_wire()),
+            )
+        }
+        flows::UnresolvedFlow::StoreUnavailable => {
+            ListFlowExecutionsErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the flow store is unavailable".to_string()),
+                reason: None,
+            })
+        }
+    }
+    .into()
 }
 
 /// The most summaries one page carries: the modelled `FlowExecutionSummaries` list is

@@ -27,6 +27,12 @@
 //! definition the alias routed to at the instant it resolved it, and the wording of every
 //! refusal the resolution earns.
 //!
+//! An operation that reports the EXECUTIONS of a flow rather than running it resolves the
+//! same resources, as far as it depends on them: [`resolve_execution_scope`] reads the flow —
+//! and the alias of it the request names — in that same plane, so a request naming one it does
+//! not hold is answered the not-found of that resource instead of a report of a flow that does
+//! not exist.
+//!
 //! An input that addresses a node which is not the flow's own input node is one of those
 //! refusals ([`FlowRefusal::NotTheInputNode`]): the flow is invocable and the request is well
 //! formed, but the node the input names is not where this flow is entered, so the request is
@@ -396,6 +402,127 @@ pub fn placement<Eng: Send + Sync + 'static>(
         flow_id: flow_id.to_string(),
         alias_id: alias_id.to_string(),
     })
+}
+
+/// Why the flow a request addresses — or the alias of it the request names — did not resolve.
+///
+/// The two outcomes a RESOLUTION can come to, which are the two of [`FlowRefusal`] that do not
+/// depend on running anything: an operation that reports the executions of a flow enters no
+/// flow and walks no definition, so it cannot refuse a request for the input it carries. It is
+/// that refusal NARROWED rather than a second vocabulary, so the refusals a caller can be
+/// answered stay one set, and the two each operation words are the two it can really be handed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnresolvedFlow {
+    /// The plane that owns flows holds no flow of that identifier, or that flow carries no
+    /// such alias. The value is the TYPE of resource the resolution failed on, which is what
+    /// the not-found names.
+    NotFound(FlowResourceType),
+    /// The store the flows live in is not on this engine, so nothing can be said about the
+    /// flow — reported as a server error, never as a not-found.
+    StoreUnavailable,
+}
+
+/// The flow, and the alias of it a request names, that one request's identifiers resolve to.
+#[derive(Debug, Clone)]
+pub struct ExecutionScope {
+    /// The flow the `flowIdentifier` names, as the build-time plane identifies it.
+    pub flow_id: String,
+    /// The alias the request named, where it named one: an operation whose path addresses one
+    /// always names it, and a listing of a flow's executions narrows to it only when asked.
+    pub alias_id: Option<String>,
+}
+
+/// Resolve the resources an operation over a flow's EXECUTIONS is scoped to: the flow its
+/// `flowIdentifier` names, and the alias of that flow its `flowAliasIdentifier` names where
+/// the request carries one.
+///
+/// Both are read in the plane that OWNS them, never inferred from the shape of the identifier
+/// the request carried: an identifier the modelled pattern admits names a flow only while
+/// that plane holds one of that id, so the executions of a flow nothing created cannot be
+/// reported — not as an empty collection and not as a missing execution. That is the
+/// resolution an operation makes BEFORE it reads this plane's execution index, so the answer
+/// to a request naming an unheld flow is the modelled not-found rather than a successful
+/// report of a resource that does not exist.
+///
+/// The chain is resolved in the order the request addresses it — the flow, then the alias of
+/// that flow — so the refusal names the FIRST resource that did not resolve, which is the
+/// order a run of a flow resolves them in ([`routed_definition`]).
+pub fn resolve_execution_scope<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    flow_identifier: &str,
+    flow_alias_identifier: Option<&str>,
+) -> Result<ExecutionScope, UnresolvedFlow> {
+    let scope = match flow_alias_identifier {
+        Some(alias) => {
+            let placed = placement(engine, ctx, flow_identifier, alias).map_err(narrowed)?;
+            ExecutionScope {
+                flow_id: placed.flow_id,
+                alias_id: Some(placed.alias_id),
+            }
+        }
+        None => ExecutionScope {
+            flow_id: flow_placement(engine, ctx, flow_identifier).map_err(narrowed)?,
+            alias_id: None,
+        },
+    };
+    held(engine, &scope.flow_id, scope.alias_id.as_deref())?;
+    Ok(scope)
+}
+
+/// Whether the Bedrock Agent plane HOLDS the flow `flow_id`, and the alias `alias_id` of that
+/// flow when the request named one.
+///
+/// Reads the same two stores, keyed the same way, as the resolution a RUN of a flow makes
+/// ([`routed_definition`]), so the two cannot disagree about which flows and aliases exist:
+/// whether a record is THERE is not something the clock moves — the transitions that plane
+/// owes move a flow's status and its findings and neither add nor remove one — so this reads
+/// existence without materialising them, while a run materialises them because the STATUS is
+/// what it depends on.
+///
+/// It stops at the flow and the alias: the version an alias routes to and the preparation of it
+/// are what RUNNING a flow depends on, and an operation that reports the executions of one
+/// depends on neither.
+fn held<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    flow_id: &str,
+    alias_id: Option<&str>,
+) -> Result<(), UnresolvedFlow> {
+    let Some(agents) = agent_state::service_state(engine) else {
+        return Err(UnresolvedFlow::StoreUnavailable);
+    };
+    let store = agents.lock();
+    if !store.flows.contains_key(flow_id) {
+        return Err(UnresolvedFlow::NotFound(FlowResourceType::Flow));
+    }
+    if alias_id.is_some_and(|alias| store.flow_alias_of(flow_id, alias).is_none()) {
+        return Err(UnresolvedFlow::NotFound(FlowResourceType::FlowAlias));
+    }
+    Ok(())
+}
+
+/// A [`FlowRefusal`] raised by the half of the resolution that reads no store
+/// ([`placement`], [`flow_placement`]), narrowed to the outcomes a resolution has.
+///
+/// Every variant is named rather than caught by a wildcard, so a refusal added to the run's
+/// vocabulary is a decision made here instead of silently becoming one of these.
+fn narrowed(refusal: FlowRefusal) -> UnresolvedFlow {
+    match refusal {
+        FlowRefusal::NotFound(resource) => UnresolvedFlow::NotFound(resource),
+        FlowRefusal::StoreUnavailable => UnresolvedFlow::StoreUnavailable,
+        // The two refusals of RUNNING a flow, which that half cannot raise: it reads no store
+        // and walks no definition, so it judges neither the status of the flow nor the input
+        // the request carries. Stated as an assertion as well as an arm, so a refusal added
+        // to the run's vocabulary and routed through here fails the tests rather than quietly
+        // becoming a server error.
+        FlowRefusal::Unservable(_) | FlowRefusal::NotTheInputNode { .. } => {
+            debug_assert!(
+                false,
+                "the store-free half of the resolution refuses only an unresolved resource"
+            );
+            UnresolvedFlow::StoreUnavailable
+        }
+    }
 }
 
 /// The flow and the alias [`placement`] resolved a request's identifiers to.
