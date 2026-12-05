@@ -195,43 +195,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operations narrow the same actions with it.
         let filters = input.filters.unwrap_or_default();
 
-        // A filter carrying no value selects nothing, and the boundary admits
-        // one: `crate::state::filters_violation` is where this service judges
-        // that, for every operation that filters, and why.
-        if let Some(report) = crate::state::filters_violation(&filters) {
-            return Err(invalid_parameter(report));
-        }
-
-        // The OUs and organization roots the request restricts the summary to,
-        // read by MEMBERSHIP — a row survives when its account sits in one of
-        // them or in a child OU of one — so two spellings of one restriction
-        // continue ONE page walk (`crate::state::canonical_membership`). A
+        // What this call summarises: the request's `filters` and its
+        // `organizationalUnitIds` restriction — read through the ONE home both
+        // operations that report over the recommended-action store read it
+        // through (`crate::state::RecommendedActionSelection`, beside the
+        // `retrievable_actions` it selects out of), so this summary and
+        // `ListRecommendedActions` cannot drift apart over which actions they
+        // report, which requests they refuse or how they word the refusal. A
+        // selection neither can evaluate — a filter carrying no value to select
+        // on — is refused there rather than answered with a row that reads as an
+        // authoritative total. The OU restriction is read there by MEMBERSHIP,
+        // so two spellings of one restriction continue ONE page walk, and a
         // request naming none restricts nothing.
-        let organizational_unit_ids = input
-            .organizational_unit_ids
-            .as_deref()
-            .map(crate::state::canonical_membership);
+        let selection = crate::state::RecommendedActionSelection::resolve(
+            &filters,
+            input.organizational_unit_ids.as_deref(),
+        )
+        .map_err(invalid_parameter)?;
 
-        // The page token carries this operation's name and the SELECTION those
-        // filters perform — every filter's values as that filter COMPARES them
+        // The page token carries this operation's name and the SELECTION the
+        // query performs — every filter's values as that filter COMPARES them
         // (the number a lookback period names, the boolean a restart flag names,
         // the string itself everywhere else) and as the set it tests membership
-        // of, the filters in one order, a filter spelled twice once
-        // (`crate::state::canonical_filters`), together with the OU restriction
-        // — so resuming a walk with
-        // different filters, or with a token another operation issued, is
-        // refused rather than answered with a page of a different result set,
-        // while another spelling of one selection continues one walk.
-        // `ListRecommendedActions` digests the same filter list, so the
-        // operation name is what keeps the two walks apart:
-        // `crate::state::page_fingerprint`.
-        let filter_fingerprint = crate::state::page_fingerprint(
-            Self::NAME,
-            &(
-                crate::state::canonical_filters(&filters),
-                organizational_unit_ids.clone(),
-            ),
-        );
+        // of, the filters in one order, a filter spelled twice once, together
+        // with the OU restriction — so resuming a walk with a different query,
+        // or with a token another operation issued, is refused rather than
+        // answered with a page of a different result set, while another spelling
+        // of one selection continues one walk. `ListRecommendedActions` selects
+        // by the same members, so the operation name is what keeps the two walks
+        // apart: `crate::state::RecommendedActionSelection::page_fingerprint`.
+        let filter_fingerprint = selection.page_fingerprint(Self::NAME);
         // Where this call resumes, by the one rule every paginated operation of
         // this service enters its walk under: `crate::state::page_entry_offset`.
         // Only the WORDING of each refusal is this operation's own, because it
@@ -279,28 +272,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ONE aggregate row the matching actions total up to: the summary a
         // caller reads to learn how many recommended actions the filter selects
         // without paging them, keyed by the fixed aggregate key rather than by a
-        // value read off the actions. The actions summarised are the ones this
-        // caller may RETRIEVE — its own account's and each currently associated
-        // member account's, judged per call
-        // (`crate::state::…::retrievable_actions`) — so the row's count and
-        // savings cover exactly the actions `ListRecommendedActions` reports.
-        let grouped = crate::state::aggregate_recommended_actions(
-            guard
-                .retrievable_actions(&hierarchy)
-                .filter(|action| {
-                    // "The response includes recommended actions for accounts in
-                    // the specified OUs and their child OUs", resolved through
-                    // the organization exactly as `ListRecommendedActions`
-                    // resolves it, so the summary covers the actions that
-                    // listing reports.
-                    crate::state::row_is_in_organizational_units(
-                        &hierarchy,
-                        action.account_id.as_deref(),
-                        organizational_unit_ids.as_deref(),
-                    )
-                })
-                .filter(|action| crate::state::recommended_action_matches_filters(action, &filters)),
-        );
+        // value read off the actions. The actions summarised are the ones the
+        // shared selection holds — this caller's retrievable actions, narrowed
+        // by the OU restriction and the filters, in the store's record order
+        // (`crate::state::RecommendedActionSelection::actions`) — so the row's
+        // count and savings cover exactly the actions `ListRecommendedActions`
+        // reports.
+        let grouped =
+            crate::state::aggregate_recommended_actions(selection.actions(&guard, &hierarchy));
 
         // The rows are what gets paged, and the page walk is the one every
         // paginated listing of this service performs, entered the way a cursor

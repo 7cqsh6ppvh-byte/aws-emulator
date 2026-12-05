@@ -50,6 +50,13 @@ pub use organization_enrollment::*;
 mod event_selection;
 pub use event_selection::*;
 
+// The selection over the recommended-action store both retrieval listings
+// report over, and the refusal that guards it: one concern, so one file — and
+// one home, so the two operations cannot drift apart over it. Re-exported, so a
+// handler reaches it under `crate::state::…` exactly like everything else here.
+mod recommended_action_selection;
+pub use recommended_action_selection::*;
+
 // The analysis output this emulator reports for an enrolled account and the
 // price list its estimates are computed from: one concern, so one file.
 // Re-exported, so a handler reaches it under `crate::state::…` exactly like

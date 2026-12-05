@@ -183,41 +183,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::recommended_action_matches_filters` selects on.
         let filters = input.filters.unwrap_or_default();
 
-        // A filter carrying no value selects nothing, and the boundary admits
-        // one: `crate::state::filters_violation` is where this service judges
-        // that, for every operation that filters, and why.
-        if let Some(report) = crate::state::filters_violation(&filters) {
-            return Err(invalid_parameter(report));
-        }
+        // What this call selects: the request's `filters` and its
+        // `organizationalUnitIds` restriction — read through the ONE home both
+        // operations that report over the recommended-action store read it
+        // through (`crate::state::RecommendedActionSelection`, beside the
+        // `retrievable_actions` it selects out of), so this listing and
+        // `ListRecommendedActionSummaries` cannot drift apart over which actions
+        // they report, which requests they refuse or how they word the refusal.
+        // A selection neither can evaluate — a filter carrying no value to
+        // select on — is refused there rather than answered with an empty page
+        // the caller cannot have meant. The OU restriction is read there by
+        // MEMBERSHIP, so two spellings of one restriction continue ONE page
+        // walk, and a request naming none restricts nothing.
+        let selection = crate::state::RecommendedActionSelection::resolve(
+            &filters,
+            input.organizational_unit_ids.as_deref(),
+        )
+        .map_err(invalid_parameter)?;
 
-        // The OUs and organization roots the request restricts the listing to,
-        // read by MEMBERSHIP — a row survives when its account sits in one of
-        // them or in a child OU of one — so two spellings of one restriction
-        // continue ONE page walk (`crate::state::canonical_membership`). A
-        // request naming none restricts nothing.
-        let organizational_unit_ids = input
-            .organizational_unit_ids
-            .as_deref()
-            .map(crate::state::canonical_membership);
-
-        // The page token carries this operation's name and the SELECTION those
-        // filters perform — every filter's values as that filter COMPARES them
+        // The page token carries this operation's name and the SELECTION the
+        // query performs — every filter's values as that filter COMPARES them
         // (the number a lookback period names, the boolean a restart flag names,
         // the string itself everywhere else) and as the set it tests membership
-        // of, the filters in one order, a filter spelled twice once
-        // (`crate::state::canonical_filters`), together with the OU restriction
-        // — so resuming a walk with
-        // different filters, or with a token another operation issued, is
-        // refused rather than answered with a page of a different result set,
-        // while another spelling of one selection continues one walk:
-        // `crate::state::page_fingerprint`.
-        let filter_fingerprint = crate::state::page_fingerprint(
-            Self::NAME,
-            &(
-                crate::state::canonical_filters(&filters),
-                organizational_unit_ids.clone(),
-            ),
-        );
+        // of, the filters in one order, a filter spelled twice once, together
+        // with the OU restriction — so resuming a walk with a different query,
+        // or with a token another operation issued, is refused rather than
+        // answered with a page of a different result set, while another spelling
+        // of one selection continues one walk:
+        // `crate::state::RecommendedActionSelection::page_fingerprint`.
+        let filter_fingerprint = selection.page_fingerprint(Self::NAME);
         // Where this call resumes, by the one rule every paginated operation of
         // this service enters its walk under — no token starts at the
         // beginning, a token that is no cursor of this service is refused, and
@@ -266,11 +260,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The matching actions are what gets paged, out of the actions this
         // caller may RETRIEVE — its own account's, and each currently
-        // associated member account's, judged per call:
-        // `crate::state::…::retrievable_actions_positioned`. The page walk is the
-        // one every paginated listing of this service performs, entered the way a
-        // cursor over a sequence a store holds in RECORD order enters it:
-        // `crate::state::resume_positioned_page`.
+        // associated member account's, judged per call — narrowed by the OU
+        // restriction and the filters, all of it the shared selection's own rule
+        // (`crate::state::RecommendedActionSelection::actions_positioned`). The
+        // page walk is the one every paginated listing of this service performs,
+        // entered the way a cursor over a sequence a store holds in RECORD order
+        // enters it: `crate::state::resume_positioned_page`.
         //
         // The sequence is paged at the POSITIONS the store gives its actions: an
         // action that leaves it between two pages of one walk — in an account the
@@ -279,23 +274,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // skipped.
         let served: Option<(Vec<RecommendedAction>, Option<String>)> =
             crate::state::resume_positioned_page(
-                guard
-                    .retrievable_actions_positioned(&hierarchy)
-                    .filter(|(_, action)| {
-                        // "The response includes recommended actions for accounts
-                        // in the specified OUs and their child OUs": the
-                        // restriction is resolved through the organization, the
-                        // one place this service resolves an OU to the accounts
-                        // beneath it.
-                        crate::state::row_is_in_organizational_units(
-                            &hierarchy,
-                            action.account_id.as_deref(),
-                            organizational_unit_ids.as_deref(),
-                        )
-                    })
-                    .filter(|(_, action)| {
-                        crate::state::recommended_action_matches_filters(action, &filters)
-                    })
+                selection
+                    .actions_positioned(&guard, &hierarchy)
                     .map(|(position, action)| (position, action.clone())),
                 cursor.as_ref(),
                 page_size,
