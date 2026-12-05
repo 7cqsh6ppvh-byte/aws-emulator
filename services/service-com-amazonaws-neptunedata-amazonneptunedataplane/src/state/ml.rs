@@ -15,6 +15,11 @@
 //! `StartML*Job` operations, each of which has its own stub item — so an endpoint can only
 //! be created for a job this engine really holds, which is exactly the lookup the 404 above
 //! comes from.
+//!
+//! A job LIST reports its own registry the same way: `ListMLDataProcessingJobs` answers
+//! from [`MlRegistry::data_processing_jobs`] through [`ml_job_ids`], so the page a client
+//! reads holds exactly the job ids this engine has, and an engine that holds none lists
+//! none.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -115,6 +120,19 @@ pub const DEFAULT_ML_INSTANCE_TYPE: &str = "ml.m5.xlarge";
 /// `CreateMLEndpointInput$instanceCount`'s documented default — the member's own
 /// documentation states "The default is 1".
 pub const DEFAULT_ML_INSTANCE_COUNT: i32 = 1;
+
+/// `maxItems`'s documented default on an ML list endpoint: the member's own documentation
+/// states "The maximum number of items to return (from 1 to 1024; the default is 10)", so a
+/// request that names no `maxItems` is answered at most this many ids. The range itself is
+/// the one the model declares for the member.
+pub const DEFAULT_ML_LIST_MAX_ITEMS: i32 = 10;
+
+/// The published bounds of `maxItems` on an ML list endpoint: the same documentation reads
+/// "from 1 to 1024", which is also the range the model declares for the member. A value
+/// outside them is a page this endpoint cannot serve, so it is refused rather than quietly
+/// adjusted.
+pub const ML_LIST_MIN_MAX_ITEMS: i32 = 1;
+pub const ML_LIST_MAX_MAX_ITEMS: i32 = 1024;
 
 /// The AWS service whose resources a Neptune ML endpoint is made of: Neptune ML serves a
 /// model through a SageMaker inference endpoint, so the ARNs it reports are SageMaker's.
@@ -246,6 +264,33 @@ impl MlRegistry {
             .get(id)
             .or_else(|| self.model_transform_jobs.get(id))
     }
+
+    /// The ids `ListMLDataProcessingJobs` reports: the data-processing jobs this registry
+    /// holds, as [`ml_job_ids`] orders and bounds them.
+    pub fn data_processing_job_ids(&self, limit: usize) -> Vec<String> {
+        ml_job_ids(&self.data_processing_jobs, limit)
+    }
+}
+
+/// The ids one ML job registry lists: the jobs it HOLDS, newest first and at most `limit`
+/// of them — "a page listing data processing job IDs", which is the same page each of the
+/// ML job lists reports from its own registry.
+///
+/// Jobs created in the same instant are ordered by job id, so the order is total and
+/// `limit` takes the same prefix on every read.
+pub fn ml_job_ids(jobs: &BTreeMap<String, MlJobRecord>, limit: usize) -> Vec<String> {
+    let mut listed: Vec<&MlJobRecord> = jobs.values().collect();
+    listed.sort_by(|left, right| {
+        right
+            .created_at
+            .cmp(&left.created_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    listed
+        .into_iter()
+        .take(limit)
+        .map(|job| job.id.clone())
+        .collect()
 }
 
 /// The ARN of the inference endpoint named `name`:

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMLDataProcessingJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMLDataProcessingJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMLDataProcessingJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the ids of the Neptune ML data-processing jobs this engine HOLDS, from the ML
+//! registry in [`crate::state`]: the jobs that registry holds, newest first and at most
+//! `maxItems` of them. The page is computed from that registry alone, so a job nothing
+//! started is never listed and an engine that holds none lists none.
 //!
 //! ## Shape of an operation
 //!
@@ -134,6 +130,9 @@ impl From<ListMLDataProcessingJobsErrorModeled> for ListMLDataProcessingJobsErro
     }
 }
 
+/// The `maxItems` input member's wire name, as a refusal names it.
+const MAX_ITEMS_MEMBER: &str = "maxItems";
+
 /// The `ListMLDataProcessingJobs` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -170,18 +169,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMLDataProcessingJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMLDataProcessingJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMLDataProcessingJobs"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListMLDataProcessingJobsErrorModeled::BadRequestException(
+                crate::state::store_unavailable_bad_request(),
+            )
+            .into());
+        };
+
+        // `maxItems`: "The maximum number of items to return (from 1 to 1024; the default
+        // is 10)". An absent member is the documented default; a value outside the
+        // published range is a page this endpoint cannot serve, so it is refused rather
+        // than quietly adjusted. `neptuneIamRoleArn` names the role Neptune reaches
+        // SageMaker and Amazon S3 through, which a list of job ids this engine already
+        // holds reads nothing of those services for, so it decides nothing here.
+        let requested = input
+            .max_items
+            .unwrap_or(crate::state::DEFAULT_ML_LIST_MAX_ITEMS);
+        let min_items = crate::state::ML_LIST_MIN_MAX_ITEMS;
+        let max_items = crate::state::ML_LIST_MAX_MAX_ITEMS;
+        if !(min_items..=max_items).contains(&requested) {
+            return Err(
+                ListMLDataProcessingJobsErrorModeled::InvalidParameterException(
+                    crate::state::invalid_parameter_range(
+                        MAX_ITEMS_MEMBER,
+                        requested,
+                        min_items,
+                        max_items,
+                    ),
+                )
+                .into(),
+            );
+        }
+        // The check above established the value is within the published range, and the
+        // clamp below makes that exactness visible at the conversion: no page size a
+        // caller can send turns into "report nothing".
+        let limit = usize::try_from(requested.clamp(min_items, max_items)).unwrap_or(0);
+
+        // A @readonly operation: the registry is read and never written, so listing the
+        // jobs changes nothing a later caller sees.
+        let ids = state.lock().ml.data_processing_job_ids(limit);
+
+        Ok(ListMLDataProcessingJobsOutput { ids: Some(ids) })
     }
 }
