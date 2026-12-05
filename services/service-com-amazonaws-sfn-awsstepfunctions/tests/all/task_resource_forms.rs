@@ -145,10 +145,7 @@ fn refused() -> Vec<(&'static str, &'static str)> {
             "a revision of the run-a-job pattern the language does not publish",
             "arn:aws:states:::ecs:runTask.sync:3",
         ),
-        (
-            "no ARN partition at all",
-            "arn::states:::sqs:sendMessage",
-        ),
+        ("no ARN partition at all", "arn::states:::sqs:sendMessage"),
         (
             "an integration written as a resource of an account in a Region",
             "arn:aws:states:us-west-2:000000000000:sqs:sendMessage",
@@ -238,12 +235,13 @@ fn admitted() -> Vec<(&'static str, &'static str)> {
 async fn a_resource_outside_the_languages_forms_is_refused_where_it_is_written() {
     let emulator = Emulator::new();
     for (index, (case, resource)) in refused().iter().enumerate() {
-        let (status, code, message) =
+        let (status, answered, message) =
             created(&emulator, &format!("form-refused-{index}"), &calling(resource)).await;
         assert_eq!(
-            (status, code.as_str()),
+            (status, answered.as_str()),
             (400, "InvalidDefinition"),
-            "case {case:?}: expected 400 InvalidDefinition, got {status} {code} with {message:?}"
+            "case {case:?}: expected 400 InvalidDefinition, got {status} {answered} with \
+             {message:?}"
         );
         let expected = refusal();
         assert_eq!(
@@ -262,9 +260,9 @@ async fn a_resource_outside_the_languages_forms_is_refused_where_it_is_written()
     }
 }
 
-/// `ValidateStateMachineDefinition` reports the same rule as one diagnostic: the
-/// documented code, at the `Resource`, and `FAIL` — and `OK` for every admitted form, so
-/// what a create refuses and what a validation reports cannot disagree.
+/// `ValidateStateMachineDefinition` reports the same rule as one diagnostic: the schema
+/// code, at the `Resource`, and `FAIL` — and `OK` for every admitted form, so what a
+/// create refuses and what a validation reports cannot disagree.
 #[tokio::test]
 async fn a_validation_reports_the_resource_rule_as_its_own_diagnostic() {
     let emulator = Emulator::new();
@@ -296,7 +294,8 @@ async fn a_validation_reports_the_resource_rule_as_its_own_diagnostic() {
                 SCHEMA_VALIDATION_FAILED.to_string(),
                 format!("/States/{STATE}/Resource"),
             )],
-            "case {case:?}: expected one error at the Resource, got {answered:?}"
+            "case {case:?}: expected one {SCHEMA_VALIDATION_FAILED} error at the Resource, got \
+             {answered:?}"
         );
     }
     for (case, resource) in admitted() {

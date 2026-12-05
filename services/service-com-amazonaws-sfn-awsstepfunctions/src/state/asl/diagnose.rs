@@ -3001,7 +3001,9 @@ fn diagnose_task_resource(
         return;
     };
     // A `Resource` naming work in none of the language's forms is reported for that and
-    // nothing else: there is no pattern to judge for work that was never named.
+    // nothing else: there is no pattern to judge for work that was never named. It is a
+    // defect of the language's SCHEMA, stated by the one sentence the service words such
+    // a value with, and located at the member that was to have named the work.
     if !crate::state::integration::names_a_task(resource) {
         into.push(error(
             SCHEMA_VALIDATION_FAILED,
