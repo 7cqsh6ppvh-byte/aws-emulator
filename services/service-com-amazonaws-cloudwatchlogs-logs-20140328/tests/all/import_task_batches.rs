@@ -25,8 +25,8 @@
 //! statuses instead of racing the host.
 //!
 //! The table spans what the rule generalises over rather than one request: a window open at
-//! neither / one / both ends, windows from zero length to past the batch ceiling, each value of
-//! the model's `ImportStatus` enum as a filter and in combination, a task stopped mid-import in
+//! neither / one / both ends, windows from zero length to past the batch ceiling, each status the
+//! batch filter takes as a filter and in combination, a task stopped mid-import in
 //! each of the statuses it can stop in, every page size from one batch to more than the task
 //! holds, and both published bounds of `limit` with one past each.
 
@@ -483,7 +483,7 @@ async fn a_stopped_import_reports_the_status_each_batch_ended_in() {
 }
 
 /// `batchImportStatus` selects exactly the batches in the statuses it names — one value, several,
-/// a value no batch of the task is in, every value of the model's `ImportStatus` enum, and none
+/// a value no batch of the task is in, every status the filter takes, and none
 /// at all, which excludes nothing.
 #[tokio::test]
 async fn the_status_filter_selects_exactly_the_batches_in_those_statuses() {
@@ -522,11 +522,6 @@ async fn the_status_filter_selects_exactly_the_batches_in_those_statuses() {
             vec![3, 4, 5],
         ),
         (
-            "CANCELLED, which no batch of this task is in",
-            json!({"batchImportStatus": [IMPORT_STATUS_CANCELLED]}),
-            vec![],
-        ),
-        (
             "FAILED, which no batch of this task is in",
             json!({"batchImportStatus": [IMPORT_STATUS_FAILED]}),
             vec![],
@@ -542,10 +537,9 @@ async fn the_status_filter_selects_exactly_the_batches_in_those_statuses() {
             vec![1, 2, 3, 4, 5],
         ),
         (
-            "every value of the ImportStatus enum",
+            "every status the filter takes",
             json!({"batchImportStatus": [
                 IMPORT_STATUS_IN_PROGRESS,
-                IMPORT_STATUS_CANCELLED,
                 IMPORT_STATUS_COMPLETED,
                 IMPORT_STATUS_FAILED,
             ]}),

@@ -235,6 +235,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(crate::state::IMPORT_ID_FORM_MESSAGE));
         }
 
+        // "Optional filter to list import batches by their status": the statuses this filter
+        // TAKES are fewer than the `ImportStatus` enum the member targets declares
+        // ([`crate::state::BATCH_IMPORT_STATUS_FILTER_VALUES`]), so a value inside that enum
+        // but outside the set the filter applies is refused by the operation, in the sentence
+        // this surface words a parameter it will not take in. Judged where the boundary walk's
+        // own refusal of a value outside the enum lands — before the import the request names
+        // is resolved — so such a filter is refused whether or not that import exists.
+        if let Some(message) = crate::state::batch_import_status_filter_refusal(
+            input
+                .batch_import_status
+                .iter()
+                .flatten()
+                .map(String::as_str),
+        ) {
+            return Err(invalid(&message));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeImportTaskBatchesError::from(
                 DescribeImportTaskBatchesErrorModeled::ServiceUnavailableException(
@@ -284,8 +301,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // them in, of those the request asked for. `batchImportStatus` is an "optional filter
         // to list import batches by their status" that "accepts multiple status values", so a
         // batch matches when its status is any of the named ones, and a filter naming none
-        // excludes nothing. The member targets the modelled `ImportStatus` enum, so the
-        // boundary validator has already refused a status outside it.
+        // excludes nothing. Every status still in hand is one the filter takes: a value outside
+        // the modelled enum was refused by the boundary walk, and one inside it that this
+        // filter does not take was refused above.
         let wanted = input
             .batch_import_status
             .as_deref()

@@ -1030,6 +1030,48 @@ pub const NO_MATCHING_IMPORT_MESSAGE: &str = "No matching import found.";
 /// fault and quoting nothing of the value it rejected.
 pub const IMPORT_ID_FORM_MESSAGE: &str = "ImportId must be a valid UUID format";
 
+/// The statuses `DescribeImportTaskBatches` takes as a FILTER on an import task's batches:
+/// FEWER than the `ImportStatus` enum that member targets declares, because the live service
+/// does not take `CANCELLED` as a batch-status filter.
+///
+/// The admitted set is a property of the MEMBER rather than of the enum: the enum itself keeps
+/// its four values, which is what a value outside it is refused against
+/// (`crate::service::enum_value_set_requirement` over `ImportStatus`), and
+/// `DescribeImportTasks`' own task-status filter takes every one of them. So a value inside the
+/// enum but outside this set reaches the operation, which refuses it as the incorrectly
+/// specified parameter it is ([`batch_import_status_filter_message`]).
+///
+/// Listed in the order an import's batch moves through them — still running, then the two it
+/// settles at — so the set and the sentence that states it read in the service's own order.
+pub const BATCH_IMPORT_STATUS_FILTER_VALUES: &[&str] = &[
+    IMPORT_STATUS_IN_PROGRESS,
+    IMPORT_STATUS_COMPLETED,
+    IMPORT_STATUS_FAILED,
+];
+
+/// The refusal `DescribeImportTaskBatches` answers for a `batchImportStatus` value this filter
+/// does not take: the sentence names the parameter at fault and the values it takes, which are
+/// read off [`BATCH_IMPORT_STATUS_FILTER_VALUES`] so the sentence cannot state a set the filter
+/// does not apply. Nothing of the request is interpolated — not the value rejected, and not the
+/// import the call names.
+pub fn batch_import_status_filter_message() -> String {
+    format!(
+        "BatchStatus must be one of: {}",
+        BATCH_IMPORT_STATUS_FILTER_VALUES.join(", ")
+    )
+}
+
+/// That refusal for the `statuses` a request filtered on, or `None` when the filter takes every
+/// one of them — a request naming none included, which excludes nothing.
+pub fn batch_import_status_filter_refusal<'s>(
+    statuses: impl IntoIterator<Item = &'s str>,
+) -> Option<String> {
+    statuses
+        .into_iter()
+        .any(|status| !BATCH_IMPORT_STATUS_FILTER_VALUES.contains(&status))
+        .then(batch_import_status_filter_message)
+}
+
 /// The refusal `CancelImportTask` answers when the import task it names has already settled:
 /// the operation "cancels an active import task", and a task in any status but
 /// [`IMPORT_STATUS_IN_PROGRESS`] has no import left to stop, so the call is not valid on that
