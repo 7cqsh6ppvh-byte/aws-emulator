@@ -35,6 +35,47 @@ Expected (AWS), per the check's own assertions, none of which was reached:
   - GET with Authorization: <pool IdToken> -> 200 whose JSON body carries the backend marker, and a BACKEND-INVOKED log line.
 Actual (emulator): no verdict at all — the check exhausts its 60s budget while polling the deployed invoke URL for any of 200/401/403, so no status, error code or message was produced to compare.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and fixed before this report was worked, which the report's own drift note
+anticipates. A deployed method whose `authorizationType` is `COGNITO_USER_POOLS` is decided at the
+edge, before its integration, from the api's own deployed records and the key sets the user pools
+the authorizer's `providerARNs` name publish: a value at `Authorizer$identitySource` that is not a
+token one of those pools signed authorized nobody, so the request is answered `401`
+`{"message":"Unauthorized"}` through the `UNAUTHORIZED` gateway response with
+`UnauthorizedException` in `x-amzn-errortype` and the method's `AWS_PROXY` function is never run; a
+token such a pool minted reaches the integration and the client is served the envelope that run
+returned. The decision lives in
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs`
+(`authorization_refusal` -> `invoke/cognito_user_pools.rs::evaluate` -> `cognito_refusal`), its
+wire form in `invoke/gateway_refusal.rs`, and `src/service.rs` claims every addressing of a
+deployed stage. The earlier reports carrying this same replay key are
+`20261105T223150Z-apigateway-cognito-idp-lambda-a-deployed-rest-api.md`,
+`20261119T065828Z-apigateway-cognito-idp-lambda-a-request-with-no.md` and
+`20261127T012208Z-apigateway-cognito-idp-lambda-apigateway-a-get-on-a-cognito-user-pools.md`.
+
+Added for this report, because it is the one level of the rule nothing had pinned — the refusal is
+owed by records this emulator already holds, so it must be reached WITHOUT the method's integration
+target being consulted at all, and it must stop being owed the moment the pool behind it is gone:
+`core/router/tests/all/apigateway_cognito_gate_decides_without_its_backend.rs`. One authorizer over
+one pool fronts two gated methods that differ only in the state of the `AWS_PROXY` target their uri
+names — a function that exists, reports `Active` and has granted API Gateway its invoke, and a name
+no function in the account was ever created under. Seven rows span what is presented at the identity
+source (nothing, the header carrying nothing, a value that is no token behind the bearer scheme, the
+pool's own identity token) against both of those targets, each asserted on its FIRST answer with no
+retry of the request, and an eighth leg presents that same identity token once the pool has been
+deleted. The backend's own log group is read after every row: it does not exist while nothing has
+run, holds exactly one run — the admitted leg's — afterwards, reads the same on a second look, and
+is unchanged by the refusal that follows the pool's deletion, while the never-created target's group
+never exists at all. The whole scenario (role, archived function, pool, app client, user, admin
+sign-in, api, authorizer, two methods, deployment, eight served invokes, one Lambda run and nine log
+reads) takes about 2.6 s.
+
+What still fails on replay is the check's own wall clock: `Error: Check timed out after 60.0s`,
+whose recorded failure site is the check's fixed-window absence watch (`_stays_absent`, at
+`time.sleep(interval_s)`) — the watch was reading and sleeping normally, not waiting on an answer
+this emulator owed it, and the span it sleeps out is spent whatever the emulator serves.
+
 ## Steps to Reproduce
 1. cognito-idp: create a user pool and an app client, admin_create_user a user, admin_set_user_password(Permanent=True), then admin-initiate auth to obtain an IdToken for that user.
 2. apigateway CreateRestApi, then CreateAuthorizer(restApiId=<id>, name=<name>, type="COGNITO_USER_POOLS", providerARNs=[<user pool ARN>]).
