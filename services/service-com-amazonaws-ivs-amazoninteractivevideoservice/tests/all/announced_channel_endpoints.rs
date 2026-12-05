@@ -6,17 +6,20 @@
 //!
 //! The rules under test, each stated once and then exercised over a SET of inputs:
 //!
-//! 1. A member this API fills with the address of a plane a client DIALS announces an address
-//!    this emulator answers that plane's protocol on, reachable from outside this process: a
-//!    channel's `ingestEndpoint`, and the `srt.endpoint` that equals it, is the `host:port`
-//!    the core bound this deployment's contribute socket at — a host of this machine's own
-//!    and the port the plane really listens on — carrying no scheme and no path, so a
-//!    broadcaster composes `rtmps://<ingestEndpoint>/app/<streamKey>` and reaches the plane.
+//! 1. A member this API fills with the address of a plane a client DIALS announces a
+//!    resolvable HOST NAME of the interface this emulator answers that plane on, reachable
+//!    from outside this process, and carries a PORT only where the client cannot supply one.
+//!    A channel's `ingestEndpoint`, and the `srt.endpoint` that equals it, is therefore the
+//!    NAME of the interface the core bound this deployment's contribute socket on — no port,
+//!    no scheme, no path, and no address literal — so a broadcaster composes
+//!    `rtmps://<ingestEndpoint>:443/app/<streamKey>` with the protocol's own port, as AWS's
+//!    publish recipe does, and gets one authority carrying one port.
 //! 2. A member that carries a URL the client FETCHES exactly as it stands keeps the `https`
 //!    scheme and the playlist path `/api/video/v1/<region>.<account>.channel.<id>.m3u8`,
 //!    with the Region, the account and the channel id read off the channel's own ARN, and its
-//!    AUTHORITY is one this emulator ANSWERS on: the `host[:port]` the caller reached this
-//!    emulator at, which is the only address a client of it can fetch anything from.
+//!    AUTHORITY is one this emulator ANSWERS on: the NAME of the address the caller reached
+//!    this emulator at, with the port it was reached on — the whole of what a client of this
+//!    emulator resolves and fetches.
 //! 3. That authority comes from the CALLER's own addressing: the address the request carried
 //!    for a client that reached this emulator directly, the address this process is SERVED at
 //!    for a client that addressed one of AWS's own hosts instead, and the base an emulator
@@ -30,10 +33,13 @@
 //! 5. The contribute address is the ACCOUNT's, not a channel's: every channel of the account
 //!    reports the SAME `ingestEndpoint`, whatever Region its credential scope names and
 //!    whatever the channel's own id is, and a read or an update does not move it.
-//! 6. The announced contribute address is SERVED: a connection opened to it — over a real
-//!    socket, the way a publisher outside this process opens one, and through the register a
-//!    client inside this emulator resolves it with — is answered by a server that speaks
-//!    RTMP. A port this emulator opened nothing on is served by nothing.
+//! 6. The announced contribute name is SERVED: it resolves — over a real socket, the way a
+//!    publisher outside this process dials it, at the port the core assigned the plane — and
+//!    the authority the publish recipe composes from it, the name plus the protocol's own
+//!    port, is answered by a server that speaks RTMP through the register a client inside
+//!    this emulator resolves an announced address with. A port no plane of this deployment
+//!    answers at — the one an SRT ingest URL names, since this emulator serves no SRT — is
+//!    served by nothing.
 //! 7. The announced playback URL is SERVED: fetched exactly as it stands, by a client that
 //!    holds nothing but the value it was handed, it is answered by this service's own
 //!    playback plane — while a URL of the same form naming a channel this store does not
@@ -57,17 +63,23 @@ const PLAYBACK_PATH_PREFIX: &str = "/api/video/v1";
 /// The suffix of that path.
 const PLAYBACK_PATH_SUFFIX: &str = ".m3u8";
 
-/// A port this emulator opened nothing on, which nothing may be served at. Chosen outside
-/// the range the core hands a resource listener, so no plane of this deployment can land on
-/// it: the two ports an encoder would APPEND to a bare host, had the announced value not
-/// carried the plane's own port.
-const UNOPENED_PORTS: [u16; 2] = [443, 1935];
+/// The ports a client APPENDS to the ingest server it was handed when it composes a publish
+/// URL: RTMPS' 443, which AWS's documented recipe
+/// (`rtmps://<ingestEndpoint>:443/app/<streamKey>`) names, and RTMP's own 1935 — the two
+/// wires this deployment's contribute plane serves. The announced member carries no port, so
+/// these are the authorities a publisher really dials.
+const PUBLISH_PORTS: [u16; 2] = [443, 1935];
 
 /// The port an SRT ingest URL names on AWS. The `srt.endpoint` a channel announces is the
-/// same value as its `ingestEndpoint` — one address for both, as the recording holds — and
-/// this deployment answers no SRT, so no plane may be found at that port of the announced
+/// same value as its `ingestEndpoint` — one ingest server for both, as the recording holds —
+/// and this deployment answers no SRT, so no plane may be found at that port of the announced
 /// host: a reachability this deployment does not provide must not be claimed.
 const SRT_PORT: u16 = 9000;
+
+/// The name RFC 6761 section 6.3 reserves for the LOOPBACK interface, which every client of
+/// this machine resolves to the interface the core binds its listeners on — and therefore the
+/// one name an address literal of that interface has.
+const LOOPBACK_NAME: &str = "localhost";
 
 /// Hosts no address this emulator announces may name: a value on one of these leaves the
 /// sandbox, because nothing here answers on an Amazon production host.
@@ -118,11 +130,11 @@ fn split_url(url: &str) -> (String, String) {
     }
 }
 
-/// Rules 1 and 5 on a channel's INGEST address: the authority this deployment's contribute
-/// plane answers on — `served_at`, the `host:port` the core bound its socket at, which this
-/// suite reads off the plane itself rather than from the response — with the `srt.endpoint`
-/// beside it the same value, because one socket serves the channel's ingest. Answers the
-/// value, so a caller can compare it across projections.
+/// Rules 1 and 5 on a channel's INGEST address: the NAME of the interface this deployment's
+/// contribute plane answers on — `served_at`, which this suite reads off the plane itself
+/// rather than from the response — with the `srt.endpoint` beside it the same value, because
+/// one ingest server serves a channel's ingest whatever wire reaches it. Answers the value,
+/// so a caller can compare it across projections.
 pub(crate) fn assert_announced_ingest(
     case: &str,
     member: &str,
@@ -130,7 +142,7 @@ pub(crate) fn assert_announced_ingest(
     served_at: &str,
 ) -> String {
     let ingest = text(channel, "ingestEndpoint");
-    assert_dialable_authority(case, &format!("{member} ingestEndpoint"), &ingest, served_at);
+    assert_announced_ingest_host(case, &format!("{member} ingestEndpoint"), &ingest, served_at);
     assert_eq!(
         text(&channel["srt"], "endpoint"),
         ingest,
@@ -140,23 +152,28 @@ pub(crate) fn assert_announced_ingest(
     ingest
 }
 
-/// Rule 1 on one announced contribute address: the authority a client DIALS, which is the
-/// one this deployment's plane is bound at (`served_at`) — a host of this machine's own, the
-/// port the plane listens on, and nothing else, so `rtmps://<value>/app/<key>` composes into
-/// an address an encoder reaches.
-fn assert_dialable_authority(case: &str, member: &str, announced: &str, served_at: &str) {
+/// Rule 1 on one announced contribute address: the HOST NAME a client resolves and then
+/// dials, which is the name of the interface this deployment's plane is bound on
+/// (`served_at`) — a name of this machine's own, carrying NO port and nothing else, so
+/// `rtmps://<value>:443/app/<key>` composes into one authority with one port.
+fn assert_announced_ingest_host(case: &str, member: &str, announced: &str, served_at: &str) {
     assert_eq!(
         announced, served_at,
-        "case {case:?}: {member} must be the authority this deployment's contribute plane \
+        "case {case:?}: {member} must name the interface this deployment's contribute plane \
          answers on, got {announced:?}"
     );
-    for forbidden in ["://", "/", "@", " "] {
+    for forbidden in ["://", "/", "@", " ", ":"] {
         assert!(
             !announced.contains(forbidden),
-            "case {case:?}: {member} must be a bare authority carrying no {forbidden:?} (no \
-             scheme, no path, no userinfo), got {announced:?}"
+            "case {case:?}: {member} must be a bare host name carrying no {forbidden:?} (no \
+             scheme, no path, no userinfo, no port), got {announced:?}"
         );
     }
+    assert!(
+        announced.parse::<std::net::IpAddr>().is_err(),
+        "case {case:?}: {member} must be a name a client resolves, not an address literal, got \
+         {announced:?}"
+    );
     for domain in FOREIGN_DOMAINS {
         assert!(
             !::service_common::data_plane_addressing::host_only(announced).ends_with(domain),
@@ -164,21 +181,37 @@ fn assert_dialable_authority(case: &str, member: &str, announced: &str, served_a
              {announced:?}"
         );
     }
-    let port = ::service_common::data_plane_addressing::addressed_port(Some(announced));
-    assert!(
-        port.is_some_and(|port| port > 0),
-        "case {case:?}: {member} must carry the port the plane listens on, got {announced:?}"
-    );
     assert!(
         ::service_common::data_plane_addressing::host_names_the_bound_interface(announced),
         "case {case:?}: {member} must name an interface this emulator bound, got {announced:?}"
     );
 }
 
+/// The ingest server every channel of this deployment announces, and the port the core
+/// assigned the plane's socket — the half of the address the announced member does not carry,
+/// which a publisher supplies from its own protocol.
+///
+/// Read off the PLANE (`Ivs::contribute_socket`, the `host:port` it records itself as bound
+/// at) rather than from any response: that socket is bound on this machine's loopback
+/// interface, whose one name is the one RFC 6761 reserves ([`LOOPBACK_NAME`]), so that name is
+/// what every caller has to be told.
+fn announced_contribute_server(ivs: &Ivs) -> (String, u16) {
+    let socket = ivs.contribute_socket();
+    let host = ::service_common::data_plane_addressing::host_only(&socket);
+    assert!(
+        ::service_common::data_plane_addressing::names_the_loopback_interface(host),
+        "this deployment's contribute socket is bound on the loopback interface, got {socket:?}"
+    );
+    (
+        LOOPBACK_NAME.to_string(),
+        super::live_stream_reads::authority_port(&socket),
+    )
+}
+
 /// Rules 2 and 3 on one announced playback URL: the `https` scheme, the AUTHORITY this
-/// caller reached this emulator at — `answers_at`, which is where the playlist is really
-/// served — and the playlist path with the channel's own identity in it. Answers the
-/// authority, so a caller can compare it across projections.
+/// caller reached this emulator at read as a NAME — `answers_at`, which is where the playlist
+/// is really served — and the playlist path with the channel's own identity in it. Answers
+/// the authority, so a caller can compare it across projections.
 fn assert_announced_playback(
     case: &str,
     member: &str,
@@ -197,9 +230,19 @@ fn assert_announced_playback(
         "case {case:?}: {member}'s authority must be the one this emulator answers this \
          caller on, got {url:?}"
     );
+    // A player resolves that host and checks the certificate it is presented against it, so
+    // the authority names a HOST rather than an address literal — and an address literal is
+    // the one form of host that carries no name and, for IPv6, the brackets its own colons
+    // live in.
+    let host = ::service_common::data_plane_addressing::host_only(&authority);
+    assert!(
+        host.parse::<std::net::IpAddr>().is_err() && !host.contains('['),
+        "case {case:?}: {member}'s host must be a name a player can resolve, not an address \
+         literal, got {url:?}"
+    );
     for domain in FOREIGN_DOMAINS {
         assert!(
-            !::service_common::data_plane_addressing::host_only(&authority).ends_with(domain),
+            !host.ends_with(domain),
             "case {case:?}: {member} must not send a client to a {domain} host, got {url:?}"
         );
     }
@@ -229,8 +272,9 @@ struct Addressing {
     /// The host the client addressed, or `None` for a client that names only this
     /// service's published endpoint on the request URI.
     host: Option<&'static str>,
-    /// The `host[:port]` every URL announced to that client must carry: the address that
-    /// client's own addressing reaches this emulator at.
+    /// The `host[:port]` every URL announced to that client must carry: the NAME of the
+    /// address that client's own addressing reaches this emulator at, keeping the port it
+    /// was reached on, because the client fetches the URL exactly as it stands.
     answers_at: &'static str,
 }
 
@@ -253,9 +297,10 @@ fn addressings() -> Vec<Addressing> {
             case: "a client on the loopback address",
             served_at: None,
             host: Some("127.0.0.1:9297"),
-            // The address the client is already talking to: it resolves nothing else, so
-            // that is the address the playlist is announced on.
-            answers_at: "127.0.0.1:9297",
+            // The interface the client is already talking to, under the one name it has: a
+            // player resolves that name and checks the certificate it is presented against
+            // it, and the port it dialled is the port the playlist is served on.
+            answers_at: "localhost:9297",
         },
         Addressing {
             case: "a client naming the loopback by name, on another port",
@@ -267,7 +312,8 @@ fn addressings() -> Vec<Addressing> {
             case: "a client on an IPv6 literal",
             served_at: None,
             host: Some("[::1]:9297"),
-            answers_at: "[::1]:9297",
+            // The other spelling of that same interface, announced under the same name.
+            answers_at: "localhost:9297",
         },
         Addressing {
             case: "a client that resolves AWS's own hosts, on an emulator served on a port",
@@ -275,7 +321,7 @@ fn addressings() -> Vec<Addressing> {
             host: Some("ivs.us-east-1.amazonaws.com"),
             // A caller that addressed one of AWS's own hosts is announced the one address
             // this process is served at, never the host it addressed.
-            answers_at: "127.0.0.1:40305",
+            answers_at: "localhost:40305",
         },
         Addressing {
             case: "an SDK client on an emulator served at a name",
@@ -357,7 +403,7 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
             case,
             "CreateChannel $.channel",
             channel,
-            &ivs.contribute_socket(),
+            &announced_contribute_server(&ivs).0,
         );
 
         // Rule 4: every other projection of the same channel agrees, for the same caller.
@@ -403,9 +449,10 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
         );
 
         // Rules 1 and 2 together: each value is the address of the plane it names — the
-        // contribute address is the socket this deployment bound, carrying its port, and the
-        // playback URL's authority is the one this emulator answers this caller on, which is
-        // where the playlist path is really served.
+        // contribute member is the NAME of the interface this deployment's plane is bound on,
+        // which the client completes with its protocol's own port, and the playback URL's
+        // authority is the one this emulator answers this caller on, where the playlist path
+        // is really served.
         assert_eq!(
             playback, answers_at,
             "case {case:?}: playbackUrl's authority must be the address this emulator answers \
@@ -414,7 +461,7 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
         assert_ne!(
             playback, ingest,
             "case {case:?}: the playback URL is fetched at this emulator's own endpoint and \
-             the contribute address is the plane's own socket, got {playback:?} for both"
+             the contribute member names the plane's own interface, got {playback:?} for both"
         );
 
         // Rule 5: the contribute server is the account's, so nothing of this channel is in
@@ -462,14 +509,19 @@ async fn a_read_through_one_address_does_not_change_what_another_caller_is_told(
         .await;
     let arn = text(&created.body["channel"], "arn");
 
-    // Rows: the addresses two clients of one emulator reach it at, each read twice so the
-    // second read of the first address proves the first read of the second changed nothing.
-    // Each client is announced the address IT reached this emulator at. The other addressings
-    // — a client that resolves AWS's own hosts, an emulator served at a name — are spanned by
-    // the table of `every_channel_projection_announces_both_addresses_for_its_own_caller`.
-    let addresses = ["127.0.0.1:9297", "localhost:40305", "[::1]:8443"];
+    // Rows: the addresses two clients of one emulator reach it at, beside the authority each
+    // is announced — that address under the one name its interface has — each read twice so
+    // the second read of the first address proves the first read of the second changed
+    // nothing. The other addressings — a client that resolves AWS's own hosts, an emulator
+    // served at a name — are spanned by the table of
+    // `every_channel_projection_announces_both_addresses_for_its_own_caller`.
+    let addresses = [
+        ("127.0.0.1:9297", "localhost:9297"),
+        ("localhost:40305", "localhost:40305"),
+        ("[::1]:8443", "localhost:8443"),
+    ];
     for round in 1..=2 {
-        for host in addresses {
+        for (host, announced_at) in addresses {
             let case = format!("round {round} at {host}");
             let read = ivs
                 .call_as("GetChannel", &json!({ "arn": arn }), Some(host), AUTHORIZATION)
@@ -483,14 +535,14 @@ async fn a_read_through_one_address_does_not_change_what_another_caller_is_told(
                 &case,
                 "GetChannel $.channel.playbackUrl",
                 &text(&read.body["channel"], "playbackUrl"),
-                host,
+                announced_at,
                 &arn,
             );
             assert_announced_ingest(
                 &case,
                 "GetChannel $.channel",
                 &read.body["channel"],
-                &ivs.contribute_socket(),
+                &announced_contribute_server(&ivs).0,
             );
         }
     }
@@ -534,7 +586,7 @@ async fn the_ingest_endpoint_is_the_accounts_and_not_a_channels() {
                 &case,
                 "CreateChannel $.channel",
                 channel,
-                &ivs.contribute_socket(),
+                &announced_contribute_server(&ivs).0,
             );
             // The channel's own Region is in its ARN, and therefore in the playlist PATH of
             // its playback URL, while the URL's authority is this emulator's own (here the
@@ -617,18 +669,20 @@ async fn the_ingest_endpoint_is_the_accounts_and_not_a_channels() {
     );
 }
 
-/// Rule 6: the contribute address a channel announces is SERVED by this deployment's
-/// contribute plane — which is the one thing a member whose whole purpose is to be dialed
+/// Rule 6: the contribute name a channel announces is SERVED by this deployment's contribute
+/// plane — which is the one thing a member whose whole purpose is to be resolved and dialed
 /// has to be.
 ///
-/// Each row dials the value the create announced AS IT STANDS: once over a real socket, the
-/// way a publisher that holds a port of its own — an encoder outside this process — opens
-/// one, and once through the register a client inside this emulator resolves an announced
-/// address with. Rows differ along how the caller read the value (a client on the loopback
-/// address, one naming the loopback by name, one on an IPv6 literal), none of which may
-/// change the address this deployment serves. The closing rows are ports this emulator
-/// opened nothing on: the two an encoder would have had to APPEND had the value carried no
-/// port, and the port an SRT ingest URL names, because this emulator answers no SRT.
+/// Each row takes the value the create announced AS IT STANDS and dials it the way a
+/// publisher does: once over a real socket, resolving the announced NAME itself — the way an
+/// encoder outside this process reaches it — at the port the core assigned the plane, which
+/// is the half of the address the member does not carry; and once through the register a
+/// client inside this emulator resolves an announced address with, at each port AWS's publish
+/// recipe APPENDS to the ingest server it was handed. Rows differ along how the caller read
+/// the value (a client on the loopback address, one naming the loopback by name, one on an
+/// IPv6 literal), none of which may change what this deployment serves. The closing row is a
+/// port no plane of this deployment answers at — the one an SRT ingest URL names, because
+/// this emulator serves no SRT.
 #[tokio::test]
 async fn the_announced_ingest_address_is_served_by_the_contribute_plane() {
     let ivs = Ivs::new();
@@ -649,87 +703,191 @@ async fn the_announced_ingest_address_is_served_by_the_contribute_plane() {
             "case {case:?}: CreateChannel must answer HTTP 200, got {} {}",
             created.status, created.body
         );
+        let (server, port) = announced_contribute_server(&ivs);
         let ingest = assert_announced_ingest(
             case,
             "CreateChannel $.channel",
             &created.body["channel"],
-            &ivs.contribute_socket(),
+            &server,
         );
-        let port = super::live_stream_reads::authority_port(&ingest);
 
-        // A publisher OUTSIDE this process has nothing but the value it was handed: it dials
-        // the port that value carries, on the loopback interface its host names (the one the
-        // core binds the plane's socket on, which `assert_announced_ingest` has just checked
-        // the announced host to be), over a socket of its own. What answers SPEAKS the
-        // protocol the member is for — the server half of an RTMP handshake completes on the
-        // connection, through the one handshake this crate's suites share with the publisher
-        // in `live_stream_reads.rs`.
-        let mut dialled = ::tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        // A publisher OUTSIDE this process has nothing but the value it was handed and a port
+        // to complete it with: it RESOLVES the announced name with the machine's own resolver
+        // and opens a socket of its own. The name is the reserved loopback one this case has
+        // just pinned, so it is dialled as the literal "localhost" — the target of this socket
+        // is this machine and nothing else — at the port the core assigned the plane, which is
+        // the port this deployment really accepts on. What answers SPEAKS the protocol the
+        // member is for: the server half of an RTMP handshake completes on the connection,
+        // through the one handshake this crate's suites share with the publisher in
+        // `live_stream_reads.rs`.
+        assert_eq!(
+            ingest, LOOPBACK_NAME,
+            "case {case:?}: the announced ingest server is the name of this machine's loopback \
+             interface, got {ingest:?}"
+        );
+        let mut dialled = ::tokio::net::TcpStream::connect(("localhost", port))
             .await
             .unwrap_or_else(|error| {
-                panic!("case {case:?}: {ingest} must accept a connection: {error}")
+                panic!("case {case:?}: {ingest}:{port} must accept a connection: {error}")
             });
         super::channel_lifecycle::rtmp_handshake(&mut dialled)
             .await
             .unwrap_or_else(|error| panic!("case {case:?}: {ingest} must answer RTMP: {error}"));
 
-        // And a client INSIDE this emulator resolves that same address to this service's
-        // own plane, which answers the same wire there.
-        let announced_host = ::service_common::data_plane_addressing::host_only(&ingest);
-        let resolved = planes.dialable(announced_host, port);
-        let served = resolved.as_ref().map(|dialed| dialed.served_by.clone());
-        assert_eq!(
-            served.as_deref(),
-            Some("ivs"),
-            "case {case:?}: {ingest} must be served by this service's contribute plane, got \
-             {served:?}"
-        );
-        let mut in_process = resolved
-            .expect("the announced address resolves to a plane")
-            .plane
-            .dial(None)
-            .await
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: {ingest} must accept an in-process connection: {error}")
-            });
-        super::channel_lifecycle::rtmp_handshake(&mut in_process)
-            .await
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: {ingest} must answer RTMP in process: {error}")
-            });
+        // And a client INSIDE this emulator, composing the publish URL the way AWS documents
+        // it, resolves the announced name plus the protocol's own port to this service's own
+        // plane, which answers the same wire there.
+        for asked in PUBLISH_PORTS {
+            let resolved = planes.dialable(&ingest, asked);
+            let served = resolved.as_ref().map(|dialed| dialed.served_by.clone());
+            assert_eq!(
+                served.as_deref(),
+                Some("ivs"),
+                "case {case:?}: {ingest}:{asked} must be served by this service's contribute \
+                 plane, got {served:?}"
+            );
+            let mut in_process = resolved
+                .expect("the announced address resolves to a plane")
+                .plane
+                .dial(None)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "case {case:?}: {ingest}:{asked} must accept an in-process connection: \
+                         {error}"
+                    )
+                });
+            super::channel_lifecycle::rtmp_handshake(&mut in_process)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: {ingest}:{asked} must answer RTMP in process: {error}")
+                });
+        }
 
         announced.insert(ingest);
     }
     assert_eq!(
         announced.len(),
         1,
-        "every caller is told the one contribute address this deployment serves, got \
+        "every caller is told the one contribute server this deployment serves, got \
          {announced:?}"
     );
 
-    // The ports nothing was opened on are served by nothing, so the register answers for the
-    // address this plane really has and not for every address of this machine.
-    let socket = announced
+    // A port nothing of this deployment answers at is served by nothing, so the register
+    // answers for the ports this plane really has and not for every port of this machine.
+    let server = announced
         .iter()
         .next()
-        .expect("a created channel announced a contribute address")
+        .expect("a created channel announced a contribute server")
         .clone();
-    let host = ::service_common::data_plane_addressing::host_only(&socket);
-    let served_port = super::live_stream_reads::authority_port(&socket);
-    for (case, asked) in UNOPENED_PORTS
-        .into_iter()
-        .map(|port| ("a port an encoder would have had to append", port))
-        .chain([("the port an SRT ingest URL names", SRT_PORT)])
-    {
-        assert_ne!(
-            asked, served_port,
-            "case {case:?}: the core must not have bound the port this case asks about"
+    let (_, served_port) = announced_contribute_server(&ivs);
+    let case = "the port an SRT ingest URL names";
+    assert_ne!(
+        SRT_PORT, served_port,
+        "case {case:?}: the core must not have bound the port this case asks about"
+    );
+    assert!(
+        !PUBLISH_PORTS.contains(&SRT_PORT),
+        "case {case:?}: the port this case asks about is none a publisher appends"
+    );
+    let nothing = planes.dialable(&server, SRT_PORT);
+    assert!(
+        nothing.is_none(),
+        "case {case:?}: {server}:{SRT_PORT} must be served by nothing, got {nothing:?}"
+    );
+}
+
+/// Rule 1, from the CLIENT's side: the publish URL a broadcaster composes from what the
+/// create handed it — the announced ingest server plus its own protocol's port, which is the
+/// recipe AWS documents for `rtmps://` and the same one an `rtmp://` encoder follows —
+/// PARSES to one authority carrying one port, and that authority is served by this
+/// deployment's contribute plane.
+///
+/// This is what a member that already carried a port breaks: the composition yields an
+/// authority with two of them, which no URL parser accepts, so nothing is dialed at all.
+/// Rows differ along what the rule generalises over: the wire the encoder opens (and
+/// therefore the port it appends), and the channel it publishes to — the ingest server is the
+/// account's, so each channel's own stream key is the only part of the URL that is its own.
+#[tokio::test]
+async fn the_publish_url_a_client_composes_parses_to_one_authority_and_is_served() {
+    let ivs = Ivs::new();
+    let planes = ivs.dialable_planes();
+    // The wires this plane serves, each with the port its scheme is dialed on: AWS's
+    // documented recipe `rtmps://<ingestEndpoint>:443/app/<streamKey>` and the `rtmp://`
+    // 1935 of an encoder that opens in the clear.
+    let wires = [("rtmps", PUBLISH_PORTS[0]), ("rtmp", PUBLISH_PORTS[1])];
+
+    for (row, request) in create_requests() {
+        let created = ivs
+            .call_as("CreateChannel", &request, Some("127.0.0.1:9297"), AUTHORIZATION)
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {row:?}: CreateChannel must answer HTTP 200, got {} {}",
+            created.status, created.body
         );
-        let nothing = planes.dialable(host, asked);
-        assert!(
-            nothing.is_none(),
-            "case {case:?}: {host}:{asked} must be served by nothing, got {nothing:?}"
+        let ingest = assert_announced_ingest(
+            row,
+            "CreateChannel $.channel",
+            &created.body["channel"],
+            &announced_contribute_server(&ivs).0,
         );
+        let key = text(&created.body["streamKey"], "value");
+
+        for (scheme, port) in wires {
+            let case = format!("{row} over {scheme}");
+            // Composed exactly as a broadcaster composes it, then read back by a real URL
+            // parser rather than by this suite's own splitting.
+            let published = format!("{scheme}://{ingest}:{port}/app/{key}");
+            let parsed = ::http::Uri::try_from(published.as_str()).unwrap_or_else(|error| {
+                panic!("case {case:?}: {published} must parse as a URL: {error}")
+            });
+            let authority = parsed
+                .authority()
+                .unwrap_or_else(|| panic!("case {case:?}: {published} must name an authority"));
+            assert_eq!(
+                (authority.host(), authority.port_u16()),
+                (ingest.as_str(), Some(port)),
+                "case {case:?}: the composed authority must be the announced ingest server \
+                 and the protocol's own port, got {authority}"
+            );
+            assert_eq!(
+                authority.as_str().matches(':').count(),
+                1,
+                "case {case:?}: the composed authority must carry ONE port, got {authority}"
+            );
+            assert_eq!(
+                parsed.path(),
+                format!("/app/{key}"),
+                "case {case:?}: the composed path must be the application and the stream key, \
+                 got {published}"
+            );
+
+            // And that authority is this deployment's to answer: a client of this emulator
+            // that dials what it composed reaches this service's own contribute plane, which
+            // speaks the wire the scheme names.
+            let resolved = planes.dialable(authority.host(), port);
+            let served = resolved.as_ref().map(|dialed| dialed.served_by.clone());
+            assert_eq!(
+                served.as_deref(),
+                Some("ivs"),
+                "case {case:?}: {authority} must be served by this service's contribute plane, \
+                 got {served:?}"
+            );
+            let mut conn = resolved
+                .expect("the composed authority resolves to a plane")
+                .plane
+                .dial(None)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: {authority} must accept a connection: {error}")
+                });
+            super::channel_lifecycle::rtmp_handshake(&mut conn)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: {authority} must answer RTMP: {error}")
+                });
+        }
     }
 }
 
@@ -750,15 +908,20 @@ async fn the_announced_playback_url_is_served_by_this_services_playback_plane() 
     // The Regions a caller's credential scope can name, including the label shapes around an
     // ordinary Region code — the same set the contribute rule is driven over.
     let regions = ["us-east-1", "us-west-2", "ap-southeast-2", "a", "x1-2-3"];
-    // The addresses a client reaches this emulator at, cycled over those Regions so the URLs
-    // this suite fetches span both.
-    let hosts = ["127.0.0.1:9297", "localhost:40305", "[::1]:8443"];
+    // The addresses a client reaches this emulator at, each beside the authority a URL
+    // announced to that client carries — that address under the one name its interface has —
+    // cycled over those Regions so the URLs this suite fetches span both.
+    let hosts = [
+        ("127.0.0.1:9297", "localhost:9297"),
+        ("localhost:40305", "localhost:40305"),
+        ("[::1]:8443", "localhost:8443"),
+    ];
     let mut announced: BTreeSet<String> = BTreeSet::new();
     // Each channel beside the URL it was announced, so the rows below can delete one and
     // fetch the URL it had.
     let mut created_channels: Vec<(String, String)> = Vec::new();
 
-    for (region, host) in regions.into_iter().zip(hosts.into_iter().cycle()) {
+    for (region, (host, announced_at)) in regions.into_iter().zip(hosts.into_iter().cycle()) {
         let case = format!("a channel in {region} read at {host}");
         let created = ivs
             .call_as(
@@ -780,7 +943,7 @@ async fn the_announced_playback_url_is_served_by_this_services_playback_plane() 
             &case,
             "CreateChannel $.channel.playbackUrl",
             &url,
-            host,
+            announced_at,
             &arn,
         );
 

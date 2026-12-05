@@ -8,18 +8,28 @@
 //! `Channel$ingestEndpoint` is "part of the definition of an
 //! ingest server, used when you set up streaming software"
 //! (`smithy_query(query="shape",shape="Channel")`) — a value whose whole purpose is to be
-//! DIALED: a broadcaster points its encoder at `rtmps://<ingestEndpoint>/app/<streamKey>`
+//! RESOLVED and then DIALED: a broadcaster points its encoder at
+//! `rtmps://<ingestEndpoint>:443/app/<streamKey>`, supplying the protocol's own port itself,
 //! and expects the handshake to complete and the channel to go live. So this service opens a
 //! socket of the EMULATOR's own through the core
 //! ([`::emulator_server::Listeners::tcp_plaintext`], which owns the socket, the bind
 //! interface, the port range, the TLS, the handshake deadline, the idle timeout and the
-//! connection caps), and the `host:port` the CORE reports for that socket
-//! ([`IngestPlane::authority`]) is exactly what the control plane announces
-//! ([`super::announced_channel`]) — so the value a client is handed is the address it dials,
-//! whether it runs in this process or holds a socket of its own. A connection an in-process
-//! client opens to that address is served by the same handler
-//! ([`::service_common::dialable_data_planes`], the tree's one register of the planes it has
-//! opened).
+//! connection caps), and the interface the CORE bound that socket on
+//! ([`IngestPlane::authority`]) is the interface the control plane announces the NAME of
+//! ([`super::announced_ingest_endpoint`]) — so the name a client is handed resolves to the
+//! machine the plane is listening on, whether that client runs in this process or holds a
+//! socket of its own.
+//!
+//! WHICH PORTS that name answers on is the one thing the core decides rather than this
+//! service: `tcp_plaintext` takes neither an address nor a port
+//! (`vendor/server/src/listeners.rs`), so the socket lands on a port of the core's choosing
+//! and the ports the publish recipe appends ([`PUBLISH_PORTS`]) cannot be bound here. A
+//! client INSIDE this emulator is served at them regardless: the plane records itself as
+//! answering at the announced name completed with each of those ports, beside the socket's
+//! own authority ([`::service_common::dialable_data_planes`], the tree's one register of the
+//! planes it has opened), so a publisher that composes the documented URL is answered by
+//! this plane's own handler — the same reading a database proxy of
+//! `service-com-amazonaws-rds-amazonrdsv19` publishes a port-less endpoint by.
 //!
 //! ONE socket serves the whole account, because AWS publishes one ingest server per account
 //! rather than one per channel, and WHICH channel a connection publishes to is carried by
@@ -54,6 +64,25 @@ mod rtmp_wire;
 /// in process names it: this service's own SigV4 signing name, because the contribute plane
 /// is the IVS data plane.
 pub(super) const SIGNING_NAME: &str = "ivs";
+
+/// The ports a client APPENDS to the announced ingest server when it composes a publish URL:
+/// the `rtmps://<ingestEndpoint>:443/app/<streamKey>` of the documented recipe and the 1935
+/// of an `rtmp://` publish, the two wires this plane serves.
+///
+/// The announced member carries no port, so these are the addresses a publisher actually
+/// dials ([`super::announced_ingest_endpoint`]), and they are recorded as this plane's for an
+/// in-process client beside the socket's own ([`ensure_ingest_plane`]). No other port of the
+/// announced name is claimed — an SRT ingest URL's port among them, since this plane answers
+/// no SRT.
+///
+/// They are ports of the one interface the core binds on rather than of an address of this
+/// plane's own, so they name no plane in particular: the register keeps the LAST record made
+/// under such an address, and withdraws each record only while it is still the one held
+/// ([`::service_common::dialable_data_planes`], which documents that order for exactly this
+/// case — "two resources whose published members carry no port share the address their
+/// protocol's own port is dialled at"). The socket's own authority, which carries the port the
+/// core assigned this plane, keeps reaching this plane throughout.
+pub(super) const PUBLISH_PORTS: [u16; 2] = [443, 1935];
 
 /// The socket the contribute plane answers on, as the control plane publishes it.
 ///
@@ -162,17 +191,28 @@ pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
     if let Some(open) = store.ingest_plane.as_ref() {
         return Some(open.authority().to_string());
     }
-    // The address this plane is ANNOUNCED at, recorded so an in-process client handed it is
-    // served by the very handler the socket's connections are. Recorded under this service's
-    // own store guard, which is the order the register documents for a publisher.
+    // The addresses this plane is reached at, recorded so an in-process client handed the
+    // announced ingest server is served by the very handler the socket's connections are: the
+    // socket's own authority, and the ANNOUNCED name completed with each port the publish
+    // recipe appends to it ([`PUBLISH_PORTS`]) — the addresses a client composes from a
+    // member that carries no port of its own. Recorded under this service's own store guard,
+    // which is the order the register documents for a publisher.
     //
+    // The announced name is read through the one projection that announces it
+    // ([`super::announced_ingest_endpoint`]), so the value the control plane hands a client
+    // and the addresses recorded here cannot drift apart.
+    let announced = super::announced_ingest_endpoint(&authority);
+    let mut served_at = vec![authority.clone()];
+    served_at.extend(PUBLISH_PORTS.into_iter().map(|port| {
+        ::service_common::data_plane_addressing::host_port_authority(&announced, port)
+    }));
     // The register and this store are ONE engine's: the records are read back out of the
     // same shared engine this store lives in
     // (`::service_common::dialable_data_planes::DialablePlanes::of(engine)`), so another
     // engine in this process resolves none of them and shares no plane with this one, and
     // the guard taken above is that engine's single IVS store rather than one of several.
     let registered = ::service_common::dialable_data_planes::DialablePlanes::of(engine)
-        .map(|planes| planes.opening(vec![authority.clone()], SIGNING_NAME, &served));
+        .map(|planes| planes.opening(served_at, SIGNING_NAME, &served));
     if registered.is_none() {
         // An engine that vends no register leaves an in-process client to the socket itself,
         // which is a deployment fact worth being able to read off a log rather than an
@@ -191,7 +231,8 @@ pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
     drop(store);
     ::tracing::info!(
         %authority,
-        "opened the IVS contribute plane: channels announce this address as their ingest \
+        %announced,
+        "opened the IVS contribute plane: channels announce this name as their ingest \
          server"
     );
     Some(authority)

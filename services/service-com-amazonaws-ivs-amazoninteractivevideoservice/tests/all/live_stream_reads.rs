@@ -1031,20 +1031,31 @@ where
 /// the create minted for the channel it publishes to — both read off the create's own
 /// response, which is everything a broadcaster holds.
 ///
-/// The channel's announced `ingestEndpoint` IS that address: the `host:port` the core bound
-/// the plane's socket at, which an encoder dials as it stands
-/// (`rtmps://<ingestEndpoint>/app/<streamKey>`). The plane's own record of where it listens
-/// is asserted to be that same value, so these cases drive what a client is told rather than
-/// a deployment detail they looked up.
+/// The channel's announced `ingestEndpoint` is the NAME of the interface the plane's socket
+/// is bound on, carrying no port, because a publisher appends its protocol's own port
+/// (`rtmps://<ingestEndpoint>:443/app/<streamKey>`). These cases compose the authority the
+/// same way, with the port the core assigned the plane in place of the protocol's — the one
+/// port this deployment really accepts on, since the core assigns it rather than taking the
+/// one a protocol names (`announced_channel_endpoints.rs` asserts that whole rule, including
+/// that the announced name resolves and that the recipe's own ports reach this plane in
+/// process).
 fn contribute_target(ivs: &Ivs, created: &Value) -> (String, String) {
     let announced = text(&created["channel"], "ingestEndpoint");
-    assert_eq!(
-        announced,
-        ivs.contribute_socket(),
-        "the announced ingestEndpoint must be the address this deployment's contribute plane \
-         answers on, got {announced:?}"
+    let socket = ivs.contribute_socket();
+    assert!(
+        ::service_common::data_plane_addressing::names_the_loopback_interface(&announced)
+            && ::service_common::data_plane_addressing::names_the_loopback_interface(&socket),
+        "the announced ingestEndpoint must name the interface this deployment's contribute \
+         plane answers on, got {announced:?} for the socket {socket:?}"
     );
-    (announced, text(&created["streamKey"], "value"))
+    assert!(
+        ::service_common::data_plane_addressing::addressed_port(Some(&announced)).is_none(),
+        "the announced ingestEndpoint carries no port, got {announced:?}"
+    );
+    (
+        format!("{announced}:{}", authority_port(&socket)),
+        text(&created["streamKey"], "value"),
+    )
 }
 
 /// The port one `host:port` authority names, read through the workspace's one reading of an
