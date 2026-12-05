@@ -40,6 +40,14 @@
 //! nothing, so the type it still occupies ([`crate::state::live_connector_of_type`]) is
 //! the conflict above whatever metadata the request names.
 //!
+//! The same reason refuses a create addressed to an environment whose own deletion this
+//! service has already accepted ([`crate::state::StoredEnvironment::refuse_once_deleting`],
+//! the gate every operation that changes the resources of an environment applies): the
+//! environment's deletion deletes its connectors with it, so a connector minted in that
+//! window never reaches `ACTIVE` — it is force-settled to `DELETED` when the deletion
+//! comes due — and the modelled `ValidationException` naming `environmentId` is the
+//! answer rather than a 200 reporting a connector that never comes to exist.
+//!
 //! The credential secret is named on input by ARN OR by name (`secretIdentifier`) and
 //! reported through `Connector$secretArn`, so the identifier is resolved to that
 //! secret's ARN before it is stored
@@ -345,11 +353,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Establishing the connection to the appliance has started but is not finished:
         // the connector is CREATING and the clock owes it the move to ACTIVE.
         //
-        // Which is only possible with credentials to establish it WITH: the secret the
-        // request names is one the account holds, storing the fields this connector type
-        // requires. Evaluated here, where a connector is really about to be created: the
-        // repeat above stores nothing and the conflict creates nothing, so neither needs
-        // the credentials of a connection no new connector makes.
+        // Which needs an environment for the connection to still be made FOR. "A
+        // connector allows the Amazon EVS control plane to interface with VCF appliances"
+        // of one environment (`Connector$environmentId`), and an environment's deletion
+        // takes every resource of it with it ("Amazon EVS environment deletion also
+        // deletes the associated Amazon EVS VLAN subnets", `DeleteEnvironment` doc): once
+        // this service has ACCEPTED the deletion there is no environment left to connect
+        // an appliance to, and a record minted in that window is force-settled to DELETED
+        // the moment the deletion comes due, without ever reaching ACTIVE. So the create
+        // is refused rather than answered with a connector that never comes to exist —
+        // the gate `AssociateEipToVlan` applies to the Elastic IP address it would
+        // otherwise consume, stated once for every operation that changes the resources
+        // of an environment ([`crate::state::StoredEnvironment::refuse_once_deleting`]).
+        // An environment that has already reached DELETED is not resolved at all (above).
+        //
+        // Evaluated here, where a connector is really about to be created: the type the
+        // request names is the identity of a connector within its environment whatever
+        // state the environment is in, so a type this environment still holds a connector
+        // of is the conflict above in a dying environment exactly as in a live one, and
+        // the repeat that reports a stored record resolves no record at all in one.
+        environment
+            .refuse_once_deleting(
+                "its connectors are deleted with it, so no connector can be created in it",
+            )
+            .map_err(CreateEnvironmentConnectorErrorModeled::ValidationException)?;
+
+        // A connector is also only ever created against credentials it can really connect
+        // with: the secret the request names is one the account holds, storing the fields
+        // this connector type requires. Evaluated here for the same reason: the repeat
+        // above stores nothing and the conflict creates nothing, so neither needs the
+        // credentials of a connection no new connector makes.
         //
         // LOCK ORDER. This reads Secrets Manager's store while this service's guard is
         // held, which is the one order either lock is ever taken in.

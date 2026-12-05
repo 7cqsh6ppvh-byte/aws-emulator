@@ -255,26 +255,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the account's Elastic IP address is left unconsumed rather than bound to a
         // subnet that is going away. An environment that has already reached DELETED is
         // not found at all (above); this is the same rule for the one that is on its way
-        // there, reported with the client error that fits a resource the service does hold
-        // in a state the operation cannot be carried out in — the reading
-        // `CreateEnvironmentHost` takes of an environment that is not deployed.
-        // Asked through the one predicate that states whether an environment's teardown
-        // has started ([`crate::state::StoredEnvironment::is_deleting`]), the same one
-        // [`crate::state::ComAmazonawsEvsAmazonelasticvmwareserviceState::eip_allocation_holder`]
-        // asks when it answers which VLAN holds an allocation.
-        if environment.is_deleting() {
-            return Err(AssociateEipToVlanErrorModeled::ValidationException(
-                crate::state::field_validation_error(
-                    "environmentId",
-                    &format!(
-                        "names an environment whose state is {}; its VLAN subnets are deleted \
-                         with it, so no Elastic IP address can be associated with them",
-                        environment.state
-                    ),
-                ),
+        // there, asked through the one gate every operation that changes the resources of
+        // an environment applies to a deletion already in flight
+        // ([`crate::state::StoredEnvironment::refuse_once_deleting`]), which also fixes
+        // the member the refusal names and its error class — the same gate
+        // `CreateEnvironmentConnector` applies to the connector it would otherwise mint.
+        environment
+            .refuse_once_deleting(
+                "its VLAN subnets are deleted with it, so no Elastic IP address can be \
+                 associated with them",
             )
-            .into());
-        }
+            .map_err(AssociateEipToVlanErrorModeled::ValidationException)?;
 
         // The gate both Elastic IP operations apply to the `vlanName` a request carries,
         // stated once in [`crate::state::StoredEnvironment::addressed_public_hcx_vlan`]:

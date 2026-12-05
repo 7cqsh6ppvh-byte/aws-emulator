@@ -42,6 +42,7 @@ use crate::entitlement_connector::connector_in;
 use crate::environment_lifecycle::{
     call, create_settled, emulator, error_type, settle, Emulator, PAST_THE_TRANSITION,
 };
+use crate::held_until_finished::{hold_transitions, settle_held_transitions};
 
 /// Every `ConnectorType` the model declares, from the catalog this crate generated from
 /// the model (`smithy_query(query="shape", shape="ConnectorType")`).
@@ -521,9 +522,13 @@ pub(crate) fn epoch_millis(reported: &Value) -> i64 {
 
 #[tokio::test]
 async fn a_deleted_environment_holds_no_resource_created_while_it_was_going_away() {
-    // The terminal half of the same rule: whatever reached the environment while its
-    // deletion was in flight is gone once the deletion comes due, so a DELETED
-    // environment holds no live connector and no tracking entitlement at all.
+    // The terminal half of the same rule: once the deletion comes due the environment
+    // holds no live connector and no tracking entitlement at all — and nothing new
+    // reached it in the meantime, because a create addressed to an environment whose
+    // deletion this service has already accepted is refused
+    // (`tests/all/connector_create_in_deleting_environment.rs` owns that rule), so the
+    // records the deletion settles are exactly the ones the environment held when it was
+    // accepted.
     let router = emulator();
     let environment = create_settled(&router, None).await;
     let first = connector_in(&router, "before the delete", &environment, VCENTER).await;
@@ -543,14 +548,42 @@ async fn a_deleted_environment_holds_no_resource_created_while_it_was_going_away
     )
     .await;
     assert_eq!(status, 200, "the delete expected 200, got {status} {body}");
+    // The window the accepted deletion opened is held open, so the create below is made
+    // inside it however slow the host is.
+    hold_transitions(&router);
 
-    // A connector created while the deletion is in flight — of a type the environment
-    // holds no record of, the one kind of sub-resource a deletion in flight leaves room
-    // for: an entitlement needs a LIVE vCenter connector to be created through, and this
-    // environment's went away with the delete above.
-    let during = connector_in(&router, "during the delete", &environment, "SDDC_MANAGER").await;
+    // A create of a type the environment holds no record of — the one kind of
+    // sub-resource a deletion in flight would otherwise leave room for (an entitlement
+    // needs a LIVE vCenter connector to be created through, and this environment's went
+    // away with the delete above) — is refused, and stores nothing.
+    let (status, body) = call(
+        &router,
+        "CreateEnvironmentConnector",
+        &json!({
+            "environmentId": environment,
+            "type": "SDDC_MANAGER",
+            "applianceFqdn": "sddc-manager.evs.example.com",
+            "secretIdentifier": "evs/vcf-appliance-credentials",
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "a create inside the deletion window is refused, got {status} {body}"
+    );
+    assert_eq!(
+        error_type(&body).rsplit(['#', '/']).next().unwrap_or(""),
+        "ValidationException",
+        "expected a ValidationException, got {}",
+        error_type(&body)
+    );
+    assert_eq!(
+        body["fieldList"][0]["name"],
+        json!("environmentId"),
+        "the refusal must name the environment it was addressed to, got {body}"
+    );
 
-    settle(&router);
+    settle_held_transitions(&router);
     let settled = fetched_environment(&router, "during the delete", &environment).await;
     assert_eq!(
         settled["environmentState"],
@@ -569,12 +602,12 @@ async fn a_deleted_environment_holds_no_resource_created_while_it_was_going_away
         .iter()
         .map(|connector| connector.connector_id.as_str())
         .collect();
-    for expected in [&first, &during] {
-        assert!(
-            ids.contains(&expected.as_str()),
-            "the store must still hold the connector {expected}, got {ids:?}"
-        );
-    }
+    assert_eq!(
+        ids,
+        vec![first.as_str()],
+        "the environment holds exactly the connector it held when its deletion was \
+         accepted, got {ids:?}"
+    );
     for entitlement in stored_entitlements(&router, &environment) {
         assert_eq!(
             entitlement.status, "DELETED",

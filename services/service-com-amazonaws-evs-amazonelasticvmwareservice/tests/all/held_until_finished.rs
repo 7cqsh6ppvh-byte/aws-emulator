@@ -66,9 +66,14 @@ use crate::hcx_eip_associations::{create_public_hcx, hcx_vlan, register_elastic_
 /// (`smithy_query(query="shape",shape="ConnectorType")`).
 const VCENTER: &str = "VCENTER";
 
-/// A second `ConnectorType`, for the connector that reaches an environment whose deletion
-/// is already in flight — a type that environment holds no record of.
+/// A second `ConnectorType`, for a connector the environment holds beside its vCenter one
+/// when a deletion is accepted.
 const SDDC_MANAGER: &str = "SDDC_MANAGER";
+
+/// A third `ConnectorType`, for the create made inside the window an accepted deletion
+/// opens — a type the environment holds no record of at all, so nothing but the
+/// environment's own state can refuse it.
+const OPERATIONS_MANAGER: &str = "OPERATIONS_MANAGER";
 
 /// The credential secret a connector create names, one `emulator()` holds for the account.
 const SECRET_IDENTIFIER: &str = "evs/vcf-appliance-credentials";
@@ -111,10 +116,29 @@ enum Stage {
 /// each stored due instant [`HELD_OPEN`] out instead, so a case about a record that is
 /// still being provisioned or still being torn down never races the clock — and, like
 /// `settle`, costs no wall-clock time.
-fn hold_transitions(router: &Emulator) {
+///
+/// Shared with every suite about a transient state, which is reached the same way
+/// (`tests/all/connector_create_in_deleting_environment.rs` works inside the window an
+/// accepted deletion opens); [`settle_held_transitions`] is how a case that held a
+/// transition open still lets it come due.
+pub(crate) fn hold_transitions(router: &Emulator) {
+    move_owed_transitions(router, Instant::now() + HELD_OPEN);
+}
+
+/// Let every transition [`hold_transitions`] pushed out come due after all, and apply it.
+///
+/// The inverse of that hold: the stored due instants are pulled back to NOW and the
+/// harness's own `settle` applies them, so a case can hold a record where it is and then
+/// let the change the clock owed it happen — still without waiting for any instant.
+pub(crate) fn settle_held_transitions(router: &Emulator) {
+    move_owed_transitions(router, Instant::now());
+    settle(router);
+}
+
+/// Move every transition this service still owes to `due_at`, whichever record owes it.
+fn move_owed_transitions(router: &Emulator, due_at: Instant) {
     let state = evs_state::service_state(&*router.engine)
         .expect("the in-memory engine carries this service's store");
-    let due_at = Instant::now() + HELD_OPEN;
     let mut store = state.lock();
     for environment in store.environments.values_mut() {
         if let Some(pending) = environment.pending.as_mut() {
@@ -127,6 +151,11 @@ fn hold_transitions(router: &Emulator) {
         }
         for connector in environment.connectors.values_mut() {
             if let Some(pending) = connector.pending.as_mut() {
+                pending.due_at = due_at;
+            }
+        }
+        for entitlement in environment.entitlements.values_mut() {
+            if let Some(pending) = entitlement.pending.as_mut() {
                 pending.due_at = due_at;
             }
         }
@@ -787,18 +816,46 @@ async fn a_connector_holds_its_type_until_it_is_finished() {
 
 #[tokio::test]
 async fn an_environment_that_is_finished_holds_no_connector_that_is_not() {
-    // The terminal half of the same rule: an environment's deletion takes the connectors
-    // that belong to it with it, including one that reached the environment while that
-    // deletion was already in flight and so rode no transition of its own.
-    let case = "a connector created while the environment was going away";
+    // The terminal half of the same rule: an environment's deletion takes with it every
+    // connector that belongs to it, whichever stage that connector was in when the
+    // deletion was accepted — the one whose own move to ACTIVE was still owed as much as
+    // the one that had reached it. And it takes no further connector on: a create
+    // addressed to an environment whose deletion this service has already accepted is
+    // refused (`tests/all/connector_create_in_deleting_environment.rs` owns that rule),
+    // so there is no record that reaches the environment past that point.
+    let case = "the connectors of an environment whose deletion was accepted";
     let router = emulator();
     let environment = create_settled(&router, Some("cascade-holder")).await;
-    let before = connector_in(&router, case, &environment, VCENTER).await;
+    let live = connector_in(&router, case, &environment, VCENTER).await;
     settle(&router);
+    // A second connector still being provisioned when the deletion arrives: the move to
+    // ACTIVE the create owes it is held open, so the deletion is what takes it away.
+    let provisioning = connector_in(&router, case, &environment, SDDC_MANAGER).await;
+    hold_transitions(&router);
     delete_environment(&router, case, &environment).await;
-    let during = connector_in(&router, case, &environment, SDDC_MANAGER).await;
+    hold_transitions(&router);
 
-    settle(&router);
+    // No connector is taken on inside the window the accepted deletion opened, of a type
+    // the environment holds no record of at all.
+    let (status, body) = call(
+        &router,
+        "CreateEnvironmentConnector",
+        &connector_request(&environment, OPERATIONS_MANAGER, OTHER_APPLIANCE_FQDN),
+    )
+    .await;
+    assert_aggregated_refusal(case, status, &body, &["environmentId"]);
+    assert!(
+        body["connector"].is_null(),
+        "case {case:?}: a refused create reports no connector, got {body}"
+    );
+    let held = listed_connectors(&router, case, &environment).await;
+    assert_eq!(
+        held.len(),
+        2,
+        "case {case:?}: a refused create must store nothing, got {held:?}"
+    );
+
+    settle_held_transitions(&router);
     let reported = fetched_environment(&router, case, &environment).await;
     assert_eq!(
         reported["environmentState"],
@@ -828,7 +885,13 @@ async fn an_environment_that_is_finished_holds_no_connector_that_is_not() {
             "case {case:?}: expected connector {connector_id} to be DELETED, got {state}"
         );
     }
-    for expected in [&before, &during] {
+    assert_eq!(
+        states.len(),
+        2,
+        "case {case:?}: the environment holds exactly the connectors it held when its \
+         deletion was accepted, got {states:?}"
+    );
+    for expected in [&live, &provisioning] {
         assert!(
             states.iter().any(|(connector_id, _)| connector_id == expected),
             "case {case:?}: expected the store to still hold the connector {expected}, got \

@@ -1876,6 +1876,41 @@ impl StoredEnvironment {
         self.state == STATE_DELETING
     }
 
+    /// The refusal every operation that would ADD a resource to this environment, or
+    /// otherwise change the resources it holds, answers once this service has ACCEPTED
+    /// the environment's deletion — `Ok(())` while it has not.
+    ///
+    /// "Amazon EVS environment deletion also deletes the associated Amazon EVS VLAN
+    /// subnets" (`DeleteEnvironment` doc) and every other resource of the environment
+    /// goes with it ([`Self::start_dependent_deletions`]), so from the instant the
+    /// deletion is accepted there is nothing left to add a resource to: a resource
+    /// created in that window is force-settled to its terminal state by the deletion
+    /// coming due ([`Self::finish_dependent_deletions`]) without ever becoming usable,
+    /// so the request is refused instead of answered with a resource that never comes to
+    /// exist.
+    ///
+    /// Stated once here so every such operation applies the same rule: the one predicate
+    /// that says a delete is in flight ([`Self::is_deleting`]), the member the refusal
+    /// names (`environmentId`, the member that carries the environment the request could
+    /// not be carried out on), and the error class — the client error that fits a
+    /// resource the service does hold in a state the operation cannot be carried out in,
+    /// the reading `CreateEnvironmentHost` takes of an environment that is not deployed.
+    /// `consequence` is the sentence saying what this operation in particular cannot do,
+    /// the only part that differs between them. An environment that has already reached
+    /// `DELETED` is not resolved at all ([`Self::is_live`]), so it never reaches here.
+    pub fn refuse_once_deleting(&self, consequence: &str) -> Result<(), ValidationException> {
+        if self.is_deleting() {
+            return Err(field_validation_error(
+                "environmentId",
+                &format!(
+                    "names an environment whose state is {}; {consequence}",
+                    self.state
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Apply the owed lifecycle transition if `now` has reached its due instant, and
     /// the status change every entitlement of this environment is owed with it.
     ///
