@@ -2263,11 +2263,11 @@ pub(super) fn diagnose_machine(
         diagnose_empty_value(true, &nested_at(prefix, "/States"), into);
         return;
     }
-    // Which states an execution of this machine can REACH: the state its `StartAt`
-    // names, and every state a transition of a state already reached names. Read once
-    // per machine, before any state is judged, because it is a property of the whole
-    // graph rather than of one state.
-    let reached = reachable_states(states, start_at);
+    // Which states of this machine something NAMES: the state its `StartAt` names, and
+    // every state a transition of a declared state names. Read once per machine, before
+    // any state is judged, because it is a property of the whole graph rather than of one
+    // state.
+    let named = named_states(states, start_at);
     // Which variables each state of THIS machine can count on having been assigned
     // by the time it runs, and which ones it assigns at all, which is what its own
     // reads are judged against. Built once per machine, before any state is judged,
@@ -2300,21 +2300,21 @@ pub(super) fn diagnose_machine(
             into,
         );
     }
-    // The transition graph is also read the other way round: a state no execution of
-    // the definition can REACH from its entry point is work this state machine can
-    // never do, so it is reported under the code the transition graph's problems are
-    // reported under, at the state itself — what is wrong is not a member the state
-    // carries but that nothing leads to it. These follow the diagnostics about the
+    // The transition graph is also read the other way round: a state NOTHING in the
+    // definition names — no `StartAt` and no transition of any state it declares — is a
+    // state no caller can enter, so it is reported under the code the transition graph's
+    // problems are reported under, at the state itself: what is wrong is not a member the
+    // state carries but that nothing leads to it. These follow the diagnostics about the
     // states, because they are about the graph those states form.
     //
     // A machine that declares no entry point at all has no graph to judge this way:
     // that it carries no `StartAt` is already reported above, and every state of it
-    // would be unreached for that one reason.
+    // would be unnamed for that one reason.
     for name in into.order().names(&declared_states, states) {
         if !into.looking() {
             break;
         }
-        if start_at.is_none() || reached.contains(name.as_str()) {
+        if start_at.is_none() || named.contains(name.as_str()) {
             continue;
         }
         into.push(error(
@@ -2350,22 +2350,25 @@ struct Machine<'a> {
     depth: usize,
 }
 
-/// The states of `states` an execution can REACH: the one `start_at` names, and every
-/// one a transition of a state already reached names ([`transitions`]).
+/// The states of `states` something NAMES: the one `start_at` names, and every one a
+/// transition of a declared state names ([`transitions`]).
 ///
-/// A state outside this set is one no run of the state machine can ever enter, which is
-/// what [`unreachable_state_message`] reports — and reachability is followed from the
-/// ENTRY POINT rather than read off which states are named somewhere, because a group of
-/// states that only transition among themselves names each of its own members and is
-/// still work no execution of the definition performs. A transition naming a state the
-/// machine does not declare reaches nothing here and is reported on its own
-/// ([`MISSING_TRANSITION_TARGET`]); an entry point that names no declared state reaches
-/// nothing at all.
+/// A state outside this set is one nothing in the definition leads to, which is what
+/// [`unreachable_state_message`] reports — and it is read off the names the definition
+/// STATES rather than followed from the entry point, because what the diagnostic reports
+/// is the state nothing names: a state the definition does name is reported at the
+/// transition that names it when that transition is the broken part, and is not reported
+/// a second time here. Recorded behaviour decides this where a definition declares a
+/// CHAIN its entry point does not enter: the chain's head is reported and the states that
+/// head names are not. The other shape the reading covers — a group of states that name
+/// one another and nothing else, which this reports nothing about — follows from the same
+/// reading rather than from a recording of its own. A transition naming a state the
+/// machine does not declare names nothing of it and is reported on its own
+/// ([`MISSING_TRANSITION_TARGET`]).
 ///
-/// Each state is expanded once, whatever names it, so the walk costs one pass over the
-/// machine's states and their transitions whatever shape its graph has — a cycle
-/// included.
-fn reachable_states<'a>(
+/// One pass over the machine's states and their transitions, whatever shape its graph
+/// has — a cycle included.
+fn named_states<'a>(
     states: &'a Map<String, Value>,
     start_at: Option<&str>,
 ) -> BTreeSet<&'a str> {
@@ -2376,24 +2379,18 @@ fn reachable_states<'a>(
             .get_key_value(name)
             .map(|(declared, _)| declared.as_str())
     };
-    let mut reached: BTreeSet<&str> = BTreeSet::new();
-    let mut pending: Vec<&str> = start_at.and_then(declared).into_iter().collect();
-    while let Some(name) = pending.pop() {
-        if !reached.insert(name) {
-            continue;
-        }
-        let Some(state) = states.get(name).and_then(Value::as_object) else {
+    let mut named: BTreeSet<&str> = start_at.and_then(declared).into_iter().collect();
+    for state in states.values() {
+        let Some(state) = state.as_object() else {
             continue;
         };
         for transition in transitions(state) {
             if let Some(target) = declared(transition.target.as_str()) {
-                if !reached.contains(target) {
-                    pending.push(target);
-                }
+                named.insert(target);
             }
         }
     }
-    reached
+    named
 }
 
 /// Whether `state` ENDS an execution: a state of a type that terminates one
@@ -2402,7 +2399,7 @@ fn reachable_states<'a>(
 /// This is what [`MISSING_END_STATE`] is read off, over every state a machine
 /// DECLARES: what that diagnostic reports is that the workflow has no terminal state,
 /// and a state machine that declares one has one — whether anything this definition
-/// declares LEADS to it is a different question, and the one [`reachable_states`]
+/// declares LEADS to it is a different question, and the one [`named_states`]
 /// answers.
 fn ends_an_execution(state: &Value) -> bool {
     let Some(state) = state.as_object() else {

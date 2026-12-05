@@ -431,18 +431,23 @@ async fn a_member_the_language_fills_is_not_left_empty() {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 4: a state an execution cannot reach is reported
+// Rule 4: a state nothing in the definition names is reported
 // ---------------------------------------------------------------------------
 
-/// A state no execution can reach from the machine's entry point is reported, and
-/// transitions among unreachable states do not make any of them reachable.
+/// A state NOTHING in the definition names — neither the machine's `StartAt` nor a
+/// transition of any state it declares — is reported, and a state something does name is
+/// not, however the definition's transitions run.
 ///
-/// The rows differ along HOW the state fails to be reached: nothing names it at all, a
-/// pair of states name only each other, a longer chain of them does, and a state named
-/// only by another unreachable state — against the control of a state every one of
-/// which IS reachable, through a `Next`, a `Choice` rule, a `Default` and a catcher.
+/// The rows differ along WHAT names the state, or fails to: nothing at all, a pair of
+/// states that name only each other, a longer chain of them, and a state named only by a
+/// state nothing names — against the control of a definition every state of which is
+/// named, through a `Next`, a `Choice` rule, a `Default` and a catcher. The recorded shape
+/// of this rule is the CHAIN: its head is reported and the states that head names are not.
+/// The island rows — states that name one another and nothing else, which earn no
+/// diagnostic — are the half that follows from that reading rather than from a recording of
+/// their own, so a recording of an island is what would correct them.
 #[tokio::test]
-async fn a_state_no_execution_reaches_is_reported() {
+async fn a_state_nothing_names_is_reported() {
     // (case, the definition, the states expected to be reported unreachable)
     let rows: Vec<(&str, Value, Vec<&str>)> = vec![
         (
@@ -457,6 +462,7 @@ async fn a_state_no_execution_reaches_is_reported() {
             vec!["Orphan"],
         ),
         (
+            // Each of the two is named by the other, so neither is a state nothing names.
             "two states that name only each other",
             json!({
                 "StartAt": "Start",
@@ -466,7 +472,7 @@ async fn a_state_no_execution_reaches_is_reported() {
                     "Shore": { "Type": "Pass", "Next": "Island" },
                 },
             }),
-            vec!["Island", "Shore"],
+            vec![],
         ),
         (
             "a longer cycle of states that name only one another",
@@ -479,10 +485,12 @@ async fn a_state_no_execution_reaches_is_reported() {
                     "C1": { "Type": "Pass", "Next": "A1" },
                 },
             }),
-            vec!["A1", "B1", "C1"],
+            vec![],
         ),
         (
-            "a state named only by a state nothing reaches",
+            // The head of the chain is named by nothing and is reported; the state it
+            // names is named, so what is wrong there is the head alone.
+            "a state named only by a state nothing names",
             json!({
                 "StartAt": "Start",
                 "States": {
@@ -491,10 +499,10 @@ async fn a_state_no_execution_reaches_is_reported() {
                     "Called": { "Type": "Succeed" },
                 },
             }),
-            vec!["Caller", "Called"],
+            vec!["Caller"],
         ),
         (
-            "every state reachable, through a Next, a rule, a Default and a catcher",
+            "every state named, through a Next, a rule, a Default and a catcher",
             json!({
                 "StartAt": "Start",
                 "States": {
@@ -551,14 +559,14 @@ async fn a_state_no_execution_reaches_is_reported() {
                 "case {case:?}: expected the diagnostic {expected:?}, got {found:?}"
             );
         }
-        // A definition every state of which IS reachable carries no problem at all, so
-        // the rule reports the states no execution enters and nothing else.
+        // A definition every state of which IS named carries no problem at all, so
+        // the rule reports the states nothing names and nothing else.
         if unreachable.is_empty() {
             assert_eq!(
                 (result_of(&body), found.as_slice()),
                 (VALIDATION_RESULT_OK, [].as_slice()),
-                "case {case:?}: expected a definition with no unreachable state to pass, got \
-                 {body:?}"
+                "case {case:?}: expected a definition every state of which is named to pass, \
+                 got {body:?}"
             );
         }
     }

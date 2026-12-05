@@ -495,8 +495,8 @@ async fn a_source_in_another_region_is_refused_from_the_request_alone() {
 
     // A value of another Region that names no EXPORTABLE source is not that refusal: the
     // Region of a resource this operation never reads decides nothing, so it stays on the
-    // unexportable-source path — which resolving the source answers, ahead of the key the
-    // export would be encrypted with.
+    // unexportable-source path — which resolving the source answers, once the key the export
+    // would be encrypted with is one KMS will encrypt under.
     for (source_case, source_arn) in [
         (
             "a DB INSTANCE of another Region, which no export reads",

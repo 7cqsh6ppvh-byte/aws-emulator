@@ -46,7 +46,8 @@ const ACCOUNT: &str = "000000000000";
 enum Sentence {
     /// The kind-naming sentence every resource of this service is reported in.
     Kind,
-    /// The ARN-only sentence the INFRASTRUCTURE configuration's read and delete carry.
+    /// The ARN-only sentence a configuration's own read carries, and the INFRASTRUCTURE
+    /// configuration's delete.
     Arn,
 }
 
@@ -489,7 +490,7 @@ async fn create_infrastructure(router: &MultiServiceRouter, region: &str, name: 
 /// RULE applied to the two CONFIGURATION families side by side, over the whole lifecycle of
 /// one configuration of each: while it is stored its read answers it, and once it is gone — or
 /// asked for through another Region's endpoint — every route reports it missing in the sentence
-/// that route carries, the infrastructure family alone quoting the ARN on its READ.
+/// that route carries, each family's READ quoting the ARN alone.
 #[tokio::test]
 async fn the_two_configuration_families_keep_their_own_sentence_through_their_lifecycle() {
     // (the kind, how one is created, how one is read, how one is deleted)

@@ -150,9 +150,8 @@ fn queue_arn(name: &str) -> String {
 }
 
 /// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the
-/// OTHER spelling of a whole account, which a grant's own rendering never writes.
+/// spelling a policy store writes a whole account in.
 /// Written here rather than read from the implementation.
-#[allow(dead_code)]
 fn account_root_arn(account_id: &str) -> String {
     format!("arn:aws:iam::{account_id}:root")
 }
@@ -599,11 +598,12 @@ async fn a_granted_permission_is_reported_in_the_bus_policy() {
         // The policy language writes "every principal" as the bare string "*"
         // and a NAMED principal as an object keyed by the kind of principal it
         // is, so an account is an Amazon Web Services principal under `AWS` —
-        // named by the account id the grant carried, verbatim.
+        // written in the spelling a policy store writes a whole account in,
+        // that account's root-user ARN.
         let expected_principal = if grant["Principal"] == json!("*") {
             json!("*")
         } else {
-            json!({ "AWS": grant["Principal"].clone() })
+            json!({ "AWS": account_root_arn(grant["Principal"].as_str().unwrap_or_default()) })
         };
         assert_eq!(
             statement["Principal"], expected_principal,

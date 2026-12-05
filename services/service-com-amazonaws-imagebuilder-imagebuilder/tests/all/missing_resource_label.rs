@@ -45,7 +45,7 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence the INFRASTRUCTURE configuration's own routes carry: the ARN alone.
+/// The sentence a CONFIGURATION's own read route carries: the ARN alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }

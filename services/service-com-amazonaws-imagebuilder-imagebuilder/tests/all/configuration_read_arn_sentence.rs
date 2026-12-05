@@ -39,7 +39,7 @@ const OTHER_REGION: &str = "eu-west-1";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The sentence the INFRASTRUCTURE configuration's own routes carry for an ARN they cannot
+/// The sentence a CONFIGURATION's own routes carry for an ARN they cannot
 /// resolve, spelled out here rather than taken from the crate so a reworded refusal fails.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")

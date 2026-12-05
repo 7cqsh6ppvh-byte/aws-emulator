@@ -7,14 +7,14 @@
 //! The rule under test: a `StatementId` identifies the grant ("Each StatementId must be
 //! unique", `smithy_query(query="doc",shape="PutPermissionRequest",member="StatementId")`), so
 //! granting again under an id already installed REPLACES that one statement in place; and what
-//! the replaced statement reports under `Principal.AWS` is the account id the second grant
-//! carried, VERBATIM — `PutPermission$Principal` is "the 12-digit Amazon Web Services account
+//! the replaced statement reports under `Principal.AWS` is the ACCOUNT the second grant
+//! carried, in the spelling a policy store writes a whole account in — that account's
+//! root-user ARN. `PutPermission$Principal` is "the 12-digit Amazon Web Services account
 //! ID that you are permitting to put events to your default event bus", whose modelled
 //! `@length(min 1, max 12)` and `@pattern ^(\d{12}|\*)$`
-//! (`smithy_query(query="shape",shape="Principal")`) admit a bare account id and nothing
-//! longer, and the policy the bus reports back states the account by that same id. The
-//! wildcard, which names every principal there is, stays the bare string the policy language
-//! writes it as.
+//! (`smithy_query(query="shape",shape="Principal")`) admit a bare account id and the wildcard
+//! alone. The wildcard, which names every principal there is, stays the bare string the policy
+//! language writes it as.
 //!
 //! The rows span what the rule generalises over: which pair of accounts the first and second
 //! grant name (an account other than this one, this emulator's own, an id carrying leading
@@ -90,10 +90,16 @@ fn statement_of<'a>(case: &str, held: &'a [Value], sid: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("case {case:?}: no statement {sid:?} among {held:?}"))
 }
 
+/// The spelling a policy store writes a whole account in, composed here rather than read
+/// from the implementation.
+fn account_root_arn(account_id: &str) -> String {
+    format!("arn:aws:iam::{account_id}:root")
+}
+
 /// RULE: re-granting a statement id already held replaces that one statement, and the replaced
-/// statement names the account the second grant carried, as that grant carried it.
+/// statement names the account the second grant carried.
 #[tokio::test]
-async fn a_regrant_under_a_held_statement_id_reports_the_second_account_verbatim() {
+async fn a_regrant_under_a_held_statement_id_reports_the_second_account() {
     // (case, the account the first grant names, the account the second grant names)
     let rows: Vec<(&str, String, String)> = vec![
         (
@@ -154,8 +160,8 @@ async fn a_regrant_under_a_held_statement_id_reports_the_second_account_verbatim
         );
         assert_eq!(
             statement_of(case, &held, REPLACED_SID)["Principal"],
-            json!({ "AWS": first.clone() }),
-            "case {case:?}: expected the first account named as the grant carried it, got {held:?}"
+            json!({ "AWS": account_root_arn(&first) }),
+            "case {case:?}: expected the first account named by its root ARN, got {held:?}"
         );
 
         // The SAME statement id, a different account: one statement is replaced in place, the
@@ -183,15 +189,15 @@ async fn a_regrant_under_a_held_statement_id_reports_the_second_account_verbatim
             let replaced = statement_of(case, &held, REPLACED_SID);
             assert_eq!(
                 replaced["Principal"],
-                json!({ "AWS": second.clone() }),
-                "case {case:?} attempt {attempt}: expected the second account named as the \
-                 grant carried it, got {replaced}"
+                json!({ "AWS": account_root_arn(&second) }),
+                "case {case:?} attempt {attempt}: expected the second account named by its \
+                 root ARN, got {replaced}"
             );
             assert_ne!(
                 replaced["Principal"],
-                json!({ "AWS": format!("arn:aws:iam::{second}:root") }),
-                "case {case:?} attempt {attempt}: the account id must not be expanded into \
-                 that account's root ARN, got {replaced}"
+                json!({ "AWS": second.clone() }),
+                "case {case:?} attempt {attempt}: the bare account id is not the spelling a \
+                 policy store writes a whole account in, got {replaced}"
             );
 
             // The wildcard neighbours are untouched, and the wildcard is still the bare

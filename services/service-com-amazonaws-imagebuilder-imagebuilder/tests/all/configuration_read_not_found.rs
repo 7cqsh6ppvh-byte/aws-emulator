@@ -152,7 +152,7 @@ fn assert_ok(case: &str, status: u16, body: Value) -> Value {
 /// Which of this service's two missing-resource sentences an answer has to carry.
 #[derive(Clone, Copy)]
 enum Sentence {
-    /// The one the INFRASTRUCTURE configuration's own routes carry: the ARN the request
+    /// The one a CONFIGURATION's own routes carry: the ARN the request
     /// named, quoted.
     Arn,
     /// The one every other report carries: the kind the ARN identifies, and the ARN.

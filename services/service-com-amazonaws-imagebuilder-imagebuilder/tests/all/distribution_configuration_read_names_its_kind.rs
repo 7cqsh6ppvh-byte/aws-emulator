@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for the not-found sentence a DISTRIBUTION configuration's own READ
-//! carries, against the sentence its sibling INFRASTRUCTURE configuration's read carries.
+//! carries, beside the sentence its sibling INFRASTRUCTURE configuration's read carries.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
@@ -22,6 +22,10 @@
 //! endpoint), the form of the configuration name the modelled pattern admits, and the account
 //! field of the ARN (`DistributionConfigurationArn` admits a 12-digit account or the literal
 //! `aws`, `smithy_query(query="shape",shape="DistributionConfigurationArn")`).
+//!
+//! TODO: this file belongs at `distribution_configuration_read_quotes_the_arn.rs`. Its name
+//! predates the rule above and now contradicts it; the suite itself is the rule's, and only
+//! the file name is waiting to be moved.
 
 use std::sync::Arc;
 
@@ -340,9 +344,10 @@ async fn a_distribution_configuration_read_quotes_the_arn_it_could_not_resolve()
 }
 
 /// RULE's boundary: the sentence follows the ROUTE, so the sibling INFRASTRUCTURE
-/// configuration's own read quotes the ARN alone for the very same classes of miss.
+/// configuration's own read quotes the ARN alone for the very same classes of miss, while a
+/// request that REQUIRED that configuration names its kind.
 #[tokio::test]
-async fn the_infrastructure_configuration_read_still_quotes_the_arn_alone() {
+async fn the_infrastructure_configuration_read_also_quotes_the_arn_alone() {
     let router = emulator();
 
     // One stored configuration, read back, so the rows report what is absent.
