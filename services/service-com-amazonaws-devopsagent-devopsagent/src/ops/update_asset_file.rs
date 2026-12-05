@@ -463,16 +463,7 @@ fn request_fingerprint(input: &UpdateAssetFileInput) -> String {
     let mut parts: Vec<String> = vec![input.path.clone()];
     match &input.content {
         None => parts.push("no-content".to_string()),
-        Some(body) => {
-            let variant = match body {
-                AssetFileBody::Text(_) => "text",
-                AssetFileBody::Bytes(_) => "bytes",
-            };
-            let digest = ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(
-                crate::state::body_content(body),
-            ));
-            parts.push(format!("{variant}:{digest}"));
-        }
+        Some(body) => parts.push(crate::state::body_fingerprint(body)),
     }
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     // An omitted `metadata` and an explicitly null one both name no metadata update,

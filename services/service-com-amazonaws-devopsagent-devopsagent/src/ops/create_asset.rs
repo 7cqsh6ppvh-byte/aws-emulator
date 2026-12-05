@@ -190,25 +190,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `@idempotencyToken`: a repeat with the same token returns the asset the first
-        // call created instead of minting a second one. An asset lives inside its agent
-        // space, so the token record is scoped to that space as well as to this
-        // operation: the same token used in two spaces names two different assets, and
-        // neither create can overwrite the other's record.
+        // `@idempotencyToken`: a token identifies the REQUEST it was first presented
+        // with, so a repeat of that same request creates no second asset and reports
+        // the one the first call created, while the same token presented with any
+        // other request — another type, other metadata, other content — is a different
+        // request under an identifier that is already taken and conflicts with what
+        // the token already names. An asset lives inside its agent space, so the token
+        // record is scoped to that space as well as to this operation: the same token
+        // used in two spaces names two different assets, and neither create can
+        // overwrite the other's record.
         let token_scope = token_scope(&input.agent_space_id);
+        let fingerprint = request_fingerprint(&input);
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(existing) = store
-                .replayed_id(&token_scope, token, now)
-                .and_then(|asset_id| {
-                    store
-                        .agent_spaces
-                        .get(&input.agent_space_id)
-                        .and_then(|space| space.assets.get(&asset_id))
-                })
-            {
-                return Ok(CreateAssetOutput {
-                    asset: existing.to_api(),
-                });
+            if let Some(recorded) = store.replayed_token(&token_scope, token, now).cloned() {
+                if recorded
+                    .request
+                    .as_deref()
+                    .is_some_and(|request| request != fingerprint)
+                {
+                    return Err(CreateAssetErrorModeled::ConflictException(
+                        ConflictException {
+                            message: crate::state::CLIENT_TOKEN_REUSED_MESSAGE.to_string(),
+                            // `ConflictException$reason` is "absent when no specific
+                            // reason applies", and the one reason the model declares
+                            // (`ConflictExceptionReason`) is about a chat execution,
+                            // not a reused idempotency token.
+                            reason: None,
+                        },
+                    )
+                    .into());
+                }
+                if let Some(existing) = store
+                    .agent_spaces
+                    .get(&input.agent_space_id)
+                    .and_then(|space| space.assets.get(&recorded.resource_id))
+                {
+                    return Ok(CreateAssetOutput {
+                        asset: existing.to_api(),
+                    });
+                }
             }
         }
 
@@ -276,7 +296,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             editor: None,
         };
         if let Some(token) = input.client_token.as_deref() {
-            store.record_client_token(&token_scope, token, &asset_id, now);
+            store.record_client_token_for_request(
+                &token_scope,
+                token,
+                &asset_id,
+                &fingerprint,
+                now,
+            );
         }
         let space = store
             .agent_spaces
@@ -306,6 +332,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// reachable nowhere else.
 fn token_scope(agent_space_id: &str) -> String {
     format!("CreateAsset@{agent_space_id}")
+}
+
+/// The digest of one `CreateAsset` request: the asset it would create — its type,
+/// the metadata describing it and the content it holds — and nothing else.
+///
+/// What one recorded idempotency token remembers, so a repeat is recognised as the
+/// same request and any other request under that token as a different one. The
+/// content's parts are the asset plane's one reading of what an `AssetContent` says
+/// about itself ([`crate::state::content_fingerprint_parts`]).
+fn request_fingerprint(input: &CreateAssetInput) -> String {
+    let mut parts: Vec<String> = vec![input.asset_type.clone()];
+    parts.extend(crate::state::content_fingerprint_parts(&input.content));
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    // An omitted `metadata` and an explicitly null one both describe the asset with
+    // nothing, so they are the same request and digest alike.
+    ::service_common::document_fingerprint::document_fingerprint(
+        &parts,
+        input
+            .metadata
+            .as_ref()
+            .unwrap_or(&::aws_smithy_types::Document::Null),
+    )
 }
 
 /// What the CONTENT of a create says about the asset itself.

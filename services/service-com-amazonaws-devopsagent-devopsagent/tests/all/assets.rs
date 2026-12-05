@@ -858,12 +858,16 @@ async fn unstorable_content_and_the_asset_quota_are_refused() {
     // The quota bounds how many assets one space holds; past it the create answers
     // the service's quota error rather than growing the space without end.
     let quota_space = create_space(&router, "quota-space").await;
+    // The quota bounds every asset the space holds, and a space is created holding
+    // the service's own built-in skills, so the creates below fill what is left.
+    let (_, held) = call(&router, "GET", &create_asset_uri(&quota_space), None).await;
+    let already_held = held["items"].as_array().map_or(0, Vec::len);
     let engine_request = json!({
         "assetType": "artifact",
         "metadata": {"title": "t"},
         "content": {"file": {"path": "f.md", "body": {"text": "x"}}},
     });
-    for index in 0..MAX_ASSETS_PER_AGENT_SPACE {
+    for index in 0..(MAX_ASSETS_PER_AGENT_SPACE - already_held) {
         let (status, created) = call(
             &router,
             "POST",

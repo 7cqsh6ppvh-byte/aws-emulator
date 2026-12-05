@@ -229,6 +229,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no operation of this service creates a goal, so the goals a space holds
         // are the ones the service put there (see `crate::state::GoalRecord`).
         let oncall_goal = crate::state::GoalRecord::oncall_report(store.mint_goal_id(), now);
+        // It is created holding the service's own skills as well
+        // ([`crate::state::BUILTIN_SKILLS`]): they are the service's, not the
+        // request's, so a listing of the new space's assets already reports them.
+        // They are attributed to the identity this call speaks for, which is what
+        // brought the space — and so these assets — into being.
+        let creator = crate::state::caller_identity(ctx.parts());
+        let assets: ::std::collections::HashMap<String, crate::state::AssetRecord> =
+            crate::state::BUILTIN_SKILLS
+                .iter()
+                .map(|skill| {
+                    let asset_id = store.mint_asset_id();
+                    (
+                        asset_id.clone(),
+                        crate::state::builtin_skill_asset(
+                            skill,
+                            asset_id,
+                            agent_space_id.clone(),
+                            creator.clone(),
+                            now,
+                        ),
+                    )
+                })
+                .collect();
         let record = crate::state::AgentSpaceRecord {
             agent_space_id: agent_space_id.clone(),
             name: input.name,
@@ -245,7 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 oncall_goal.goal_id.clone(),
                 oncall_goal,
             )]),
-            assets: ::std::collections::HashMap::new(),
+            assets,
             recommendations: ::std::collections::HashMap::new(),
             chats: ::std::collections::BTreeMap::new(),
             operator_app: None,

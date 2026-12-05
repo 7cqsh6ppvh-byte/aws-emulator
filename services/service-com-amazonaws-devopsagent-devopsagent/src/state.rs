@@ -28,11 +28,16 @@ mod journal;
 /// What a bundle an asset's content arrives as says about the asset itself.
 mod bundle;
 
+/// The assets an agent space is created holding: this service's own built-in
+/// skills.
+mod builtin_assets;
+
 /// The goals one agent space holds: what a goal is, and the goal a space is
 /// created with.
 mod goals;
 
 pub use bundle::*;
+pub use builtin_assets::*;
 pub use goals::*;
 pub use journal::*;
 
@@ -146,7 +151,7 @@ pub struct AssetTypeRule {
 /// table does not know about.
 pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
     AssetTypeRule {
-        asset_type: "skill",
+        asset_type: ASSET_TYPE_SKILL,
         display_name: "Skill knowledge",
         required_metadata: &["name"],
         // What a recorded create of a skill describes it with: the name the skill
@@ -182,6 +187,26 @@ pub fn asset_type_rule(asset_type: &str) -> Option<&'static AssetTypeRule> {
     ASSET_TYPE_RULES
         .iter()
         .find(|rule| rule.asset_type == asset_type)
+}
+
+/// Whether `asset_type` names an asset type this service RECOGNISES, i.e. one of
+/// the types its own catalogue defines ([`ASSET_TYPE_RULES`]).
+///
+/// A request that SELECTS by asset type names a type out of that catalogue, so a
+/// value no entry of it names selects nothing this service could report and is
+/// refused ([`unrecognized_asset_type_message`]) rather than answered with an empty
+/// result that would read as "no asset of that type".
+pub fn is_recognized_asset_type(asset_type: &str) -> bool {
+    asset_type_rule(asset_type).is_some()
+}
+
+/// The refusal message a request naming an asset type this service does not
+/// recognise answers with.
+///
+/// The fixed text is "Unknown asset type: " and the variable part is the value the
+/// request carried, read from the request itself.
+pub fn unrecognized_asset_type_message(asset_type: &str) -> String {
+    format!("Unknown asset type: {asset_type}")
 }
 
 /// The metadata this service PERSISTS for an asset of `asset_type`, given the
@@ -1112,6 +1137,19 @@ impl AgentSpaceRecord {
         ordered
     }
 
+    /// The assets of this AgentSpace in a stable order: by `assetId`.
+    ///
+    /// An `assetId` is opaque ([`ASSET_ID_PREFIX`] and a UUID body), so this order is
+    /// not creation order — the model promises none for `ListAssets` — but it IS a
+    /// total order over the assets the space holds that no later create or delete
+    /// reshuffles, which is what lets an opaque pagination token resume at a position
+    /// in it by naming the identifier it stopped after.
+    pub fn assets_ordered(&self) -> Vec<&AssetRecord> {
+        let mut ordered: Vec<&AssetRecord> = self.assets.values().collect();
+        ordered.sort_by(|a, b| a.asset_id.cmp(&b.asset_id));
+        ordered
+    }
+
     /// The goals of this AgentSpace in a stable order: by `goalId`.
     ///
     /// A goal identifier is opaque (a UUID body), so this order is not creation
@@ -1673,6 +1711,53 @@ pub fn body_bytes(body: &AssetFileBody) -> usize {
     body_content(body).len()
 }
 
+/// The digest of caller content: the maintained `sha2` crate's SHA-256, hex-encoded.
+///
+/// What tells two bodies of content apart without keeping either, which is what the
+/// digest of a request that carries content is built from
+/// ([`content_fingerprint_parts`]).
+pub fn content_digest(bytes: &[u8]) -> String {
+    ::hex::encode(Sha256::digest(bytes))
+}
+
+/// The digest of one file body: the variant it arrived in and the digest of the
+/// bytes it carries, so text and the same bytes written as bytes are told apart.
+pub fn body_fingerprint(body: &AssetFileBody) -> String {
+    let variant = match body {
+        AssetFileBody::Text(_) => "text",
+        AssetFileBody::Bytes(_) => "bytes",
+    };
+    format!("{variant}:{}", content_digest(body_content(body)))
+}
+
+/// What one `AssetContent` contributes to the digest of the request carrying it: the
+/// variant it arrived in and everything that variant says about the content.
+///
+/// The one reading of that, so the asset plane's creates and updates all recognise
+/// the same two requests as the same request and any other as a different one
+/// ([`ClientTokenRecord::request`]). Content reaches it as the digest of its bytes,
+/// and a document through this tree's one document digest, which is a function of a
+/// document's VALUE rather than of the order its members arrived in.
+pub fn content_fingerprint_parts(content: &AssetContent) -> Vec<String> {
+    match content {
+        AssetContent::File(file) => vec![
+            "file".to_string(),
+            file.path.clone(),
+            body_fingerprint(&file.body),
+            match &file.metadata {
+                Some(metadata) => {
+                    ::service_common::document_fingerprint::document_fingerprint(&[], metadata)
+                }
+                None => "no-file-metadata".to_string(),
+            },
+        ],
+        AssetContent::Zip(zip) => vec!["zip".to_string(), content_digest(&zip.zip_file)],
+        AssetContent::sourceUrl(source) => {
+            vec!["source-url".to_string(), source.url.clone()]
+        }
+    }
+}
+
 /// Why one `AssetContent` cannot be stored as the content of an asset.
 ///
 /// An asset's content arrives on the create and on the update alike, so what can be
@@ -2114,10 +2199,22 @@ fn day_of_week_field(day_of_week: &str) -> String {
 }
 
 /// What one recorded idempotency token remembers: the resource the first create
-/// made, and when that happened (so the entry can expire).
+/// made, the request it was first presented with (where the operation that recorded
+/// it tells one request from another), and when that happened (so the entry can
+/// expire).
 #[derive(Debug, Clone)]
 pub struct ClientTokenRecord {
     pub resource_id: String,
+    /// The digest of the request this token was first presented with, absent for an
+    /// operation that records the resource alone.
+    ///
+    /// A token identifies the REQUEST it was first presented with, so an operation
+    /// that keeps this can tell a repeat of that request — which replays its first
+    /// result — from any other request under an identifier that is already taken,
+    /// which conflicts with what the token already names
+    /// ([`CLIENT_TOKEN_REUSED_MESSAGE`]). The digest IS the record, so nothing of
+    /// the request itself is kept.
+    pub request: Option<String>,
     pub recorded_at: SystemTime,
 }
 
@@ -2351,8 +2448,24 @@ impl ComAmazonawsDevopsagentDevopsagentState {
     /// The id a previous `@idempotent` create recorded for `client_token`, when
     /// the entry is still inside [`CLIENT_TOKEN_TTL`] at `now`.
     pub fn replayed_id(&self, scope: &str, client_token: &str, now: SystemTime) -> Option<String> {
+        self.replayed_token(scope, client_token, now)
+            .map(|record| record.resource_id.clone())
+    }
+
+    /// What a previous `@idempotent` call recorded for `client_token`, when the
+    /// entry is still inside [`CLIENT_TOKEN_TTL`] at `now`.
+    ///
+    /// The whole record, for an operation that tells a repeat of the request the
+    /// token was first presented with from any other request under it
+    /// ([`ClientTokenRecord::request`]).
+    pub fn replayed_token(
+        &self,
+        scope: &str,
+        client_token: &str,
+        now: SystemTime,
+    ) -> Option<&ClientTokenRecord> {
         let record = self.client_tokens.get(&token_key(scope, client_token))?;
-        (now < record.recorded_at + CLIENT_TOKEN_TTL).then(|| record.resource_id.clone())
+        (now < record.recorded_at + CLIENT_TOKEN_TTL).then_some(record)
     }
 
     /// Record that `client_token` created `resource_id`.
@@ -2365,6 +2478,38 @@ impl ComAmazonawsDevopsagentDevopsagentState {
         scope: &str,
         client_token: &str,
         resource_id: &str,
+        now: SystemTime,
+    ) {
+        self.insert_client_token(scope, client_token, resource_id, None, now);
+    }
+
+    /// Record that `client_token` created `resource_id` for the request `request`
+    /// digests, so a later call under that token is told apart from a repeat of it.
+    pub fn record_client_token_for_request(
+        &mut self,
+        scope: &str,
+        client_token: &str,
+        resource_id: &str,
+        request: &str,
+        now: SystemTime,
+    ) {
+        self.insert_client_token(
+            scope,
+            client_token,
+            resource_id,
+            Some(request.to_string()),
+            now,
+        );
+    }
+
+    /// The one place an idempotency-token entry is written, so every operation that
+    /// records one prunes and caps the map the same way.
+    fn insert_client_token(
+        &mut self,
+        scope: &str,
+        client_token: &str,
+        resource_id: &str,
+        request: Option<String>,
         now: SystemTime,
     ) {
         self.client_tokens
@@ -2386,6 +2531,7 @@ impl ComAmazonawsDevopsagentDevopsagentState {
             token_key(scope, client_token),
             ClientTokenRecord {
                 resource_id: resource_id.to_string(),
+                request,
                 recorded_at: now,
             },
         );
@@ -2430,13 +2576,19 @@ const PAGE_TOKEN_PREFIX: &str = "v1:";
 ///
 /// Wholly FIXED text, with no variable part: it states that the token the request
 /// carried cannot be read, and echoes neither the token nor the member it arrived
-/// in. The asset plane's two listings each word this refusal their own way — the
-/// file listing's is [`INVALID_ASSET_FILE_TOKEN_MESSAGE`] — while every other
-/// listing of this service answers in the words
-/// [`INVALID_PAGINATION_TOKEN_MESSAGE`] carries, so each is stated where it
-/// belongs rather than shared across all of them.
+/// in. The asset plane words this refusal its own way — the file listing's is
+/// [`INVALID_ASSET_FILE_TOKEN_MESSAGE`] and the listing of a space's assets answers
+/// in these same words ([`INVALID_ASSET_TOKEN_MESSAGE`]) — while every other listing
+/// of this service answers in the words [`INVALID_PAGINATION_TOKEN_MESSAGE`]
+/// carries, so each is stated where it belongs rather than shared across all of them.
 pub const INVALID_ASSET_VERSION_TOKEN_MESSAGE: &str =
     "The provided NextToken is invalid or corrupted.";
+
+/// The refusal message the listing of one agent space's ASSETS answers with when the
+/// `nextToken` it was given is not one it issued: the words the listing of one
+/// asset's revisions answers in ([`INVALID_ASSET_VERSION_TOKEN_MESSAGE`]), stated
+/// once rather than written out twice.
+pub const INVALID_ASSET_TOKEN_MESSAGE: &str = INVALID_ASSET_VERSION_TOKEN_MESSAGE;
 
 /// The refusal message the listing of one asset's FILES answers with when the
 /// `nextToken` it was given is not one it issued; see
@@ -2449,7 +2601,7 @@ pub const INVALID_ASSET_FILE_TOKEN_MESSAGE: &str = "Invalid pagination token";
 /// Wholly FIXED text, with no variable part: it is how this service words this
 /// class of refusal outside the asset plane, so the token is not echoed back and no
 /// member is named. The recorded refusal of a made-up token on those listings
-/// carries exactly these words; the asset plane's own two are recorded with the
+/// carries exactly these words; the asset plane's own are recorded with the
 /// words their constants above carry.
 pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token format";
 
@@ -2487,6 +2639,28 @@ pub fn decode_asset_file_token(token: &str) -> Option<String> {
     let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
     let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
     names_a_file_of_the_asset(&cursor).then_some(cursor)
+}
+
+/// Whether `value` has the form of a minted `assetId`: [`ASSET_ID_PREFIX`] followed
+/// by a UUID body, as [`mint_asset_id`](ComAmazonawsDevopsagentDevopsagentState::mint_asset_id)
+/// renders one.
+///
+/// A value that does not names no asset this service minted, which is what makes a
+/// pagination cursor carrying one a cursor this service never issued.
+pub fn is_asset_id(value: &str) -> bool {
+    value.strip_prefix(ASSET_ID_PREFIX).is_some_and(is_uuid)
+}
+
+/// The asset a pagination token this service issued over one agent space's assets
+/// resumes after, or `None` when the token is not one it issued.
+///
+/// A cursor in that listing names an asset by its minted `assetId` ([`is_asset_id`]),
+/// so a token that decodes to anything else is rejected rather than read as a resume
+/// point past every stored asset.
+pub fn decode_asset_token(token: &str) -> Option<String> {
+    let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
+    let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
+    is_asset_id(&cursor).then_some(cursor)
 }
 
 /// The cursor a token carries, or `None` when the token is not one this service

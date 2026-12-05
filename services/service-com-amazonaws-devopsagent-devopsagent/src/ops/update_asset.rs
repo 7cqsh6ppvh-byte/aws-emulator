@@ -335,25 +335,7 @@ fn request_fingerprint(input: &UpdateAssetInput) -> String {
     let mut parts: Vec<String> = vec![input.asset_id.clone()];
     match &input.content {
         None => parts.push("no-content".to_string()),
-        Some(AssetContent::File(file)) => {
-            parts.push("file".to_string());
-            parts.push(file.path.clone());
-            parts.push(body_digest(&file.body));
-            parts.push(match &file.metadata {
-                Some(metadata) => {
-                    ::service_common::document_fingerprint::document_fingerprint(&[], metadata)
-                }
-                None => "no-file-metadata".to_string(),
-            });
-        }
-        Some(AssetContent::Zip(zip)) => {
-            parts.push("zip".to_string());
-            parts.push(content_digest(&zip.zip_file));
-        }
-        Some(AssetContent::sourceUrl(source)) => {
-            parts.push("source-url".to_string());
-            parts.push(source.url.clone());
-        }
+        Some(content) => parts.extend(crate::state::content_fingerprint_parts(content)),
     }
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     // An omitted `metadata` and an explicitly null one both name no metadata update,
@@ -365,26 +347,6 @@ fn request_fingerprint(input: &UpdateAssetInput) -> String {
             .as_ref()
             .unwrap_or(&::aws_smithy_types::Document::Null),
     )
-}
-
-/// The digest of one file body, for [`request_fingerprint`]: the variant it arrived
-/// in and the digest of the bytes it carries, so text and the same bytes written as
-/// bytes are told apart.
-fn body_digest(body: &AssetFileBody) -> String {
-    let variant = match body {
-        AssetFileBody::Text(_) => "text",
-        AssetFileBody::Bytes(_) => "bytes",
-    };
-    format!(
-        "{variant}:{}",
-        content_digest(crate::state::body_content(body))
-    )
-}
-
-/// The digest of caller content, for [`request_fingerprint`]: the maintained `sha2`
-/// crate's SHA-256, hex-encoded.
-fn content_digest(bytes: &[u8]) -> String {
-    ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(bytes))
 }
 
 /// What an update does to the content an asset holds, worked out before anything is

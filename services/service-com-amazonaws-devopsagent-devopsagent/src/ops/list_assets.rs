@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAssets
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAssets`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAssets::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the assets one agent space holds from [`crate::state`], a page
+//! at a time, narrowed by the type and the update window the request named, and writes
+//! nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -118,6 +112,65 @@ impl From<ListAssetsErrorModeled> for ListAssetsError {
     }
 }
 
+/// The page size a request that names no `maxResults` is served.
+///
+/// CHOSEN: `maxResults` carries `@range(1..100)` and no `@default`, so the model
+/// states no default; the largest page it admits is what a request that asks for no
+/// bound gets.
+const DEFAULT_MAX_RESULTS: usize = 100;
+
+/// Where one instant sorts, exactly: the epoch seconds it falls in and the
+/// nanoseconds within that second.
+///
+/// Compared as integers, so a bound naming exactly the instant an asset reports is
+/// included or excluded as the window says it is — which a seconds-as-float reading
+/// of an instant cannot promise.
+fn instant_key(at: &::aws_smithy_types::DateTime) -> (i64, u32) {
+    (at.secs(), at.subsec_nanos())
+}
+
+/// Whether `asset` is inside every filter the request named.
+///
+/// A member the request omits narrows nothing, so a request naming none of them
+/// selects every asset of the space.
+///
+/// `assetType` selects "only assets of this type", so an asset is selected when the
+/// type it was created with IS the value named — a type this service recognises but
+/// the space holds no asset of therefore selects nothing, while a type it does not
+/// recognise never reaches here ([`crate::state::is_recognized_asset_type`]).
+///
+/// The window is read against the instant the listing REPORTS for the asset
+/// ([`crate::state::to_epoch_seconds`]), so a caller can page with the very values it
+/// read back, and it is closed at its start and open at its end: that is how this
+/// service documents such a window where it states the reading
+/// (`TaskFilter$createdAfter` is "after this timestamp inclusive" and `$createdBefore`
+/// "before this timestamp exclusive").
+fn selected_by(asset: &crate::state::AssetRecord, input: &ListAssetsInput) -> bool {
+    if input
+        .asset_type
+        .as_deref()
+        .is_some_and(|wanted| asset.asset_type != wanted)
+    {
+        return false;
+    }
+    let updated_at = instant_key(&crate::state::to_epoch_seconds(asset.updated_at));
+    if input
+        .updated_after
+        .as_ref()
+        .is_some_and(|after| updated_at < instant_key(after))
+    {
+        return false;
+    }
+    if input
+        .updated_before
+        .as_ref()
+        .is_some_and(|before| updated_at >= instant_key(before))
+    {
+        return false;
+    }
+    true
+}
+
 /// The `ListAssets` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -154,18 +207,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAssets` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAssetsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListAssetsErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // `maxResults` carries `@range(1..100)`, so a value outside the range is
+        // refused before this handler runs; a request that names none is served
+        // `DEFAULT_MAX_RESULTS`.
+        let page_size = input
+            .max_results
+            .map_or(DEFAULT_MAX_RESULTS, |max| max.max(1) as usize);
+
+        // `assetType` selects the assets of ONE type, and the types are this
+        // service's own catalogue (`crate::state::ASSET_TYPE_RULES`), so a value no
+        // type of it names selects nothing this service could report: it is a
+        // request this service does not serve, whatever the state of the space it
+        // names, rather than a listing that happens to be empty. The refusal states
+        // the type the request named and nothing else, so it names no member and
+        // reports no field.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAssets"))
+        // This is a rule about SELECTING by a type, not about an asset's own type:
+        // the recorded behaviour of this plane refuses a listing filtered by a type
+        // the catalogue does not define, while a create DESCRIBING an asset with an
+        // open `AssetType` value is served (`CreateAsset`, whose own recorded
+        // behaviour this crate's tests pin). So an asset of a type the catalogue
+        // does not define is still reported by the unfiltered listing — it is only
+        // unreachable through this filter, which is the asymmetry the two recorded
+        // behaviours state and not an oversight here.
+        if let Some(asset_type) = input
+            .asset_type
+            .as_deref()
+            .filter(|named| !crate::state::is_recognized_asset_type(named))
+        {
+            return Err(
+                ListAssetsErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::unrecognized_asset_type_message(asset_type),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
+
+        // A `nextToken` this service did not issue cannot name a position in the
+        // listing: refuse it with the modelled client error, in the words this
+        // service words that refusal in. The refusal names no member and echoes no
+        // value: the token is not a violation of a modelled constraint on the
+        // member, so there is no field to report one against.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_asset_token(token).ok_or_else(|| {
+                ListAssetsErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::INVALID_ASSET_TOKEN_MESSAGE.to_string(),
+                    field_list: None,
+                })
+            })?),
+        };
+
+        // `@readonly`: the listing is computed from state and writes nothing.
+        let store = state.lock();
+
+        // The asset plane authorises the caller against the named Agent Space before it
+        // can know whether anything inside it exists, so an `agentSpaceId` that names
+        // no space is an authorization failure rather than a report that the space
+        // holds no assets.
+        let space = store.agent_spaces.get(&input.agent_space_id).ok_or_else(|| {
+            ListAssetsErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+            })
+        })?;
+
+        // The assets the space holds, in the one total order a cursor can name a
+        // position in ([`crate::state::AgentSpaceRecord::assets_ordered`]), narrowed to
+        // the ones the request's filters select.
+        let selected: Vec<&crate::state::AssetRecord> = space
+            .assets_ordered()
+            .into_iter()
+            .filter(|asset| selected_by(asset, &input))
+            .collect();
+        let start = match resume_after.as_deref() {
+            None => 0,
+            // The cursor is exclusive: resume at the first asset after it. A cursor
+            // whose asset has since been deleted — or which the current filters
+            // exclude — resumes at the next one still selected, which is why the
+            // position is found by comparison rather than by an index baked into the
+            // token.
+            Some(cursor) => selected
+                .iter()
+                .position(|asset| asset.asset_id.as_str() > cursor)
+                .unwrap_or(selected.len()),
+        };
+        let page: Vec<&crate::state::AssetRecord> = selected
+            .iter()
+            .skip(start)
+            .take(page_size)
+            .copied()
+            .collect();
+        // A `nextToken` is issued only when an asset follows the page just served, so
+        // the last page of a listing carries none.
+        let more_follow = start + page.len() < selected.len();
+        let next_token = page
+            .last()
+            .filter(|_| more_follow)
+            .map(|last| crate::state::encode_next_token(&last.asset_id));
+
+        Ok(ListAssetsOutput {
+            items: page
+                .iter()
+                .copied()
+                .map(crate::state::AssetRecord::to_api)
+                .collect(),
+            next_token,
+        })
     }
 }
