@@ -943,6 +943,24 @@ impl DataPlaneRequest {
         }
     }
 
+    /// The whole request TARGET the client sent: this request's path, followed by its query
+    /// after a `?` for a request that carried one — the origin form a client puts on the
+    /// request line (RFC 9112 §3.2.1), which is the path and the query together.
+    ///
+    /// What a `forward` hands the workload behind a target
+    /// ([`super::instance_target`]), because a load balancer "distributes traffic across the
+    /// targets" as the client addressed it: the server answering there resolves what the path
+    /// names and reads the query apart from it itself — the document a static reading answers
+    /// with, and the `QUERY_STRING` a script it runs is given — so an application serving more
+    /// than its root is answered out of the request it was really sent rather than out of a
+    /// path with the client's own parameters dropped.
+    pub(super) fn request_target(&self) -> String {
+        if self.query.is_empty() {
+            return self.path.clone();
+        }
+        format!("{}?{}", self.path, self.query)
+    }
+
     /// The first value of `name`, read case-insensitively.
     pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers

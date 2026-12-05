@@ -14,6 +14,11 @@
 //! with the TARGET's own status line, media type and bytes — nothing of the answer is the load
 //! balancer's.
 //!
+//! The request reaches that server as the CLIENT addressed it: the whole request target — every
+//! path, not only the root, with the query it carried beside it
+//! ([`super::data_plane::DataPlaneRequest::request_target`]) — so a workload serving more than
+//! one URL path, or reading its own parameters, is asked what the client really asked for.
+//!
 //! An `ip` registration may also name a workload of a service this one cannot ask — a container
 //! an Amazon ECS task runs, whose own service registers that task's address in this store and
 //! so cannot read this store back. Such a workload's server is recorded by the service that
@@ -158,14 +163,18 @@ fn proxied<Eng: Send + Sync + 'static>(
     // made at all.
     let started = ::std::time::Instant::now();
     // The ONE reading of what the server behind a registration answers, shared with the health
-    // check of that same registration (`crate::state::target_servers`).
+    // check of that same registration (`crate::state::target_servers`). It is asked for the
+    // whole target the CLIENT addressed — the path and the query it carried
+    // ([`DataPlaneRequest::request_target`]) — because what answers there is an application
+    // rather than a document store: the path names the document it reads or the script it runs,
+    // and the query is what that script is given.
     let answered = crate::state::target_servers::answered(
         engine,
         &forwarded.target_type,
         &forwarded.target_id,
         port,
         &request.method,
-        &request.path,
+        &request.request_target(),
     )
     .map(|answered| answered.answer);
     let Some(answered) = answered else {
