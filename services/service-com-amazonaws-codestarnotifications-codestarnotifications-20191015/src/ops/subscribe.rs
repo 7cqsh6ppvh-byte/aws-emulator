@@ -7,6 +7,10 @@
 //! target registry, so the next `DescribeNotificationRule` and `ListTargets` both see
 //! it. Returns the rule's ARN.
 //!
+//! The target's `TargetType` must be one the service publishes — an input rule the MODEL
+//! cannot express, applied here as it is on the create and update paths (see
+//! [`crate::state::target_types_violation`]).
+//!
 //! ---
 //!
 //! # Modeled contract for `Subscribe`
@@ -107,6 +111,14 @@ fn misconfigured(message: impl Into<String>) -> SubscribeError {
     .into()
 }
 
+/// HTTP 400 `ValidationException`: "One or more parameter values are not valid."
+fn invalid(message: impl Into<String>) -> SubscribeError {
+    SubscribeErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
 /// HTTP 403 `AccessDeniedException`: the caller is not authorized for the resource the
 /// request named, stated in this service's one text for the class.
 fn not_authorized(arn: &str) -> SubscribeError {
@@ -163,7 +175,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_authorized(&input.arn));
         }
 
-        let target = st::rule_targets_from(std::slice::from_ref(&input.target))
+        let target_list = std::slice::from_ref(&input.target);
+        // The type a caller subscribes an address with must be one the service publishes:
+        // the modelled pattern accepts any run of letters, so the restriction is the
+        // service's, and this path states it exactly as the create and update paths do.
+        if let Some(reason) = st::target_types_violation(target_list) {
+            return Err(invalid(reason));
+        }
+        let target = st::rule_targets_from(target_list)
             .map_err(misconfigured)?
             .into_iter()
             .next()
@@ -190,14 +209,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token.as_deref() {
             if let Some(previous) = store.idempotent_request(&region, Self::NAME, token) {
                 if previous.fingerprint != fingerprint {
-                    return Err(SubscribeErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(format!(
-                                "ClientRequestToken {token} was already used with different parameters"
-                            )),
-                        },
-                    )
-                    .into());
+                    return Err(invalid(format!(
+                        "ClientRequestToken {token} was already used with different parameters"
+                    )));
                 }
                 return Ok(SubscribeOutput {
                     arn: Some(previous.arn.clone()),

@@ -11,11 +11,13 @@
 //! only — the request's SigV4 scope is where the ARN's region and the rule's
 //! `CreatedBy` principal come from.
 //!
-//! Two input rules the MODEL cannot express are applied here, before anything is
-//! inserted: `Resource` must name a resource of a type this service supports, and every
-//! `EventTypeIds` entry must be an event type the service publishes (see
-//! [`crate::state::SUPPORTED_RESOURCE_SERVICES`] and
-//! [`crate::state::event_type_ids_violation`]).
+//! Three input rules the MODEL cannot express are applied here, before anything is
+//! inserted: `Resource` must name a resource of a type this service supports, every
+//! `EventTypeIds` entry must be an event type the service publishes, and every `Targets`
+//! entry must carry a target type the service publishes (see
+//! [`crate::state::SUPPORTED_RESOURCE_SERVICES`],
+//! [`crate::state::event_type_ids_violation`] and
+//! [`crate::state::target_types_violation`]).
 //!
 //! ---
 //!
@@ -212,6 +214,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // And every event type must be one the service publishes, so a rule cannot be
         // created wired to an event that does not exist.
         if let Some(reason) = st::event_type_ids_violation(&input.event_type_ids) {
+            return Err(invalid(reason));
+        }
+        // And every target must be subscribed with a target type the service publishes:
+        // the modelled pattern accepts any run of letters, so this restriction is the
+        // service's too, and it holds wherever a caller states a target type.
+        if let Some(reason) = st::target_types_violation(&input.targets) {
             return Err(invalid(reason));
         }
         let targets = st::rule_targets_from(&input.targets).map_err(misconfigured)?;

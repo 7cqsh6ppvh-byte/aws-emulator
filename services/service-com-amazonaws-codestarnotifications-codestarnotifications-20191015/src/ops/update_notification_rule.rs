@@ -194,7 +194,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         let new_targets = match input.targets.as_deref() {
-            Some(targets) => Some(st::rule_targets_from(targets).map_err(misconfigured)?),
+            Some(targets) => {
+                // The same restriction the create path applies to a target type: a rule
+                // cannot be re-wired to a target type the service does not publish
+                // either.
+                if let Some(reason) = st::target_types_violation(targets) {
+                    return Err(invalid(reason));
+                }
+                Some(st::rule_targets_from(targets).map_err(misconfigured)?)
+            }
             None => None,
         };
 

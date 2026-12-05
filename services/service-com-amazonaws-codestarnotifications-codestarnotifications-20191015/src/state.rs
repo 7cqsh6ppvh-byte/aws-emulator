@@ -715,6 +715,62 @@ pub fn event_type_ids_violation(event_type_ids: &[String]) -> Option<String> {
     ))
 }
 
+/// The target types a notification rule can subscribe an address with.
+///
+/// The service — not the model — restricts the type: `TargetType`'s pattern
+/// (`smithy_query(query="shape",shape="Target")`) accepts any run of letters, while the
+/// member's documentation enumerates the values it can carry — "Amazon Q Developer in chat
+/// applications topics are specified as `SNS`", clients as `AWSChatbotSlack`, clients for
+/// Microsoft Teams as `AWSChatbotMicrosoftTeams` — and `TargetSummary$TargetType` names
+/// the same three. These are those three, spelled as the documentation spells them; the
+/// comparison is exact, because a spelling the service does not publish is not one of
+/// them.
+pub const SUPPORTED_TARGET_TYPES: &[&str] =
+    &["SNS", "AWSChatbotSlack", "AWSChatbotMicrosoftTeams"];
+
+/// Whether `target_type` is one of [`SUPPORTED_TARGET_TYPES`] — the one test every path
+/// that takes a target type from a caller applies to it.
+pub fn target_type_is_supported(target_type: &str) -> bool {
+    SUPPORTED_TARGET_TYPES.contains(&target_type)
+}
+
+/// The text this service refuses a `TargetType` outside the documented set with: fixed
+/// either side of ONE slot, the submitted type that is not published, and then the types
+/// that are.
+///
+/// Stated once for the class, so every path that takes a target type words the refusal the
+/// same way — the wording spans the create, update and subscribe paths ("created or
+/// modified"), like the event-type text above. The submitted type is the whole of what a
+/// caller acts on; a target's `TargetAddress` is `@sensitive`, so no address enters the
+/// text (see [`incomplete_target`]).
+pub fn unsupported_target_type(target_type: &str) -> String {
+    format!(
+        "The notification rule cannot be created or modified because the following target \
+         type is not valid: {target_type}. Valid target types are {}. For more \
+         information, see the AWS CodeStar Notifications API Reference.",
+        SUPPORTED_TARGET_TYPES.join(", ")
+    )
+}
+
+/// Refuse a submitted target list holding a `TargetType` the service does not publish,
+/// returning the reason each handler words in its own modelled error.
+///
+/// Every submitted type resolves through [`SUPPORTED_TARGET_TYPES`], so a rule can only
+/// ever be wired to a target type the service publishes — and a target listing can only
+/// ever report one. The first unpublished type of the list is the one the refusal names,
+/// as the event-type rule names the first unresolvable id.
+///
+/// A target carrying no type at all is not this rule's business: that target is
+/// incomplete, which [`rule_targets_from`] refuses with [`incomplete_target`].
+pub fn target_types_violation(targets: &[crate::ops::types::Target]) -> Option<String> {
+    let unpublished = targets
+        .iter()
+        .filter_map(|target| target.target_type.as_deref())
+        .filter(|target_type| !target_type.is_empty())
+        .find(|target_type| !target_type_is_supported(target_type))?;
+    Some(unsupported_target_type(unpublished))
+}
+
 /// The text this service answers a rule-name conflict with: ONE constant for the class,
 /// used wherever a request would take a name the account already holds.
 ///
@@ -1052,6 +1108,10 @@ pub fn incomplete_target(member: &str) -> String {
 /// Turn the wire `Target` list into the rule's stored targets: every target must carry
 /// both of its members, and an address appears once (a repeated address is one
 /// subscription, with the type last given for it).
+///
+/// The VALUE of each type is the business of [`target_types_violation`], which every
+/// caller of this function applies first, so no target reaches the store carrying a type
+/// the service does not publish.
 ///
 /// `Err` carries the reason ([`incomplete_target`]), which each handler words in its own
 /// modelled error.
