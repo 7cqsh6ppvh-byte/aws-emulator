@@ -124,3 +124,50 @@ Cause 4 - comprehendmedical-detect-phi-note#task#1, DetectPHI:
    c. `aws comprehendmedical infer-snomedct --text '<the fixture concepts note>'` -> four entities instead of six, the 4th entity is a different concept, one attribute candidate list is four long instead of five, and SNOMEDCTDetails.VersionDate is always "2021-09-01".
    d. `aws comprehendmedical detect-phi --text '<the fixture PHI note>'` -> every span, Type and offset matches the recording, but the Scores are drawn from the handler's evidence-class weights (two different entities report the identical 0.975600004196167) instead of per-detection confidence in the recorded ~0.9676..0.99999 band.
 4. Re-replay the four fixtures above to confirm a fix; all four must pass before this issue is closed.
+
+## Resolution
+
+What the rule behind this report asks for is served; what it asks for beyond a rule is
+recorded here as declined, so a later reader does not read this file as "the four fixtures
+match".
+
+Fixed. A trait's `Score` reports the recognition of the TRAIT, not the detection it was
+read off. `ICD10CMTrait$Score` / `SNOMEDCTTrait$Score` answer "that the segment of text is
+correctly recognized as a trait" where the entity beside them answers for "the accuracy of
+the detection", and recognizing the trait is the further of the two claims — the segment
+has to be a mention AND the kind of thing the trait names. Both ontology-linking passes
+reported the entity's own confidence a second time as the confidence of the trait its
+written form licenses; each now reports it one step of evidence below that detection, the
+step `raised` adds, stated once in the shared clinical-text pass (`lowered`). A trait a
+CUE licensed is read off the cue and was already right: a cue of this pass is one word, so
+the cue weight IS what reading it off the cue's own written form answers. Pinned by
+`tests/all/synchronous_inference_shape.rs`'s
+`a_trait_confidence_is_read_off_the_trait_not_copied_from_the_detection`.
+
+Declined, with the reason each cannot be derived:
+
+* Every other `Score` / `RelationshipScore` of the four operations (causes 1-4), `DetectPHI`
+  `$.Entities[*].Score` included — the per-span floats of a trained model. The spans, types,
+  categories, offsets, ids, candidate ordering and list bounds agree; each confidence is read
+  off the evidence that placed the span and how fully its form is written, each attribute's
+  relationship off the tokens between it and its mention, and each candidate's off how well
+  that candidate's own description names the form. No modelled or documented rule fixes any of
+  these floats and the replay withholds the recorded ones, so the only ways to report them are
+  to fit one recording or to synthesise a value out of a digest of the span.
+* The MEMBERSHIP and the ORDER of a candidate list, and the entities a recording carries that
+  this pass does not (`$.Entities[*]`, `ICD10CMConcepts[*].Code`/`.Description`,
+  `SNOMEDCTConcepts[*].Code`/`.Description`) — the content of the CDC ICD-10-CM, NLM RxNorm and
+  SNOMED CT US Edition releases and of AWS's trained entity model. The recorded order follows
+  neither the published tabular order nor how well a concept's own description names the form:
+  for the attribute written "type 2", description similarity ranks the disorder rows of the
+  ontology above its qualifier-value and attribute rows, where the recording ranks the
+  qualifier-value and attribute rows above them. Writing the recorded list into a table row
+  would be a table entry fitted to one recorded input.
+* `$.ModelVersion` and `$.SNOMEDCTDetails.VersionDate` — AWS's internal model release and
+  ontology revision strings, which the replay withholds and no model doc determines. The
+  modelled form is reported (`n.n.n`, a date, `Edition` "US" and `Language` "en"), and the same
+  constant the PHI pass reports MATCHES the recording there.
+* The `Id` numbering of `InferRxNorm` — `Entity$Id`/`Attribute$Id` is modelled as "a
+  monotonically increasing id unique within this response rather than a global unique
+  identifier", which 1..n over the spans the response reports satisfies. The report offers
+  AWS's wider numbering as a "Hypothesis" about a detection pass this response does not carry.

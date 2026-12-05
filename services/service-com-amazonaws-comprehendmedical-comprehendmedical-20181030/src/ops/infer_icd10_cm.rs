@@ -296,6 +296,31 @@ pub(crate) fn raised(confidence: f32) -> f32 {
         .clamp(0.0, CONFIDENCE_CEILING)
 }
 
+/// `confidence` as the confidence of a recognition that rests ON a detection this pass
+/// made rather than on the text itself — the trait a placed mention carries.
+///
+/// Every modelled trait reports its own confidence, "that the segment of text is correctly
+/// recognized as a trait", where the entity beside it reports "the accuracy of the
+/// detection": two recognitions of the same characters, and the trait is the further of
+/// the two — the segment has to be a mention AND the kind of thing the trait names. So a
+/// trait is reported one step of evidence BELOW the detection it was read off, never as a
+/// copy of it: above the crossover the step is exactly the one [`raised`] adds, inverted
+/// (`lowered(raised(c)) == c` there), and a detection whose own confidence is already
+/// shorter than that step keeps a share of what it has instead, so a trait of a placed
+/// span still reports above zero. The answer rises with `confidence` either way, so
+/// lowering a confidence never reorders two detections.
+///
+/// Both branches report strictly below `confidence` for every confidence these passes
+/// produce, since each of them is capped short of [`CONFIDENCE_CEILING`]: the largest
+/// weight any evidence class carries is [`WEIGHT_PATTERN`], and the largest a written form
+/// can reach is [`term_confidence`] at [`TERM_TOKENS_AT_FULL_CONFIDENCE`] tokens.
+pub(crate) fn lowered(confidence: f32) -> f32 {
+    let confidence = confidence.clamp(0.0, CONFIDENCE_CEILING);
+    let step = (confidence - CONFIDENCE_CEILING * CONFIDENCE_GROUP_SHARE)
+        / (1.0 - CONFIDENCE_GROUP_SHARE);
+    step.max(confidence * (1.0 - CONFIDENCE_GROUP_SHARE))
+}
+
 /// The words a written form and an ontology description are compared by: the alphanumeric
 /// runs each of them is written in, lowercased, sorted and counted once, so case,
 /// punctuation and a word repeated inside one description change nothing.
@@ -2432,9 +2457,12 @@ pub fn infer_icd10_cm(text: &str) -> Vec<ICD10CMEntity> {
                     written,
                 );
                 let id = id_of(span.start);
+                // The trait the lexicon entry licenses is a recognition of the SAME
+                // characters as the detection and a further one, so it reports one step of
+                // evidence below the detection's own confidence rather than a copy of it.
                 let mut traits = vec![ICD10CMTrait {
                     name: Some(condition.base_trait.to_string()),
-                    score: Some(score),
+                    score: Some(lowered(score)),
                 }];
                 traits.extend(cue_traits(&tokens, &span, &family_cues));
                 attributes.sort_by_key(|attribute| attribute.span.start);

@@ -144,6 +144,122 @@ fn trait_names(span: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The trait of `span` named `name`.
+fn named_trait(case: &str, span: &Value, name: &str) -> Value {
+    span["Traits"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|entry| entry["Name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("case {case:?}: expected the trait {name:?}, got {span}"))
+}
+
+/// One trait-confidence row: the operation, the text, the mention, and the trait the
+/// mention's own written form licenses.
+type TraitRow = (&'static str, &'static str, &'static str, &'static str);
+
+/// A trait's `Score` reports the recognition of the TRAIT, not the detection it was read
+/// off: a trait a mention's own written form licenses is reported BELOW that mention's own
+/// confidence and never as a copy of it, and the ordering of the detections survives in
+/// the traits read off them.
+///
+/// The two confidences answer different questions — a trait's is "the level of confidence
+/// that the segment of text is correctly recognized as a trait", an entity's "the level of
+/// confidence ... in the accuracy of the detection" — and the trait is the further claim of
+/// the two, since the segment has to be a mention AND the kind of thing the trait names. A
+/// handler that reports the entity's confidence for its trait leaves a client thresholding
+/// on the trait reading the entity's number.
+///
+/// The rows span what the rule generalises over: both ontology-linking operations, all
+/// three traits a bare mention licenses (`DIAGNOSIS`, `SIGN`, `SYMPTOM`), written forms of
+/// one, two, three and four tokens, and a mention whose form carries a subtype qualifier
+/// the pass splits off — so a handler that copied the detection's confidence into the
+/// trait, or that fixed the trait at a constant of its own, fails here.
+#[tokio::test]
+async fn a_trait_confidence_is_read_off_the_trait_not_copied_from_the_detection() {
+    let router = router();
+    let rows: &[TraitRow] = &[
+        (
+            "InferICD10CM",
+            "Patient has type 2 diabetes mellitus.",
+            "diabetes mellitus",
+            "DIAGNOSIS",
+        ),
+        ("InferICD10CM", "Known hypertension.", "hypertension", "DIAGNOSIS"),
+        (
+            "InferICD10CM",
+            "Reports shortness of breath.",
+            "shortness of breath",
+            "SYMPTOM",
+        ),
+        ("InferICD10CM", "Reports a cough.", "cough", "SYMPTOM"),
+        ("InferICD10CM", "Exam: wheezing.", "wheezing", "SIGN"),
+        (
+            "InferSNOMEDCT",
+            "Patient has type 2 diabetes mellitus.",
+            "diabetes mellitus",
+            "DIAGNOSIS",
+        ),
+        (
+            "InferSNOMEDCT",
+            "Known hypertension.",
+            "hypertension",
+            "DIAGNOSIS",
+        ),
+        (
+            "InferSNOMEDCT",
+            "Reports shortness of breath.",
+            "shortness of breath",
+            "SYMPTOM",
+        ),
+        ("InferSNOMEDCT", "Reports a cough.", "cough", "SYMPTOM"),
+        ("InferSNOMEDCT", "Exam: wheezing.", "wheezing", "SIGN"),
+    ];
+
+    // Per operation, the confidence of each detection beside the confidence of the trait
+    // read off it, so the ordering of the two can be compared across the rows below.
+    let mut ranked: Vec<(&str, &str, f64, f64)> = Vec::new();
+    for (operation, text, mention, name) in rows {
+        let case = format!("{operation} {text:?} {mention:?}");
+        let answer = infer(&router, operation, text).await;
+        let entity = mention_entity(&case, &answer, mention);
+        let detection = entity["Score"].as_f64().unwrap_or_default();
+        let carried = named_trait(&case, &entity, name);
+        let recognized = carried["Score"].as_f64().unwrap_or_default();
+        assert!(
+            detection > 0.0 && detection < 1.0,
+            "case {case:?}: a detection reports a confidence in (0, 1), got {detection} \
+             in {entity}"
+        );
+        assert!(
+            recognized > 0.0 && recognized < detection,
+            "case {case:?}: the trait {name:?} is a further recognition of the same \
+             characters, so it is reported above 0 and below the detection's own \
+             {detection}, got {recognized} in {entity}"
+        );
+        ranked.push((operation, mention, detection, recognized));
+    }
+
+    // The trait confidences rank the detections the way the detections themselves do: a
+    // more fully written mention is the more confident detection AND carries the more
+    // confident trait, so the rule above lowers a confidence without reordering anything.
+    for (operation, mention, detection, recognized) in &ranked {
+        for (other_operation, other_mention, other_detection, other_recognized) in &ranked {
+            if operation != other_operation || detection <= other_detection {
+                continue;
+            }
+            assert!(
+                recognized > other_recognized,
+                "case {operation} {mention:?} against {other_mention:?}: {mention:?} is the \
+                 more confident detection ({detection} against {other_detection}), so its \
+                 trait is the more confident trait, got {recognized} against \
+                 {other_recognized}"
+            );
+        }
+    }
+}
+
 /// A note that names a PHI mention, two conditions with a subtype qualifier, a
 /// prescription and a procedure, so each of the four operations has entities AND
 /// attributes to number.

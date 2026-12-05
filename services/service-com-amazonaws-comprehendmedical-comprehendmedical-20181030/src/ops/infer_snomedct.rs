@@ -116,7 +116,7 @@ use std::sync::OnceLock;
 use crate::ops::infer_icd10_cm::{
     age_spans, candidate_scores, catalogue_of, character_offset, character_starts,
     completed_candidates, cue_governs, cue_trait_names, first_family_cues, is_count,
-    lexicon_matches, linked_candidates, object, span_confidence, span_ids, split_leading,
+    lexicon_matches, linked_candidates, lowered, object, span_confidence, span_ids, split_leading,
     subtype_qualifier_tokens, term_confidence, tokenize, Candidate, Catalogued, Span, Token,
     ACUITY_MODIFIERS, ATTRIBUTE_WINDOW_TOKENS, DIRECTION_MODIFIERS, FIRST_ID, QUALITY_MODIFIERS,
     RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE, WEIGHT_MODIFIER, WEIGHT_PATTERN,
@@ -2390,18 +2390,23 @@ fn modifier_attributes(
 /// A cue that places the mention in TIME is read only where it directly governs the
 /// mention it introduces ([`cue_governs`]): "history of" states when the mention was
 /// recorded, so it reaches the mention it introduces and not every mention of the clause.
+///
+/// `detection` is the confidence of the detection that placed `span`. The trait the
+/// lexicon entry licenses is a recognition of the same characters and a further one, so it
+/// reports one step of evidence below that detection ([`lowered`]) rather than a copy of
+/// it; a trait a CUE licensed is read off the cue's own written form instead.
 fn entity_traits(
     tokens: &[Token],
     span: &Span,
     family_cues: &HashMap<usize, usize>,
     base_trait: Option<&'static str>,
-    base_score: f32,
+    detection: f32,
 ) -> Vec<SNOMEDCTTrait> {
     let mut traits = Vec::new();
     if let Some(name) = base_trait {
         traits.push(SNOMEDCTTrait {
             name: Some(name.to_string()),
-            score: Some(base_score),
+            score: Some(lowered(detection)),
         });
     }
     traits.extend(attribute_traits(tokens, span, family_cues));
