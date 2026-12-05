@@ -10,7 +10,9 @@
 //! between the two halves — and the `@length` FLOOR such a value falls short of is stated
 //! before the `@pattern` expression it does not match.** Everything else is unchanged: the
 //! envelope, the member path and the requirement are the ones every other clause carries, a
-//! value WITH text is quoted and keeps the expression-first order
+//! value WITH text is quoted unless the model marks its member `@sensitive`, in which case
+//! the clause states no value whatever text it carried
+//! (`sensitive_member_refusal_values.rs`), the expression-first order holds either way
 //! (`clause_order_states_the_expression_first.rs`), and an ABSENT member keeps the
 //! `Value null at …` an absence is stated with.
 //!
@@ -103,12 +105,13 @@ async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
 
     // The expressions, as this service quotes one: the modelled text without the
     // whole-value anchors, except for a terms document's own members, which are quoted as
-    // the model writes them.
+    // the model writes them, and a member carrying a password, for which this API publishes
+    // an expression of its own.
     let username_expression = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
     let pool_id_expression = r"[\w-]+_[0-9a-zA-Z]+";
     let client_id_expression = r"[\w+]+";
     let secret_hash_expression = r"[\w+=/]+";
-    let password_expression = r"[\S]+";
+    let password_expression = r"^[\S]+.*[\S]+$";
     let terms_name_expression = "^(terms-of-use|privacy-policy)$";
     let attribute_name_expression = r"[\p{L}\p{M}\p{S}\p{N}\p{P}\t\n\r ]+";
 
@@ -233,23 +236,28 @@ async fn an_empty_value_is_stated_with_no_value_and_its_floor_first() {
 async fn a_value_with_text_keeps_the_half_it_quotes_and_the_order_it_is_stated_in() {
     let router = router();
 
-    // The boundary of the rule: what it does NOT change. A value with text is quoted
-    // however short it is, including one under its member's floor, and a member breaking
-    // both its expression and a bound still states the expression first.
+    // The boundary of the rule: what it does NOT change. A value with text is quoted for a
+    // member the model does not mark `@sensitive`, however short that value is; a marked
+    // member's clause states no value whatever text it carried, which is the mark's rule and
+    // not this one (`sensitive_member_refusal_values.rs`); and a member breaking both its
+    // expression and a bound states the expression first either way.
     let short_session = "abcde";
     let over_long_username = format!("jane doe {}", "u".repeat(120));
+    let over_long_pool_id = format!("us east 1_{}", "p".repeat(50));
     let username_expression = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
+    let pool_id_expression = r"[\w-]+_[0-9a-zA-Z]+";
 
     let rows = vec![
         Row {
-            case: "a session of five characters, under SessionType's floor of 20",
+            case: "a session of five characters, under SessionType's floor of 20, whose \
+                   member the model marks",
             operation: "RespondToAuthChallenge",
             body: json!({
                 "ClientId": WELL_FORMED_CLIENT_ID,
                 "ChallengeName": "SMS_MFA",
                 "Session": short_session,
             }),
-            expected: one_validation_error(&quoted(short_session, "session", &at_least(20))),
+            expected: one_validation_error(&valueless("session", &at_least(20))),
         },
         Row {
             case: "an over-long username carrying a space, breaking its expression and its \
@@ -260,12 +268,22 @@ async fn a_value_with_text_keeps_the_half_it_quotes_and_the_order_it_is_stated_i
                 "Username": over_long_username.clone(),
             }),
             expected: validation_errors(&[
+                valueless("username", &must_match(username_expression)),
+                valueless("username", &at_most(128)),
+            ]),
+        },
+        Row {
+            case: "an over-long pool id carrying spaces, a member the model marks nowhere, \
+                   breaking its expression and its ceiling",
+            operation: "DescribeUserPool",
+            body: json!({ "UserPoolId": over_long_pool_id.clone() }),
+            expected: validation_errors(&[
                 quoted(
-                    &over_long_username,
-                    "username",
-                    &must_match(username_expression),
+                    &over_long_pool_id,
+                    "userPoolId",
+                    &must_match(pool_id_expression),
                 ),
-                quoted(&over_long_username, "username", &at_most(128)),
+                quoted(&over_long_pool_id, "userPoolId", &at_most(55)),
             ]),
         },
         Row {

@@ -494,13 +494,20 @@ impl<O> WithSubmittedValues<O> {
 /// caller submitted, and a value the echo bounds declined to render keeps the framework's
 /// text rather than losing the clause.
 ///
-/// A member the model marks `@sensitive` is quoted too: the validating walk withholds
-/// such a value, and Amazon Cognito's recorded constraint clause states it — the refusal
-/// of a `ClientId` outside its `@pattern` quotes the id the request carried
-/// (`tests/all/input_validation_refusal_wording.rs`, and the recorded
-/// `DescribeTermsByClient` refusal behind it). The value comes from the request this walk
-/// re-read, which is the only place it survives.
+/// A member whose value this endpoint WITHHOLDS takes none of the three: its clause names
+/// the member and the requirement and quotes nothing at all
+/// ([`withholds_the_submitted_value`]), so the submitted value reaches none of the
+/// renderings above. The one thing kept from the echo for such a member is whether the
+/// request submitted any TEXT there, which decides the order its clauses are stated in
+/// ([`noting_an_empty_submitted_value`]) and discloses nothing.
+///
+/// The one marked member whose value Amazon Cognito quotes anyway
+/// ([`VALUE_STATED_DESPITE_THE_MARK`]) is restored from the echo, the only place such a
+/// value survives the walk that withheld it ([`withheld_value_quoted`]).
 fn quoting_the_submitted_value(violation: Violation, echo: SubmittedEcho) -> Violation {
+    if withholds_the_submitted_value(&violation) {
+        return requirement_as_stated(&noting_an_empty_submitted_value(violation, &echo));
+    }
     let quoted = quoting_the_whole_submitted_value(
         quoting_the_submitted_collection(withheld_value_quoted(violation, &echo), echo.clone()),
         &echo,
@@ -658,21 +665,56 @@ fn stated_clause(violation: &Violation) -> String {
 /// every operation that addresses a terms document states its expression the same way.
 const PATTERN_QUOTED_AS_WRITTEN: &[&str] = &["termsId", "termsName"];
 
+/// The expression Amazon Cognito publishes for a member carrying a user's PASSWORD, which is
+/// not the one this model declares for the shape those members target.
+///
+/// `PasswordType` is `@pattern ^[\S]+$` in this model
+/// (`smithy_query(query="shape",shape="PasswordType")`), and the recorded refusal of a
+/// password outside the expression states `Member must satisfy regular expression pattern:
+/// ^[\S]+.*[\S]+$` — the source Amazon Cognito's own validation layer holds for that member,
+/// quoted with the `^`/`$` of a whole-value expression rather than without them.
+const PASSWORD_PATTERN_PUBLISHED: &str = r"^[\S]+.*[\S]+$";
+
+/// The members of this model whose clause quotes an expression OTHER than the text the model
+/// declares, with the expression each publishes: every member that carries a user's password,
+/// named as a clause names a member (lowerCamel).
+///
+/// A clause quotes the expression this API PUBLISHES for the violated member, and for a
+/// password that is [`PASSWORD_PATTERN_PUBLISHED`] rather than the modelled text. The set is
+/// keyed by the MEMBER NAME, as [`PATTERN_QUOTED_AS_WRITTEN`] is and for the same reason, over
+/// the members of this model that target `PasswordType`: `Password` (`SignUp`,
+/// `AdminSetUserPassword`, `ConfirmForgotPassword`), `TemporaryPassword` (`AdminCreateUser`)
+/// and `PreviousPassword`/`ProposedPassword` (`ChangePassword`) — so the rendering follows the
+/// shape rather than the operation, as every other rendering here does.
+///
+/// The CHECK is untouched: the model's own `@pattern` as written is what refused the value,
+/// exactly as for the two renderings of the modelled text, so this decides only what the
+/// message advertises.
+const PATTERN_PUBLISHED_FOR: &[(&str, &str)] = &[
+    ("password", PASSWORD_PATTERN_PUBLISHED),
+    ("temporaryPassword", PASSWORD_PATTERN_PUBLISHED),
+    ("previousPassword", PASSWORD_PATTERN_PUBLISHED),
+    ("proposedPassword", PASSWORD_PATTERN_PUBLISHED),
+];
+
 /// The `@pattern` expression a clause about the member at `path` quotes, over the modelled
 /// `pattern` that refused the value.
 ///
-/// A clause states the expression Amazon Cognito PUBLISHES for that member, and this endpoint
-/// publishes two renderings of the one modelled text:
+/// A clause states the expression Amazon Cognito PUBLISHES for that member, which is this
+/// model's declared text under one of two renderings, or — for the members this API publishes
+/// another expression for entirely — that expression:
 ///
+/// * for a member carrying a user's password ([`PATTERN_PUBLISHED_FOR`]) the expression this
+///   API publishes for it, which the model does not declare;
 /// * for a terms document's members ([`PATTERN_QUOTED_AS_WRITTEN`]) the modelled text itself,
 ///   anchors and all;
 /// * for every other patterned member the modelled text without the whole-value `^`/`$` pair
 ///   ([`unanchored`]), which is the expression a value has to satisfy once the pair that
 ///   turns a find into a whole-string match is taken off.
 ///
-/// The CHECK is the model's pattern as written in BOTH cases: a value is refused by the
-/// anchored expression whatever the clause goes on to quote, so the two renderings differ
-/// only in what the message advertises.
+/// The CHECK is the model's pattern as written in ALL THREE cases: a value is refused by the
+/// anchored expression whatever the clause goes on to quote, so the renderings differ only in
+/// what the message advertises.
 ///
 /// The LAST segment of the path names the member, so a member at any depth is rendered by
 /// the shape it targets rather than by the position it sat at; a map ENTRY's path ends in the
@@ -680,21 +722,98 @@ const PATTERN_QUOTED_AS_WRITTEN: &[&str] = &["termsId", "termsName"];
 /// rendering.
 fn pattern_as_stated(path: &str, pattern: &str) -> String {
     let member = path.split('.').next_back().unwrap_or(path);
+    if let Some((_, published)) = PATTERN_PUBLISHED_FOR
+        .iter()
+        .find(|(published_for, _)| *published_for == member)
+    {
+        return (*published).to_string();
+    }
     if PATTERN_QUOTED_AS_WRITTEN.contains(&member) {
         return pattern.to_string();
     }
     unanchored(pattern)
 }
 
+/// Whether the clause `violation` is stated as quotes NO value, the member's being one this
+/// endpoint does not disclose.
+///
+/// A constraint clause of this endpoint quotes the value the refused member carried, EXCEPT
+/// where the model marks that member's value `@sensitive`: there the clause names the member
+/// and the requirement alone — `Value at '<member path>' failed to satisfy constraint:
+/// <requirement>` — which is the form Amazon Cognito is recorded refusing a username, a
+/// secret hash, an access token and an auth-event feedback token with. The validating walk
+/// decides which member that is, from the model's own trait, and says so on the violation it
+/// records (`vendor/smithy-schema-server/src/constraints.rs`), so no member, operation or
+/// shape is named here and a member the model marks later is withheld with no row to add.
+///
+/// [`VALUE_STATED_DESPITE_THE_MARK`] is the one exception, and the recorded refusals behind
+/// it are why it exists.
+fn withholds_the_submitted_value(violation: &Violation) -> bool {
+    violation.sensitive && !states_the_value_despite_the_mark(&violation.path)
+}
+
+/// The marked members of this model whose value a clause of this endpoint quotes anyway,
+/// named as a clause names a member (lowerCamel): the app client id.
+///
+/// An app client's ID identifies the client a call ran against and authenticates nothing —
+/// the unauthenticated half of this API requires it of callers holding no credential at all,
+/// so it travels in every browser that signs a user in — and Amazon Cognito's recorded
+/// refusals state it: a `ClientId` outside its `@pattern` is refused `Value '<the client
+/// id>' at 'clientId' failed to satisfy constraint: …`. The client's own SECRET, the
+/// credential beside that id, is not here and stays withheld. The same split is the one
+/// [`management_events::RECORDED_IDENTIFIER_MEMBERS`] draws over what a RECORD of a call
+/// carries, stated again here because the two are different reports and a member may join
+/// one without joining the other.
+///
+/// The set is keyed by the MEMBER NAME because that is all a violation carries about which
+/// shape declared the value — the framework's member schema names the member, never its
+/// target — and `ClientId` is the name of exactly one member position of this model,
+/// whichever operation carries it.
+const VALUE_STATED_DESPITE_THE_MARK: &[&str] = &["clientId"];
+
+/// Whether the member at `path` is one of [`VALUE_STATED_DESPITE_THE_MARK`].
+///
+/// The LAST segment names the member, so a member at any depth is decided by the shape it
+/// targets rather than by the position it sat at, exactly as [`pattern_as_stated`] reads a
+/// path.
+fn states_the_value_despite_the_mark(path: &str) -> bool {
+    let member = path.split('.').next_back().unwrap_or(path);
+    VALUE_STATED_DESPITE_THE_MARK.contains(&member)
+}
+
+/// `violation`, carrying the one fact about a WITHHELD value this endpoint's report still
+/// reads: that the request submitted no text at all at that member.
+///
+/// A member submitted EMPTY has its `@length` floor clause stated ahead of the expression it
+/// does not match ([`in_stated_clause_order`]), and that order is read off the value the
+/// violation carries ([`submitted_nothing`]) — which a withheld violation carries none of.
+/// The empty string is stored for such a member and nothing else ever is: it is no value a
+/// caller can be disclosed by, and the clause still states none at all, the withholding
+/// being left exactly as the walk recorded it.
+///
+/// A violation whose echo the bounds declined to render, and one whose member carried text,
+/// are handed back untouched.
+fn noting_an_empty_submitted_value(violation: Violation, echo: &SubmittedEcho) -> Violation {
+    let SubmittedEcho::Rendered(submitted) = echo else {
+        return violation;
+    };
+    if !submitted.is_empty() {
+        return violation;
+    }
+    Violation {
+        value: Some(String::new()),
+        ..violation
+    }
+}
+
 /// `violation` with the clause's value half restored where the framework WITHHELD it.
 ///
 /// The framework's constraint walk drops the value of a `@sensitive` member from the
-/// violation and says so on it, so its clause names the member alone. Amazon Cognito quotes
-/// the value a request carried in that clause anyway — `ClientIdType` is `@sensitive` and
-/// its recorded refusal states `Value '<the client id>' at 'clientId' …` — so the value this
-/// service's clause states is restored from the echo, the one bounded rendering of the
-/// submitted value, and the withholding is cleared with it so the renderer states what was
-/// restored.
+/// violation and says so on it, so its clause names the member alone. For the one marked
+/// member whose value Amazon Cognito quotes anyway — [`VALUE_STATED_DESPITE_THE_MARK`],
+/// which is all this is reached for — the value is restored from the echo, the one bounded
+/// rendering of the submitted value, and the withholding is cleared with it so the renderer
+/// states what was restored.
 ///
 /// A violation the walk did not withhold, and one whose echo the bounds declined to render,
 /// are handed back untouched.

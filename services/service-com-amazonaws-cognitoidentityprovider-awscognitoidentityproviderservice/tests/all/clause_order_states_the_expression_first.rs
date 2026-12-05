@@ -6,8 +6,10 @@
 //! The rule: a refusal that carries more than one clause about the SAME member states the
 //! clause about the expression that member's value has to match (`@pattern`) before the
 //! clauses about any bound on it (`@length`) — the form of the value first, then the
-//! measurements of it. Which clauses are stated, which member each names, which value each
-//! quotes and how each requirement is worded are unchanged: only the order is this rule's.
+//! measurements of it. Which clauses are stated, which member each names, whether each
+//! quotes the value (a member the model marks `@sensitive` is stated with none, see
+//! `sensitive_member_refusal_values.rs`) and how each requirement is worded are unchanged:
+//! only the order is this rule's.
 //!
 //! The rows carry a value with TEXT. A member the request submitted EMPTY is stated the
 //! other way round, and with no value at all, which is its own recorded refusal and its own
@@ -59,6 +61,12 @@ fn clause(value: &str, path: &str, requirement: &str) -> String {
     format!("Value '{value}' at '{path}' failed to satisfy constraint: {requirement}")
 }
 
+/// The clause a refused member whose value this service WITHHOLDS earns: the member and the
+/// requirement, and no value at all.
+fn withheld_clause(path: &str, requirement: &str) -> String {
+    format!("Value at '{path}' failed to satisfy constraint: {requirement}")
+}
+
 /// The requirement half of a `@pattern` clause: the expression as this service quotes one,
 /// which is the modelled text without the whole-value anchors.
 fn must_match(expression: &str) -> String {
@@ -84,6 +92,10 @@ struct Row {
     expression: &'static str,
     /// The bound clause that follows it.
     bound: String,
+    /// Whether this service's clause states the value at all: a member the model marks
+    /// `@sensitive` is stated with no value (`sensitive_member_refusal_values.rs`), and the
+    /// ORDER of its two clauses is this suite's rule all the same.
+    withheld: bool,
 }
 
 #[tokio::test]
@@ -118,6 +130,7 @@ async fn a_members_expression_clause_precedes_the_bound_it_also_broke() {
             value: arn_shaped.clone(),
             expression: pool_id_expression,
             bound: at_most(55),
+            withheld: false,
         },
         Row {
             case: "a pool id one character past its maximum, on a read of the import header",
@@ -127,6 +140,7 @@ async fn a_members_expression_clause_precedes_the_bound_it_also_broke() {
             value: over_long_pool_id.clone(),
             expression: pool_id_expression,
             bound: at_most(55),
+            withheld: false,
         },
         Row {
             case: "an over-long client id beside a well-formed pool id",
@@ -139,9 +153,11 @@ async fn a_members_expression_clause_precedes_the_bound_it_also_broke() {
             value: over_long_client_id.clone(),
             expression: client_id_expression,
             bound: at_most(128),
+            withheld: false,
         },
         Row {
-            case: "an over-long username on an administrative read",
+            case: "an over-long username on an administrative read, whose member the model \
+                   marks",
             operation: "AdminGetUser",
             body: json!({
                 "UserPoolId": WELL_FORMED_POOL_ID,
@@ -151,6 +167,7 @@ async fn a_members_expression_clause_precedes_the_bound_it_also_broke() {
             value: over_long_username.clone(),
             expression: username_expression,
             bound: at_most(128),
+            withheld: true,
         },
         Row {
             case: "an over-long group name on a read of one group",
@@ -163,14 +180,22 @@ async fn a_members_expression_clause_precedes_the_bound_it_also_broke() {
             value: over_long_group_name.clone(),
             expression: username_expression,
             bound: at_most(128),
+            withheld: false,
         },
     ];
 
     for row in rows {
-        let expected = validation_errors(&[
-            clause(&row.value, row.path, &must_match(row.expression)),
-            clause(&row.value, row.path, &row.bound),
-        ]);
+        let expected = if row.withheld {
+            validation_errors(&[
+                withheld_clause(row.path, &must_match(row.expression)),
+                withheld_clause(row.path, &row.bound),
+            ])
+        } else {
+            validation_errors(&[
+                clause(&row.value, row.path, &must_match(row.expression)),
+                clause(&row.value, row.path, &row.bound),
+            ])
+        };
         let (status, payload) = call(&router, row.operation, &row.body).await;
         assert_eq!(
             (status, error_code(&payload)),
@@ -272,12 +297,9 @@ async fn two_members_each_breaking_one_rule_still_earn_a_clause_each() {
             ),
         ),
         (
-            "the username's expression",
-            clause(
-                "two words",
-                "username",
-                &must_match(r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+"),
-            ),
+            "the username's expression, stated with no value, its member being one the \
+             model marks",
+            withheld_clause("username", &must_match(r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+")),
         ),
     ] {
         assert_eq!(
