@@ -466,7 +466,7 @@ fn too_many_entities(count: usize, capacity: usize) -> String {
 
 /// The decision one call answered, read from wherever that operation reports it: a
 /// batch reports one result per request.
-fn answered_decision(operation: &str, answered: &Value) -> String {
+pub(crate) fn answered_decision(operation: &str, answered: &Value) -> String {
     let decision = if operation.starts_with("Batch") {
         &answered["results"][0]["decision"]
     } else {

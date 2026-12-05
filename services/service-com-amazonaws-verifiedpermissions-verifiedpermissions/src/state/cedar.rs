@@ -1552,6 +1552,13 @@ pub fn context_path(context: Option<&ContextDefinition>) -> &'static str {
 /// identifier supersedes — a documented success path — are not charged against
 /// it, and the count a refusal reports is the number of entities the store would
 /// hold.
+///
+/// The same reading decides which elements are CONVERTED: an element a later
+/// element with the same identifier supersedes is not processed, so none of its
+/// members is converted or weighed against a bound and no refusal can be raised
+/// about a part of the request this arm has already said it ignores. Only the
+/// surviving element of each identifier is converted, in the order the request
+/// wrote the surviving elements.
 pub fn entities_to_cedar_json(
     entities: Option<&EntitiesDefinition>,
     capacity: usize,
@@ -1583,29 +1590,44 @@ pub fn entities_to_cedar_json(
             // element is converted, and a list inside the bound converts into a
             // store of at most `capacity` entities however many elements it took to
             // write it.
-            let mut at: HashMap<(&str, &str), usize> = HashMap::new();
-            for item in items {
+            //
+            // Each identifier is recorded with its slot in that store — the order
+            // the list first names it — and with the position of the LAST element
+            // given for it, which is the one element processed for it.
+            let mut at: HashMap<(&str, &str), (usize, usize)> = HashMap::new();
+            for (index, item) in items.iter().enumerate() {
                 let slot = at.len();
                 at.entry((
                     item.identifier.entity_type.as_str(),
                     item.identifier.entity_id.as_str(),
                 ))
-                .or_insert(slot);
+                .and_modify(|(_, last)| *last = index)
+                .or_insert((slot, index));
             }
             if at.len() > capacity {
                 return Err(too_many(at.len()));
             }
-            // One slot per identifier, in the order the list first names it, each
-            // filled by every element carrying that identifier in turn — so the
-            // element the request gave LAST is the one left standing.
+            // One slot per identifier, filled by the single element that is
+            // processed for it: the one the request gave LAST. An element a later
+            // element supersedes takes no part in the request, so its members are
+            // neither converted nor weighed against a bound and cannot refuse the
+            // call — the same reading of the rule the capacity above is weighed by.
+            // The surviving elements are walked in the order the request wrote
+            // them, so a refusal names the first of THEM that breaks a bound.
             let mut out: Vec<serde_json::Value> = vec![serde_json::Value::Null; at.len()];
             for (index, item) in items.iter().enumerate() {
                 let identifier = (
                     item.identifier.entity_type.as_str(),
                     item.identifier.entity_id.as_str(),
                 );
+                let Some(&(slot, last)) = at.get(&identifier) else {
+                    continue;
+                };
+                if last != index {
+                    continue;
+                }
                 let entity = entity_item_to_cedar_json(item, index)?;
-                if let Some(slot) = at.get(&identifier).and_then(|&slot| out.get_mut(slot)) {
+                if let Some(slot) = out.get_mut(slot) {
                     *slot = entity;
                 }
             }

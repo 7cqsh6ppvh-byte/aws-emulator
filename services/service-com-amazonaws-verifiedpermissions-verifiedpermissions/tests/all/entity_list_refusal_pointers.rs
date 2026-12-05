@@ -15,12 +15,18 @@
 //! serves, reusing the harness in [`crate::harness`], and every reported pointer
 //! is resolved against the request body that was sent — which is what "the path to
 //! the specific element" means.
+//!
+//! WHICH elements can be refused at all is the second rule here: `entityList` is
+//! keyed by `identifier`, so an element a later element with the same identifier
+//! supersedes is not processed, and no bound on its members is weighed —
+//! [`a_superseded_entity_element_is_not_processed_so_refuses_nothing`].
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{self, error_code, field_list};
 use crate::is_authorized_with_token::{app_client, identity_source, sign_in, SignedIn};
+use crate::repeated_entity_identifiers::answered_decision;
 
 /// `MAX_COLLECTION_LEN` in `src/state/cedar.rs`: the most elements one collection
 /// inside an authorization request's payload may carry.
@@ -352,6 +358,224 @@ async fn an_entity_list_inside_the_bounds_is_evaluated_by_every_caller() {
                 "case {case:?} on {operation}: a list inside the bounds must be evaluated, \
                  got {status} {answered}"
             );
+        }
+    }
+}
+
+/// Permit on an ATTRIBUTE of the RESOURCE entity, so which entity the list
+/// collapses onto is readable in the ANSWER and not only in the status: the call
+/// is allowed exactly when the entity the request's resource resolves to is the
+/// one carrying the attribute.
+const PERMIT_PUBLIC_RESOURCE: &str =
+    "permit(principal, action, resource) when { resource has visibility && resource.visibility == \"public\" };";
+
+/// The item [`PERMIT_PUBLIC_RESOURCE`] allows: `id` carrying `visibility`.
+fn allowing(id: &str) -> Value {
+    let mut allowing = item(id);
+    allowing["attributes"] = json!({ "visibility": { "string": "public" } });
+    allowing
+}
+
+/// One item of `id` whose `member` breaks a bound the conversion checks.
+fn breaking(id: &str, member: &str, value: Value) -> Value {
+    let mut breaking = item(id);
+    breaking[member] = value;
+    breaking
+}
+
+/// What one list must be answered with.
+enum Answer {
+    /// Evaluated, with the surviving entities deciding `ALLOW`.
+    Allowed,
+    /// Refused 400, naming this pointer for this reason.
+    Refused {
+        /// The pointer the one `fieldList` entry must carry.
+        path: String,
+        /// The reason that entry must state.
+        reason: String,
+    },
+}
+
+/// One row: the entity list sent and the answer it must get.
+struct SupersededCase {
+    /// What the row is about, named in every assertion.
+    name: &'static str,
+    /// The `entityList` the request carries, in the order it is sent.
+    items: Vec<Value>,
+    /// What the four callers must answer it.
+    answer: Answer,
+}
+
+/// RULE: `entityList` is keyed by `identifier` and only the LAST element given for
+/// an identifier is processed, so an element a later one supersedes takes no part
+/// in the request: none of its members is converted and none of the bounds on them
+/// is weighed, and a list whose surviving elements are all well formed is evaluated
+/// however badly formed the elements they supersede are.
+///
+/// The rows span which member of the superseded element breaks a bound
+/// (`attributes`, `parents`, `tags`), which bound it breaks (a collection's length,
+/// a value's nesting depth), how many superseded elements break one, and where the
+/// superseded element sits among elements naming other identifiers. The refusing
+/// rows are the other side of the same rule: a bound broken by an element that IS
+/// processed — the last one for its identifier, or the only one for its own — still
+/// refuses the call and names that element's own position, even when a superseded
+/// element in the same list breaks a different bound. Every row is sent to each of
+/// the four operations that read an `entities` member.
+#[tokio::test]
+async fn a_superseded_entity_element_is_not_processed_so_refuses_nothing() {
+    let fixture = fixture().await;
+    harness::ok(
+        &fixture.router,
+        "CreatePolicy",
+        &json!({
+            "policyStoreId": fixture.store,
+            "definition": { "static": { "statement": PERMIT_PUBLIC_RESOURCE } },
+        }),
+    )
+    .await;
+
+    let deep = || json!({ "deep": nested_value(MAX_VALUE_DEPTH + 2) });
+    let cases: Vec<SupersededCase> = vec![
+        SupersededCase {
+            name: "an over-long attribute map on the element a later one supersedes",
+            items: vec![
+                breaking("p0", "attributes", map_of(MAX_COLLECTION_LEN + 1)),
+                allowing("p0"),
+            ],
+            answer: Answer::Allowed,
+        },
+        SupersededCase {
+            name: "an over-long parent list on a superseded element",
+            items: vec![
+                breaking("p0", "parents", parents_of(MAX_COLLECTION_LEN + 1)),
+                allowing("p0"),
+            ],
+            answer: Answer::Allowed,
+        },
+        SupersededCase {
+            name: "an over-long tag map on a superseded element",
+            items: vec![
+                breaking("p0", "tags", map_of(MAX_COLLECTION_LEN + 2)),
+                allowing("p0"),
+            ],
+            answer: Answer::Allowed,
+        },
+        SupersededCase {
+            name: "an attribute value nested past the depth bound on a superseded element",
+            items: vec![breaking("p0", "attributes", deep()), allowing("p0")],
+            answer: Answer::Allowed,
+        },
+        SupersededCase {
+            name: "a tag value nested past the depth bound on a superseded element",
+            items: vec![breaking("p0", "tags", deep()), allowing("p0")],
+            answer: Answer::Allowed,
+        },
+        SupersededCase {
+            name: "two superseded elements, each breaking a different bound",
+            items: vec![
+                breaking("p0", "attributes", map_of(MAX_COLLECTION_LEN + 1)),
+                breaking("p0", "tags", deep()),
+                allowing("p0"),
+            ],
+            answer: Answer::Allowed,
+        },
+        SupersededCase {
+            name: "a superseded element between elements naming other identifiers",
+            items: vec![
+                item("p1"),
+                breaking("p0", "attributes", map_of(MAX_COLLECTION_LEN + 1)),
+                item("p2"),
+                allowing("p0"),
+            ],
+            answer: Answer::Allowed,
+        },
+        SupersededCase {
+            name: "the surviving element of a repeated identifier breaks the bound",
+            items: vec![
+                allowing("p0"),
+                breaking("p0", "attributes", map_of(MAX_COLLECTION_LEN + 1)),
+            ],
+            answer: Answer::Refused {
+                path: "/entities/entityList/1/attributes".to_string(),
+                reason: too_many(MAX_COLLECTION_LEN + 1),
+            },
+        },
+        SupersededCase {
+            name: "a superseded element and the surviving element each break a bound",
+            items: vec![
+                breaking("p0", "tags", map_of(MAX_COLLECTION_LEN + 2)),
+                breaking("p0", "parents", parents_of(MAX_COLLECTION_LEN + 1)),
+            ],
+            answer: Answer::Refused {
+                path: "/entities/entityList/1/parents".to_string(),
+                reason: too_many(MAX_COLLECTION_LEN + 1),
+            },
+        },
+        SupersededCase {
+            name: "a superseded element breaks a bound and another identifier's only \
+                   element breaks one too",
+            items: vec![
+                breaking("p0", "attributes", map_of(MAX_COLLECTION_LEN + 2)),
+                allowing("p0"),
+                breaking("p1", "tags", deep()),
+            ],
+            answer: Answer::Refused {
+                path: "/entities/entityList/2/tags".to_string(),
+                reason: too_deep(),
+            },
+        },
+    ];
+
+    for case in &cases {
+        for (operation, body) in bodies(&fixture, &case.items) {
+            let (status, answered) = harness::call(&fixture.router, operation, &body).await;
+            let name = case.name;
+            match &case.answer {
+                Answer::Allowed => {
+                    assert_eq!(
+                        status, 200,
+                        "case {name:?} on {operation}: the superseded element must take no \
+                         part in the request, got {status} {answered}"
+                    );
+                    let decision = answered_decision(operation, &answered);
+                    assert_eq!(
+                        decision, "ALLOW",
+                        "case {name:?} on {operation}: expected the surviving element to \
+                         decide ALLOW, got {decision:?} in {answered}"
+                    );
+                }
+                Answer::Refused { path, reason } => {
+                    assert_eq!(
+                        status, 400,
+                        "case {name:?} on {operation}: an element that IS processed broke a \
+                         bound, so the call must be refused, got {status} {answered}"
+                    );
+                    assert_eq!(
+                        error_code(&answered),
+                        "ValidationException",
+                        "case {name:?} on {operation}: expected the ValidationException code, \
+                         got {answered}"
+                    );
+                    let fields = field_list(&answered);
+                    assert_eq!(
+                        fields.len(),
+                        1,
+                        "case {name:?} on {operation}: expected one fieldList entry, got \
+                         {fields:?}"
+                    );
+                    let (reported_path, reported_reason) = &fields[0];
+                    assert_eq!(
+                        reported_path, path,
+                        "case {name:?} on {operation}: expected the refusal to name the \
+                         processed element at {path:?}, got {reported_path:?}"
+                    );
+                    assert!(
+                        reported_reason.contains(reason),
+                        "case {name:?} on {operation}: expected the reason to state \
+                         {reason:?}, got {reported_reason:?}"
+                    );
+                }
+            }
         }
     }
 }
