@@ -164,11 +164,8 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
                 uri: uri.clone(),
                 payload: Payload::Raw("not a documentation set"),
                 refusal: (400, BAD_REQUEST),
-                // The collection also reports a location-only row for every documentable
-                // entity of the API nothing documents (the API itself and each of its
-                // models), so the listing read is the slice the accepted write below
-                // lands in: the parts documenting a METHOD, of which this API has none
-                // until that write.
+                // The listing read is the slice the accepted write below lands in: the
+                // parts documenting a METHOD, of which this API has none until that write.
                 listings: vec![format!("{uri}?type=METHOD")],
                 accepted: Some((
                     uri,

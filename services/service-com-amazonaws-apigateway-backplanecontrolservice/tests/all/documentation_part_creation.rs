@@ -117,9 +117,8 @@ async fn get_part(gateway: &Gateway, api: &str, id: &str) -> Answer {
 /// modelled 200. The page size is the documented maximum, so one page holds every part a
 /// case created.
 ///
-/// The location-only rows the listing also reports for the API's documentable entities
-/// carry no id — nothing created them — so they are skipped: these cases assert over the
-/// STORED parts.
+/// Every reported part was created for the API, so each carries the id the service minted
+/// for it — asserted here rather than skipped.
 async fn listed_ids(gateway: &Gateway, api: &str, case: &str) -> Vec<String> {
     let answer = gateway
         .call(
@@ -135,7 +134,6 @@ async fn listed_ids(gateway: &Gateway, api: &str, case: &str) -> Vec<String> {
     );
     page_items(&answer.body, case)
         .iter()
-        .filter(|item| item["id"].as_str().is_some())
         .map(|item| string_member(item, "id", case))
         .collect()
 }

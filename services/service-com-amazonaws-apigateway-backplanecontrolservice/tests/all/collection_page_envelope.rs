@@ -176,13 +176,9 @@ async fn stand_up(gateway: &Gateway, collection: &str, count: usize) -> Listing 
                 cursors.push(format!("QUERY_PARAMETER:q{index:03}:/items:GET:"));
             }
             Listing {
-                // The documentation-part collection of an API also reports a location-only
-                // row for every documentable entity nothing documents yet — the API itself
-                // and each of its models — so it never holds nothing, exactly as a REST
-                // API's models never do. The listing a row stands up is therefore narrowed
-                // to the entity type the parts it creates document, which no such row
-                // carries: a row that asks for `count` elements gets a collection of
-                // exactly that many, the empty one included.
+                // The listing a row stands up is narrowed to the entity type the parts it
+                // creates document, so a row that asks for `count` elements gets a
+                // collection of exactly that many, the empty one included.
                 uri: format!("/restapis/{api}/documentation/parts?type=QUERY_PARAMETER"),
                 cursors,
                 cursor_is_the_elements_address: true,
@@ -509,20 +505,6 @@ async fn documentation_parts_are_ordered_by_the_entity_each_documents_and_cursor
 
     let gateway = Gateway::new();
     let (api, _root) = create_api(&gateway, "documentation-part-order").await;
-    // The collection also reports a location-only row for every documentable entity of the
-    // API nothing documents, so the models the API is CREATED with are removed first: the
-    // rows below then document every entity it has left (the API itself), and the walk is
-    // over the parts the table created and nothing else.
-    for name in crate::models::default_model_names() {
-        let answer = gateway
-            .call("DELETE", &format!("/restapis/{api}/models/{name}"), None)
-            .await;
-        assert_eq!(
-            answer.status, 202,
-            "case DeleteModel({name}): expected 202, got {} with {:?}",
-            answer.status, answer.body
-        );
-    }
     let uri = format!("/restapis/{api}/documentation/parts");
     for (location, cursor) in collection {
         created(

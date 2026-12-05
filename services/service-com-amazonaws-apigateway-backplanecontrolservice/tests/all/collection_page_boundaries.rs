@@ -40,15 +40,16 @@ async fn listed(gateway: &Gateway, uri: &str, case: &str) -> Answer {
     answer
 }
 
-/// `CreateDocumentationPart` for `location`, asserting the modelled 201.
-async fn created_part(gateway: &Gateway, api: &str, location: Value, description: &str) {
+/// `CreateDocumentationPart` for `location` with the content map `properties` sent
+/// verbatim, asserting the modelled 201.
+async fn created_part_with(gateway: &Gateway, api: &str, location: Value, properties: &str) {
     let answer = gateway
         .call(
             "POST",
             &format!("/restapis/{api}/documentation/parts"),
             Some(json!({
                 "location": location,
-                "properties": json!({ "description": description }).to_string(),
+                "properties": properties,
             })),
         )
         .await;
@@ -57,6 +58,13 @@ async fn created_part(gateway: &Gateway, api: &str, location: Value, description
         "case CreateDocumentationPart({location:?}): expected 201, got {} with {:?}",
         answer.status, answer.body
     );
+}
+
+/// `CreateDocumentationPart` for `location` documented by `description`, asserting the
+/// modelled 201.
+async fn created_part(gateway: &Gateway, api: &str, location: Value, description: &str) {
+    let properties = json!({ "description": description }).to_string();
+    created_part_with(gateway, api, location, &properties).await;
 }
 
 /// The five location members of each part on a page, in page order, joined the way a
@@ -109,12 +117,10 @@ async fn a_collection_that_holds_no_element_reports_the_empty_page_member() {
             format!("/restapis/{api}/requestvalidators"),
         ),
         (
-            // The documentation-part collection of an API is never empty — it reports a
-            // location-only row for every documentable entity nothing documents yet, and
-            // an API is created holding some — so the row reads it narrowed to an entity
-            // type this API has none of.
+            // An API is created documenting nothing, so its documentation-part collection
+            // holds no element until a part is written for one of its entities.
             "GetDocumentationParts",
-            format!("/restapis/{api}/documentation/parts?type=AUTHORIZER"),
+            format!("/restapis/{api}/documentation/parts"),
         ),
         (
             "GetDocumentationVersions",
@@ -169,12 +175,12 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
     let gateway = Gateway::new();
     let (api, _root) = create_api(&gateway, "documentation-part-window").await;
 
-    // One API documented at four entity types, created in an order that is not the order
-    // the collection reports them in. Their addresses — `type:name:path:method:statusCode`
-    // — sort API::::, METHOD::/pets:GET:, MODEL:Pet:::, RESOURCE::/pets::, and the
-    // collection also reports a location-only row for each documentable entity nothing
-    // documents — the two models every API is created with, MODEL:Empty::: and
-    // MODEL:Error:::, which sort between the METHOD and MODEL:Pet::: parts.
+    // One API documented at four entity types plus one record written without content,
+    // created in an order that is not the order the collection reports them in. Their
+    // addresses — `type:name:path:method:statusCode` — sort API::::,
+    // METHOD::/pets:GET:, MODEL:Pet:::, RESOURCE::/owners:: and RESOURCE::/pets::, and
+    // nothing else is reported: the collection holds the parts that were created for the
+    // API, not the entities a caller could document.
     for (location, description) in [
         (json!({ "type": "MODEL", "name": "Pet" }), "pet model"),
         (json!({ "type": "RESOURCE", "path": "/pets" }), "the pets"),
@@ -186,6 +192,15 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
     ] {
         created_part(&gateway, &api, location, description).await;
     }
+    // The record with an EMPTY content map, which is what `locationStatus=UNDOCUMENTED`
+    // selects out of the parts the API holds.
+    created_part_with(
+        &gateway,
+        &api,
+        json!({ "type": "RESOURCE", "path": "/owners" }),
+        "{}",
+    )
+    .await;
 
     // Rows are `(query, the addresses the page reports, the cursor it carries on at)`.
     // They span the page sizes a limited read cuts the collection at, each filter the
@@ -200,31 +215,30 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
         (
             "limit=2",
             vec!["API::::", "METHOD::/pets:GET:"],
-            Some("MODEL:Empty:::"),
+            Some("MODEL:Pet:::"),
         ),
         (
             "limit=3",
-            vec!["API::::", "METHOD::/pets:GET:", "MODEL:Empty:::"],
-            Some("MODEL:Error:::"),
+            vec!["API::::", "METHOD::/pets:GET:", "MODEL:Pet:::"],
+            Some("RESOURCE::/owners::"),
         ),
         (
             "limit=4",
             vec![
                 "API::::",
                 "METHOD::/pets:GET:",
-                "MODEL:Empty:::",
-                "MODEL:Error:::",
+                "MODEL:Pet:::",
+                "RESOURCE::/owners::",
             ],
-            Some("MODEL:Pet:::"),
+            Some("RESOURCE::/pets::"),
         ),
         (
             "limit=6",
             vec![
                 "API::::",
                 "METHOD::/pets:GET:",
-                "MODEL:Empty:::",
-                "MODEL:Error:::",
                 "MODEL:Pet:::",
+                "RESOURCE::/owners::",
                 "RESOURCE::/pets::",
             ],
             None,
@@ -233,21 +247,17 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
         (
             "limit=1&position=MODEL:Pet:::",
             vec!["MODEL:Pet:::"],
-            Some("RESOURCE::/pets::"),
+            Some("RESOURCE::/owners::"),
         ),
         (
             "limit=2&position=METHOD::/pets:GET:",
-            vec!["METHOD::/pets:GET:", "MODEL:Empty:::"],
-            Some("MODEL:Error:::"),
+            vec!["METHOD::/pets:GET:", "MODEL:Pet:::"],
+            Some("RESOURCE::/owners::"),
         ),
         // Narrowed first, then cut: a filtered listing reports the parts of the entities
         // it names and nothing else, even where another entity's part sorts among them.
         ("type=METHOD", vec!["METHOD::/pets:GET:"], None),
-        (
-            "type=MODEL&limit=1",
-            vec!["MODEL:Empty:::"],
-            Some("MODEL:Error:::"),
-        ),
+        ("type=MODEL&limit=1", vec!["MODEL:Pet:::"], None),
         (
             "path=/pets&limit=1",
             vec!["METHOD::/pets:GET:"],
@@ -266,9 +276,12 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
         ),
         (
             "locationStatus=UNDOCUMENTED",
-            vec!["MODEL:Empty:::", "MODEL:Error:::"],
+            vec!["RESOURCE::/owners::"],
             None,
         ),
+        // An entity type no part of this API documents: the listing reports nothing for
+        // the entities the API holds under that type.
+        ("type=AUTHORIZER", vec![], None),
     ];
 
     for (query, addresses, cursor) in &rows {

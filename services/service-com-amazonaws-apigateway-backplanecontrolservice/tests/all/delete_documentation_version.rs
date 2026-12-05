@@ -167,12 +167,9 @@ async fn a_deleted_documentation_version_is_gone_and_its_siblings_are_untouched(
          with {:?}",
         parts.status, parts.body
     );
-    // The stored part is the one carrying an id: the listing also reports a location-only
-    // row for every documentable entity of the API nothing documents.
-    let stored = page_items(&parts.body, "the API whose parts must survive")
-        .into_iter()
-        .filter(|item| item["id"].as_str().is_some())
-        .count();
+    // The listing reports the parts created for the API and nothing else, so counting its
+    // page counts the stored parts.
+    let stored = page_items(&parts.body, "the API whose parts must survive").len();
     assert_eq!(
         stored, 1,
         "case the API whose parts must survive: expected the documentation part to remain, \

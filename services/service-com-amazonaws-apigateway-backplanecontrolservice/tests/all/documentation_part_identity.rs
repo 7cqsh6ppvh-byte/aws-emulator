@@ -698,13 +698,9 @@ async fn the_documented_collection_reports_one_item_per_entity() {
         )
         .await;
     let listed = page_items(&answer.body, "the documented collection");
-    // The collection also reports a location-only row for every documentable entity of
-    // the API nothing documents — a part that was never created, so it carries no id —
-    // and the rows below are about the STORED parts.
-    let items: Vec<&Value> = listed
-        .iter()
-        .filter(|item| item["id"].as_str().is_some())
-        .collect();
+    // The collection reports the parts created for the API and nothing else, each with the
+    // id the service minted for it.
+    let items: Vec<&Value> = listed.iter().collect();
     assert_eq!(
         items.len(),
         rows.len(),

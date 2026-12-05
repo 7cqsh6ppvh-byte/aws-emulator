@@ -203,9 +203,8 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
 
 /// The ids `GetDocumentationParts` reports for `api`, in the order it reports them.
 ///
-/// The listing also reports a location-only row for every documentable entity nothing has
-/// documented yet — a part that was never created, so it carries no id — and those rows
-/// are skipped here: what these cases assert over is the set of STORED parts.
+/// Every reported part was created for the API, so each carries the id the service minted
+/// for it — asserted here, so a case that compares id sets never silently skips a row.
 async fn listed_ids(gateway: &Gateway, api: &str, case: &str) -> Vec<String> {
     let answer = gateway
         .call(
@@ -221,7 +220,6 @@ async fn listed_ids(gateway: &Gateway, api: &str, case: &str) -> Vec<String> {
     );
     page_items(&answer.body, case)
         .iter()
-        .filter(|item| item["id"].as_str().is_some())
         .map(|item| string_member(item, "id", case))
         .collect()
 }
