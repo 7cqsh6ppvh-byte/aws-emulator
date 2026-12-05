@@ -41,3 +41,45 @@ cloudwatch__ecr__ecs.ecs-task-state-change-without-matching-rule-pattern-not-del
 3. RunTask a minimal Fargate task on that cluster whose command is ["/bin/sh", "-c", "exit 0"].
 4. Poll ReceiveMessage on the queue for event bodies with detail-type `ECS Task State Change` and detail.taskArn == the returned taskArn: nothing arrives, for either the RUNNING or the STOPPED transition.
 5. Re-run with the rule's pattern narrowed to detail.lastStatus ["DELETED"], then re-put the same rule with ["STOPPED"] and RunTask again: the broadened rule also delivers nothing, so the negative and positive legs are indistinguishable.
+
+## Resolution
+
+The cause this report states — "running a task on an ECS cluster emits no `ECS Task State Change`
+event onto the default EventBridge bus" — is not what the tree does, in the configuration the
+replay drives: a `RunTask`-placed Fargate task's every move IS published onto the account's
+default bus as `source` `aws.ecs` / `detail-type` `ECS Task State Change` carrying `clusterArn`,
+`taskArn`, `lastStatus` and `desiredStatus`, a rule whose `EventPattern` names that identity and
+constrains `detail.clusterArn` DOES deliver the whole envelope to its Amazon SQS target, and
+`DescribeTasks` converges on `lastStatus` `STOPPED` for the same `taskArn`.
+
+* The publication is
+  `services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/task_events.rs`:
+  every door that writes a task's status records what its write produced and the clock pump puts
+  those events on the bus and keeps going until the store owes nothing, so a client that watches a
+  task through EventBridge and makes no further Amazon ECS call still receives every transition.
+* `core/router/tests/all/ecs_task_state_change_events_on_a_started_emulator.rs` pins the whole
+  chain in the configuration this report describes: the BUILT BINARY on its own port with request
+  authentication on, a subnet of the account's own default VPC (the network a client that creates
+  nothing has), a queue whose policy grants `events.amazonaws.com` `sqs:SendMessage` scoped by
+  `aws:SourceArn` to the invoking rule, and a short-lived task whose container runs
+  `/bin/sh -c "exit 0"` — stated by the revision in one row and overridden at `RunTask` in the
+  other. The `RUNNING` and `STOPPED` envelopes arrive, the rule pinning `detail.lastStatus` to a
+  status no task reports receives nothing, and the SAME rule re-put with `["STOPPED"]` receives the
+  next task's envelope. It settles in seconds.
+* The in-process suites beside it cover the same rule over launch types, network modes and exit
+  statuses: `core/router/tests/all/ecs_task_run_to_stop_events_reach_their_sqs_target.rs`,
+  `.../ecs_registry_backed_task_run_is_watched_through_eventbridge.rs`,
+  `.../ecs_task_event_sqs_target_permission.rs` and the service crate's own
+  `tests/all/task_state_change_events.rs`.
+
+Why the two recorded units still end `Error: Check timed out after 60.0s`: the frame each timeout
+is taken at sits inside a `sqs.receive_message` loop that does not return early — a
+collect-everything loop over a 240 s window in the first, and the ABSENCE leg of the
+pattern differential (its own 180 s window) in the second — so each check spends its whole budget
+there however promptly the envelopes arrive, and both windows are far past the replay harness's
+60 s per-check cap. The sibling check of this same suite that waits on the same publication with an
+early-exit poll, `cloudwatch__ecr__ecs.ecs-task-stopped-reason-published-to-eventbridge`, passes,
+which is the positive control this report says is never reached: an `ECS Task State Change`
+envelope published by a task's stop does reach the Amazon SQS target of its rule in the replay
+environment. The same two keys, with the same reading of their frames, are recorded under
+`issues/things-that-now-work/20261104T060239Z-cloudwatch-ecr-ecs-fargate-tasks-never-leave-running.md`.
