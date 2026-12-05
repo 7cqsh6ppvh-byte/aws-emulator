@@ -147,7 +147,17 @@ pub struct DestinationConfiguration {
     pub lookup_table_configuration: Option<LookupTableConfiguration>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#S3Configuration")]
+// `roleArn` carries `skip_validation` because the role of a DESTINATION is not reported at the
+// position the model nests it in: the service binds the destinations a scheduled-query write
+// states to a list of auth configurations and reports a violation of one at the element member
+// that holds it, and it holds the role to the published IAM-role-ARN class the model declares no
+// expression for as well as to the length floor it does declare — both in one refusal. The whole
+// rule is `crate::state::destination_role_arn_refusal`, applied by the writers of this structure;
+// every other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#S3Configuration",
+    skip_validation = ["roleArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct S3Configuration {
     pub destination_identifier: String,
@@ -156,7 +166,14 @@ pub struct S3Configuration {
     pub kms_key_id: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#LookupTableConfiguration")]
+// `roleArn` carries `skip_validation` for the reason given on [`S3Configuration`]: a
+// destination's role is reported at the auth-configuration element that holds it and is held to
+// the published IAM-role-ARN class, which `crate::state::destination_role_arn_refusal` owns for
+// every destination a scheduled-query write states.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#LookupTableConfiguration",
+    skip_validation = ["roleArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct LookupTableConfiguration {
     pub table_name: String,

@@ -267,6 +267,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "Configuration for where to deliver query results": the role each destination this
+        // write states delivers under is held to the published role class and to the length its
+        // shape floors it at, on the rule the create applies
+        // ([`crate::state::destination_role_arn_refusal`]), so a destination the create refuses
+        // cannot be written over the one the query already delivers to.
+        if let Some(message) =
+            crate::state::destination_role_arn_refusal(input.destination_configuration.as_ref())
+        {
+            return Err(
+                UpdateScheduledQueryErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         // A map's KEYS are the one constrained leaf the validating walk does not judge, so this
         // write holds them to the key shape's own constraints
         // ([`crate::service::element_constraints::outside_map_key_constraints`]), the same way the create does — so a tag

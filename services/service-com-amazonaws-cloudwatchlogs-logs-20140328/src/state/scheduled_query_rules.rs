@@ -6,10 +6,13 @@
 //!
 //! Four rules live here:
 //!
-//! * `executionRoleArn` ("The ARN of the IAM role that grants permissions to execute the query")
-//!   must be an IAM ROLE ARN, which the service's own request validator holds as a regular
-//!   expression ([`EXECUTION_ROLE_ARN_PATTERN`]) and states as the member-constraint refusal
-//!   every other parameter outside its constraint is stated with;
+//! * every IAM ROLE ARN a write states must be one ([`ROLE_ARN_PATTERN`], the class the
+//!   service's own request validator holds a role to), which is stated as the member-constraint
+//!   refusal every other parameter outside its constraint is stated with: for
+//!   `executionRoleArn` ("The ARN of the IAM role that grants permissions to execute the
+//!   query") at that member ([`execution_role_arn_refusal`]), and for the role each
+//!   DESTINATION delivers under at the auth-configuration element that carries it
+//!   ([`destination_role_arn_refusal`]);
 //! * `scheduleExpression` ("A cron expression that defines when the scheduled query runs. The
 //!   expression uses standard cron syntax and supports minute-level precision") must PARSE as a
 //!   schedule — a six-field `cron(...)`, read field by field by the `cron` crate, or a
@@ -33,23 +36,27 @@ use super::ComAmazonawsCloudwatchlogsLogs20140328State as State;
 /// The member both writes of a scheduled query name its executing role in.
 pub const EXECUTION_ROLE_ARN_MEMBER: &str = "executionRoleArn";
 
-/// The expression a scheduled query's `executionRoleArn` must satisfy, as the SERVICE publishes
-/// it for that member: an IAM role ARN of one of the AWS partitions, with the empty Region an
+/// The expression every IAM ROLE ARN a scheduled-query write states must satisfy, as the
+/// SERVICE publishes it: an IAM role ARN of one of the AWS partitions, with the empty Region an
 /// IAM ARN carries, a 12-digit account id and a `role/` resource part naming the role.
+///
+/// Held by `executionRoleArn` — "The ARN of the IAM role that grants permissions to execute the
+/// query" — and by the role of each destination the write delivers results under, which the
+/// model declares no expression for at all; it is one class because it is one kind of value, so
+/// a role one of those members takes is a role the others take.
 ///
 /// Stated UNANCHORED, which is the form this service's pattern-rendering rule states for an
 /// expression AWS publishes (see `requirement` in `crate::service`), and the ONE definition the
 /// refusal's text and the check itself both read — so the constraint a request is held to cannot
 /// drift from the constraint the refusal states.
-pub const EXECUTION_ROLE_ARN_PATTERN: &str =
+pub const ROLE_ARN_PATTERN: &str =
     r"arn:(?:aws|aws-cn|aws-us-gov|aws-iso-{0,1}[a-z]{0,1}):iam::([0-9]{12}):role\/(.+)";
 
-/// [`EXECUTION_ROLE_ARN_PATTERN`] compiled once. A `@pattern` is satisfied by a value the
+/// [`ROLE_ARN_PATTERN`] compiled once. A `@pattern` is satisfied by a value the
 /// expression MATCHES, which for an unanchored expression is a value it matches anywhere in,
 /// exactly as the service's own validator applies it.
-static EXECUTION_ROLE_ARN: std::sync::LazyLock<::regex::Regex> = std::sync::LazyLock::new(|| {
-    ::regex::Regex::new(EXECUTION_ROLE_ARN_PATTERN)
-        .expect("the published executionRoleArn expression compiles")
+static ROLE_ARN: std::sync::LazyLock<::regex::Regex> = std::sync::LazyLock::new(|| {
+    ::regex::Regex::new(ROLE_ARN_PATTERN).expect("the published role ARN expression compiles")
 });
 
 /// The refusal message for an `executionRoleArn` that is not an IAM role ARN, or `None` for one
@@ -59,12 +66,97 @@ static EXECUTION_ROLE_ARN: std::sync::LazyLock<::regex::Regex> = std::sync::Lazy
 /// ([`super::validation_message`]) — the member that failed and the expression it failed, and
 /// nothing of the value submitted there.
 pub fn execution_role_arn_refusal(role_arn: &str) -> Option<String> {
-    (!EXECUTION_ROLE_ARN.is_match(role_arn)).then(|| {
+    (!ROLE_ARN.is_match(role_arn)).then(|| {
         super::validation_message(
             EXECUTION_ROLE_ARN_MEMBER,
-            &format!("Member must satisfy regular expression pattern: {EXECUTION_ROLE_ARN_PATTERN}"),
+            &crate::service::pattern_requirement(ROLE_ARN_PATTERN),
         )
     })
+}
+
+/// The member a scheduled-query write reports a violation of a DESTINATION's role at: the
+/// service binds the destinations one write states to a LIST of auth configurations, one element
+/// per destination, and the role is a member of that element — so the position is
+/// `destinationAuthConfigurations.<position>.member.roleArn`, which is how a member of a
+/// structure nested in a list is spelled (a ONE-BASED position and the element step, the form
+/// `service_common::validation_message::api_parameter_path` folds back into an index).
+///
+/// It is NOT the path the model nests the role at (`destinationConfiguration`'s own
+/// sub-structures): the role that authorizes a delivery is bound to the auth configuration of
+/// the destination it delivers to, and that is the position the service reports and a caller
+/// corrects its request at.
+pub const DESTINATION_AUTH_CONFIGURATIONS_MEMBER: &str = "destinationAuthConfigurations";
+
+/// The member a clause about the role of the `position`-th destination of a write names,
+/// counted as the validating walk counts a list's elements: from one.
+fn destination_role_arn_member(position: usize) -> String {
+    format!("{DESTINATION_AUTH_CONFIGURATIONS_MEMBER}.{position}.member.roleArn")
+}
+
+/// The characters a role ARN must hold at least: the `@length` the model declares on `RoleArn`
+/// (`smithy_query(query="shape",shape="RoleArn")`, min 1), which every member carrying a role
+/// targets. Applied here for a DESTINATION's role, whose member carries `skip_validation`
+/// (`crate::ops::types::S3Configuration`) because the service reports it at another position
+/// than the model nests it at and holds it to the role class as well as to this floor.
+pub const MIN_ROLE_ARN_CHARS: i64 = 1;
+
+/// The refusal message for the destination configuration `configuration` — the roles the
+/// destinations a write states deliver results under — or `None` when every one of them is a
+/// role the service takes, which includes a write that states no destination at all.
+///
+/// Each role is held to BOTH of the constraints the service holds a destination's role to: the
+/// published role class ([`ROLE_ARN_PATTERN`]) and the length floor its shape declares
+/// ([`MIN_ROLE_ARN_CHARS`]). A value can fail both, and every violation of every role is
+/// reported in ONE refusal — the envelope counting them — each clause naming the
+/// auth-configuration element it is about ([`destination_role_arn_member`]).
+///
+/// Shared by the two writes of a scheduled query, so a destination the create refuses cannot be
+/// written by the update.
+pub fn destination_role_arn_refusal(
+    configuration: Option<&crate::ops::types::DestinationConfiguration>,
+) -> Option<String> {
+    let configuration = configuration?;
+    // One auth configuration per destination the write states, in the order
+    // `DestinationConfiguration` declares them, so the element a clause names is the position of
+    // that destination in the request.
+    let roles = [
+        configuration
+            .s3_configuration
+            .as_ref()
+            .map(|s3| s3.role_arn.as_str()),
+        configuration
+            .lookup_table_configuration
+            .as_ref()
+            .map(|table| table.role_arn.as_str()),
+    ];
+    let clauses: Vec<String> = roles
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .flat_map(|(index, role_arn)| {
+            let member = destination_role_arn_member(index.saturating_add(1));
+            role_arn_requirements(role_arn)
+                .into_iter()
+                .map(move |requirement| crate::service::clause_at(&member, &requirement))
+        })
+        .collect();
+    ::service_common::validation_message::envelope_over(&clauses)
+}
+
+/// Every requirement `role_arn` fails as an IAM role ARN, in the order the service states them:
+/// the class the value has to come from first, then the length its shape floors it at — so a
+/// value that fails both is reported with both, in that order.
+fn role_arn_requirements(role_arn: &str) -> Vec<String> {
+    let mut requirements = Vec::new();
+    if !ROLE_ARN.is_match(role_arn) {
+        requirements.push(crate::service::pattern_requirement(ROLE_ARN_PATTERN));
+    }
+    if i64::try_from(role_arn.chars().count()).unwrap_or(i64::MAX) < MIN_ROLE_ARN_CHARS {
+        requirements.push(::service_common::validation_message::requirement(
+            ::smithy_server_runtime::ViolationKind::MinLength(MIN_ROLE_ARN_CHARS),
+        ));
+    }
+    requirements
 }
 
 /// The member the four operations addressed by a scheduled-query identifier STATE a clause
@@ -464,7 +556,7 @@ pub fn effective_end_time_offset(stated: Option<i64>) -> Option<i64> {
 mod tests {
     use super::{
         effective_end_time_offset, execution_role_arn_refusal, schedule_expression_refusal,
-        schedule_of, DEFAULT_END_TIME_OFFSET_SECONDS, EXECUTION_ROLE_ARN_PATTERN,
+        schedule_of, DEFAULT_END_TIME_OFFSET_SECONDS, ROLE_ARN_PATTERN,
     };
 
     /// The PERIOD of a schedule is the gap between the instants it names, whatever instant it
@@ -616,7 +708,7 @@ mod tests {
                     format!(
                         "1 validation error detected: Value at 'executionRoleArn' failed to \
                          satisfy constraint: Member must satisfy regular expression pattern: \
-                         {EXECUTION_ROLE_ARN_PATTERN}"
+                         {ROLE_ARN_PATTERN}"
                     ),
                     "case {case:?}: the refusal states the member and the expression"
                 );

@@ -222,6 +222,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "Configuration for where to deliver query results": the role each destination the
+        // request states delivers under is the same kind of value the executing role is, so it
+        // is held to the role class the service publishes as well as to the length its shape
+        // floors it at — every violation of every destination's role in ONE refusal, at the
+        // auth-configuration element that carries it
+        // ([`crate::state::destination_role_arn_refusal`]) — before anything is stored.
+        if let Some(message) =
+            crate::state::destination_role_arn_refusal(input.destination_configuration.as_ref())
+        {
+            return Err(
+                CreateScheduledQueryErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         // "A cron expression that defines when the scheduled query runs": a value that does not
         // PARSE as a schedule — neither a six-field `cron(...)` nor a `rate(...)` — schedules
         // nothing, so it is refused with the sentence naming the expected format BEFORE anything
