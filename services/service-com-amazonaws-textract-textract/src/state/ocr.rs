@@ -1657,12 +1657,27 @@ impl Ink {
         Ok(lines)
     }
 
-    /// How much ink this page carries in all: the sum of every pixel's own strength.
+    /// How much ink this page carries in all: the ink of the pixels that are part of a MARK,
+    /// which is the ink any reading of the page could name ([`INK_FLOOR`]).
+    ///
+    /// The floor is the one the segmentation reads the page's marks through, so what a
+    /// reading is measured against is the ink it could have accounted for. A pixel under that
+    /// floor belongs to no mark and is named by no reading, and a page whose GROUND lies a
+    /// fraction of the way from its own level towards its ink — a sheet of its own tone
+    /// standing on a frame of another, a photograph lit unevenly, a scan of tinted stock —
+    /// carries that fraction over the whole of its area: counting it would measure every
+    /// reading of such a page against ink no mark on it holds, and the shares a reading has
+    /// to stand at to be the page's own ([`MIN_ALTERNATIVE_READING`], [`SETTLED_READING`])
+    /// would then report the tone the page's marks stand on as a page nothing could read.
     ///
     /// The same pixels carry the same ink whichever turn they are read at, which is what
     /// lets [`PageRead::strength`] compare two readings of one page.
     fn total_ink(&self) -> f32 {
-        self.ink.iter().map(|ink| f32::from(*ink) / 255.0).sum()
+        self.ink
+            .iter()
+            .map(|ink| f32::from(*ink) / 255.0)
+            .filter(|strength| *strength >= INK_FLOOR)
+            .sum()
     }
 
     /// How much ink the rectangle of `glyph` carries.
