@@ -66,11 +66,16 @@
 //! `services/service-com-amazonaws-codebuild-codebuild-20161006/src/service/unreadable_body.rs`
 //! separates a deserialization refusal from a constraint one.
 //!
-//! The body's own TOP level is read, then this layer's own item bound above is applied, and
-//! only then the members of each ITEM of a batch, which is as deep as this service's inputs
-//! nest: a member `Schema` carries its target's KIND but not its target's schema, so the one
-//! pairing of a list member to its item shape is stated here ([`item_schema`]) rather than
-//! walked generically, and anything nested deeper is left to the codec.
+//! The body is walked ONCE for an unreadable value, in the order its own text declares it at
+//! every depth ([`unreadable_value`]): a batch member's items are read where the batch itself
+//! is declared, so the value a refusal names is the one the request stated first whichever
+//! depth it sits at. This layer's own item bound above decides only whether a batch's items
+//! are read at all — a batch past it is never walked — so a call asking for more work than is
+//! served is still refused for its size rather than for anything its items carry. The members
+//! of an item are as deep as this service's inputs nest: a member `Schema` carries its
+//! target's KIND but not its target's schema, so the one pairing of a list member to its item
+//! shape is stated here ([`item_schema`]) rather than walked generically, and anything nested
+//! deeper is left to the codec.
 //!
 //! # IAM decides before any of it
 //!
@@ -394,23 +399,21 @@ fn addressed<'d>(
     Some((key, input, members))
 }
 
-/// This layer's refusal of a request already read, in the order the passes are stated.
+/// This layer's refusal of a request already read, in the order the refusals are stated.
 fn refusal_of(input: &Schema, members: &Document) -> Option<Refusal> {
+    // The work one call may ask for is decided from the COUNT of a batch member, which is
+    // read off the member and not out of its items — so it is known before any item is
+    // read, and a batch past it is walked by nothing below.
+    let within_the_bound = !asks_for_more_items_than_served(input, members);
     // A value that never became a value comes first: a member of the wrong JSON type is
-    // not a member carrying nothing. The body's own top level is all this pass reads, so
-    // the bound below is still decided before any ITEM of a batch is looked at.
-    if let Some(unreadable) = unreadable_top_level_member(input, members) {
+    // not a member carrying nothing. One walk of the body in its own order, so the value
+    // named is the one the request carried first at whichever depth it sits
+    // ([`unreadable_value`]).
+    if let Some(unreadable) = unreadable_value(input, members, within_the_bound) {
         return Some(unreadable);
     }
-    // Then the work one call may ask for, before any item of it is read: the count of a
-    // batch member is read off the member, not out of its items.
-    if asks_for_more_items_than_served(input, members) {
+    if !within_the_bound {
         return Some(Refusal::UnhandledInternalFailure);
-    }
-    // Only then the items themselves, which is work this call has been admitted to ask
-    // for: a batch past the bound above is never walked.
-    if let Some(unreadable) = unreadable_item_member(input, members) {
-        return Some(unreadable);
     }
     unset_member_refusal(input, members)
 }
@@ -533,47 +536,50 @@ fn instant_format(member: &Schema) -> Format {
     }
 }
 
-/// The first value of the body's own TOP level the member it is bound to cannot be read
-/// from, as the refusal it earns.
+/// The first value the request carries that the member it is bound to cannot be read from, as
+/// the refusal it earns — at the body's own top level and inside a batch item alike.
 ///
-/// FIRST is the order the request CARRIES its members in ([`declared_members`]), which is the
-/// order the codec itself reads them in — so the value a refusal names is the one the request
-/// stated first, whatever the keys spell.
+/// FIRST is the order the request CARRIES its values in ([`declared_members`]), which is the
+/// order the codec itself reads them in: ONE walk of the body, so a value nested in a batch
+/// item is judged where that batch is declared rather than after every member of the body's
+/// top level. A body whose first unreadable value sits in an item is therefore refused for
+/// that value even when a member declared after the batch is unreadable too — the codec,
+/// reading the body in its own order, would have stopped at the item first. A key naming no
+/// member of the shape it is read against is ignored, exactly as the codec ignores it.
 ///
-/// One of the two unreadable passes, and the one that reads nothing inside a batch: it
-/// judges each member of the body against the member's own shape, which is what the item
-/// bound ([`asks_for_more_items_than_served`]) needs decided before it reads a batch's
-/// length. A key naming no member of the shape it is read against is ignored, exactly as
-/// the codec ignores it.
-fn unreadable_top_level_member(input: &Schema, members: &Document) -> Option<Refusal> {
+/// `into_items` is whether the items of a batch are read at all: walking them is per-item
+/// work, so it is asked only for a call within the bound on how much work one call may ask for
+/// ([`asks_for_more_items_than_served`]), and a batch past that bound is refused for its size
+/// without any of its items being looked at.
+fn unreadable_value(input: &Schema, members: &Document, into_items: bool) -> Option<Refusal> {
     declared_members(input, members).find_map(|(member, held)| {
-        (!reads_into(member, held)).then(|| Refusal::Unreadable(unexpected_json_type(held)))
+        if !reads_into(member, held) {
+            return Some(Refusal::Unreadable(unexpected_json_type(held)));
+        }
+        if into_items {
+            return unreadable_in_items(member, held);
+        }
+        None
     })
 }
 
-/// The first value carried by an ITEM of a batch that the member it is bound to cannot be
-/// read from, as the refusal it earns.
+/// The first value carried by an ITEM of one batch member that the member it is bound to
+/// cannot be read from, as the refusal it earns, or `None` for a member that is no batch of
+/// this service's.
 ///
 /// FIRST again in the order the request carries them: the items in the order the batch lists
-/// them, and within an item the order that item declares its own members in.
-///
-/// The second unreadable pass, run only for a request this layer has already admitted:
-/// the members of each item of a batch are as deep as this service's inputs nest, and
-/// walking them is per-item work, so it is done after the bound on how much of that work
-/// one call may ask for. A key naming no member of the item shape is ignored, exactly as
-/// the codec ignores it.
-fn unreadable_item_member(input: &Schema, members: &Document) -> Option<Refusal> {
-    declared_members(input, members).find_map(|(member, held)| {
-        let item = item_schema(member.member_name()?)?;
-        let elements = held.entries()?;
-        elements.iter().find_map(|element| match element {
-            // An item that is not an object cannot be read as the shape it is bound to.
-            Document::Object(_) => declared_members(item, element).find_map(|(field, held)| {
-                (!reads_into(field, held)).then(|| Refusal::Unreadable(unexpected_json_type(held)))
-            }),
-            Document::Null => None,
-            other => Some(Refusal::Unreadable(unexpected_json_type(other))),
-        })
+/// them, and within an item the order that item declares its own members in. The members of
+/// an item are as deep as this service's inputs nest. A key naming no member of the item
+/// shape is ignored, exactly as the codec ignores it.
+fn unreadable_in_items(member: &Schema, held: &Document) -> Option<Refusal> {
+    let item = item_schema(member.member_name()?)?;
+    held.entries()?.iter().find_map(|element| match element {
+        // An item that is not an object cannot be read as the shape it is bound to.
+        Document::Object(_) => declared_members(item, element).find_map(|(field, held)| {
+            (!reads_into(field, held)).then(|| Refusal::Unreadable(unexpected_json_type(held)))
+        }),
+        Document::Null => None,
+        other => Some(Refusal::Unreadable(unexpected_json_type(other))),
     })
 }
 
@@ -654,7 +660,7 @@ fn unset_member_refusal(input: &Schema, members: &Document) -> Option<Refusal> {
 /// same way.
 ///
 /// A value of another JSON class is a value (one the member may not be readable from, which
-/// [`unreadable_top_level_member`] answers first).
+/// [`unreadable_value`] answers first).
 fn carries_no_value(held: Option<&Document>) -> bool {
     match held {
         None | Some(Document::Null) => true,
@@ -791,13 +797,12 @@ mod tests {
             .unwrap_or_else(|error| panic!("the case states a JSON body, got {error}"))
     }
 
-    /// Both unreadable passes in the order [`refusal`] runs them, which is the order the
-    /// rows below read: the body's own top level, then the items of a batch. The item bound
-    /// [`refusal`] applies between the two is pinned on the wire, by the precedence suite in
-    /// this crate's integration tests.
+    /// The one walk of the body [`refusal_of`] takes for a call within the item bound: the
+    /// body in its own order at both depths. The bound itself, which decides whether a
+    /// batch's items are read at all, is pinned on the wire by the precedence suite in this
+    /// crate's integration tests.
     fn unreadable_member(input: &Schema, members: &Document) -> Option<Refusal> {
-        unreadable_top_level_member(input, members)
-            .or_else(|| unreadable_item_member(input, members))
+        unreadable_value(input, members, true)
     }
 
     /// RULE: a member earns its refusal when the request carries no value for it, and a
@@ -1130,15 +1135,15 @@ mod tests {
     /// members in, at the body's top level and inside a batch item alike — and never an order
     /// the keys happen to sort in.
     ///
-    /// The two passes keep their stated order (the body's own top level, then the items of a
-    /// batch, with the item bound between them); what this pins is the order WITHIN each pass,
-    /// so every row states its unreadable values at one depth.
+    /// One walk of the body decides it, so a row may state its unreadable values at ONE depth
+    /// or across two: a value inside a batch item is judged where the batch is declared.
     ///
     /// The rows span what the rule generalises over: which of the members comes first (each
-    /// order of the same two values, so a sorted walk names the other one in at least one
-    /// direction), the class of the value named, the depth it sits at (the body's own members,
-    /// an item of either operation's batch), how many unreadable values the body carries, and
-    /// which ITEM of a batch carries the first one.
+    /// order of the same two values, so a sorted walk or a walk by depth names the other one
+    /// in at least one direction), the class of the value named, the depth it sits at (the
+    /// body's own members, an item of either operation's batch, and the two depths against
+    /// each other), how many unreadable values the body carries, and which ITEM of a batch
+    /// carries the first one.
     #[test]
     fn the_refusal_names_the_first_unreadable_value_the_request_carries() {
         let get = crate::ops::types::BATCH_GET_METRICS_INPUT_SCHEMA;
@@ -1191,6 +1196,20 @@ mod tests {
                     "MetricData": [{"MetricName": "loss", "Timestamp": 1700000000, "Value": 1.0},
                                    {"Value": [], "Timestamp": "no"}]}"#,
                 "ARRAY_VALUE",
+            ),
+            (
+                "a point's value carried before an unreadable member of the body itself",
+                put,
+                r#"{"MetricData": [{"MetricName": "loss", "Value": "x"}],
+                    "TrialComponentName": 7}"#,
+                "STRING_VALUE",
+            ),
+            (
+                "the same two faults with the body's own member carried first",
+                put,
+                r#"{"TrialComponentName": 7,
+                    "MetricData": [{"MetricName": "loss", "Value": "x"}]}"#,
+                "NUMBER_VALUE",
             ),
             (
                 "a query's two values, the one carried first being no instant",

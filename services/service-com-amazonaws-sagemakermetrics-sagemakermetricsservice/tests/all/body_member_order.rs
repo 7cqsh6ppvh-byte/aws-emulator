@@ -7,10 +7,10 @@
 //! declares its members in, which is the order the codec reads them in — so one request earns
 //! one sentence, whatever the keys spell and however the body was read into memory.
 //!
-//! The two passes of the envelope keep their own stated order (the body's own top level, then
-//! the item bound, then the items of a batch, `src/service/envelope.rs`); what this suite pins
-//! is which value WITHIN a pass is named, so every row states its unreadable values at one
-//! depth.
+//! The envelope walks the body ONCE for an unreadable value (`src/service/envelope.rs`), so the
+//! rule holds across depths as well as within one: a value inside a batch item is judged where
+//! that batch is declared, and a body whose first unreadable value sits in an item earns that
+//! item's sentence even when a member declared after the batch is unreadable too.
 //!
 //! Every row sends the body as RAW TEXT down the real wire path
 //! (`MultiServiceRouter::dispatch` with a restJson1 request), because the member order is the
@@ -156,6 +156,107 @@ async fn the_refusal_names_the_first_unreadable_value_the_body_carries() {
             "/BatchGetMetrics",
             r#"{"MetricQueries": [{"XAxisType": [], "Period": 7, "MetricName": false}]}"#,
             "ARRAY_VALUE",
+        ),
+    ];
+
+    for (case, method, path, body, class) in rows {
+        let (status, answered) = call(&router, method, path, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected status 400, got {status} ({answered:?})"
+        );
+        let expected = format!("{class}{UNEXPECTED_JSON_TYPE}");
+        let stated = answered.get("Message").and_then(Value::as_str);
+        assert_eq!(
+            stated,
+            Some(expected.as_str()),
+            "case {case:?}: expected the sentence {expected:?} under Message, got {answered:?}"
+        );
+    }
+}
+
+/// RULE (see the module header): the sentence names the class of the first unreadable value the
+/// request carried even when that value sits at another DEPTH than a later one — a value inside
+/// a batch item is read where the batch is declared, so it is named ahead of an unreadable
+/// member the body declares after the batch, and named by nothing when the body declares it
+/// before.
+///
+/// `BatchPutMetrics` is the only input of this service that declares a member beside its batch
+/// (`smithy_query(query="shape",shape="BatchPutMetricsRequest,BatchGetMetricsRequest")`: a get's
+/// body carries only `MetricQueries`), so the two depths can only disagree there; the one get
+/// row pins that a batch item's value is still what a single-member body is refused for.
+///
+/// The rows span what the rule generalises over: which depth carries the first fault (each
+/// order of the same pair, so a walk that read one depth before the other names the wrong one in
+/// at least one direction), the class named (a string, a number, a flag, a list), which member
+/// of an item is unreadable (a measurement, an instant) and which ITEM carries it, an item that
+/// is no object at all, a `null` item that states nothing, and a key naming no member.
+#[tokio::test]
+async fn the_sentence_names_the_first_unreadable_value_across_depths() {
+    let router = emulator();
+
+    // (case, method, path, the body as sent, the class the sentence names)
+    let rows: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "put: a point's measurement, carried before the body's own unreadable name",
+            "PUT",
+            "/BatchPutMetrics",
+            r#"{"MetricData": [{"MetricName": "loss", "Timestamp": 1700000000, "Value": "x"}],
+                "TrialComponentName": 7}"#,
+            "STRING_VALUE",
+        ),
+        (
+            "put: the same two faults with the body's own name carried first",
+            "PUT",
+            "/BatchPutMetrics",
+            r#"{"TrialComponentName": 7,
+                "MetricData": [{"MetricName": "loss", "Timestamp": 1700000000, "Value": "x"}]}"#,
+            "NUMBER_VALUE",
+        ),
+        (
+            "put: an instant in the batch's second item, carried before the body's own name",
+            "PUT",
+            "/BatchPutMetrics",
+            r#"{"MetricData": [{"MetricName": "loss", "Value": 1.0}, {"Timestamp": "no"}],
+                "TrialComponentName": true}"#,
+            "STRING_VALUE",
+        ),
+        (
+            "put: an item that is no object at all, carried before the body's own name",
+            "PUT",
+            "/BatchPutMetrics",
+            r#"{"MetricData": [7], "TrialComponentName": []}"#,
+            "NUMBER_VALUE",
+        ),
+        (
+            "put: a null item states nothing, so the body's own name decides",
+            "PUT",
+            "/BatchPutMetrics",
+            r#"{"MetricData": [null], "TrialComponentName": []}"#,
+            "ARRAY_VALUE",
+        ),
+        (
+            "put: a readable batch carried first, so the body's own name decides",
+            "PUT",
+            "/BatchPutMetrics",
+            r#"{"MetricData": [{"MetricName": "loss", "Value": 1.0}],
+                "TrialComponentName": true}"#,
+            "BOOLEAN_VALUE",
+        ),
+        (
+            "put: a key naming no member carried before a point's measurement",
+            "PUT",
+            "/BatchPutMetrics",
+            r#"{"NotAMember": {"Value": 1.0}, "MetricData": [{"Value": "x"}],
+                "TrialComponentName": 7}"#,
+            "STRING_VALUE",
+        ),
+        (
+            "get: the only member of the body is the batch, so its item's value is named",
+            "POST",
+            "/BatchGetMetrics",
+            r#"{"NotAMember": 7, "MetricQueries": [{"MetricName": 7}]}"#,
+            "NUMBER_VALUE",
         ),
     ];
 
