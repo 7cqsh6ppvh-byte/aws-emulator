@@ -300,7 +300,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let per_window = page_size.saturating_add(2);
         let mut upcoming: Vec<(ScheduleCursor, ScheduledWindowExecution)> = Vec::new();
         for window in &asked_about {
-            for at in window.scheduled_executions(search_from, not_after, per_window) {
+            // An occurrence a run of this window has already been opened for is not an
+            // upcoming execution of it, so this window's own series starts past it.
+            let window_from = search_from.max(store.maintenance_window_schedule_searches_after(
+                &region,
+                &window.window_id,
+                now,
+            ));
+            for at in window.scheduled_executions(window_from, not_after, per_window) {
                 let Some(execution_time) = window.execution_time(at) else {
                     continue;
                 };

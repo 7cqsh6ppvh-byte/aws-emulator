@@ -122,6 +122,8 @@ fn seed_run(
         status_details: run.status_details.clone(),
         task_execution_ids: run.task_execution_ids.clone(),
         cancelled_at: None,
+        // The run was opened for the occurrence it started at.
+        occurrence: epoch(run.started.0, run.started.1),
     };
     engine
         .state::<ComAmazonawsSsmAmazonssmState>()

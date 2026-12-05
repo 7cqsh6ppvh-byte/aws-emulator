@@ -94,6 +94,8 @@ fn owing_store(kind: StartKind) -> ComAmazonawsSsmAmazonssmState {
         status_details: None,
         task_execution_ids: vec![TASK.to_string()],
         cancelled_at: None,
+        // The run was opened for the occurrence it started at.
+        occurrence: opened_at(),
     });
     store.insert_maintenance_window_execution_task_invocation(
         MaintenanceWindowExecutionTaskInvocationRecord {

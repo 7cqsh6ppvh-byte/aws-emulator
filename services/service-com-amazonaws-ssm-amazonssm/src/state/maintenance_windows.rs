@@ -1259,10 +1259,14 @@ impl MaintenanceWindowRecord {
     /// The modelled `MaintenanceWindowIdentity` for this record: "information about the
     /// maintenance window" as a listing reports it, every member projected from what the
     /// write persisted, with `NextExecutionTime` read from the stored schedule and the
-    /// clock the same way a single read of the window reads it
-    /// ([`Self::next_execution_time`]).
+    /// instant the report searches after the same way a single read of the window reads it
+    /// ([`Self::next_execution_time`],
+    /// [`super::ComAmazonawsSsmAmazonssmState::maintenance_window_schedule_searches_after`]).
     #[must_use]
-    pub fn to_maintenance_window_identity(&self, now: SystemTime) -> MaintenanceWindowIdentity {
+    pub fn to_maintenance_window_identity(
+        &self,
+        searches_after: SystemTime,
+    ) -> MaintenanceWindowIdentity {
         MaintenanceWindowIdentity {
             window_id: Some(self.window_id.clone()),
             name: Some(self.name.clone()),
@@ -1276,7 +1280,7 @@ impl MaintenanceWindowRecord {
             // Modelled as plain strings, so each is reported exactly as the write stated it.
             end_date: self.end_date.clone(),
             start_date: self.start_date.clone(),
-            next_execution_time: self.next_execution_time(now),
+            next_execution_time: self.next_execution_time(searches_after),
         }
     }
 

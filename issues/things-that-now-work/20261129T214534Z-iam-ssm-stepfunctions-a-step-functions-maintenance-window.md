@@ -33,3 +33,37 @@ Actual: the check never got past its first poll — 'Error: Check timed out afte
 3. CreateMaintenanceWindow with Schedule=at(<now+2min>), Duration=1, Cutoff=0, AllowUnassociatedTargets=true.
 4. RegisterTaskWithMaintenanceWindow: TaskType=STEP_FUNCTIONS, TaskArn=<stateMachineArn>, ServiceRoleArn=<window role arn>, Priority=1, TaskInvocationParameters={"StepFunctions": {"Input": "{\"probe\":\"<value>\"}"}}.
 5. Poll DescribeMaintenanceWindowExecutions(WindowId) for an item whose Status is not PENDING/IN_PROGRESS — none ever appears; the call never settles.
+
+## Resolution
+
+The dispatch half of this finding was already in place: a dispatched `STEP_FUNCTIONS` task is
+started through Step Functions itself, signed as a session of the role the task runs as, and that
+service decides the start against the permissions in force on the role — which are the union of
+its identity policies, so the AWS-managed maintenance-window statements grant the start exactly
+the same whether the policy is attached or its statements are held on the role inline. That is now
+pinned end to end across Systems Manager, Step Functions, IAM and STS, for the recorded flow in
+full (window execution SUCCESS, the one task execution reported as the state machine's ARN with
+`STEP_FUNCTIONS`/`SUCCESS`, exactly one state-machine execution, SUCCEEDED, carrying the task's
+registered `Input` as its input and the machine's own definition's result as its output, and
+`GetMaintenanceWindowTask` reading the registered `ServiceRoleArn` back), as a row of the
+four-service suite `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs`
+(`a_window_role_holding_the_managed_statements_inline_runs_the_whole_flow`).
+
+What left the window non-terminal was WHEN the run opened: a window opened its run only once the
+clock had reached the occurrence its `Schedule` named, so a window scheduled minutes ahead had not
+run at all while its client was waiting. A window's FIRST run — the one a client that has just
+created the window and registered a task with it waits on — is now owed from one lead before its
+occurrence (`FIRST_RUN_LEAD` in
+`services/service-com-amazonaws-ssm-amazonssm/src/state/maintenance_window_runs.rs`) and opens at
+the instant it really starts, while every later run still opens at its own occurrence; each run is
+recorded against the occurrence it was opened for
+(`MaintenanceWindowExecutionRecord::occurrence`), so one occurrence opens exactly one run however
+often the window is read. Every report of a window's UPCOMING executions —
+`GetMaintenanceWindow`/`DescribeMaintenanceWindows` `NextExecutionTime` and
+`DescribeMaintenanceWindowSchedule` — now searches past the last occurrence a run has been opened
+for, so what a window says it will run at and the runs it has opened cannot disagree. Driven by
+`services/service-com-amazonaws-ssm-amazonssm/tests/all/maintenance_window_first_run_lead.rs`
+(inside the lead, beyond the lead, the next run of a window that has already run, and the
+reported series of two windows on one schedule — one that opened a run of its first occurrence
+and one with nothing to run — read through `GetMaintenanceWindow`,
+`DescribeMaintenanceWindows` and `DescribeMaintenanceWindowSchedule`).

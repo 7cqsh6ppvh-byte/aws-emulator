@@ -901,6 +901,8 @@ mod tests {
             status_details: None,
             task_execution_ids: vec!["11111111-2222-3333-4444-555555555555".to_string()],
             cancelled_at: None,
+            // The run was opened for the occurrence it started at.
+            occurrence: epoch(1_000),
         });
         store.insert_maintenance_window_execution_task_invocation(owing(status));
         store

@@ -235,7 +235,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let window_identities = page
             .iter()
             .take(page_size)
-            .map(|window| window.to_maintenance_window_identity(now))
+            .map(|window| {
+                window.to_maintenance_window_identity(
+                    store.maintenance_window_schedule_searches_after(
+                        &region,
+                        &window.window_id,
+                        now,
+                    ),
+                )
+            })
             .collect();
         // A window is still waiting past this page: hand the caller the id it resumes at, so
         // the next request continues where this one stopped.

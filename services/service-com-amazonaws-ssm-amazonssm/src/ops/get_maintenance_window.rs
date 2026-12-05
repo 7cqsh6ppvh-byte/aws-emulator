@@ -221,8 +221,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             schedule_timezone: held.schedule_timezone.clone(),
             schedule_offset: held.schedule_offset,
             // Read from the stored schedule rather than stored: the instant the window
-            // next opens at moves as the clock does.
-            next_execution_time: held.next_execution_time(now),
+            // next opens at moves as the clock does, and an occurrence a run of this window
+            // has already been opened for is no longer upcoming.
+            next_execution_time: held.next_execution_time(
+                store.maintenance_window_schedule_searches_after(&region, &held.window_id, now),
+            ),
             duration: Some(held.duration),
             cutoff: held.cutoff,
             allow_unassociated_targets: held.allow_unassociated_targets,

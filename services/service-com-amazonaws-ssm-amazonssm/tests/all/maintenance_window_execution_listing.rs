@@ -107,6 +107,8 @@ fn seed_run(
         status_details: run.status_details.map(str::to_string),
         task_execution_ids: Vec::new(),
         cancelled_at: None,
+        // The run was opened for the occurrence it started at.
+        occurrence: epoch(run.started),
     };
     engine
         .state::<ComAmazonawsSsmAmazonssmState>()

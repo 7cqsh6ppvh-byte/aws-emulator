@@ -165,6 +165,14 @@ pub struct MaintenanceWindowExecutionRecord {
     /// to completion" while the ones the cancel caught before they started do not run at
     /// all — so WHEN the cancel arrived is what decides which of the two each of them was.
     pub cancelled_at: Option<SystemTime>,
+    /// The instant of its window's SERIES this run was opened for — the occurrence the
+    /// window's `Schedule` named, which is at or after the instant the run itself started.
+    ///
+    /// Not a member any read reports either: it is what makes one occurrence open exactly one
+    /// run however often a window's schedule is materialised
+    /// ([`super::maintenance_window_runs`]), since the search for the occurrences a window
+    /// still owes a run for resumes at the last occurrence this store already holds one for.
+    pub occurrence: SystemTime,
 }
 
 impl MaintenanceWindowExecutionRecord {
@@ -313,6 +321,9 @@ mod tests {
             status_details: None,
             task_execution_ids: Vec::new(),
             cancelled_at: None,
+            // The occurrence a run of this window was opened for, which stands at the instant
+            // the run started here.
+            occurrence: epoch(1_893_456_000),
         }
     }
 

@@ -30,8 +30,9 @@
 //! The rows span what the rule generalises over: the state machine's NAME (the `ssm-` prefix
 //! the AWS-managed maintenance-window policy is written around, that prefix capitalised, and a
 //! name carrying neither), WHICH document grants the role the start (the AWS-managed policy
-//! attached to it, an inline policy allowing the action on every resource, an inline policy
-//! allowing it on ANOTHER state machine only), and whether the task states an `Input` at all.
+//! attached to it, that policy's own statements held on the role INLINE, an inline policy
+//! allowing the action on every resource, an inline policy allowing it on ANOTHER state machine
+//! only), and whether the task states an `Input` at all.
 //!
 //! A SECOND rule is pinned here, for the same reason: the registered `Input` is a TEMPLATE, so
 //! each maintenance-window pseudo parameter it states arrives at the state machine as the live
@@ -75,10 +76,24 @@ const SFN_TARGET_PREFIX: &str = "AWSStepFunctions";
 const MANAGED_WINDOW_POLICY: &str =
     "arn:aws:iam::aws:policy/service-role/AmazonSSMMaintenanceWindowRole";
 
+/// The STATEMENTS of that same AWS-managed policy, as AWS publishes its default version (the
+/// IAM crate's published managed-policy catalogue, entry `AmazonSSMMaintenanceWindowRole`) —
+/// the document an operator puts ON the role when the window's grants are held inline instead
+/// of the policy being attached.
+const MANAGED_WINDOW_STATEMENTS: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["resource-groups:ListGroupResources","ssm:CancelCommand","ssm:GetAutomationExecution","ssm:GetCommandInvocation","ssm:ListCommandInvocations","ssm:ListCommands","ssm:SendCommand","ssm:StartAutomationExecution","states:DescribeExecution","states:StartExecution","tag:GetResources"],"Resource":"*"},{"Effect":"Allow","Action":["lambda:InvokeFunction"],"Resource":"arn:aws:lambda:*:*:function:SSM*"}]}"#;
+
 /// A definition that succeeds immediately, so the state machine a row starts is one Step
 /// Functions can really run.
 const DEFINITION: &str =
     r#"{"StartAt":"Done","States":{"Done":{"Type":"Pass","Result":{"ran":true},"End":true}}}"#;
+
+/// What the one state of [`DEFINITION`] answers, which is what an execution of it that really
+/// ran reports as its output.
+const DEFINITION_RESULT: &str = r#"{"ran":true}"#;
+
+/// The `MaintenanceWindowExecutionStatus` values a run that has not settled holds, which is
+/// what a read waiting for a run's outcome looks past.
+const NON_TERMINAL: [&str; 2] = ["PENDING", "IN_PROGRESS"];
 
 /// How long a read that waits for the window to have run keeps looking. Generous: the
 /// condition is what the suite waits for, never a span of time.
@@ -242,6 +257,9 @@ async fn iam(
 enum Grant {
     /// The AWS-managed policy for a maintenance window's service role, attached to it.
     ManagedWindowPolicy,
+    /// The STATEMENTS of that same policy, held on the role as an INLINE policy — the same
+    /// grants reaching the role by the other of the two documents that carry one.
+    ManagedWindowStatementsInline,
     /// An inline policy allowing `states:StartExecution` on this resource.
     InlineStartOn(String),
 }
@@ -284,6 +302,19 @@ async fn service_role(
                 &[
                     ("RoleName", role_name.to_string()),
                     ("PolicyArn", MANAGED_WINDOW_POLICY.to_string()),
+                ],
+            )
+            .await;
+        }
+        Grant::ManagedWindowStatementsInline => {
+            iam(
+                router,
+                case,
+                "PutRolePolicy",
+                &[
+                    ("RoleName", role_name.to_string()),
+                    ("PolicyName", "maintenance-window-role".to_string()),
+                    ("PolicyDocument", MANAGED_WINDOW_STATEMENTS.to_string()),
                 ],
             )
             .await;
@@ -832,4 +863,238 @@ struct Ids {
     task_execution: String,
     /// The `InvocationId` of the invocation itself.
     invocation: String,
+}
+
+/// The runs `window_id` has opened, as `DescribeMaintenanceWindowExecutions` reports them.
+async fn runs(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<Value> {
+    let listed = ssm(
+        router,
+        case,
+        "DescribeMaintenanceWindowExecutions",
+        &json!({ "WindowId": window_id }),
+    )
+    .await;
+    listed["WindowExecutions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Look at `window_id`'s runs again until one of them reports a terminal
+/// `MaintenanceWindowExecutionStatus`, or until [`POLL_DEADLINE`] passes.
+///
+/// This is the wait a client that registered a task and waits for the window's outcome makes:
+/// it waits for the run's own status and never for a span of time.
+async fn settled_run(router: &MultiServiceRouter, case: &str, window_id: &str) -> Value {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let listed = runs(router, case, window_id).await;
+        if let Some(found) = listed.iter().find(|run| {
+            run["Status"]
+                .as_str()
+                .is_some_and(|status| !NON_TERMINAL.contains(&status))
+        }) {
+            return found.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the window's run to reach a terminal status with nothing \
+             but the clock running, got {listed:?}"
+        );
+        ::tokio::task::yield_now().await;
+    }
+}
+
+/// Read `execution_arn` again until Step Functions reports it outside `RUNNING`, or until
+/// [`POLL_DEADLINE`] passes.
+///
+/// A started execution is work that service is performing, so the row waits for the EXECUTION's
+/// own status rather than for a span of time.
+async fn settled_execution(router: &MultiServiceRouter, case: &str, execution_arn: &str) -> Value {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let described = sfn(
+            router,
+            case,
+            "DescribeExecution",
+            &json!({ "executionArn": execution_arn }),
+        )
+        .await;
+        if described["status"].as_str() != Some("RUNNING") {
+            return described;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the started execution to reach a terminal status, got \
+             {described}"
+        );
+        ::tokio::task::yield_now().await;
+    }
+}
+
+/// RULE: the grants a window's service role holds are the union of its identity policies
+/// whatever document carries them, so a role holding the AWS-managed maintenance-window
+/// policy's STATEMENTS inline starts the state machine exactly as one with that policy attached
+/// does — and the whole chain a client follows settles on it: the `WindowExecution` reaches a
+/// terminal `MaintenanceWindowExecutionStatus`, its one task execution reports the state
+/// machine's ARN with `STEP_FUNCTIONS` and the outcome of the dispatch, Step Functions holds
+/// exactly the one execution the invocation reports, that execution ran the machine's own
+/// definition on the task's registered `Input`, and `GetMaintenanceWindowTask` reads the
+/// `ServiceRoleArn` back.
+///
+/// The rows differ along the state machine's NAME — the `SSM-` prefix the managed policy is
+/// written around and a name carrying none — and along the `Input` the task states.
+#[tokio::test]
+async fn a_window_role_holding_the_managed_statements_inline_runs_the_whole_flow() {
+    // (case, the state machine's name, the task's Input)
+    let rows: [(&str, &str, &str); 2] = [
+        (
+            "an SSM-prefixed machine under the managed statements held inline",
+            "SSM-inline-window-workflow",
+            r#"{"probe":"inline-managed-statements"}"#,
+        ),
+        (
+            "a machine carrying no prefix, under the same statements",
+            "inline-patch-workflow",
+            r#"{"probe":"inline-no-prefix","nested":{"wave":2}}"#,
+        ),
+    ];
+
+    for (case, machine_name, input) in rows {
+        let (router, engine) = build_router();
+        let machine_arn = state_machine(&router, case, machine_name).await;
+        let role_arn = service_role(
+            &router,
+            case,
+            &format!("{machine_name}-window"),
+            &Grant::ManagedWindowStatementsInline,
+        )
+        .await;
+        let window_id = window_running(
+            &router,
+            &engine,
+            case,
+            machine_name,
+            &machine_arn,
+            &role_arn,
+            Some(input),
+        )
+        .await;
+        let task_id = window_task_id(&router, case, &window_id).await;
+
+        // The run of the window settles, and it settles on the outcome of the one task it
+        // dispatched.
+        let run = settled_run(&router, case, &window_id).await;
+        assert_eq!(
+            run["Status"].as_str(),
+            Some("SUCCESS"),
+            "case {case:?}: expected the run of a window whose task was performed to end \
+             SUCCESS, got {run}"
+        );
+        let run_id = run["WindowExecutionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the run reports a WindowExecutionId"))
+            .to_string();
+
+        // The task execution reports the task that ran: the ARN it was registered with, its
+        // type, and what became of the dispatch.
+        let tasks = ssm(
+            &router,
+            case,
+            "DescribeMaintenanceWindowExecutionTasks",
+            &json!({ "WindowExecutionId": run_id }),
+        )
+        .await;
+        let identities = tasks["WindowExecutionTaskIdentities"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let reported: Vec<(Option<&str>, Option<&str>, Option<&str>)> = identities
+            .iter()
+            .map(|task| {
+                (
+                    task["TaskArn"].as_str(),
+                    task["TaskType"].as_str(),
+                    task["Status"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reported,
+            vec![(
+                Some(machine_arn.as_str()),
+                Some("STEP_FUNCTIONS"),
+                Some("SUCCESS")
+            )],
+            "case {case:?}: expected the one task the window dispatched, got {tasks}"
+        );
+
+        // Step Functions holds exactly the one execution the invocation reports...
+        let invocation = settled_invocation(
+            &router,
+            case,
+            &window_id,
+            "the invocation to report the execution it started",
+            |invocation| invocation["ExecutionId"].as_str().is_some(),
+        )
+        .await;
+        let execution_arn = invocation["ExecutionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the invocation reports an ExecutionId"))
+            .to_string();
+        let listed = executions(&router, case, &machine_arn).await;
+        let arns: Vec<&str> = listed
+            .iter()
+            .filter_map(|execution| execution["executionArn"].as_str())
+            .collect();
+        assert_eq!(
+            arns,
+            vec![execution_arn.as_str()],
+            "case {case:?}: expected the one execution the dispatch started, got {listed:?}"
+        );
+
+        // ...and that execution really ran the machine's definition on the task's input.
+        let described = settled_execution(&router, case, &execution_arn).await;
+        assert_eq!(
+            described["status"].as_str(),
+            Some("SUCCEEDED"),
+            "case {case:?}: expected the started execution to have succeeded, got {described}"
+        );
+        let payload = |member: &str| -> Value {
+            described[member]
+                .as_str()
+                .map(|text| serde_json::from_str(text).unwrap_or(Value::Null))
+                .unwrap_or(Value::Null)
+        };
+        assert_eq!(
+            payload("input"),
+            serde_json::from_str::<Value>(input).expect("the row's input is JSON"),
+            "case {case:?}: expected the execution to carry the task's own input, got {described}"
+        );
+        assert_eq!(
+            payload("output"),
+            serde_json::from_str::<Value>(DEFINITION_RESULT).expect("the result is JSON"),
+            "case {case:?}: expected the output the machine's own definition answers, got \
+             {described}"
+        );
+
+        // And the registration reads back the role the task runs as.
+        let read = ssm(
+            &router,
+            case,
+            "GetMaintenanceWindowTask",
+            &json!({ "WindowId": window_id, "WindowTaskId": task_id }),
+        )
+        .await;
+        assert_eq!(
+            read["ServiceRoleArn"].as_str(),
+            Some(role_arn.as_str()),
+            "case {case:?}: expected the registered service role read back, got {read}"
+        );
+        assert_eq!(
+            read["TaskArn"].as_str(),
+            Some(machine_arn.as_str()),
+            "case {case:?}: expected the registered task ARN read back, got {read}"
+        );
+    }
 }
