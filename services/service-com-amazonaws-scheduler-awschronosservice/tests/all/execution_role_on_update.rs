@@ -6,22 +6,27 @@
 //! and `DeleteRole` wrote.
 //!
 //! RULE: `Target.RoleArn` is "the IAM role that EventBridge Scheduler will use for this
-//! target when the schedule is invoked", and EventBridge Scheduler resolves it on EVERY
-//! write that states one — a create and a full-replace update alike — so a write naming a
-//! role this account does not hold, or one whose trust policy does not admit the scheduler
-//! service principal, is refused with 400 `ValidationException` and the fixed sentence
+//! target when the schedule is invoked", and EventBridge Scheduler resolves it on every
+//! write that HANDS the service a role — a create, and an update stating a role differing
+//! from the one the schedule already carries — so such a write naming a role this account
+//! does not hold, or one whose trust policy does not admit the scheduler service
+//! principal, is refused with 400 `ValidationException` and the fixed sentence
 //! [`EXECUTION_ROLE_REFUSAL`]; the role is taken up again at each occurrence. A refused
 //! update changes nothing: the schedule keeps the whole configuration the last ACCEPTED
 //! write left on it. And the recovery for a schedule whose role has gone is still open,
 //! because an update naming a role the scheduler CAN assume is served: that is the write
-//! that re-points it at a live role.
+//! that re-points it at a live role. An update that re-states the role the schedule
+//! already carries is served whatever became of that role, which is the other half of the
+//! same rule and is asserted over its own class of inputs in
+//! `tests/all/unchanged_execution_role_on_update.rs`.
 //!
 //! The rows span the class rather than one recorded case: they differ along WHY the role
 //! an update states cannot be assumed — this account holds no such role, holds none under
 //! the path the ARN names, the role is another account's (which this account's Scheduler
 //! cannot assume at all), the role exists here but trusts a different service, and the
-//! role the schedule was created with was DELETED afterwards — and the last row is the
-//! control that an assumable role is applied by the same path.
+//! role the schedule was created with was DELETED afterwards (which no update MOVES the
+//! schedule onto, so only a create resolves it) — and the last row is the control that an
+//! assumable role is applied by the same path.
 //!
 //! What the CALLER must be allowed in order to hand over a role at all (`iam:PassRole`),
 //! and the create's own refusal in full, are `tests/all/pass_role_authorization.rs`.
@@ -94,44 +99,58 @@ pub(crate) enum Role {
     Assumable,
 }
 
-/// One row: the role the update states, and whether EventBridge Scheduler could assume
-/// it — which decides whether the write is served, on the update exactly as on the create.
+/// One row: the role the write states, and whether that write is served — which is the
+/// same question on a create and on an update that MOVES the schedule onto the role, and a
+/// different one for the role the schedule already carries, which an update re-states
+/// rather than hands over.
 struct Row {
     case: &'static str,
     role: Role,
-    assumable: bool,
+    /// Whether an UPDATE stating this role is served.
+    update_served: bool,
+    /// Whether a CREATE stating it is served.
+    create_served: bool,
 }
 
 const ROWS: &[Row] = &[
     Row {
         case: "a role this account does not hold",
         role: Role::Absent,
-        assumable: false,
+        update_served: false,
+        create_served: false,
     },
     Row {
         case: "a role under a path this account holds nothing under",
         role: Role::AbsentUnderAPath,
-        assumable: false,
+        update_served: false,
+        create_served: false,
     },
     Row {
         case: "another account's role",
         role: Role::OtherAccount,
-        assumable: false,
+        update_served: false,
+        create_served: false,
     },
     Row {
         case: "a role of this account that trusts another service",
         role: Role::TrustsAnotherService,
-        assumable: false,
+        update_served: false,
+        create_served: false,
     },
     Row {
+        // The update re-states the role the schedule already carries, so it moves the
+        // schedule onto no role and nothing is resolved; a create of that same role hands
+        // it over for the first time and is resolved.
         case: "the role the schedule was created with, since deleted",
         role: Role::DeletedAfterCreate,
-        assumable: false,
+        update_served: true,
+        create_served: false,
     },
     Row {
         case: "a role of this account the scheduler may assume",
         role: Role::Assumable,
-        assumable: true,
+        update_served: true,
+        create_served: true,
     },
 ];
 
@@ -200,7 +219,7 @@ async fn an_update_resolves_the_role_it_states_and_is_refused_where_it_cannot_be
             Some(schedule_body(&target_arn, &stated, &description, "ENABLED")),
         )
         .await;
-        if row.assumable {
+        if row.update_served {
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the update to be served, got {status} {answered}"
@@ -290,9 +309,10 @@ async fn an_update_resolves_the_role_it_states_and_is_refused_where_it_cannot_be
     }
 }
 
-/// The other half of the same rule: the CREATE resolves the role the same way, so every
-/// role an update is refused for is refused by a create too, with the same modelled
-/// refusal and the same fixed sentence — one rule for every write that states a role.
+/// The other half of the same rule: a CREATE hands this service every role it states, so it
+/// resolves each of them — every role an update is refused for is refused by a create too,
+/// with the same modelled refusal and the same fixed sentence, and so is the role a
+/// schedule already carries, which a create is handing over for the first time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_create_resolves_the_role_the_same_way_an_update_does() {
     let emulator = emulator();
@@ -322,7 +342,7 @@ async fn a_create_resolves_the_role_the_same_way_an_update_does() {
             )),
         )
         .await;
-        if row.assumable {
+        if row.create_served {
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the create to be served, got {status} {answered}"
@@ -398,7 +418,11 @@ pub(crate) async fn role_of(
 
 /// Delete the role called `name` from IAM — its inline policy first, which IAM requires —
 /// and confirm it is gone the way a client confirms it: `GetRole` answers `NoSuchEntity`.
-async fn given_deleted_role(router: &MultiServiceRouter, case: &str, name: &str) {
+///
+/// Shared with the suite about the role an update RE-STATES
+/// (`tests/all/unchanged_execution_role_on_update.rs`), so the removal of a schedule's own
+/// execution role is spelled once.
+pub(crate) async fn given_deleted_role(router: &MultiServiceRouter, case: &str, name: &str) {
     let (status, removed) = iam(
         router,
         "DeleteRolePolicy",

@@ -4,12 +4,15 @@
 //!
 //! The rule under test: `Target$RoleArn` is "the IAM role that EventBridge Scheduler will
 //! use for this target when the schedule is invoked", and the reference is resolved on every
-//! WRITE that states it — and again when the schedule fires — so a `CreateSchedule` and an
-//! `UpdateSchedule` alike are refused with HTTP 400 `ValidationException`, persisting and
+//! write that HANDS the service a role — a `CreateSchedule`, and an `UpdateSchedule` stating
+//! a role differing from the one the schedule already carries — and again when the schedule
+//! fires, so such a write is refused with HTTP 400 `ValidationException`, persisting and
 //! changing nothing, unless that role exists in this account and its trust policy lets the
-//! Scheduler service principal assume it. A refused update leaves the schedule carrying
-//! whatever the last accepted write left on it, and the recovery for a schedule whose role
-//! has gone is the update that re-points it at a live one, which is served.
+//! Scheduler service principal assume it. An update that re-states the role the schedule
+//! already carries hands over nothing new, so it is served whatever became of that role. A
+//! refused update leaves the schedule carrying whatever the last accepted write left on it,
+//! and the recovery for a schedule whose role has gone is the update that re-points it at a
+//! live one, which is served.
 //!
 //! This suite needs TWO services on one engine — the scheduler reaches IAM
 //! through the in-process callback, so a single-service router has no IAM to ask
@@ -19,7 +22,8 @@
 //! naming only another service), where the role lives (the default path and a
 //! role under a path), which account the ARN names, whether the role was ever
 //! created or has since been deleted, and both operations that take a `Target`
-//! (`CreateSchedule` and `UpdateSchedule`, which resolve it the same way).
+//! (`CreateSchedule`, and `UpdateSchedule`, which resolves the role it would move
+//! the schedule onto and leaves the one the schedule already carries alone).
 //!
 //! Assembling the whole router costs stack (see `boot_serve.rs`), so it is built
 //! — and the requests driven — on a sized thread.
@@ -217,7 +221,13 @@ fn role_cases() -> Vec<RoleCase> {
 
 /// A `CreateSchedule`/`UpdateSchedule` body naming `role_arn`.
 fn schedule_body(role_arn: &str) -> serde_json::Value {
-    serde_json::json!({
+    schedule_body_described(role_arn, None)
+}
+
+/// The same body, stating `description` — the member an update that is SERVED has to be
+/// seen to have applied, and that a refused one must leave as it was.
+fn schedule_body_described(role_arn: &str, description: Option<&str>) -> serde_json::Value {
+    let mut body = serde_json::json!({
         "ScheduleExpression": "rate(1 day)",
         "State": "DISABLED",
         "FlexibleTimeWindow": { "Mode": "OFF" },
@@ -225,7 +235,11 @@ fn schedule_body(role_arn: &str) -> serde_json::Value {
             "Arn": format!("arn:aws:sqs:{REGION}:{}:placeholder", engine::emulator_account_id()),
             "RoleArn": role_arn,
         }
-    })
+    });
+    if let Some(description) = description {
+        body["Description"] = serde_json::Value::String(description.to_string());
+    }
+    body
 }
 
 /// Send a request and return the status with the body as text.
@@ -418,20 +432,31 @@ fn a_schedule_is_written_only_for_an_execution_role_iam_holds_and_scheduler_may_
                 }
             }
 
-            // `UpdateSchedule` applies the SAME gate: the role is resolved on every write
-            // that states one, so an update naming a role this account cannot assume is
-            // refused exactly as a create naming it is, and the stored schedule keeps the
-            // role the last accepted write left on it. One row is the schedule's OWN role,
-            // deleted out of band, so the reference it already stands on is resolved afresh
-            // by the write that re-states it.
-            let update_cases: [(&str, String); 3] = [
+            // `UpdateSchedule` applies the SAME gate to a role it would MOVE the schedule
+            // onto: such a role is resolved, so an update naming one this account cannot
+            // assume is refused exactly as a create naming it is, and the stored schedule
+            // keeps the role the last accepted write left on it. One row is the schedule's
+            // OWN role, deleted out of band and then RE-STATED by the update: that update
+            // hands over no role the schedule was not already standing on, so it is served
+            // — while a CREATE stating that same role is still refused, because a create
+            // hands over every role it states.
+            let update_cases: [(&str, String, bool); 3] = [
                 // The role the schedule was created with, DELETED out of band and
                 // then re-stated by the update.
-                ("the deleted role, re-stated", role_arn("scheduler-role")),
-                ("a role that was never created", role_arn("never-created-role")),
+                (
+                    "the deleted role, re-stated",
+                    role_arn("scheduler-role"),
+                    true,
+                ),
+                (
+                    "a role that was never created",
+                    role_arn("never-created-role"),
+                    false,
+                ),
                 (
                     "a role of another account",
                     "arn:aws:iam::123456789012:role/scheduler-role".to_string(),
+                    false,
                 ),
             ];
             let (status, body) = iam(
@@ -445,28 +470,44 @@ fn a_schedule_is_written_only_for_an_execution_role_iam_holds_and_scheduler_may_
                 "setup: DeleteRole scheduler-role: got {status} {body}"
             );
             // What the schedule carries until a write is ACCEPTED: the role its create
-            // stated, which is the one just deleted.
+            // stated, which is the one just deleted, and no description at all — the
+            // member each row's update states, so a served update is observable in it and
+            // a refused one leaves it untouched.
             let created_with = role_arn("scheduler-role");
+            let mut expected_description: Option<String> = None;
 
-            for (index, (case, role_arn)) in update_cases.into_iter().enumerate() {
+            for (index, (case, role_arn, served)) in update_cases.into_iter().enumerate() {
+                let description = format!("row-{index}-description");
                 let (status, body) = scheduler(
                     &router,
                     &runtime,
                     "PUT",
                     "/schedules/trusted",
-                    Some(schedule_body(&role_arn)),
+                    Some(schedule_body_described(&role_arn, Some(&description))),
                 );
-                assert_eq!(
-                    (status, error_code(&body).as_str()),
-                    (400, "ValidationException"),
-                    "case {case:?}: UpdateSchedule must refuse a role it cannot resolve, \
-                     got {status} {body}"
-                );
-                assert_eq!(
-                    error_message(&body),
-                    ROLE_REFUSAL,
-                    "case {case:?}: expected the execution-role refusal, got {body}"
-                );
+                if served {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: UpdateSchedule must be served for the role the \
+                         schedule already carries, got {status} {body}"
+                    );
+                    expected_description = Some(description);
+                } else {
+                    assert_eq!(
+                        (status, error_code(&body).as_str()),
+                        (400, "ValidationException"),
+                        "case {case:?}: UpdateSchedule must refuse a role it cannot resolve, \
+                         got {status} {body}"
+                    );
+                    assert_eq!(
+                        error_message(&body),
+                        ROLE_REFUSAL,
+                        "case {case:?}: expected the execution-role refusal, got {body}"
+                    );
+                }
+                // The schedule carries what its last ACCEPTED write left: a refused update
+                // applied neither the role nor the description it stated, and the served one
+                // applied its description while re-stating that very role ARN.
                 let (status, body) =
                     scheduler(&router, &runtime, "GET", "/schedules/trusted", None);
                 assert_eq!(
@@ -474,14 +515,22 @@ fn a_schedule_is_written_only_for_an_execution_role_iam_holds_and_scheduler_may_
                         status,
                         body.get("Target")
                             .and_then(|target| target.get("RoleArn"))
-                            .and_then(serde_json::Value::as_str)
+                            .and_then(serde_json::Value::as_str),
+                        body.get("Description").and_then(serde_json::Value::as_str),
                     ),
-                    (200, Some(created_with.as_str())),
-                    "case {case:?}: a refused update must change nothing, got {status} {body}"
+                    (
+                        200,
+                        Some(created_with.as_str()),
+                        expected_description.as_deref(),
+                    ),
+                    "case {case:?}: the schedule must carry what its last accepted write \
+                     left, got {status} {body}"
                 );
 
-                // The CREATE path refuses that same role in the same words, so the gate
-                // belongs to the role reference rather than to one request.
+                // The CREATE path refuses that same role in the same words — including the
+                // one an update re-states, since a create is handing it over for the first
+                // time — so the gate belongs to the role being HANDED OVER rather than to
+                // the ARN appearing in a request.
                 let (status, body) = scheduler(
                     &router,
                     &runtime,

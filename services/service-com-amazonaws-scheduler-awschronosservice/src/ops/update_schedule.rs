@@ -7,11 +7,14 @@
 //! `FlexibleTimeWindow` on every update for exactly that reason). `CreationDate`
 //! and the ARN survive; `LastModificationDate` is re-stamped.
 //!
-//! The `Target.RoleArn` an update states is resolved against IAM here, exactly as the
-//! create resolves it: EventBridge Scheduler resolves the execution role on every write
-//! that states one, so an update naming a role this account does not hold — or one whose
-//! trust policy does not let Scheduler assume it — is refused before the stored schedule is
-//! touched. The role is taken up again at each occurrence
+//! The `Target.RoleArn` an update states is resolved against IAM only where the update
+//! INTRODUCES a role to the schedule — that is, where it states a role differing from the
+//! one the schedule already carries: EventBridge Scheduler resolves an execution role on
+//! the write that hands it over, so an update moving a schedule onto a role this account
+//! does not hold — or one whose trust policy does not let Scheduler assume it — is refused
+//! before the stored schedule is touched, while re-stating the stored role (which a
+//! full-replace update must do to state anything else) hands over no new role and is not
+//! re-resolved. The role is taken up again at each occurrence
 //! ([`crate::state::invocation`]), which is where a role deleted after the write is
 //! reported.
 //!
@@ -316,27 +319,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // An update states the schedule's whole configuration, `Target.RoleArn` included,
-        // so the execution role it names is resolved against IAM exactly as the create
-        // resolves it: EventBridge Scheduler resolves the role on every write that states
-        // one, so an update naming a role this account does not hold — or one whose trust
-        // policy does not grant Scheduler the assume this schedule's invocations would
-        // make — is refused before the stored schedule is touched, and the schedule keeps
-        // the role the last accepted write left on it. The assume is for the schedule's
-        // own group, as it is on the create. The lookup runs before the store is locked:
-        // the guard is not held across an await.
-        if let Some(message) = crate::state::execution_role_violation(
-            ctx.callback(),
-            &region,
-            &crate::state::schedule_group_arn(&region, &group_name),
-            &input.target.role_arn,
-        )
-        .await
-        {
-            return Err(
-                UpdateScheduleErrorModeled::ValidationException(ValidationException { message })
-                    .into(),
-            );
+        // The execution role is resolved against IAM where the write INTRODUCES one to the
+        // resource: a create always does, and an update does exactly when the
+        // `Target.RoleArn` it states DIFFERS from the one the schedule already carries. A
+        // full-replace update has to re-send `Target.RoleArn` to state anything else at
+        // all, so re-sending the stored value hands this service no role it had not
+        // already taken, and is not resolved again — whatever has become of that role
+        // since. Assumability of a role a schedule already carries is reported where it
+        // is used, at each occurrence ([`crate::state::invocation`]). That is also what
+        // keeps the one call that can REPAIR such a schedule — re-pointing it at a live
+        // role, or disabling it — from being refused for the very condition it repairs,
+        // and what lets a read-modify-write client write back the role its `GetSchedule`
+        // handed it. A role NEW to the schedule is resolved exactly as the create
+        // resolves it: one this account does not hold, or one whose trust policy does not
+        // grant Scheduler the assume this schedule's invocations would make, is refused
+        // before the stored schedule is touched, and the schedule keeps the role the last
+        // accepted write left on it. The assume is for the schedule's own group, as it is
+        // on the create.
+        //
+        // The stored role is read under its own short-lived guard, and the IAM lookup
+        // runs with no guard held: it is awaited.
+        let stored_role_arn = state
+            .lock()
+            .stored_execution_role(&group_name, &input.name)
+            .map(str::to_string);
+        let role_is_new = stored_role_arn
+            .as_deref()
+            .is_none_or(|stored| stored != input.target.role_arn);
+        if role_is_new {
+            if let Some(message) = crate::state::execution_role_violation(
+                ctx.callback(),
+                &region,
+                &crate::state::schedule_group_arn(&region, &group_name),
+                &input.target.role_arn,
+            )
+            .await
+            {
+                return Err(UpdateScheduleErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
         }
 
         // An update states the schedule's whole configuration, `KmsKeyArn` included, so

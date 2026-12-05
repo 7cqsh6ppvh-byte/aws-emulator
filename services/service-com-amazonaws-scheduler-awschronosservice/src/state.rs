@@ -408,6 +408,18 @@ impl ComAmazonawsSchedulerAwschronosserviceState {
         }
     }
 
+    /// The execution role the schedule `name` of group `group_name` ALREADY carries, or
+    /// `None` when this account holds no such schedule.
+    ///
+    /// It is what tells a write whether the role it states is one the resource already
+    /// holds or one new to it, which is what decides whether the role is resolved at all
+    /// ([`execution_role_violation`]).
+    pub fn stored_execution_role(&self, group_name: &str, name: &str) -> Option<&str> {
+        self.schedules
+            .get(&(group_name.to_string(), name.to_string()))
+            .map(|record| record.target.role_arn.as_str())
+    }
+
     /// The group `name` addresses, or `None` when no such group exists.
     ///
     /// Every account has the `default` group without having created it, so it is
@@ -747,13 +759,17 @@ fn trust_policy_grants(
 /// SCHEDULE the write or the occurrence is about.
 ///
 /// `Target$RoleArn` is "the IAM role that EventBridge Scheduler will use for this target
-/// when the schedule is invoked", so the role is resolved on EVERY write that states one —
-/// a CREATE and a full-replace UPDATE alike, each refused with 400 `ValidationException`
-/// and changing nothing unless the role exists in this account and its trust policy grants
-/// the Scheduler service principal the assume this schedule's invocations would make — and
-/// again at each OCCURRENCE ([`invocation`]), where a role that can no longer be assumed
-/// leaves the invocation undelivered. A schedule left on a role that has since been deleted
-/// is still re-pointed by an update, because the role the update STATES is what is resolved.
+/// when the schedule is invoked", so the role is resolved on every write that HANDS this
+/// service one — a CREATE, and an UPDATE that states a role differing from the one the
+/// schedule already carries — each refused with 400 `ValidationException` and changing
+/// nothing unless the role exists in this account and its trust policy grants the
+/// Scheduler service principal the assume this schedule's invocations would make. An
+/// update that re-states the stored role hands over no role the schedule did not already
+/// carry, so it is not resolved again: whether that role can still be assumed is reported
+/// at each OCCURRENCE ([`invocation`]), where a role that can no longer be assumed leaves
+/// the invocation undelivered. A schedule left on a role that has since been deleted is
+/// therefore still both updatable and re-pointable, because what an update resolves is the
+/// role it would MOVE the schedule onto.
 ///
 /// The assume is for ONE schedule group, not for the account at large: Scheduler presents
 /// the confused-deputy keys of the work it is taking the role on for — `aws:SourceArn`,
