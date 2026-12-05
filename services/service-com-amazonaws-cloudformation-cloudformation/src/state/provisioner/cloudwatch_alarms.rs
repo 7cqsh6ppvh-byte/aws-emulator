@@ -58,6 +58,18 @@ const ALARM_NAMES_MEMBER: &str = "AlarmNames";
 /// The member `DescribeAlarms` answers the metric alarms it holds in.
 const METRIC_ALARMS_MEMBER: &str = "MetricAlarms";
 
+/// The member that read answers each KIND of alarm in, the member that asks it for all three,
+/// and the three kinds themselves.
+///
+/// One name namespace covers the three ([`alarm_name_in_use`]), and "if you omit this
+/// parameter, only metric alarms are returned, even if composite alarms or log alarms exist in
+/// the account" (`DescribeAlarmsInput$AlarmTypes`), so a read that has to establish whether a
+/// NAME is in use asks for every kind by name. The values are `AlarmType`'s own
+/// (`smithy_query(query="shape",shape="AlarmType")`).
+const ALARM_LISTS: &[&str] = &[METRIC_ALARMS_MEMBER, "CompositeAlarms", "LogAlarms"];
+const ALARM_TYPES_MEMBER: &str = "AlarmTypes";
+const ALARM_TYPES: &[&str] = &["MetricAlarm", "CompositeAlarm", "LogAlarm"];
+
 /// The property carrying the alarm's own tag set, merged with the ones CloudFormation
 /// propagates ([`tags_of`]) and rebuilt rather than carried.
 const TAGS_PROPERTY: &str = "Tags";
@@ -131,6 +143,10 @@ const REPORTED_PROPERTIES: &[&str] = &[
 /// resource, as the `[{Key, Value}]` list `PutMetricAlarm$Tags` takes. Only on the CREATE: an
 /// update sends the declaration's own list, since the set an alarm that already exists ends
 /// up carrying is CloudWatch's own `TagResource`/`UntagResource` to reconcile.
+///
+/// The name is PROBED first ([`alarm_name_in_use`]): "creates or updates an alarm", so the put
+/// itself cannot refuse a name already in use, and an alarm this stack did not create is not
+/// its to take over.
 pub(super) async fn put_metric_alarm(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -138,6 +154,9 @@ pub(super) async fn put_metric_alarm(
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     refuse_unapplied_properties(&resource.properties, &resource.resource_type)?;
+    if alarm_name_in_use(ctx, region, &resource.physical_resource_id).await? {
+        return Err(already_in_use(resource));
+    }
     let mut properties = match &resource.properties {
         Value::Object(object) => object.clone(),
         _ => Map::new(),
@@ -264,6 +283,44 @@ pub(super) async fn delete_metric_alarm(
         Err(refusal) if refusal.code == ALARM_NOT_FOUND => Ok(()),
         Err(refusal) => Err(refusal),
     }
+}
+
+/// Whether Amazon CloudWatch already holds an alarm under `name`.
+///
+/// Both of this service's alarm puts "create or update" the alarm they are given, so neither
+/// call can refuse a name that is already in use and the name has to be probed before the put
+/// is sent: an alarm this stack did not create is not its to reconfigure, and a create that
+/// put the declaration over it would report a resource the stack TOOK OVER rather than
+/// created — which the stack's own rollback then deletes out from under whoever does own it.
+///
+/// One `DescribeAlarms` narrowed to that name answers for EVERY kind of alarm: "the name for
+/// the alarm … must be unique within the Region" holds for a metric alarm
+/// (`PutMetricAlarmInput$AlarmName`) and for a composite alarm
+/// (`PutCompositeAlarmInput$AlarmName`) alike, so the read asks for all three kinds
+/// ([`ALARM_TYPES`]) and a name any of their lists holds ([`ALARM_LISTS`]) is a name in use.
+pub(super) async fn alarm_name_in_use(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    name: &str,
+) -> Result<bool, Refusal> {
+    let request = serde_json::json!({
+        ALARM_NAMES_MEMBER: [name],
+        ALARM_TYPES_MEMBER: ALARM_TYPES,
+    });
+    let answered = call_query_compatible_json_rpc(
+        ctx,
+        CLOUDWATCH_SIGNING_NAME,
+        region,
+        AWS_JSON_1_0,
+        &format!("{CLOUDWATCH_TARGET_PREFIX}.{DESCRIBE_ALARMS}"),
+        &request,
+    )
+    .await?;
+    Ok(ALARM_LISTS
+        .iter()
+        .filter_map(|member| answered.get(*member).and_then(Value::as_array))
+        .flatten()
+        .any(|alarm| alarm.get(ALARM_NAME_MEMBER).and_then(Value::as_str) == Some(name)))
 }
 
 /// The alarm's configuration as CloudWatch reports it, for drift detection: the

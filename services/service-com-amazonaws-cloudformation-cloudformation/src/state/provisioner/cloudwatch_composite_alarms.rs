@@ -54,8 +54,16 @@ const ALARM_NOT_FOUND: &str = "ResourceNotFound";
 pub(in crate::state) const COMPOSITE_ALARM_NAME_MEMBER: &str = "AlarmName";
 const ALARM_NAMES_MEMBER: &str = "AlarmNames";
 
-/// The member `DescribeAlarms` answers the composite alarms it holds in.
+/// The member `DescribeAlarms` answers the composite alarms it holds in, the member that asks
+/// it for them, and the `AlarmType` value that names this kind.
+///
+/// The read has to ask: "if you omit this parameter, only metric alarms are returned, even if
+/// composite alarms or log alarms exist in the account"
+/// (`DescribeAlarmsInput$AlarmTypes`), so a read of a COMPOSITE alarm that named no kind would
+/// report every one of them as gone.
 const COMPOSITE_ALARMS_MEMBER: &str = "CompositeAlarms";
+const ALARM_TYPES_MEMBER: &str = "AlarmTypes";
+const COMPOSITE_ALARM_TYPE: &str = "CompositeAlarm";
 
 /// The property carrying the alarm's own tag set, merged with the ones CloudFormation
 /// propagates ([`tags_of`]) and rebuilt rather than carried.
@@ -104,6 +112,10 @@ const REPORTED_COMPOSITE_PROPERTIES: &[&str] = &[
 ///
 /// `Err` is CloudWatch's own refusal of the put, which is what the resource fails with: an
 /// alarm rule that does not parse, a suppressor naming an alarm that does not exist.
+///
+/// The name is PROBED first ([`alarm_name_in_use`]): "creates or updates a composite alarm",
+/// so the put itself cannot refuse a name already in use, and an alarm this stack did not
+/// create is not its to take over.
 pub(super) async fn put_composite_alarm(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -111,6 +123,9 @@ pub(super) async fn put_composite_alarm(
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     refuse_unapplied_composite_properties(&resource.properties, &resource.resource_type)?;
+    if alarm_name_in_use(ctx, region, &resource.physical_resource_id).await? {
+        return Err(already_in_use(resource));
+    }
     let mut properties = match &resource.properties {
         Value::Object(object) => object.clone(),
         _ => Map::new(),
@@ -248,7 +263,10 @@ pub(super) async fn describe_composite_alarm(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let request = serde_json::json!({ ALARM_NAMES_MEMBER: [physical_resource_id] });
+    let request = serde_json::json!({
+        ALARM_NAMES_MEMBER: [physical_resource_id],
+        ALARM_TYPES_MEMBER: [COMPOSITE_ALARM_TYPE],
+    });
     let answered = call_query_compatible_json_rpc(
         ctx,
         CLOUDWATCH_SIGNING_NAME,

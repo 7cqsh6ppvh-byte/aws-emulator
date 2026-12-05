@@ -862,12 +862,23 @@ pub(in crate::state) const CLOUDWATCH_TARGET_PREFIX: &str = "GraniteServiceVersi
 /// is not changed" (`PutMetricStream`). That is why [`put_metric_stream_configuration`] is
 /// also the type's [`Provisioner::update`]: a deployment that changes a declared filter
 /// reaches CloudWatch as the configuration the template now declares, under the same name.
+///
+/// Which is why the name is PROBED first: the put cannot refuse a name already in use, and a
+/// stream this stack did not create is not its to take over — a create that put the
+/// declaration over it would report a resource the stack adopted rather than created, which
+/// the stack's own rollback then deletes out from under whoever does own it.
 pub(super) async fn put_metric_stream(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
+    if describe_metric_stream(ctx, region, &resource.physical_resource_id)
+        .await?
+        .is_some()
+    {
+        return Err(already_in_use(resource));
+    }
     let mut properties = match &resource.properties {
         Value::Object(object) => object.clone(),
         _ => Map::new(),
@@ -977,10 +988,14 @@ pub(super) async fn describe_metric_stream(
 // Amazon CloudWatch: AWS::CloudWatch::Dashboard
 // ---------------------------------------------------------------------------
 
-/// The code CloudWatch answers for a dashboard it does not hold
-/// (`DashboardNotFoundError`, the 404 `GetDashboard` models: "The specified dashboard does
-/// not exist.").
-pub(super) const DASHBOARD_NOT_FOUND: &str = "DashboardNotFoundError";
+/// The code CloudWatch answers for a dashboard it does not hold.
+///
+/// `GetDashboard` models that 404 as `DashboardNotFoundError` ("The specified dashboard does
+/// not exist."), and the code it is answered UNDER on the wire this module calls is that
+/// error's `awsQueryError` code, `ResourceNotFound` — the same code every 404 of this service
+/// is read by here ([`super::cloudwatch_alarms`]), because the calls are made through the
+/// query-compatible channel.
+pub(super) const DASHBOARD_NOT_FOUND: &str = "ResourceNotFound";
 
 /// Create the dashboard an `AWS::CloudWatch::Dashboard` declares.
 ///
@@ -994,12 +1009,24 @@ pub(super) const DASHBOARD_NOT_FOUND: &str = "DashboardNotFoundError";
 /// dashboard. If you specify Tags when updating an existing dashboard, the tag updates are
 /// ignored." (`PutDashboardInput$Tags`), which is why a later deployment's tag change
 /// travels in [`retag_dashboard`] instead.
+///
+/// The name is PROBED first: `PutDashboard` "creates a dashboard if it does not already
+/// exist, or updates an existing dashboard", so the call cannot refuse a name already in use,
+/// and a dashboard this stack did not create is not its to take over — a create that put the
+/// declaration over it would report a resource the stack adopted rather than created, which
+/// the stack's own rollback then deletes out from under whoever does own it.
 pub(super) async fn put_dashboard(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
+    if describe_dashboard(ctx, region, &resource.physical_resource_id)
+        .await?
+        .is_some()
+    {
+        return Err(already_in_use(resource));
+    }
     let mut properties = match &resource.properties {
         Value::Object(object) => object.clone(),
         _ => Map::new(),

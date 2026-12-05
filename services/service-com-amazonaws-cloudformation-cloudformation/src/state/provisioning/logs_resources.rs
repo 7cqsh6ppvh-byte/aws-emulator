@@ -202,6 +202,14 @@ const RESOURCE_POLICY_PROPERTIES: &[&str] = &[POLICY_DOCUMENT, POLICY_NAME];
 /// Create the resource one of these types declares, in Amazon CloudWatch Logs itself — so a
 /// client that deployed the stack can pass `!Ref <group>` straight to `PutMetricFilter` or
 /// `PutLogEvents` and read the stream and the filter back with that service's own reads.
+///
+/// A type whose owning call is a PUT documented "creates or updates" has its identifier PROBED
+/// first ([`create_is_an_upsert`]): such a call refuses no name that is already in use, so
+/// without the probe a stack would report a resource it merely TOOK OVER from whoever owns it —
+/// and its own rollback would then delete that resource. A group and a stream need no probe:
+/// `CreateLogGroup` and `CreateLogStream` refuse a second create themselves
+/// (`ResourceAlreadyExistsException`), which is the refusal this one states in CloudFormation's
+/// own words.
 pub(super) async fn create(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -209,6 +217,13 @@ pub(super) async fn create(
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
+    if create_is_an_upsert(kind)
+        && actual_configuration(ctx, region, kind, resource)
+            .await?
+            .is_some()
+    {
+        return Err(crate::state::provisioner::already_in_use(resource));
+    }
     match kind {
         Kind::LogGroup => create_log_group(ctx, region, resource, propagated).await,
         // Neither a stream nor a metric filter is taggable: CloudWatch Logs tags a log
@@ -224,6 +239,21 @@ pub(super) async fn create(
         Kind::ResourcePolicy => {
             put_resource_policy(ctx, region, resource, &resource.properties).await
         }
+    }
+}
+
+/// Whether the call that creates a resource of `kind` is an UPSERT — one documented to create
+/// OR update what it is given, so it refuses no identifier that is already in use.
+///
+/// `PutMetricFilter` "creates or updates a metric filter", `PutSubscriptionFilter` "creates or
+/// updates a subscription filter" and `PutResourcePolicy` "creates or updates a resource
+/// policy", so each of those three identifiers has to be probed before the put is sent
+/// ([`create`]). A log group's and a log stream's creates are `CreateLogGroup` and
+/// `CreateLogStream`, which refuse a name already in use themselves.
+fn create_is_an_upsert(kind: Kind) -> bool {
+    match kind {
+        Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy => true,
+        Kind::LogGroup | Kind::LogStream => false,
     }
 }
 

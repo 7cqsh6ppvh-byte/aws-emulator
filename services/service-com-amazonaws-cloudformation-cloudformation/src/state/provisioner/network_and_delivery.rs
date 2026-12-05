@@ -448,7 +448,11 @@ pub(super) const ALREADY_EXISTS: &str = "AlreadyExists";
 /// — which names no resource type and, for an upsert API, is not refused at all. Every
 /// provider whose type is identified by a name it probes or whose owning API refuses the
 /// second create answers it from here, so the two cannot drift apart.
-pub(super) fn already_in_use(resource: &StoredResource) -> Refusal {
+/// `pub(in crate::state)` rather than `pub(super)` because the deployment's own per-service
+/// arms reach it too: the CloudWatch Logs arms live beside the deployment algorithm
+/// ([`super::super::provisioning::logs_resources`]) and state the same refusal for the same
+/// collision.
+pub(in crate::state) fn already_in_use(resource: &StoredResource) -> Refusal {
     Refusal {
         code: ALREADY_EXISTS.to_string(),
         message: super::super::early_validation::already_exists(
