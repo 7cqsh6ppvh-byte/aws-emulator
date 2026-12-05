@@ -261,6 +261,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `organizationRoleName` documents a cross-member rule of the same shape from
+        // the other direction: the member "can only be used with a workspace that has
+        // the permissionType set to CUSTOMER_MANAGED", so a create that would mint a
+        // workspace which is not customer managed carrying it is refused rather than
+        // stored for `DescribeWorkspace` to report. What it is judged against is the
+        // permission type the record this create leaves behind carries — the member the
+        // model makes required of every create — which is the same judgement
+        // `UpdateWorkspace`, the other writer of this record, makes on the record its
+        // own patch leaves behind, through the same construction.
+        if let Some(refusal) = crate::state::organization_role_name_not_permitted(
+            input.organization_role_name.as_deref(),
+            &input.permission_type,
+        ) {
+            return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
+        }
+
         // `OverridableConfigurationJson` is `@mediaType("application/json")`: the
         // member carries a JSON document, so one that does not parse is refused
         // rather than stored for `DescribeWorkspaceConfiguration` to report.

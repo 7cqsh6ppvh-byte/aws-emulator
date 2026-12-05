@@ -145,6 +145,12 @@ pub const WORKSPACE_RESOURCE_TYPE: &str = "Workspace";
 /// account is the thing that reached such a quota.
 pub const ACCOUNT_RESOURCE_TYPE: &str = "Account";
 
+/// `PermissionType$CUSTOMER_MANAGED`: the permission type of a workspace whose IAM
+/// roles the caller manages, one of the two values the enum carries
+/// (`smithy_query(query="shape",shape="PermissionType")`). It is the only permission
+/// type `organizationRoleName` may be used with, whichever call writes the record.
+pub const PERMISSION_TYPE_CUSTOMER_MANAGED: &str = "CUSTOMER_MANAGED";
+
 /// `WorkspaceStatus$ACTIVE`: the status a workspace carries once it is up. Its
 /// native Grafana HTTP API serves requests only from then on.
 pub const WORKSPACE_ACTIVE: &str = "ACTIVE";
@@ -1649,6 +1655,41 @@ pub fn workspace_id_in_arn(arn: &str) -> Option<&str> {
     let resource = resource.strip_prefix('/').unwrap_or(resource);
     let (resource_type, id) = resource.split_once('/')?;
     (resource_type == WORKSPACE_ARN_RESOURCE_TYPE && is_workspace_id(id)).then_some(id)
+}
+
+/// The modelled `ValidationException` for a request that would leave
+/// `organizationRoleName` on a workspace whose `permissionType` is not
+/// `CUSTOMER_MANAGED`, or `None` when the record the request leaves behind admits the
+/// member.
+///
+/// The member "can only be used with a workspace that has the `permissionType` set to
+/// `CUSTOMER_MANAGED`", which is a condition on the RECORD and not on the call that
+/// writes it: every writer of a workspace judges the member against the permission type
+/// its own request leaves behind — the one it sets, or the one already stored — so a
+/// combination one writer refuses cannot reach the store through another for
+/// `DescribeWorkspace` to report. `reason` is `FIELD_VALIDATION_FAILED` and the field
+/// list names the member at fault, exactly as this service's other member refusals do.
+pub fn organization_role_name_not_permitted(
+    organization_role_name: Option<&str>,
+    permission_type_after: &str,
+) -> Option<ValidationException> {
+    if organization_role_name.is_none() || permission_type_after == PERMISSION_TYPE_CUSTOMER_MANAGED
+    {
+        return None;
+    }
+    Some(ValidationException {
+        message: format!(
+            "organizationRoleName can only be used with a workspace whose \
+             permissionType is {PERMISSION_TYPE_CUSTOMER_MANAGED}"
+        ),
+        reason: "FIELD_VALIDATION_FAILED".to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: "organizationRoleName".to_string(),
+            message: format!(
+                "permitted only when permissionType is {PERMISSION_TYPE_CUSTOMER_MANAGED}"
+            ),
+        }]),
+    })
 }
 
 /// The modelled `ValidationException` for a tag whose key or value is outside the

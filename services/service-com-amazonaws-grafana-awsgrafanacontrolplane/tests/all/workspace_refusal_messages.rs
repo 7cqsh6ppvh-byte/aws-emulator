@@ -77,6 +77,15 @@ mod validation_exception_reason;
 #[path = "workspace_refusal_messages/quota_refusal_resources.rs"]
 mod quota_refusal_resources;
 
+/// The same question asked of the cross-member condition `organizationRoleName` carries, on
+/// EVERY writer of a workspace record rather than the update alone: which records the member
+/// may reach the store on.
+///
+/// A child module of this suite for the same reason as the three above, and sharing the same
+/// `emulator`, `call` and `Answer`.
+#[path = "workspace_refusal_messages/organization_role_name_condition.rs"]
+mod organization_role_name_condition;
+
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \

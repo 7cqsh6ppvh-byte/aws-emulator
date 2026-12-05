@@ -139,8 +139,9 @@ use super::types::*;
 /// [`super::types::PERMISSION_TYPE_VALUES`] carries: the workspace accesses Amazon
 /// Web Services resources through an IAM role the caller manages. It is the value
 /// `workspaceRoleArn` is required with, and the only one `organizationRoleName`
-/// may be used with.
-const PERMISSION_TYPE_CUSTOMER_MANAGED: &str = "CUSTOMER_MANAGED";
+/// may be used with. Named once for the whole service in [`crate::state`], so both
+/// writers of a workspace record judge the same value.
+const PERMISSION_TYPE_CUSTOMER_MANAGED: &str = crate::state::PERMISSION_TYPE_CUSTOMER_MANAGED;
 
 /// `ValidationExceptionReason$FIELD_VALIDATION_FAILED`, one of the four values
 /// [`super::types::VALIDATION_EXCEPTION_REASON_VALUES`] carries: the
@@ -375,27 +376,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "can only be used with a workspace that has the permissionType set to
         // CUSTOMER_MANAGED", so carrying it against a record that is not customer
         // managed once this request's own members are applied is refused rather
-        // than stored for `DescribeWorkspace` to report.
-        if input.organization_role_name.is_some()
-            && permission_after != PERMISSION_TYPE_CUSTOMER_MANAGED
-        {
-            return Err(UpdateWorkspaceErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!(
-                        "organizationRoleName can only be used with a workspace whose \
-                         permissionType is {PERMISSION_TYPE_CUSTOMER_MANAGED}"
-                    ),
-                    reason: FIELD_VALIDATION_FAILED.to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "organizationRoleName".to_string(),
-                        message: format!(
-                            "permitted only when permissionType is \
-                             {PERMISSION_TYPE_CUSTOMER_MANAGED}"
-                        ),
-                    }]),
-                },
-            )
-            .into());
+        // than stored for `DescribeWorkspace` to report. The judgement is the one
+        // `CreateWorkspace`, the other writer of this record, makes on the record
+        // its own call leaves behind, so both make it through one construction.
+        if let Some(refusal) = crate::state::organization_role_name_not_permitted(
+            input.organization_role_name.as_deref(),
+            permission_after,
+        ) {
+            return Err(UpdateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
         // A change to a workspace whose previous accepted change is still in flight
