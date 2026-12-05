@@ -4,7 +4,8 @@
 //! IMPLEMENTED: persists the whole pipe record in [`crate::state`], mints its ARN, and
 //! answers from the record it just stored. A name that already exists is refused with
 //! `ConflictException` (409); a configuration the resources the pipe names cannot hold —
-//! a source with no `SourceParameters` for the kind of resource its `Source` names, a
+//! a `Target` naming a kind of resource that is not a pipe target (an Amazon SNS FIFO
+//! topic), a source with no `SourceParameters` for the kind of resource its `Source` names, a
 //! target with no `TargetParameters` for the kind of resource its `Target` names, a target
 //! parameter written as a JSON path into the event that does not parse, a batch size past
 //! what the target takes per delivery, a FIFO queue target with no

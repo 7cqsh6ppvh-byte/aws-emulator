@@ -562,10 +562,20 @@ const TARGET_BATCH_SIZE_CAPS: &[(&str, i32)] = &[
 /// the service whose FIFO queues need a message group id.
 const PIPES_SERVICE_SQS: &str = "sqs";
 
-/// The suffix the name of an Amazon SQS FIFO queue carries — a queue whose name does not
-/// end in it is a standard queue. Source: Amazon SQS requires the name of a FIFO queue to
-/// end with `.fifo`.
-const FIFO_QUEUE_SUFFIX: &str = ".fifo";
+/// The ARN service namespace of Amazon SNS: the service whose FIFO topics are no pipe
+/// target at all ([`unsupported_target_type`]).
+const PIPES_SERVICE_SNS: &str = "sns";
+
+/// The suffix the NAME of a FIFO resource carries — an Amazon SQS FIFO queue's or an Amazon
+/// SNS FIFO topic's — so a resource whose name does not end in it is a standard one.
+///
+/// Source: Amazon SQS requires the name of a FIFO queue to end with `.fifo`, and "for a FIFO
+/// (first-in-first-out) topic, the name must end with the .fifo suffix"
+/// (`CreateTopicInput$Name` of
+/// `services/service-com-amazonaws-sns-amazonsimplenotificationservice/smithy-model/com-amazonaws-sns-amazonsimplenotificationservice.json`).
+/// ONE constant for both, so the write that judges a `Target` and the data plane that
+/// delivers to one ([`data_plane::sns_target`]) read a FIFO resource's name alike.
+pub(crate) const FIFO_SUFFIX: &str = ".fifo";
 
 /// The vendor the resource `target` names and the largest batch it accepts per delivery, or
 /// `None` when that target has no per-call entry limit ([`TARGET_BATCH_SIZE_CAPS`]) and when
@@ -724,6 +734,25 @@ const MALFORMED_INPUT_TEMPLATE_MESSAGE: &str = "Invalid JSON format for Input Te
 /// change what a client reads.
 const MISSING_PARAMETER_MESSAGE: &str = "Missing required parameter.";
 const MISSING_TARGET_PARAMETER_MESSAGE: &str = "Missing required target parameter.";
+
+/// The member a `Target` naming no supported pipe target is reported at: the one that
+/// carried the ARN, as the model names it.
+const TARGET_MEMBER: &str = "Target";
+
+/// What this service reports FIRST for such a `Target`: the fixed phrase for the class — the
+/// ARN names no target a pipe delivers to — with nothing taken from the request.
+const INVALID_TARGET_ARN_MESSAGE: &str = "Invalid pipe target ARN";
+
+/// How this service NAMES the kind of target an Amazon SNS FIFO topic is, in the second
+/// sentence of that refusal ([`unsupported_target_message`]): a FIFO topic is its own kind of
+/// destination rather than the topic target a pipe supports, so the name says so.
+const SNS_FIFO_TARGET_TYPE: &str = "SNS FIFO";
+
+/// The second sentence of that refusal: fixed text around the ONE variable part, the kind of
+/// target the `Target` resolved to, which is what makes the configuration unsupported.
+fn unsupported_target_message(target_type: &str) -> String {
+    format!("{target_type} is not a supported service for a target.")
+}
 
 /// One `SourceParameters` member that belongs to a source TYPE.
 pub struct SourceTypeMember {
@@ -1079,8 +1108,10 @@ fn invalid_json_path_reason(path: &str) -> String {
 /// about the RESOURCES the pipe names rather than about the shape of the request, or `None`
 /// when it breaks none.
 ///
-/// These are the rules no modelled constraint can express, because each spans two members:
-/// the `SourceParameters` member a source needs is the one for the kind of resource its
+/// These are the rules no modelled constraint can express, because each spans two members or
+/// turns on the kind of resource an ARN names: a `Target` has to name a kind of resource that
+/// IS a pipe target ([`unsupported_target_fields`]), the `SourceParameters` member a source
+/// needs is the one for the kind of resource its
 /// `Source` names ([`missing_source_parameters_fields`]), the `TargetParameters` member a
 /// target needs is the one for the kind of resource its `Target` names
 /// ([`missing_target_parameters_field`]), a target parameter written as a path into the event
@@ -1096,8 +1127,14 @@ pub fn cross_resource_violation(
     target: &str,
     target_parameters: Option<&PipeTargetParameters>,
 ) -> Option<ValidationException> {
-    // First, because a source configuration that is not there at all can carry no batch
-    // size and no filter either.
+    // Before any rule ABOUT the target's parameters, because a `Target` that names no target
+    // a pipe delivers to has no parameters to judge: what the caller has to change is the
+    // `Target` itself.
+    if let Some(fields) = unsupported_target_fields(target) {
+        return Some(validation_error(fields));
+    }
+    // First of the rest, because a source configuration that is not there at all can carry
+    // no batch size and no filter either.
     let missing = missing_source_parameters_fields(source, source_parameters);
     if !missing.is_empty() {
         return Some(validation_error(missing));
@@ -1136,6 +1173,42 @@ pub fn input_template_violation(
                 MALFORMED_INPUT_TEMPLATE_MESSAGE,
             )])
         })
+}
+
+/// How this service names the kind of target the `Target` ARN `target` resolves to, for a
+/// value naming a kind of resource that is NOT a pipe target — `None` for every target a pipe
+/// may deliver to.
+///
+/// An Amazon SNS FIFO topic is such a kind: "Every message must include a `MessageGroupId`"
+/// for a FIFO topic (`PublishInput$MessageGroupId` of Amazon SNS' model), and
+/// `PipeTargetParameters` carries no Amazon SNS parameters shape at all — so no configuration
+/// of a pipe can say which group such a topic's messages are ordered under, and a FIFO topic
+/// is no destination a pipe publishes to. A FIFO topic is one whose NAME ends with
+/// [`FIFO_SUFFIX`], which is the resource field of its ARN; an Amazon SQS FIFO QUEUE target is
+/// not of this class — a queue target's own parameters carry the group its sends are ordered
+/// by ([`cross_resource_field`]), so such a target is supported and merely requires it.
+fn unsupported_target_type(target: &str) -> Option<&'static str> {
+    let topic = ::service_common::arn::parse_of(target, PIPES_SERVICE_SNS)?;
+    topic
+        .resource
+        .ends_with(FIFO_SUFFIX)
+        .then_some(SNS_FIFO_TARGET_TYPE)
+}
+
+/// The fields a configuration whose `Target` names a kind of resource that is no pipe target
+/// is refused at, or `None` when it names one ([`unsupported_target_type`]).
+///
+/// TWO entries, both naming the `Target` member the value arrived on: the class — the ARN
+/// names no pipe target — and then which kind of target it does name, because those are two
+/// readings of the one value and a client is told both. Decided from the `Target` alone, so
+/// both writes that can configure a pipe refuse such a value before anything is stored and
+/// no pipe is ever left bound to a target it could never deliver to.
+fn unsupported_target_fields(target: &str) -> Option<Vec<ValidationExceptionField>> {
+    let target_type = unsupported_target_type(target)?;
+    Some(vec![
+        validation_field(TARGET_MEMBER, INVALID_TARGET_ARN_MESSAGE),
+        validation_field(TARGET_MEMBER, unsupported_target_message(target_type)),
+    ])
 }
 
 /// The one field [`cross_resource_violation`] reports for the rules that name exactly one,
@@ -1179,7 +1252,7 @@ fn cross_resource_field(
     // ([`MISSING_TARGET_PARAMETER_MESSAGE`]), because what the caller has to supply is that
     // member's configuration whether the member is absent altogether or merely incomplete.
     let fifo_target = ::service_common::arn::parse_of(target, PIPES_SERVICE_SQS)
-        .is_some_and(|queue| queue.resource.ends_with(FIFO_QUEUE_SUFFIX));
+        .is_some_and(|queue| queue.resource.ends_with(FIFO_SUFFIX));
     let message_group_id = target_parameters
         .and_then(|p| p.sqs_queue_parameters.as_ref())
         .and_then(|p| p.message_group_id.as_deref())

@@ -28,8 +28,9 @@
 //! A FIFO topic is NOT a destination this stage publishes to ([`resolve`]): "for FIFO topics:
 //! … Every message must include a `MessageGroupId`" (`PublishInput$MessageGroupId`), and a
 //! pipe has no target parameter to carry one, so there is no group a pipe could publish such a
-//! topic's messages under. A pipe naming one polls nothing rather than publishing messages the
-//! topic cannot order.
+//! topic's messages under. Such a `Target` is refused by the writes that configure a pipe
+//! (`crate::state::cross_resource_violation`), so no stored pipe carries one; a pipe that
+//! somehow names one polls nothing rather than publishing messages the topic cannot order.
 //!
 //! The publication is made over the in-process callback into THIS emulator
 //! ([`super::Clients`]), so the only topic a pipe can reach is one this emulator itself holds:
@@ -44,11 +45,10 @@ use super::{CallFailure, Clients, Delivery};
 /// under the same call ([`super::dead_letter`]).
 pub(super) const PUBLISH_ACTION: &str = "sns:Publish";
 
-/// The suffix the name of an Amazon SNS FIFO topic carries — a topic whose name does not end
-/// in it is a standard topic. Source: "for a FIFO (first-in-first-out) topic, the name must
-/// end with the .fifo suffix" (`CreateTopicInput$Name` of
-/// `services/service-com-amazonaws-sns-amazonsimplenotificationservice/smithy-model/com-amazonaws-sns-amazonsimplenotificationservice.json`).
-const FIFO_TOPIC_SUFFIX: &str = ".fifo";
+/// The suffix the name of an Amazon SNS FIFO topic carries, read off
+/// [`crate::state::FIFO_SUFFIX`] — the one reading of a FIFO resource's name in this crate,
+/// shared with the write-time refusal of such a `Target`.
+const FIFO_TOPIC_SUFFIX: &str = crate::state::FIFO_SUFFIX;
 
 /// The topic a pipe's events are published to.
 #[derive(Debug, PartialEq, Eq)]

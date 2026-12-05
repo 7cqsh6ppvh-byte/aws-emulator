@@ -14,7 +14,11 @@
 //!   CloudWatch Logs `PutLogEvents` 10,000), and a target that takes one call per batch
 //!   (Lambda, Step Functions, …) caps it not at all;
 //! * a filter pattern is an EventBridge event pattern, so text that is not a JSON object is
-//!   not a pattern at all and is refused with the parser's own diagnostic for why.
+//!   not a pattern at all and is refused with the parser's own diagnostic for why;
+//! * a `Target` has to name a kind of resource that IS a pipe target: an Amazon SNS FIFO
+//!   topic is not one — every message on such a topic carries a message group and a pipe's
+//!   target parameters configure none — so naming one is refused before anything is stored,
+//!   with both readings of that member a client is told.
 //!
 //! Beside them, the rule a single member carries on its own and no `@length` or `@pattern`
 //! can express: an `InputTemplate` is the valid JSON text its member is documented to be, so
@@ -71,6 +75,16 @@ pub(crate) fn reported_filter_criteria(described: &Reply) -> Value {
 /// `pub(crate)` so the suite for the third cross-resource rule asserts a refusal the SAME
 /// way rather than copying this.
 pub(crate) fn assert_refused(case: &str, reply: &Reply, name: &str, message: &str) {
+    assert_refused_fields(case, reply, &[(name, message)]);
+}
+
+/// Assert that `reply` is the modelled refusal carrying exactly `entries`, in that order, in
+/// the exception's `ValidationErrorFields` document AND in the modelled `fieldList` alike.
+///
+/// [`assert_refused`] is this for the rules whose refusal names exactly ONE field; a rule
+/// whose refusal states several readings of one member reaches this directly, so both are
+/// checked the same way.
+pub(crate) fn assert_refused_fields(case: &str, reply: &Reply, entries: &[(&str, &str)]) {
     assert_eq!(
         (reply.status, reply.error_code.as_str()),
         (400, "ValidationException"),
@@ -78,14 +92,17 @@ pub(crate) fn assert_refused(case: &str, reply: &Reply, name: &str, message: &st
     );
     assert_eq!(
         reply.message(),
-        validation_error_fields(&[(name, message)]),
-        "case {case:?}: expected the ValidationErrorFields document naming {name}, \
+        validation_error_fields(entries),
+        "case {case:?}: expected the ValidationErrorFields document carrying {entries:?}, \
          got {reply:?}"
     );
     assert_eq!(
         field_list(reply),
-        vec![(name.to_string(), message.to_string())],
-        "case {case:?}: the fieldList must carry the same entry as the message, \
+        entries
+            .iter()
+            .map(|(name, message)| ((*name).to_string(), (*message).to_string()))
+            .collect::<Vec<_>>(),
+        "case {case:?}: the fieldList must carry the same entries as the message, \
          got {reply:?}"
     );
 }
@@ -908,6 +925,214 @@ async fn an_update_carrying_a_template_that_spells_no_json_changes_nothing() {
             described.member("TargetParameters")["InputTemplate"],
             json!(accepted.unwrap_or(stored)),
             "case {case:?}: expected the pipe to report the template in force, \
+             got {described:?}"
+        );
+    }
+}
+
+/// The entries a `Target` naming a kind of resource that is no pipe target is refused with:
+/// both name the member that carried the ARN — the class first (the ARN names no pipe
+/// target), then which kind of target it does name. Fixed text throughout: no part of either
+/// sentence comes from the request, so every such `Target` reads alike.
+const UNSUPPORTED_TARGET_FIELDS: &[(&str, &str)] = &[
+    ("Target", "Invalid pipe target ARN"),
+    ("Target", "SNS FIFO is not a supported service for a target."),
+];
+
+/// A standard Amazon SNS topic target: the kind of topic a pipe DOES publish to, so the rows
+/// below that merely vary the topic's name are accepted.
+const TARGET_SNS_TOPIC: &str = "arn:aws:sns:us-west-2:000000000000:results";
+
+/// An Amazon SNS FIFO topic target — a topic whose NAME ends with the FIFO suffix.
+const TARGET_SNS_FIFO_TOPIC: &str = "arn:aws:sns:us-west-2:000000000000:results.fifo";
+
+/// One row of the target-kind table: the `Target` a write configures the pipe with and the
+/// target parameters it carries for it.
+struct TargetKind {
+    /// Also the pipe's name, so every row is independent.
+    case: &'static str,
+    target: &'static str,
+    /// The `TargetParameters` the request carries, or `Value::Null` for none at all.
+    target_parameters: Value,
+    /// Whether a pipe may be configured with this target at all.
+    supported: bool,
+}
+
+/// RULE: a pipe's `Target` must name a kind of resource that is a pipe target, and one that
+/// names a kind that is not — an Amazon SNS FIFO topic, whose every message carries a message
+/// group no pipe target parameter can configure — is refused with `ValidationException` (400)
+/// naming the `Target` member twice (the class, then the kind of target the ARN names), in the
+/// message document and in `fieldList` alike, with nothing stored: the pipe is reported absent
+/// by `DescribePipe` and is in no listing.
+///
+/// The rows differ along what the rule generalises over: where the FIFO suffix sits in the
+/// resource's name (at the end, in the middle, at the start), the service the ARN names (a
+/// topic against a queue, whose FIFO flavour IS a supported target), the partition, account
+/// and Region of the ARN (none of which the refusal may echo), and the target parameters the
+/// request carries beside it (none, a template, a queue's message group).
+#[tokio::test]
+async fn a_target_that_is_no_pipe_target_is_refused_naming_the_member_that_carried_it() {
+    let rows = vec![
+        TargetKind {
+            case: "standard-topic",
+            target: TARGET_SNS_TOPIC,
+            target_parameters: Value::Null,
+            supported: true,
+        },
+        TargetKind {
+            // Only a topic whose name ENDS with the suffix is a FIFO topic.
+            case: "topic-whose-name-opens-with-the-suffix",
+            target: "arn:aws:sns:us-west-2:000000000000:fifo-results",
+            target_parameters: Value::Null,
+            supported: true,
+        },
+        TargetKind {
+            case: "topic-whose-name-carries-the-suffix-in-the-middle",
+            target: "arn:aws:sns:us-west-2:000000000000:results.fifo.v2",
+            target_parameters: Value::Null,
+            supported: true,
+        },
+        TargetKind {
+            // The other service whose resources come in a FIFO flavour: a FIFO QUEUE is a
+            // supported target, because a queue target's own parameters carry the group its
+            // sends are ordered by.
+            case: "fifo-queue-with-its-message-group",
+            target: "arn:aws:sqs:us-west-2:000000000000:results.fifo",
+            target_parameters: json!({"SqsQueueParameters": {"MessageGroupId": "orders"}}),
+            supported: true,
+        },
+        TargetKind {
+            case: "fifo-topic",
+            target: TARGET_SNS_FIFO_TOPIC,
+            target_parameters: Value::Null,
+            supported: false,
+        },
+        TargetKind {
+            case: "fifo-topic-with-an-input-template",
+            target: TARGET_SNS_FIFO_TOPIC,
+            target_parameters: json!({"InputTemplate": "<$.body>"}),
+            supported: false,
+        },
+        TargetKind {
+            // No target parameter can supply what such a topic needs: a group configured for
+            // a QUEUE target does not make a FIFO topic one.
+            case: "fifo-topic-with-a-queues-message-group",
+            target: TARGET_SNS_FIFO_TOPIC,
+            target_parameters: json!({"SqsQueueParameters": {"MessageGroupId": "orders"}}),
+            supported: false,
+        },
+        TargetKind {
+            // Another partition, account and Region: the refusal reads identically, because
+            // neither sentence comes from the request.
+            case: "another-accounts-fifo-topic-in-another-partition",
+            target: "arn:aws-us-gov:sns:us-gov-west-1:111122223333:eu-orders.fifo",
+            target_parameters: Value::Null,
+            supported: false,
+        },
+    ];
+
+    for row in &rows {
+        let router = router();
+        let mut extra = json!({});
+        if !row.target_parameters.is_null() {
+            extra["TargetParameters"] = row.target_parameters.clone();
+        }
+        let created = create(&router, row.case, create_body(SOURCE_SQS, row.target, extra)).await;
+
+        if row.supported {
+            assert_eq!(
+                created.status, 200,
+                "case {:?}: this target must be accepted, got {created:?}",
+                row.case
+            );
+            let described = describe(&router, row.case).await;
+            assert_eq!(
+                described.string("Target"),
+                row.target,
+                "case {:?}: the accepted pipe must read back its target, got {described:?}",
+                row.case
+            );
+            continue;
+        }
+
+        assert_refused_fields(row.case, &created, UNSUPPORTED_TARGET_FIELDS);
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            (described.status, described.error_code.as_str()),
+            (404, "NotFoundException"),
+            "case {:?}: a refused CreatePipe must have stored no pipe, got {described:?}",
+            row.case
+        );
+        assert_eq!(
+            described.message(),
+            format!("Pipe {} does not exist.", row.case),
+            "case {:?}: the absent pipe must be reported by the name that was asked for, \
+             got {described:?}",
+            row.case
+        );
+        let listed = list(&router, "").await;
+        assert_eq!(
+            listed_names(&listed),
+            Vec::<String>::new(),
+            "case {:?}: a refused CreatePipe must leave the pipe out of ListPipes, \
+             got {listed:?}",
+            row.case
+        );
+    }
+}
+
+/// RULE: the same reading of a `Target` holds for `UpdatePipe`, against the configuration the
+/// pipe would end up with — an update moving a pipe to a target that is no pipe target is
+/// refused with those same entries and leaves the stored target exactly as it was.
+///
+/// The rows differ along the target the pipe already has (a standard topic of the same
+/// service, a queue of another) and along the FIFO topic the update names (one in this
+/// Region, one in another partition and account).
+#[tokio::test]
+async fn an_update_moving_a_pipe_to_a_target_that_is_no_pipe_target_changes_nothing() {
+    // (the case and pipe name, the target the pipe is created with, the target the update
+    // names)
+    let rows: Vec<(&str, &str, &str)> = vec![
+        (
+            "updated-from-a-standard-topic",
+            TARGET_SNS_TOPIC,
+            TARGET_SNS_FIFO_TOPIC,
+        ),
+        ("updated-from-a-queue", TARGET_SQS, TARGET_SNS_FIFO_TOPIC),
+        (
+            "updated-to-another-partitions-fifo-topic",
+            TARGET_SNS_TOPIC,
+            "arn:aws-us-gov:sns:us-gov-west-1:111122223333:eu-orders.fifo",
+        ),
+    ];
+
+    for (case, created_target, updated_target) in rows {
+        let router = router();
+        let created = create(
+            &router,
+            case,
+            create_body(SOURCE_SQS, created_target, json!({})),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the fixture pipe must be created, got {created:?}"
+        );
+        tokio::time::sleep(PAST_SETTLE).await;
+
+        let refused = update(
+            &router,
+            case,
+            json!({"RoleArn": ROLE, "Target": updated_target}),
+        )
+        .await;
+        assert_refused_fields(case, &refused, UNSUPPORTED_TARGET_FIELDS);
+
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.string("Target"),
+            created_target,
+            "case {case:?}: a refused update must leave the stored Target as it was, \
              got {described:?}"
         );
     }

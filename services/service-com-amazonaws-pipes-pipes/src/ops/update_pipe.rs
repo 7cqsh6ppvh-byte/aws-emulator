@@ -5,7 +5,8 @@
 //! [`crate::state`], leaves every member it omits unchanged, and answers from the record
 //! it just wrote. An unknown name is `NotFoundException` (404); a pipe already
 //! mid-transition is `ConflictException` (409); `SourceParameters` the pipe's source
-//! cannot have, and a configuration the resources it names cannot hold (a batch size past
+//! cannot have, and a configuration the resources it names cannot hold (a `Target` naming a
+//! kind of resource that is not a pipe target, a batch size past
 //! what the target takes per delivery, a FIFO queue target with no message group id, a
 //! filter that is not an event pattern), are `ValidationException` (400), as is a
 //! `KmsKeyIdentifier` naming a customer managed key KMS holds none for
