@@ -3,17 +3,19 @@
 //! Scaling a DAX cluster up and down, as a client that READS THE CLUSTER BACK after each
 //! call sees it.
 //!
-//! The rule under test: a call that leaves a cluster coming up or being modified owes it a
-//! move back into service, and the emulator owes that move within its own span
+//! The rule under test: a call that leaves a cluster coming up or bringing nodes up owes
+//! it a move back into service, and the emulator owes that move within its own span
 //! (`state::STATUS_SETTLE_DELAY`) — so a client that LOOKS AGAIN until the cluster reports
 //! `available` sees the node count the call asked for serving requests, every leg of a
 //! scaling round trip. Each leg waits for that CONDITION rather than for a fixed time, so
 //! what is asserted does not depend on how fast or how loaded the host is.
 //!
-//! Nothing settles EARLY for that, and no read waits the move out: the call that starts the
-//! move answers with the transient status, a read taken straight afterwards reports that
-//! same status, and a second modification inside the span still meets the state error that
-//! status causes. All three are asserted below.
+//! Nothing a cluster still has work for settles EARLY for that, and no read waits the move
+//! out: the call that starts such a move answers with the transient status, a read taken
+//! straight afterwards reports that same status, and a second modification inside the span
+//! still meets the state error that status causes. All three are asserted below. A call that
+//! leaves the cluster no work — a shrink, which only gives nodes up — is owed its move at
+//! once instead; `dax_scaling_round_trip_cost.rs` is where that half of the rule is pinned.
 //!
 //! Every case drives `POST /` with `X-Amz-Target: AmazonDAXV3.<Operation>` through the same
 //! `MultiServiceRouter` the production router builds, so what is asserted is the HTTP
@@ -57,7 +59,7 @@ async fn read_settled(router: &MultiServiceRouter, case: &str, name: &str) -> Va
 }
 
 /// The `NodeId`s a cluster view reports.
-fn node_ids(cluster: &Value) -> Vec<String> {
+pub fn node_ids(cluster: &Value) -> Vec<String> {
     cluster["Nodes"]
         .as_array()
         .map(|nodes| {
@@ -71,7 +73,7 @@ fn node_ids(cluster: &Value) -> Vec<String> {
 
 /// Assert `cluster` is a settled view of a cluster holding exactly `nodes` nodes, every one
 /// of them serving requests.
-fn assert_in_service(case: &str, leg: &str, cluster: &Value, nodes: i64) {
+pub fn assert_in_service(case: &str, leg: &str, cluster: &Value, nodes: i64) {
     assert_eq!(
         cluster["Status"],
         json!(state::CLUSTER_AVAILABLE),
@@ -103,7 +105,13 @@ fn assert_in_service(case: &str, leg: &str, cluster: &Value, nodes: i64) {
 
 /// Scale `name` to `nodes` with the operation that direction asks for, assert the call
 /// answers the transient status the span owes, and return the leg's label.
-async fn scale(router: &MultiServiceRouter, case: &str, name: &str, from: i64, to: i64) -> String {
+pub async fn scale(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    from: i64,
+    to: i64,
+) -> String {
     let leg = format!("{from} -> {to}");
     let operation = if to > from {
         "IncreaseReplicationFactor"

@@ -8,16 +8,19 @@
 //! materialising only the moves the clock has ALREADY made due and waiting for none that is
 //! still owed, whichever cluster owes which move — so the non-terminal status the call that
 //! started a move answered with (`Cluster$Status` `creating`/`modifying`/`deleting`,
-//! `Node$NodeStatus` `creating`/`rebooting`/`deleting`) is readable for the whole span of
-//! that move, and every modification the model gates on `available`
+//! `Node$NodeStatus` `creating`/`rebooting`) is readable for the whole span of that move,
+//! and every modification the model gates on `available`
 //! (`InvalidClusterStateFault`, "The requested DAX cluster is not in the available state",
 //! on `DeleteCluster`, `RebootNode`, `UpdateCluster`, `IncreaseReplicationFactor` and
 //! `DecreaseReplicationFactor`) is therefore refused inside that span and accepted once the
-//! move has been made. Sources: the `DescribeClusters` doc ("If the cluster is in the
-//! DELETING state, only cluster level information will be displayed" — a read that reports a
-//! transient state rather than hiding it), the `RebootNode` doc ("The reboot action takes
-//! place as soon as possible. During the reboot, the node status is set to REBOOTING") and
-//! the `InvalidClusterStateFault` the five operations above declare
+//! move has been made. A move with no work left to do is owed no span: the nodes a
+//! `DecreaseReplicationFactor` gives up stop serving when it is answered, so a read reports
+//! that cluster already holding the smaller node list. Sources: the `DescribeClusters` doc
+//! ("If the cluster is in the DELETING state, only cluster level information will be
+//! displayed" — a read that reports a transient state rather than hiding it), the
+//! `RebootNode` doc ("The reboot action takes place as soon as possible. During the reboot,
+//! the node status is set to REBOOTING") and the `InvalidClusterStateFault` the five
+//! operations above declare
 //! (`smithy_query(query="operation",operation="DescribeClusters,RebootNode,DeleteCluster")`).
 //!
 //! The tables below span the class the rule covers: which call starts the owed move, which
@@ -41,7 +44,7 @@ use crate::dax_transient_status_is_readable::{create_cluster_body, node_statuses
 
 /// Create `name` with `nodes` nodes and look again until the clock has made its move into
 /// service, returning the settled describe view.
-async fn available_cluster(router: &MultiServiceRouter, name: &str, nodes: i64) -> Value {
+pub async fn available_cluster(router: &MultiServiceRouter, name: &str, nodes: i64) -> Value {
     let (status, body) = call(router, "CreateCluster", create_cluster_body(name, nodes)).await;
     assert_eq!(
         status, 200,
@@ -266,14 +269,17 @@ async fn every_state_gated_modification_is_refused_inside_the_owed_move_and_take
 
 /// One row of the mixed-stage table: the case, the cluster's name, how many nodes it is
 /// created with, the call that starts the move it is read inside (`None` for the create
-/// itself), the cluster status that call leaves behind, the node status at least one of its
-/// nodes then carries (`None` where the read withholds node-level detail), and the node
-/// count the cluster holds once the move has been made.
+/// itself), the cluster status THAT CALL ANSWERS with, the cluster status a READ then
+/// reports — the same one while the move has work left to do, the end of the move where it
+/// has none — the node status at least one of its nodes then carries (`None` where the read
+/// withholds node-level detail), and the node count the cluster holds once the move has
+/// been made.
 type MixedRow = (
     &'static str,
     &'static str,
     i64,
     Option<(&'static str, Value)>,
+    &'static str,
     &'static str,
     Option<&'static str>,
     usize,
@@ -283,15 +289,17 @@ type MixedRow = (
 async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed() {
     let router = emulator();
 
-    // Rows differ along the call that starts the owed move and the statuses it leaves
-    // behind. They are read together, by ONE DescribeClusters that names no cluster, so no
-    // cluster's reported status depends on what another cluster is owed.
+    // Rows differ along the call that starts the owed move, the statuses it leaves behind,
+    // and whether that move has work left to do at all. They are read together, by ONE
+    // DescribeClusters that names no cluster, so no cluster's reported status depends on
+    // what another cluster is owed.
     let rows: [MixedRow; 6] = [
         (
             "still coming up",
             "mixed-create",
             1,
             None,
+            state::CLUSTER_CREATING,
             state::CLUSTER_CREATING,
             None,
             1,
@@ -310,6 +318,7 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
                 }),
             )),
             state::CLUSTER_MODIFYING,
+            state::CLUSTER_MODIFYING,
             Some(state::NODE_AVAILABLE),
             1,
         ),
@@ -322,6 +331,7 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
                 json!({ "ClusterName": "mixed-grow", "NewReplicationFactor": 2 }),
             )),
             state::CLUSTER_MODIFYING,
+            state::CLUSTER_MODIFYING,
             Some(state::NODE_CREATING),
             2,
         ),
@@ -333,8 +343,12 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
                 "DecreaseReplicationFactor",
                 json!({ "ClusterName": "mixed-shrink", "NewReplicationFactor": 2 }),
             )),
+            // Giving nodes up leaves the cluster nothing to bring into service, so the
+            // move the answer above reports is owed AT ONCE: the read reports the cluster
+            // already holding the smaller node list, all of it serving.
             state::CLUSTER_MODIFYING,
-            Some(state::NODE_DELETING),
+            state::CLUSTER_AVAILABLE,
+            Some(state::NODE_AVAILABLE),
             2,
         ),
         (
@@ -345,6 +359,7 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
                 "RebootNode",
                 json!({ "ClusterName": "mixed-reboot", "NodeId": "mixed-reboot-b" }),
             )),
+            state::CLUSTER_MODIFYING,
             state::CLUSTER_MODIFYING,
             Some(state::NODE_REBOOTING),
             2,
@@ -357,6 +372,7 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
                 "DeleteCluster",
                 json!({ "ClusterName": "mixed-delete" }),
             )),
+            state::CLUSTER_DELETING,
             state::CLUSTER_DELETING,
             None,
             0,
@@ -378,7 +394,7 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
 
     // Now each cluster is put into the status it is to be read in: the starter call for the
     // rows that have one, and the create itself for the row that does not.
-    for (case, name, nodes, starter, cluster_status, ..) in &rows {
+    for (case, name, nodes, starter, answered_status, ..) in &rows {
         let (operation, request) = match starter {
             Some((operation, request)) => (*operation, request.clone()),
             None => ("CreateCluster", create_cluster_body(name, *nodes)),
@@ -390,13 +406,14 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
         );
         assert_eq!(
             body["Cluster"]["Status"],
-            json!(*cluster_status),
+            json!(*answered_status),
             "case {case:?}: {operation} answers the transient status, got {body:?}"
         );
     }
 
-    // ONE read, naming no cluster: every cluster is reported in the status its own starter
-    // left it in.
+    // ONE read, naming no cluster: every cluster is reported as its own starter left it —
+    // in the status that call answered with while the move it started has work left to do,
+    // and at the end of that move where it has none.
     let (status, body) = call(&router, "DescribeClusters", json!({})).await;
     assert_eq!(status, 200, "DescribeClusters got {status} {body:?}");
     let reported: BTreeMap<String, Value> = body["Clusters"]
@@ -417,14 +434,14 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
         })
         .unwrap_or_default();
 
-    for (case, name, _, _, cluster_status, node_status, _) in &rows {
+    for (case, name, _, _, _, read_status, node_status, _) in &rows {
         let cluster = reported
             .get(*name)
             .unwrap_or_else(|| panic!("case {case:?}: {name:?} must be reported, got {body:?}"));
         assert_eq!(
             cluster["Status"],
-            json!(*cluster_status),
-            "case {case:?}: expected one read of every cluster to report {cluster_status:?}, \
+            json!(*read_status),
+            "case {case:?}: expected one read of every cluster to report {read_status:?}, \
              got {cluster:?}"
         );
         let statuses = node_statuses(cluster);
@@ -444,7 +461,7 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
         let alone = read_now(&router, case, name).await;
         assert_eq!(
             alone["Status"],
-            json!(*cluster_status),
+            json!(*read_status),
             "case {case:?}: a read of {name:?} alone must agree with the read of all, \
              got {alone:?}"
         );
@@ -452,7 +469,7 @@ async fn one_read_reports_every_cluster_as_it_stands_whatever_move_each_is_owed(
 
     // And every owed move IS made: what was coming up or changing settles with the node
     // count the starter asked for, and what was deleting is gone.
-    for (case, name, _, _, _, _, settled_nodes) in &rows {
+    for (case, name, _, _, _, _, _, settled_nodes) in &rows {
         if *settled_nodes == 0 {
             cluster_gone(&router, case, name).await;
             continue;

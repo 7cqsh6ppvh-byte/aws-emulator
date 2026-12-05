@@ -5,9 +5,16 @@
 //! Gives up nodes of a stored cluster until it holds `NewReplicationFactor` of them, and
 //! answers the cluster as it now stands: the nodes being given up are reported in
 //! `deleting` and named in `Cluster$NodeIdsToRemove` ("A list of nodes to be removed from
-//! the cluster") until the CLOCK removes them, due
-//! [`crate::state::STATUS_SETTLE_DELAY`] after this call, which is also when the cluster
-//! moves from `modifying` back to `available`.
+//! the cluster"), with the cluster `modifying`, which is how the live service answers the
+//! call that gives them up.
+//!
+//! That move is owed AT ONCE, not over a span
+//! ([`crate::state::ComAmazonawsDaxAmazondaxv3State::settle_due`] makes it due the instant
+//! this call is answered): giving nodes up brings nothing into service, so the cluster has
+//! nothing left to do for it and the next view of the cluster holds the smaller node list,
+//! all of it serving. A span is owed only by a move that has to bring a node INTO service —
+//! a cluster coming up, a node restarting — or take the cluster itself away
+//! ([`crate::state::STATUS_SETTLE_DELAY`]).
 //!
 //! WHICH nodes go is the request's to choose: `NodeIdsToRemove` names them, and a
 //! `NodeId` none of the cluster's nodes carries is refused with `NodeNotFoundFault`;
@@ -278,8 +285,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             removing.extend(chosen);
         }
 
-        // The nodes are GIVEN UP here and removed by the CLOCK: until then the cluster
-        // reports them, in `deleting`, and names them in `NodeIdsToRemove`.
+        // The nodes are GIVEN UP here: this answer reports them, in `deleting`, and names
+        // them in `NodeIdsToRemove`, with the cluster `modifying`.
         for node in &mut cluster.nodes {
             if removing.contains(&node.node_id) {
                 node.node_status = crate::state::NODE_DELETING.to_string();
@@ -287,7 +294,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         cluster.nodes_to_remove = removing;
         cluster.status = crate::state::CLUSTER_MODIFYING.to_string();
-        cluster.settles_at = Some(now + crate::state::STATUS_SETTLE_DELAY);
+        // And the move back into service is owed AT ONCE: a cluster that only gives nodes
+        // up has nothing to bring into service, so the removal is due the instant this
+        // call is answered and the next view of the cluster holds the smaller node list.
+        cluster.owe_settle_at_once(now);
         let view = cluster.view();
         store.record_event(
             &cluster_name,

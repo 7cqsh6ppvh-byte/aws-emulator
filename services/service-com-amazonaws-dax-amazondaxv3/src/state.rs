@@ -177,15 +177,20 @@ pub const MAX_TAG_KEY_LEN: usize = 128;
 /// its services.
 pub const MAX_TAG_VALUE_LEN: usize = 256;
 
-/// How long after the starting call a clock-owed cluster status move becomes due
-/// (`creating`/`modifying` -> `available`, `deleting` -> gone). The emulator picks this
-/// span; AWS takes minutes. It is deliberately non-zero, so the call that starts a move
-/// answers with the transient status the live service answers with, the read a client
-/// takes straight afterwards reports that same status
+/// How long after the starting call a cluster status move that has to bring something
+/// INTO service becomes due — a cluster coming up or being changed by its nodes
+/// (`creating`/`modifying` -> `available`), a cluster being taken away (`deleting` ->
+/// gone). The emulator picks this span; AWS takes minutes. It is deliberately non-zero, so
+/// the call that starts such a move answers with the transient status the live service
+/// answers with, the read a client takes straight afterwards reports that same status
 /// ([`ComAmazonawsDaxAmazondaxv3State::settle_due`] materialises only what the clock has
 /// ALREADY made due, and no read waits for what is still owed), and a request made inside
 /// the span meets the state errors that status causes — a second modification of a cluster
 /// still coming up is refused — and short enough that nothing waits on it for long.
+///
+/// A move that brings NOTHING into service is owed no span at all
+/// ([`ClusterRecord::owe_settle_at_once`]), so a client driving several changes in a row is
+/// not charged a wait per change for work the cluster does not have to do.
 pub const STATUS_SETTLE_DELAY: Duration = Duration::from_secs(3);
 
 /// The Availability Zone suffixes nodes are spread over when neither the request nor the
@@ -340,8 +345,9 @@ pub struct ClusterRecord {
     pub node_type: String,
     pub status: String,
     pub nodes: Vec<NodeRecord>,
-    /// The ids of the nodes a `DecreaseReplicationFactor` gave up, which the clock owes
-    /// this cluster the removal of; empty when no removal is pending.
+    /// The ids of the nodes a `DecreaseReplicationFactor` gave up, which this cluster is
+    /// owed the removal of — at once, since it has nothing to bring into service for it
+    /// ([`ClusterRecord::owe_settle_at_once`]); empty when no removal is pending.
     pub nodes_to_remove: Vec<String>,
     pub discovery_endpoint: EndpointRecord,
     pub subnet_group: Option<String>,
@@ -539,6 +545,24 @@ impl ClusterRecord {
                 .as_ref()
                 .map(|_| PARAMETER_GROUP_IN_SYNC.to_string()),
         });
+    }
+
+    /// Owe this cluster its move back into service AT ONCE, as of `now`.
+    ///
+    /// The move a change is owed is the work the cluster still has to do for it, and a
+    /// change that brings nothing into service leaves it none: the nodes a
+    /// `DecreaseReplicationFactor` gives up stop serving when that call is answered — which
+    /// is what its answer reports, the given-up nodes `deleting` and named in
+    /// `Cluster$NodeIdsToRemove`, the cluster `modifying` — so the removal is due at that
+    /// same instant and the next view of the cluster holds the smaller node list, all of it
+    /// serving. [`ComAmazonawsDaxAmazondaxv3State::settle_due`] materialises it, as it
+    /// materialises every move the clock has made due.
+    ///
+    /// A move that HAS work to do — a cluster coming up, a node coming up or restarting,
+    /// an update its nodes apply, a cluster being taken away — is owed
+    /// [`STATUS_SETTLE_DELAY`] instead, so the status it reports meanwhile is readable.
+    pub fn owe_settle_at_once(&mut self, now: SystemTime) {
+        self.settles_at = Some(now);
     }
 }
 
@@ -1008,10 +1032,12 @@ impl ComAmazonawsDaxAmazondaxv3State {
     }
 
     /// Apply every cluster status move the clock has already made due as of `now`:
-    /// `creating`/`modifying` becomes `available` (with its nodes), and a `deleting`
-    /// cluster is removed. Nothing here depends on a call having been made — each move
-    /// was owed at the same instant even if nobody had asked — so a reporting operation
-    /// may run it before it reads.
+    /// `creating`/`modifying` becomes `available` (with its nodes, the ones a decrease gave
+    /// up gone), and a `deleting` cluster is removed. Nothing here depends on a call having
+    /// been made — each move was owed at the same instant even if nobody had asked, whether
+    /// it was owed a span ([`STATUS_SETTLE_DELAY`]) or owed at once
+    /// ([`ClusterRecord::owe_settle_at_once`]) — so a reporting operation may run it before
+    /// it reads.
     pub fn settle_due(&mut self, now: SystemTime) {
         let due: Vec<String> = self
             .clusters
