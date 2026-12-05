@@ -43,7 +43,7 @@ const GR6_ENA_QUEUES_PER_INTERFACE: i32 = 8;
 /// The published hardware facts of the GPU families' instance types, one row per type.
 pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // Gr6 — the graphics family's memory-rich pair, 3rd generation AMD EPYC at a sustained
-    // 3.6 GHz with ONE L4 accelerator whatever the size, 8 GiB of system memory per vCPU and
+    // 3.4 GHz with ONE L4 accelerator whatever the size, 8 GiB of system memory per vCPU and
     // local NVMe devices whose count and size are the type's own: one 600 GB device on the
     // `4xlarge` and two 450 GB ones on the `8xlarge`. Its EBS volumes are attached to EBS
     // hardware of the type's own rather than out of the pool shared with its interfaces, so
@@ -54,7 +54,13 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // the host's network rather than bursting up to it. The smaller size sustains 10 Gbps of
     // that 25 — the figure published for it, which is neither its share of the host nor the
     // ceiling it bursts to — and each interface of either size is given the eight ENA queues
-    // the family's adapter carries.
+    // the family's adapter carries. Its accelerator is published for graphics work beside
+    // machine learning, neither
+    // size is migrated to another host on a user-initiated reboot and neither carries a local
+    // clock, and neither takes an interface attachment from a secondary network, so each
+    // publishes none of the addresses such an interface would take. The cores of the larger
+    // size sit on BOTH of the host's processor sockets and are taken one per socket, so it
+    // publishes the even counts alone where the smaller size publishes every count.
     PublishedInstanceTypeFacts::of("gr6.4xlarge")
         .ebs(8_000, 32_000, 8_000, 32_000)
         .dedicated_ebs_attachments(32)
@@ -62,21 +68,26 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("Up to 25 Gigabit")
         .network_bandwidth(10.0, 25.0)
         .ena_queues(GR6_ENA_QUEUES_PER_INTERFACE)
-        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
-        .processor("AMD", 3.6)
+        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, GRAPHICS_AND_ML_AI_WORKLOADS)
+        .processor("AMD", 3.4)
         .dedicated_hosts(false)
-        .ena_srd(false),
+        .ena_srd(false)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("gr6.8xlarge")
+        .cores_in_steps_of(2)
         .ebs(16_000, 64_000, 16_000, 64_000)
         .dedicated_ebs_attachments(32)
         .instance_store(2, 450)
         .network("25 Gigabit")
         .ena_queues(GR6_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
-        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
-        .processor("AMD", 3.6)
+        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, GRAPHICS_AND_ML_AI_WORKLOADS)
+        .processor("AMD", 3.4)
         .dedicated_hosts(false)
-        .ena_srd(false),
+        .ena_srd(false)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
     // Gr6f — the memory-rich graphics family's fractional size: the same 3rd generation AMD
     // EPYC host and the same L4 accelerator, published with the `4xlarge`'s own 8,000 Mbps and
     // 32,000 IOPS of dedicated EBS bandwidth and one 450 GB local NVMe device rather than the

@@ -265,7 +265,7 @@ const ROWS: [Row; 23] = [
         ebs: Some((8_000, 32_000, 8_000, 32_000)),
         ebs_attachments: (32, "dedicated"),
         instance_store: Some((1, 600, "ssd")),
-        processor: ("AMD", 3.6),
+        processor: ("AMD", 3.4),
         ipv6: true,
     },
     Row {
@@ -275,7 +275,7 @@ const ROWS: [Row; 23] = [
         ebs: Some((16_000, 64_000, 16_000, 64_000)),
         ebs_attachments: (32, "dedicated"),
         instance_store: Some((2, 450, "ssd")),
-        processor: ("AMD", 3.6),
+        processor: ("AMD", 3.4),
         ipv6: true,
     },
     Row {

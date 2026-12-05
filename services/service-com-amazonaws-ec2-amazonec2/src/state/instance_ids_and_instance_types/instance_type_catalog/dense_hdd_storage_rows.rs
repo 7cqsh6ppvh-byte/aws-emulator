@@ -73,8 +73,10 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     // and its interfaces. Its AMIs may be backed by the local store as well as by an EBS
     // volume, the family predates the Elastic Network Adapter, its memory is the published
     // 30.5 GiB per four vCPUs (not a whole number of GiB at any size), Amazon EBS encryption
-    // IS offered on it, Dedicated Hosts are, an instance is migrated on a user-initiated
-    // reboot, and it carries no local PTP hardware clock. The largest size carries 36 vCPUs
+    // IS offered on it, Dedicated Hosts are, and it carries no local PTP hardware clock. An
+    // instance of it is NOT migrated to another host on a user-initiated reboot: reboot
+    // migration is published per instance type and this hypervisor generation is not offered
+    // it. The largest size carries 36 vCPUs
     // rather than the 32 its step of the ladder would give, on two processor sockets, so its
     // cores are configured two at a time.
     PublishedInstanceTypeFacts::of("d2.xlarge")
@@ -93,7 +95,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .root_devices(EBS_AND_INSTANCE_STORE_ROOT_DEVICES)
         .processor("Intel", 2.4)
         .dedicated_hosts(true)
-        .host_features(true, false),
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("d2.2xlarge")
         .previous_generation()
         .memory_mib(62_464)
@@ -110,7 +112,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .root_devices(EBS_AND_INSTANCE_STORE_ROOT_DEVICES)
         .processor("Intel", 2.4)
         .dedicated_hosts(true)
-        .host_features(true, false),
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("d2.4xlarge")
         .previous_generation()
         .memory_mib(124_928)
@@ -127,7 +129,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .root_devices(EBS_AND_INSTANCE_STORE_ROOT_DEVICES)
         .processor("Intel", 2.4)
         .dedicated_hosts(true)
-        .host_features(true, false),
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("d2.8xlarge")
         .previous_generation()
         .memory_mib(249_856)
@@ -146,7 +148,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .root_devices(EBS_AND_INSTANCE_STORE_ROOT_DEVICES)
         .processor("Intel", 2.4)
         .dedicated_hosts(true)
-        .host_features(true, false),
+        .host_features(false, false),
     // D3 — dense HDD storage on the Nitro System, Intel Xeon Platinum 8259CL (Cascade Lake) at
     // a sustained 3.1 GHz. Its magnetic disks are 1,980 GB each, three at the `xlarge` and
     // doubling with each step of the ladder, and its EBS volumes come out of the shared

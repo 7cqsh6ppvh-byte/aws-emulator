@@ -40,11 +40,6 @@ const RTX_PRO_4500_ACCELERATOR: (&str, i32) = ("RTX PRO 4500", 32_768);
 /// The `GpuDeviceInfo$Manufacturer` of that accelerator.
 const NVIDIA: &str = "NVIDIA";
 
-/// The `GpuDeviceInfo$Workloads` of an accelerator offered for BOTH the graphics and the
-/// machine learning workload, which is what this family's published inventory names — the
-/// device is a professional graphics part that also runs inference.
-const GRAPHICS_AND_ML_AI_WORKLOADS: &[&str] = &["graphics", "ml-ai"];
-
 /// The threads one core of this family's processor runs: the part ships with simultaneous
 /// multithreading off, so a size's vCPUs ARE its cores.
 const ONE_THREAD_PER_CORE: i32 = 1;

@@ -131,7 +131,9 @@ impl PublishedEbsPerformance {
     ///
     /// The throughput members are the bandwidth ones in the other unit — a megabyte being
     /// [`EBS_MEGABITS_PER_MEGABYTE`] megabits — which is exactly how the published table's
-    /// Mbps and MB/s columns relate.
+    /// Mbps and MB/s columns relate; a row whose published megabytes carry digits the Mbps
+    /// member cannot hold reports them as published
+    /// ([`PublishedEbsPerformance::baseline_throughput_m_bps`]).
     pub fn to_ebs_optimized_info(self) -> EbsOptimizedInfo {
         EbsOptimizedInfo {
             baseline_bandwidth_in_mbps: Some(Self::whole_mbps(
@@ -1153,6 +1155,13 @@ const WHOLE_GPU_PARTITION: f64 = 1.0;
 /// what the published inventory of the accelerated families names.
 const ML_AI_WORKLOAD: &[&str] = &["ml-ai"];
 
+/// The `GpuDeviceInfo$Workloads` of an accelerator published for BOTH the graphics and the
+/// machine learning workload, which is what a graphics family's published inventory names where
+/// its device is a graphics part that also runs inference. A published list of the device as the
+/// instance type carries it rather than of the silicon, so two families holding the same device
+/// need not name the same workloads.
+const GRAPHICS_AND_ML_AI_WORKLOADS: &[&str] = &["graphics", "ml-ai"];
+
 /// The established-TCP idle timeout, in seconds, the newest instance types' connection
 /// tracking applies by default: a figure of the type's own hardware, well below the one the
 /// earlier types report ([`CONNECTION_TRACKING_TIMEOUTS`]).
@@ -1329,17 +1338,18 @@ const GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE: i32 = 8;
 /// the host it sustains under it.
 const GRAVITON2_COMPUTE_BURST_GBPS: f64 = 10.0;
 
-/// The bandwidth, in Gbps, the NARROW sizes of the AWS Graviton3 compute optimized family can
-/// REACH: the one ceiling the `Up to` of the three smallest sizes' published column names,
-/// whatever share of the host each of them sustains under it.
-const GRAVITON3_COMPUTE_NARROW_BURST_GBPS: f64 = 12.5;
+/// The bandwidth, in Gbps, the NARROW sizes of the AWS Graviton3 families can REACH: the one
+/// ceiling the `Up to` of the three smallest sizes' published column names, whatever share of
+/// the host each of them sustains under it. A figure of the GENERATION's host rather than of
+/// one family: the compute and the general purpose families built on it publish it alike.
+const GRAVITON3_NARROW_BURST_GBPS: f64 = 12.5;
 
 /// And the higher ceiling the two sizes above them name, on the same terms: a published
 /// ceiling is a figure of the size's own row rather than one the family shares.
-const GRAVITON3_COMPUTE_WIDE_BURST_GBPS: f64 = 15.0;
+const GRAVITON3_WIDE_BURST_GBPS: f64 = 15.0;
 
 /// The bandwidth, in Gbps, the NARROW sizes of an AWS Graviton4 compute optimized family can
-/// REACH, on the same terms as [`GRAVITON3_COMPUTE_NARROW_BURST_GBPS`]: the ceiling the `Up to`
+/// REACH, on the same terms as [`GRAVITON3_NARROW_BURST_GBPS`]: the ceiling the `Up to`
 /// of the three smallest sizes' published column names.
 const GRAVITON4_COMPUTE_NARROW_BURST_GBPS: f64 = 12.5;
 
@@ -2414,7 +2424,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.medium")
         .ebs(315, 2_500, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
-        .network_bandwidth(0.52, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
+        .network_bandwidth(0.52, GRAVITON3_NARROW_BURST_GBPS)
         // The queues one interface is given by default grow with the size on this generation —
         // a queue pair per vCPU — so the one-vCPU size is given a single pair where the `large`
         // is given two and the `2xlarge` the eight its adapter hands out at most.
@@ -2431,7 +2441,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.large")
         .ebs(630, 3_600, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
-        .network_bandwidth(0.937, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
+        .network_bandwidth(0.937, GRAVITON3_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2443,7 +2453,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
-        .network_bandwidth(1.876, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
+        .network_bandwidth(1.876, GRAVITON3_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2454,7 +2464,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.2xlarge")
         .ebs(2_500, 12_000, 10_000, 40_000)
         .network("Up to 15 Gigabit")
-        .network_bandwidth(3.75, GRAVITON3_COMPUTE_WIDE_BURST_GBPS)
+        .network_bandwidth(3.75, GRAVITON3_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2465,7 +2475,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.4xlarge")
         .ebs(5_000, 20_000, 10_000, 40_000)
         .network("Up to 15 Gigabit")
-        .network_bandwidth(7.5, GRAVITON3_COMPUTE_WIDE_BURST_GBPS)
+        .network_bandwidth(7.5, GRAVITON3_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2540,7 +2550,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("Up to 12.5 Gigabit")
         // The share of the host's 30 Gigabit this size sustains under that ceiling, which the
         // `Up to` of its column does not name.
-        .network_bandwidth(0.52, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
+        .network_bandwidth(0.52, GRAVITON3_NARROW_BURST_GBPS)
         .interfaces(2)
         .ipv4_per_interface(4)
         .efa(0)
@@ -2554,7 +2564,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(630, 3_600, 10_000, 40_000)
         .instance_store(1, 118)
         .network("Up to 12.5 Gigabit")
-        .network_bandwidth(0.937, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
+        .network_bandwidth(0.937, GRAVITON3_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2571,7 +2581,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs_baseline_throughput(156.25039999999998)
         .instance_store(1, 237)
         .network("Up to 12.5 Gigabit")
-        .network_bandwidth(1.876, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
+        .network_bandwidth(1.876, GRAVITON3_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2583,7 +2593,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(2_500, 12_000, 10_000, 40_000)
         .instance_store(1, 474)
         .network("Up to 15 Gigabit")
-        .network_bandwidth(3.75, GRAVITON3_COMPUTE_WIDE_BURST_GBPS)
+        .network_bandwidth(3.75, GRAVITON3_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2595,7 +2605,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(5_000, 20_000, 10_000, 40_000)
         .instance_store(1, 950)
         .network("Up to 15 Gigabit")
-        .network_bandwidth(7.5, GRAVITON3_COMPUTE_WIDE_BURST_GBPS)
+        .network_bandwidth(7.5, GRAVITON3_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -3172,28 +3182,40 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // is offered on the size that holds the whole host and on the bare metal one; and the sizes
     // whose cores sit on two processor sockets publish their core counts one per socket. The
     // bare metal size is offered the legacy BIOS boot mode alone.
+    // Each row carries the PAIR its "Network performance" column stands for — the Gigabit the
+    // size sustains and the Gigabit it reaches — because the text of an `Up to` column names
+    // the ceiling alone: the `2xlarge` and the `4xlarge` sustain their own step of the host's
+    // 75 Gigabit, counted off their vCPUs and written to three decimals, while the two sizes
+    // under them publish figures of their own that sit below the step their vCPUs would give;
+    // and from the `8xlarge` up the published figure is sustained and reached alike, the
+    // `12xlarge` carrying the exact share of the host's 75 Gigabit its truncated column
+    // (`28.12`) is written from.
     PublishedInstanceTypeFacts::of("i4i.large")
         .ebs(625, 2_500, 10_000, 40_000)
         .instance_store(1, 468)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(0.781, 10.0)
         .processor("Intel", 3.5)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("i4i.xlarge")
         .ebs(1_250, 5_000, 10_000, 40_000)
         .instance_store(1, 937)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(1.875, 10.0)
         .processor("Intel", 3.5)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("i4i.2xlarge")
         .ebs(2_500, 10_000, 10_000, 40_000)
         .instance_store(1, 1_875)
         .network("Up to 12 Gigabit")
+        .network_bandwidth(4.687, 12.0)
         .processor("Intel", 3.5)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("i4i.4xlarge")
         .ebs(5_000, 20_000, 10_000, 40_000)
         .instance_store(1, 3_750)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(9.375, 25.0)
         .processor("Intel", 3.5)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("i4i.8xlarge")
@@ -3207,6 +3229,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(15_000, 60_000, 15_000, 60_000)
         .instance_store(3, 3_750)
         .network("28.12 Gigabit")
+        // The column is the figure TRUNCATED to the hundredth it is written to; the share of
+        // the host this size holds, which its card carries, is the exact 28.125.
+        .network_bandwidth(28.125, 28.125)
         .processor("Intel", 3.5)
         .ena_srd(true)
         .dedicated_hosts(false)
@@ -3673,7 +3698,13 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // vCPUs up to the `8xlarge`, then two of the published sizes — which is not a smooth
     // function of the size: the `2xlarge` carries a 474 GB device and the `12xlarge` two of
     // 1,425 GB rather than the quarter and the three quarters of a 1,900 GB device the ladder
-    // would give. The network figures are the family's published ones, the Elastic Fabric
+    // would give. The network figures are the family's published ones — up to 12.5 Gigabit at
+    // the three smallest sizes and up to 15 at the two above them, then the 15, 22.5 and 30
+    // Gigabit the dedicated sizes carry — each row below the dedicated ones carrying the pair
+    // it SUSTAINS and can reach, since the text of an `Up to` column names the ceiling alone
+    // and not the share the size sustains under it: that share is the size's own step of the
+    // generation's 30 Gigabit, counted off its vCPUs, and it is the same step the compute
+    // family on this host publishes. The Elastic Fabric
     // Adapter is offered on the size that holds the whole host and on the bare metal size, and
     // ENA Express only from the size above the one that carries the family's whole dedicated
     // share. The hardware generation takes no configurable ENA queue count and no interface
@@ -3690,6 +3721,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(315, 2_500, 10_000, 40_000)
         .instance_store(1, 59)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.52, GRAVITON3_NARROW_BURST_GBPS)
+        // The queues one interface is given by default grow with the size on this generation —
+        // a queue pair per vCPU — so the one-vCPU size is given a single pair where the `large`
+        // is given two and the `2xlarge` the eight its adapter hands out at most.
+        .ena_queues(1)
         .interfaces(2)
         .ipv4_per_interface(4)
         .efa(0)
@@ -3703,6 +3739,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(630, 3_600, 10_000, 40_000)
         .instance_store(1, 118)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.937, GRAVITON3_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -3713,8 +3750,13 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("m7gd.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
+        // The sustained bandwidth of this row carries a fraction of an Mbps, so its two readings
+        // do not divide into each other: the integer Mbps member reports the whole 1,250 below
+        // the figure while the MB/s one publishes the megabytes of the whole figure.
+        .ebs_baseline_throughput(156.25039999999998)
         .instance_store(1, 237)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.876, GRAVITON3_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -3726,6 +3768,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(2_500, 12_000, 10_000, 40_000)
         .instance_store(1, 474)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(3.75, GRAVITON3_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -3737,6 +3780,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(5_000, 20_000, 10_000, 40_000)
         .instance_store(1, 950)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(7.5, GRAVITON3_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
