@@ -26,7 +26,7 @@ use service_com_amazonaws_wisdom_wisdomservice::EmulatedService;
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 /// The Region a row signs with unless it is exercising the Region axis itself.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The routing key this model answers under (`src/service.rs`'s `OWN_REGISTRATION_KEY`):
 /// the shared `wisdom` endpoint identity is served by the Amazon Q in Connect crate, so this
@@ -37,17 +37,17 @@ const ROUTE_KEY: &str = "com-amazonaws-wisdom-wisdomservice";
 const TOPIC_ARN_ATTRIBUTE: &str = "TopicArn";
 
 /// Where an assistant reports its chat-message stream in a create or a read.
-const ASSISTANT_TOPIC: &str = "/assistant/integrationConfiguration/topicIntegrationArn";
+pub(crate) const ASSISTANT_TOPIC: &str = "/assistant/integrationConfiguration/topicIntegrationArn";
 
 /// One wire answer, reduced to what a client reads.
 #[derive(Debug)]
-struct Reply {
-    status: u16,
-    body: Value,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
 }
 
 impl Reply {
-    fn string(&self, pointer: &str) -> Option<String> {
+    pub(crate) fn string(&self, pointer: &str) -> Option<String> {
         self.body
             .pointer(pointer)
             .filter(|value| !value.is_null())
@@ -59,13 +59,13 @@ impl Reply {
 /// Amazon Connect Wisdom and Amazon SNS on ONE engine, with an Amazon SNS client over the
 /// router's own in-process callback — the very seam the topic provisioning under test reaches
 /// that service through.
-struct Account {
+pub(crate) struct Account {
     router: MultiServiceRouter,
     callback: EmbeddedEmulator,
 }
 
 impl Account {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signatures are not what these tests are about; the requests still carry the SigV4
@@ -82,7 +82,7 @@ impl Account {
     }
 
     /// An Amazon SNS client addressed in `region`, over the in-process callback.
-    fn sns(&self, region: &str) -> ::aws_sdk_sns::Client {
+    pub(crate) fn sns(&self, region: &str) -> ::aws_sdk_sns::Client {
         let config = ::aws_sdk_sns::Config::builder()
             .behavior_version(::aws_sdk_sns::config::BehaviorVersion::latest())
             .region(::aws_sdk_sns::config::Region::new(region.to_string()))
@@ -129,20 +129,20 @@ impl Account {
         Reply { status, body }
     }
 
-    async fn create_assistant(&self, region: &str, body: Value) -> Reply {
+    pub(crate) async fn create_assistant(&self, region: &str, body: Value) -> Reply {
         self.send("POST", "/assistants", region, Some(body)).await
     }
 
-    async fn get_assistant(&self, region: &str, assistant_id: &str) -> Reply {
+    pub(crate) async fn get_assistant(&self, region: &str, assistant_id: &str) -> Reply {
         self.send("GET", &format!("/assistants/{assistant_id}"), region, None)
             .await
     }
 
-    async fn list_assistants(&self, region: &str) -> Reply {
+    pub(crate) async fn list_assistants(&self, region: &str) -> Reply {
         self.send("GET", "/assistants", region, None).await
     }
 
-    async fn delete_assistant(&self, region: &str, assistant_id: &str) -> Reply {
+    pub(crate) async fn delete_assistant(&self, region: &str, assistant_id: &str) -> Reply {
         self.send(
             "DELETE",
             &format!("/assistants/{assistant_id}"),
@@ -175,7 +175,7 @@ impl Account {
     /// The `TopicArn` Amazon SNS answers for `topic_arn`, or `None` when it holds no topic
     /// under it. This is what makes an assertion about a reported ARN an assertion about a
     /// topic that EXISTS.
-    async fn resolved_topic(&self, region: &str, topic_arn: &str) -> Option<String> {
+    pub(crate) async fn resolved_topic(&self, region: &str, topic_arn: &str) -> Option<String> {
         self.sns(region)
             .get_topic_attributes()
             .topic_arn(topic_arn)
@@ -200,7 +200,7 @@ impl Account {
     }
 
     /// Every topic ARN Amazon SNS holds in `region`.
-    async fn topics(&self, region: &str) -> BTreeSet<String> {
+    pub(crate) async fn topics(&self, region: &str) -> BTreeSet<String> {
         self.sns(region)
             .list_topics()
             .send()

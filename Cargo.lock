@@ -24514,6 +24514,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "regex",
  "serde_json",
  "service-com-amazonaws-sns-amazonsimplenotificationservice",
  "service-common",

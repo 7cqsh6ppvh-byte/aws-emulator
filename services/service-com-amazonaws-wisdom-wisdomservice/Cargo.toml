@@ -48,6 +48,9 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # for Amazon SNS over the in-process callback. DEV-ONLY: the provisioning this service does
 # drives that hop through `service-common`, so no handler here builds a client.
 aws-sdk-sns = { version = "1", default-features = false }
+# `regex` is how a suite asserts a reported value against the `@pattern` the model states
+# for it, rather than against a literal: the pattern is the requirement, the value is per run.
+regex = "1.13"
 
 [lints]
 workspace = true
