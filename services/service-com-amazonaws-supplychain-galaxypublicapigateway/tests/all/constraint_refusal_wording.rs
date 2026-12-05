@@ -809,3 +809,212 @@ async fn an_identifier_or_body_member_is_judged_before_the_instance_is_authorize
         );
     }
 }
+
+/// A second well-formed `instanceId` naming no instance of this account, so the one
+/// variable part of the gateway's sentence is seen taking more than one value.
+const OTHER_UNKNOWN_INSTANCE: &str = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+
+/// An `eventId` of the modelled `UUID` form.
+const VALID_EVENT_ID: &str = "00000002-0000-4000-8000-000000000002";
+
+/// A `DataIntegrationFlowName` the shape admits.
+const FLOW_NAME: &str = "orders-flow";
+
+/// A `DataLakeNamespaceName` the shape admits and the service does not reserve.
+const NAMESPACE_NAME: &str = "orders";
+
+/// The smallest flow payload the model admits: one S3 source, no transformation, an S3
+/// target — so a flow write reaches its handler rather than being refused at the boundary
+/// for an absent `@required` member.
+fn minimal_flow_body() -> Value {
+    json!({
+        "sources": [{
+            "sourceType": "S3",
+            "sourceName": "orders",
+            "s3Source": { "bucketName": "supply-landing", "prefix": "orders/" },
+        }],
+        "transformation": { "transformationType": "NONE" },
+        "target": {
+            "targetType": "S3",
+            "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+        },
+    })
+}
+
+/// EVERY instance-scoped route of this service, addressed at `instance_id`: the operation,
+/// its method, its URI as the model's `http` trait spells it, and a body the model's
+/// `@required` members admit, so each request reaches its handler's authorization step
+/// rather than stopping at the boundary walk.
+///
+/// SOURCE of the list: the operations whose `instanceId` names the instance a resource lives
+/// INSIDE
+/// (`smithy_query(query="digest", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`)
+/// and that model `AccessDeniedException` for it — the data-integration flows, their
+/// executions, the data-integration events and the data-lake namespaces and dataset
+/// listings. The instance operations themselves are not here (the instance IS their
+/// resource, so an unknown one is their own not-found), nor are the dataset write
+/// operations, which answer the instance's not-found, nor the tagging operations, which
+/// address a resource by ARN.
+fn instance_scoped_routes(instance_id: &str) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
+    let flow_path =
+        format!("/api/data-integration/instance/{instance_id}/data-integration-flows/{FLOW_NAME}");
+    let namespace = namespace_path(instance_id, NAMESPACE_NAME);
+    let event = json!({
+        "eventType": DATA_INTEGRATION_EVENT_TYPE_VALUES[0],
+        "eventGroupId": "group-one",
+        "data": "{}",
+    });
+    vec![
+        (
+            "CreateDataIntegrationFlow",
+            "PUT",
+            flow_path.clone(),
+            Some(minimal_flow_body()),
+        ),
+        ("GetDataIntegrationFlow", "GET", flow_path.clone(), None),
+        (
+            "UpdateDataIntegrationFlow",
+            "PATCH",
+            flow_path.clone(),
+            Some(minimal_flow_body()),
+        ),
+        ("DeleteDataIntegrationFlow", "DELETE", flow_path, None),
+        (
+            "ListDataIntegrationFlows",
+            "GET",
+            list_flows_path(instance_id),
+            None,
+        ),
+        (
+            "GetDataIntegrationFlowExecution",
+            "GET",
+            flow_execution_path(instance_id, FLOW_NAME, VALID_EXECUTION_ID),
+            None,
+        ),
+        (
+            "ListDataIntegrationFlowExecutions",
+            "GET",
+            format!(
+                "/api-data/data-integration/instance/{instance_id}/data-integration-flows\
+                 /{FLOW_NAME}/executions"
+            ),
+            None,
+        ),
+        (
+            "GetDataIntegrationEvent",
+            "GET",
+            format!(
+                "/api-data/data-integration/instance/{instance_id}/data-integration-events\
+                 /{VALID_EVENT_ID}"
+            ),
+            None,
+        ),
+        (
+            "ListDataIntegrationEvents",
+            "GET",
+            send_event_path(instance_id),
+            None,
+        ),
+        (
+            "SendDataIntegrationEvent",
+            "POST",
+            send_event_path(instance_id),
+            Some(event),
+        ),
+        (
+            "CreateDataLakeNamespace",
+            "PUT",
+            namespace.clone(),
+            Some(json!({})),
+        ),
+        ("GetDataLakeNamespace", "GET", namespace.clone(), None),
+        (
+            "UpdateDataLakeNamespace",
+            "PATCH",
+            namespace.clone(),
+            Some(json!({ "description": "the orders namespace" })),
+        ),
+        ("DeleteDataLakeNamespace", "DELETE", namespace, None),
+        (
+            "ListDataLakeNamespaces",
+            "GET",
+            format!("/api/datalake/instance/{instance_id}/namespaces"),
+            None,
+        ),
+        (
+            "ListDataLakeDatasets",
+            "GET",
+            format!("/api/datalake/instance/{instance_id}/namespaces/{NAMESPACE_NAME}/datasets"),
+            None,
+        ),
+    ]
+}
+
+/// RULE: an instance-scoped call whose `instanceId` names no instance of the calling account
+/// is refused `AccessDeniedException` (HTTP 403) carrying the one sentence this service
+/// states for that refusal — the same status, the same error shape and the same sentence on
+/// every such route, reads and writes alike, because the decision belongs to the gateway's
+/// authorization step rather than to any one operation.
+///
+/// The rows span EVERY instance-scoped route of this service
+/// ([`instance_scoped_routes`]) — four HTTP methods, bodied and bodiless requests, single
+/// reads, listings, creates, updates, deletes and a data-plane send — crossed with two
+/// well-formed `instanceId`s that name no instance, which is the sentence's one variable
+/// part.
+#[tokio::test]
+async fn every_instance_scoped_route_refuses_an_unknown_instance_with_the_gateway_sentence() {
+    let emulator = Emulator::new();
+
+    for unknown in [UNKNOWN_INSTANCE, OTHER_UNKNOWN_INSTANCE] {
+        for (route, method, path, request) in instance_scoped_routes(unknown) {
+            let case = format!("{route} addressed at {unknown}");
+            let (status, error_type, body) = emulator.send_detailed(method, &path, request).await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (403, "AccessDeniedException"),
+                "case {case:?}: expected 403 AccessDeniedException, got {status} with {body}"
+            );
+            // The header a restJson1 client resolves the error SHAPE from must name it too.
+            assert!(
+                error_type.contains("AccessDeniedException"),
+                "case {case:?}: expected an x-amzn-errortype naming AccessDeniedException, got \
+                 {error_type:?}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message,
+                expected_authorization_failure(unknown),
+                "case {case:?}: expected the gateway's authorization sentence, got {message:?}"
+            );
+        }
+    }
+}
+
+/// RULE, the other side of the one above: an instance this account DOES hold passes the
+/// gateway's authorization step on every instance-scoped route, so no such call is answered
+/// that refusal — whatever the route then makes of the resource it addresses.
+///
+/// Driven over the same every-route table, so the shared decision is exercised for both of
+/// its answers rather than only for the refusal.
+#[tokio::test]
+async fn every_instance_scoped_route_authorizes_an_instance_this_account_holds() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    let refusal = expected_authorization_failure(&instance_id);
+
+    for (route, method, path, request) in instance_scoped_routes(&instance_id) {
+        let case = format!("{route} addressed at a live instance");
+        let (status, _, body) = emulator.send_detailed(method, &path, request).await;
+        assert_ne!(
+            status, 403,
+            "case {case:?}: an instance this account holds must pass the authorization step, \
+             got {status} with {body}"
+        );
+        let message = error_message(&body);
+        assert_ne!(
+            message, refusal,
+            "case {case:?}: an instance this account holds must not be refused the gateway's \
+             authorization sentence, got {message:?}"
+        );
+    }
+}

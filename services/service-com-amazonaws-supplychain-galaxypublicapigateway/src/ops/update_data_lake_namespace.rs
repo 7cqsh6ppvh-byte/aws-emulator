@@ -169,14 +169,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions(now);
 
         // The gateway authorizes an instance-scoped call against the instance BEFORE it
-        // looks the addressed resource up, so an `instanceId` naming no instance of this
-        // account is an authorization failure rather than a not-found.
-        if !store.instances.contains_key(&input.instance_id) {
+        // looks the addressed resource up, asked through the module that states the rule:
+        // an `instanceId` naming no instance of this account is an authorization failure
+        // rather than a not-found.
+        if let Some(message) =
+            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
+        {
             return Err(UpdateDataLakeNamespaceErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: Some(crate::state::instance_authorization_failure_message(
-                        input.instance_id.as_str(),
-                    )),
+                    message: Some(message),
                 },
             )
             .into());

@@ -167,15 +167,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `now`, which was due whether or not anybody read anything.
         store.materialize_due_transitions(now);
 
-        // Same gateway rule as every instance-scoped call: an `instanceId` naming no
-        // instance of this account is refused by the authorization step, before the
-        // addressed namespace is looked up at all.
-        if !store.instances.contains_key(&input.instance_id) {
+        // Same gateway rule as every instance-scoped call, asked through the module that
+        // states it: an `instanceId` naming no instance of this account is refused by the
+        // authorization step, before the addressed namespace is looked up at all.
+        if let Some(message) =
+            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
+        {
             return Err(GetDataLakeNamespaceErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: Some(crate::state::instance_authorization_failure_message(
-                        input.instance_id.as_str(),
-                    )),
+                    message: Some(message),
                 },
             )
             .into());

@@ -28,7 +28,10 @@
 //! Both the single-run read and the listing of a flow's runs are recorded answering that
 //! way, so the order holds for the whole surface rather than for one route.
 //!
-//! WHAT LIVES HERE is step 3 for this service's flow-execution surface: the constraint the
+//! WHAT LIVES HERE is step 2 for the whole instance-scoped surface — the predicate every
+//! instance-scoped handler asks, [`instance_refusal`], which decides whether the addressed
+//! instance is one of this account's and states the one sentence the refusal carries — and
+//! step 3 for this service's flow-execution surface: the constraint the
 //! `flowName` label is held to once the instance is authorized, and the clause it is refused
 //! with. The boundary walk runs BEFORE any handler
 //! (`vendor/smithy-server-runtime/src/operation.rs`: deserialize -> validate -> handle), so
@@ -41,6 +44,35 @@
 //! judged does not change what a caller is told when it is.
 
 use ::smithy_server_runtime::{Violation, ViolationKind};
+
+use crate::state::ComAmazonawsSupplychainGalaxypublicapigatewayState;
+
+/// The sentence an instance-scoped call is refused with when its `instanceId` names no
+/// instance of the calling account, or `None` for a call whose addressed instance IS one of
+/// this account's.
+///
+/// This is step 2 of the order above, asked by every instance-scoped handler of this service
+/// before it looks the addressed resource up. The store is the only thing consulted: an
+/// instance this account holds is exactly an entry of
+/// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::instances`], whose records are all
+/// owned by the one account this emulator serves — so a well-formed `instanceId` with no
+/// entry is a caller naming an instance that does not exist or is not its own, which is the
+/// refusal this sentence states ([`crate::state::instance_authorization_failure_message`]).
+///
+/// The error VARIANT stays with the caller, because the variant is the operation's own
+/// (`AccessDeniedException` of that operation's modelled error enum); what is shared is the
+/// decision and the sentence, so no handler can drift from either.
+pub(crate) fn instance_refusal(
+    store: &ComAmazonawsSupplychainGalaxypublicapigatewayState,
+    instance_id: &str,
+) -> Option<String> {
+    if store.instances.contains_key(instance_id) {
+        return None;
+    }
+    Some(crate::state::instance_authorization_failure_message(
+        instance_id,
+    ))
+}
 
 /// The published minimum length of `DataIntegrationFlowName`
 /// (`smithy_query(query="operation", operation="GetDataIntegrationFlowExecution", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`:

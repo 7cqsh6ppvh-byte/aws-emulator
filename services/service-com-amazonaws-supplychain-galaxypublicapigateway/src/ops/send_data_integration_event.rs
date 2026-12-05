@@ -207,15 +207,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.materialize_due_transitions(now);
 
-        // Same gateway rule as every instance-scoped call: an `instanceId` naming no
-        // instance of this account is refused by the authorization step, before anything
-        // the request carries is looked at.
-        if !store.instances.contains_key(&input.instance_id) {
+        // Same gateway rule as every instance-scoped call, asked through the module that
+        // states it: an `instanceId` naming no instance of this account is refused by the
+        // authorization step, before anything the request carries is looked at.
+        if let Some(message) =
+            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
+        {
             return Err(SendDataIntegrationEventErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: Some(crate::state::instance_authorization_failure_message(
-                        input.instance_id.as_str(),
-                    )),
+                    message: Some(message),
                 },
             )
             .into());
