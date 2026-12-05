@@ -386,9 +386,15 @@ fn assert_row(row: &Row, profile: &Value, zones: &[String]) {
     assert!(
         profile
             .get("InstanceProfileCreationTime")
-            .and_then(Value::as_f64)
-            .is_some_and(|at| at > 0.0),
-        "case {case:?}: expected the instant the profile was created, got {profile}"
+            .and_then(Value::as_str)
+            .and_then(|at| ::aws_smithy_types::DateTime::from_str(
+                at,
+                ::aws_smithy_types::date_time::Format::DateTime
+            )
+            .ok())
+            .is_some_and(|at| at.secs() > 0),
+        "case {case:?}: expected the instant the profile was created, as the ISO-8601 \
+         date-time string the model declares for the member, got {profile}"
     );
     assert_eq!(
         profile.get("PubliclyAccessible").and_then(Value::as_bool),

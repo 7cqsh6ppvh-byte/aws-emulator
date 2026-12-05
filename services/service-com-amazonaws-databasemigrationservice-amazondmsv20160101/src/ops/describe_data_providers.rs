@@ -3,8 +3,9 @@
 //! @op DescribeDataProviders
 //! IMPLEMENTED: reports the data providers [`crate::state`] holds, narrowed by the one
 //! filter name the `Filters` member doc publishes and paged by `MaxRecords` and `Marker`,
-//! so a created provider reads back exactly as its create answered. The notes below are
-//! the scaffold's, kept for the next reader.
+//! so a created provider reads back exactly as its create answered; `Filters` that narrow
+//! the answer to nothing raise `ResourceNotFoundFault`. The notes below are the scaffold's,
+//! kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -181,9 +182,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|record| matches_filters(record, &filters))
             .collect();
 
-        // Narrowing to nothing is an EMPTY answer, not a refusal: the providers the account
-        // holds that the filters select — none of them, here — is the whole answer, and the
-        // modelled `ResourceNotFoundFault` is not raised for it.
+        // A filtered describe that narrows to nothing is a resource DMS could not find, not
+        // an empty answer: it raises the one error this operation models for it rather than
+        // reporting an empty list, so a client confirming that a provider is gone, or
+        // resolving one by filter, learns from the refusal. An UNFILTERED describe reports
+        // what the account holds, which may legitimately be nothing.
+        if !filters.is_empty() && matching.is_empty() {
+            return Err(DescribeDataProvidersErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    message: Some(crate::state::NO_DATA_PROVIDER_MATCHES_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         let (page, marker) =
             crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
                 record.arn.as_str()

@@ -322,9 +322,15 @@ fn assert_row(row: &Row, project: &Value) {
     assert!(
         project
             .get("MigrationProjectCreationTime")
-            .and_then(Value::as_f64)
-            .is_some_and(|at| at > 0.0),
-        "case {case:?}: expected the instant the project was created, got {project}"
+            .and_then(Value::as_str)
+            .and_then(|at| ::aws_smithy_types::DateTime::from_str(
+                at,
+                ::aws_smithy_types::date_time::Format::DateTime
+            )
+            .ok())
+            .is_some_and(|at| at.secs() > 0),
+        "case {case:?}: expected the instant the project was created, as the ISO-8601 \
+         date-time string the model declares for the member, got {project}"
     );
 
     let profile_arn = text(project, "/InstanceProfileArn");

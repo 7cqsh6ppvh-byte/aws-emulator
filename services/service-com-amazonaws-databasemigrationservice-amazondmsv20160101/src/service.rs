@@ -35,6 +35,11 @@
 //!   body). The default returns `None`, keeping the entry's protocol-correct
 //!   rendering. Return `Some(resp)` to reword it if desired.
 //!
+//! A sixth seam, `override_protocol`, is one this service DOES take: the model declares
+//! `@timestampFormat("date-time")` on one of its two timestamp shapes, so the members that
+//! resolve to it travel as RFC 3339 strings while every other timestamp keeps the
+//! `awsJson1_1` epoch-seconds form (see [`date_time_members`]).
+//!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
@@ -43,6 +48,10 @@
 /// The order DMS states an enum's value set in when it refuses a value outside it, which
 /// is the service's own rather than the model's declaration order.
 mod enum_value_sets;
+
+/// Which timestamp members of this model carry the `date-time` form it declares for them,
+/// which the protocol this file serves supplies.
+pub mod date_time_members;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -108,6 +117,9 @@ fn enum_violations(violations: &[Violation]) -> Option<Vec<Violation>> {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// This service's wire protocol, built ONCE here because
+    /// [`Service::override_protocol`] hands back a borrow of it.
+    protocol: ::service_common::date_time_json::DateTimeAwsJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -117,6 +129,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            protocol: ::service_common::date_time_json::DateTimeAwsJson::aws_json_1_1_for_members(
+                date_time_members::DATE_TIME_MEMBERS,
+            ),
         }
     }
 }
@@ -188,6 +203,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // word that routing failure in your own envelope instead.
         let _ = req;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // The model's own `awsJson1_1` in every respect but one: a timestamp member whose
+        // model declares the `date-time` form is read and written as that STRING rather than
+        // as the protocol's epoch-seconds number, which is the form the model declares for
+        // the members that declare no format. Which members those are is
+        // [`date_time_members`]; the correction itself is the workspace's one reading of the
+        // rule.
+        Some(&self.protocol)
     }
 
     fn override_framework_error(

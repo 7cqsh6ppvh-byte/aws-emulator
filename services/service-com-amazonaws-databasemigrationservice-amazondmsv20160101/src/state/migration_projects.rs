@@ -139,9 +139,8 @@ impl MigrationProjectRecord {
 ///
 /// A name is one of the two handles a `MigrationProjectIdentifier` resolves, so it names ONE
 /// project of the account: the refusal reports the name the caller sent and the project that
-/// holds it, the way the same verdict about an instance profile or a data provider is
-/// reported ([`super::instance_profile_name_in_use_message`],
-/// [`super::data_provider_name_in_use_message`]).
+/// holds it, the way the same verdict about an instance profile is reported
+/// ([`super::instance_profile_name_in_use_message`]).
 pub fn migration_project_name_in_use_message(name: &str, existing_arn: &str) -> String {
     format!("migration project {name} already exists as {existing_arn}")
 }
@@ -164,6 +163,23 @@ pub fn instance_profile_absent_message(identifier: &str) -> String {
 /// ARNs a replication task names are.
 pub fn data_provider_absent_message(identifier: &str) -> String {
     format!("Data Provider '{identifier}' does not exist.")
+}
+
+/// What DMS answers a `ModifyDataProvider` or a `DeleteDataProvider` for a provider a
+/// migration project of the account still names.
+///
+/// Both operations publish the requirement — "You must remove the data provider from all
+/// migration projects before you can modify it" (`ModifyDataProvider`) and "All migration
+/// projects associated with the data provider must be deleted or modified before you can
+/// delete the data provider" (`DeleteDataProvider`) — so ONE sentence states it for both. It
+/// names the provider as the caller addressed it and the project that holds it, so the caller
+/// knows which project to modify or delete first.
+pub fn data_provider_in_use_message(identifier: &str, migration_project: &str) -> String {
+    format!(
+        "Data Provider '{identifier}' is used by the migration project \
+         '{migration_project}'. Remove the data provider from every migration project before \
+         you modify or delete it."
+    )
 }
 
 impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
@@ -201,6 +217,28 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
         self.migration_projects
             .values()
             .find(|record| record.named_by(identifier))
+    }
+
+    /// The migration project that still names the data provider `data_provider_arn` — as a
+    /// source or as a target — reported by the handle a caller addresses that project by (its
+    /// name, or its ARN when it carries no name), or `None` when no project of the account
+    /// names it.
+    ///
+    /// A data provider a project holds cannot be modified or deleted: both operations publish
+    /// the requirement ("You must remove the data provider from all migration projects before
+    /// you can modify it"; "All migration projects associated with the data provider must be
+    /// deleted or modified before you can delete the data provider"), so the one reading of
+    /// "is this provider held?" lives here.
+    pub fn migration_project_holding(&self, data_provider_arn: &str) -> Option<String> {
+        self.migration_projects
+            .values()
+            .find(|project| {
+                project
+                    .source_data_provider_arns()
+                    .chain(project.target_data_provider_arns())
+                    .any(|named| named == data_provider_arn)
+            })
+            .map(|project| project.name.clone().unwrap_or_else(|| project.arn.clone()))
     }
 
     /// `record` as the modelled `MigrationProject` shape: every member that shape declares,

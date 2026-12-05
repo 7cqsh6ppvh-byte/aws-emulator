@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyDataProvider
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyDataProvider`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the members the request names to the data provider its
+//! `DataProviderIdentifier` resolves and answers with the modified record, so every later
+//! reading reports what the modify left. The notes below are the scaffold's, kept for the
+//! next reader.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyDataProvider::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A member the request does not name is left as the provider holds it; `Settings` is folded
+//! onto the stored document as `ExactSettings` asks
+//! ([`crate::state::data_provider_settings_folded`]). A migration project the account still
+//! holds that names the provider blocks the modify with the state fault the operation models
+//! — "You must remove the data provider from all migration projects before you can modify
+//! it" (this operation's own doc, below).
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +163,120 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyDataProvider` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyDataProviderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyDataProvider"))
+        // The provider is addressed by an identifier and every value written comes from the
+        // request, so `ctx` carries nothing this operation needs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        // A new name has to be written as an identifier, the same grammar the create holds
+        // `DataProviderName` to.
+        if let Some(name) = &input.data_provider_name {
+            if let Some(refusal) = crate::state::identifier_refusal("DataProviderName", name, None)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+        }
+        // `Engine` has to name one of the database engines its member doc publishes.
+        if let Some(engine) = &input.engine {
+            if let Some(refusal) = crate::state::data_provider_engine_refusal("Engine", engine) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(refusal));
+            }
+        }
+
+        let identifier = input.data_provider_identifier;
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+
+        // "The identifier of the data provider", which is "the data provider name or ARN" —
+        // the one reading of that handle every operation naming a provider shares.
+        let Some(arn) = store
+            .data_provider_named(&identifier)
+            .map(|record| record.arn.clone())
+        else {
+            return Err(ModifyDataProviderErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    // Fixed text: the modify names the resource kind and not the identifier
+                    // the request carried.
+                    message: Some(crate::state::DATA_PROVIDER_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // "You must remove the data provider from all migration projects before you can
+        // modify it": a project that still names this provider holds it, so the modify is
+        // refused as a state the resource cannot be used from.
+        if let Some(holder) = store.migration_project_holding(&arn) {
+            return Err(ModifyDataProviderErrorModeled::InvalidResourceStateFault(
+                InvalidResourceStateFault {
+                    message: Some(crate::state::data_provider_in_use_message(
+                        &identifier,
+                        &holder,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // A name names ONE provider of the account, so a rename cannot take one another
+        // provider already holds — the same verdict, and the same sentence, the create
+        // answers for it. Renaming a provider to the name it already carries is not a
+        // collision with itself.
+        if let Some(name) = &input.data_provider_name {
+            if store
+                .data_providers
+                .values()
+                .any(|record| record.arn != arn && record.named_by(name))
+            {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    crate::state::data_provider_identifier_in_use_message(name),
+                ));
+            }
+        }
+
+        let exact = input.exact_settings.unwrap_or(false);
+        let Some(record) = store.data_providers.get_mut(&arn) else {
+            return Err(store_unavailable());
+        };
+
+        // Every member the request NAMES is applied and every member it does not name is
+        // left as the provider holds it: the answer is the provider as it stands after the
+        // call, which is what every later reading reports.
+        if let Some(name) = input.data_provider_name {
+            record.name = Some(name);
+        }
+        if let Some(description) = input.description {
+            record.description = Some(description);
+        }
+        if let Some(engine) = input.engine {
+            record.engine = engine;
+        }
+        if let Some(is_virtual) = input.r#virtual {
+            record.is_virtual = Some(is_virtual);
+        }
+        if let Some(settings) = input.settings {
+            record.settings =
+                crate::state::data_provider_settings_folded(settings, &record.settings, exact);
+        }
+
+        Ok(ModifyDataProviderOutput {
+            data_provider: Some(record.to_shape()),
+        })
     }
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the error the
+/// operation does model for a dependency it cannot reach rather than a 501, which would
+/// claim the operation is unimplemented.
+fn store_unavailable() -> ModifyDataProviderError {
+    ModifyDataProviderErrorModeled::FailedDependencyFault(FailedDependencyFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
 }

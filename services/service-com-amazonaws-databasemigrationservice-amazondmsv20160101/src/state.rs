@@ -60,8 +60,11 @@ pub use arn_members::{
     REPLICATION_TASK_ARN_MEMBER,
 };
 pub use data_providers::{
-    data_provider_engine_refusal, data_provider_name_in_use_message, DataProviderRecord,
-    DATA_PROVIDER_ENGINES, DATA_PROVIDER_RESOURCE_TYPE, MAX_DATA_PROVIDERS,
+    data_provider_engine_refusal, data_provider_identifier_in_use_message,
+    data_provider_not_found_message, data_provider_settings_folded,
+    data_provider_settings_with_defaults, DataProviderRecord, DATA_PROVIDER_ENGINES,
+    DATA_PROVIDER_NOT_FOUND_MESSAGE, DATA_PROVIDER_RESOURCE_TYPE, MAX_DATA_PROVIDERS,
+    NO_DATA_PROVIDER_MATCHES_MESSAGE,
 };
 pub use filters::{check_filter_names, unrecognized_filter_name_message};
 pub use instance_profiles::{
@@ -69,7 +72,7 @@ pub use instance_profiles::{
     INSTANCE_PROFILE_RESOURCE_TYPE, MAX_INSTANCE_PROFILES,
 };
 pub use migration_projects::{
-    data_provider_absent_message, instance_profile_absent_message,
+    data_provider_absent_message, data_provider_in_use_message, instance_profile_absent_message,
     migration_project_name_in_use_message, DataProviderDescriptorRecord, MigrationProjectRecord,
     MAX_MIGRATION_PROJECTS, MIGRATION_PROJECT_RESOURCE_TYPE,
 };

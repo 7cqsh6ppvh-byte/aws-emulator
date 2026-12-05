@@ -25,6 +25,10 @@
 //! optional members a request carries (none of them, one at a time, all at once); whether
 //! the provider is virtual; and how many providers the account holds (fewer and more than
 //! one page).
+//!
+//! The WIRE FORM of the instant a provider reports, the defaults its settings are stored
+//! with, and the refusal a describe narrowed to nothing answers are in
+//! `tests/all/data_provider_wire_form.rs`.
 
 use std::collections::BTreeSet;
 
@@ -373,9 +377,15 @@ fn assert_row(row: &Row, provider: &Value) {
     assert!(
         provider
             .get("DataProviderCreationTime")
-            .and_then(Value::as_f64)
-            .is_some_and(|at| at > 0.0),
-        "case {case:?}: expected the instant the provider was created, got {provider}"
+            .and_then(Value::as_str)
+            .and_then(|at| ::aws_smithy_types::DateTime::from_str(
+                at,
+                ::aws_smithy_types::date_time::Format::DateTime
+            )
+            .ok())
+            .is_some_and(|at| at.secs() > 0),
+        "case {case:?}: expected the instant the provider was created, as the ISO-8601 \
+         date-time string the model declares for the member, got {provider}"
     );
 
     let engine = text(provider, "/Engine");
@@ -570,8 +580,10 @@ async fn a_request_dms_cannot_accept_persists_no_data_provider() {
         (
             "a name another provider of the account already holds",
             request("dp-taken", "postgres"),
-            "ResourceAlreadyExistsFault",
-            format!("data provider dp-taken already exists as {taken_arn}"),
+            INVALID_PARAMETER_VALUE,
+            "A data provider with the identifier dp-taken already exists. Enter a different \
+             identifier."
+                .to_string(),
         ),
     ];
 
@@ -583,17 +595,12 @@ async fn a_request_dms_cannot_accept_persists_no_data_provider() {
             "case {case:?}: expected the create to be refused with {code} {message:?}, got \
              {status} {response}"
         );
-        // `ResourceAlreadyExistsFault` declares a second member beside the message, the ARN of
-        // the resource that already exists, so the refusal carries the handle a caller needs to
-        // reach the provider holding the name.
-        if code == "ResourceAlreadyExistsFault" {
-            assert_eq!(
-                text(&response, "/resourceArn"),
-                taken_arn,
-                "case {case:?}: expected the fault to name the provider holding the name, got \
-                 {response}"
-            );
-        }
+        // The refusal states the identifier the REQUEST carried and nothing about the
+        // provider that holds it, so no internal handle leaks through it.
+        assert!(
+            !text(&response, "/message").contains(&taken_arn),
+            "case {case:?}: expected the refusal to name no existing resource, got {response}"
+        );
     }
 
     let after = held(&emulator, "after the refusals").await;
@@ -803,24 +810,9 @@ async fn filters_and_pages_narrow_a_describe_to_the_data_providers_the_caller_as
          order the describe reports them"
     );
 
-    // A filter that selects no provider is an EMPTY answer, not a refusal.
-    let none = emulator
-        .ok(
-            "a value naming no provider",
-            "DescribeDataProviders",
-            &json!({
-                "Filters": [{
-                    "Name": "data-provider-identifier",
-                    "Values": ["dp-nobody-holds"],
-                }],
-            }),
-        )
-        .await;
-    assert_eq!(
-        providers(&none),
-        Vec::<Value>::new(),
-        "case \"a value naming no provider\": expected an empty list, got {none}"
-    );
+    // A filter that selects no provider is a resource DMS could not find, not an empty
+    // answer: the rule and the rows that span it are in
+    // `tests/all/data_provider_wire_form.rs`.
 
     // One filter naming two providers selects both, in the describe's own order.
     let two = emulator

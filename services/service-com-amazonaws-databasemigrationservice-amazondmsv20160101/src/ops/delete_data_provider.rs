@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDataProvider
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDataProvider`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: removes the data provider the `DataProviderIdentifier` names from
+//! [`crate::state`] and answers with the record it removed, so a later
+//! `DescribeDataProviders` no longer finds it. The notes below are the scaffold's, kept for
+//! the next reader.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDataProvider::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A migration project the account still holds that names the provider blocks the delete
+//! with the state fault the operation models — "All migration projects associated with the
+//! data provider must be deleted or modified before you can delete the data provider" (this
+//! operation's own doc, below).
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +146,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDataProvider` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDataProviderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDataProvider"))
+        // Every answer comes from the store, so `ctx` carries nothing this operation needs:
+        // the provider it removes was addressed by an identifier, not by a Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        let identifier = input.data_provider_identifier;
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+
+        // "The identifier of the data provider to delete", which is "the data provider name
+        // or ARN" — the one reading of that handle every operation naming a provider shares.
+        let Some(arn) = store
+            .data_provider_named(&identifier)
+            .map(|record| record.arn.clone())
+        else {
+            return Err(DeleteDataProviderErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    // The identifier is reported as the CALLER sent it.
+                    message: Some(crate::state::data_provider_not_found_message(&identifier)),
+                },
+            )
+            .into());
+        };
+
+        // "All migration projects associated with the data provider must be deleted or
+        // modified before you can delete the data provider": a project that still names this
+        // provider — as a source or as a target — holds it, so the delete is refused as a
+        // state the resource cannot be used from rather than silently leaving the project
+        // naming a provider the account no longer holds.
+        if let Some(holder) = store.migration_project_holding(&arn) {
+            return Err(DeleteDataProviderErrorModeled::InvalidResourceStateFault(
+                InvalidResourceStateFault {
+                    message: Some(crate::state::data_provider_in_use_message(
+                        &identifier,
+                        &holder,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // The provider leaves the account HERE: the answer is the record that was removed,
+        // which is "the data provider that was deleted", and a migration project that named
+        // it reports no name for it from now on, because a project resolves the providers it
+        // names against the store when it is reported.
+        let Some(removed) = store.data_providers.remove(&arn) else {
+            // Unreachable: the ARN was resolved out of this same store under this same lock.
+            return Err(store_unavailable());
+        };
+
+        Ok(DeleteDataProviderOutput {
+            data_provider: Some(removed.to_shape()),
+        })
     }
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the error the
+/// operation does model for a dependency it cannot reach rather than a 501, which would
+/// claim the operation is unimplemented.
+fn store_unavailable() -> DeleteDataProviderError {
+    DeleteDataProviderErrorModeled::FailedDependencyFault(FailedDependencyFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
 }

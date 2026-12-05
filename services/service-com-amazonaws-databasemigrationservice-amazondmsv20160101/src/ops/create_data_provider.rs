@@ -76,10 +76,21 @@
 //! * `ResourceQuotaExceededFault` (HTTP 400) — The quota for this resource quota has been
 //!   exceeded.
 //!
-//! `Settings` is stored as the request wrote it. The member is documented only as "the
-//! settings in JSON format for a data provider", and the model expresses no relation
-//! between the union member a request picks and the `Engine` it names, so there is no such
-//! rule to enforce here; a later reading reports the settings the create was given.
+//! A `DataProviderName` another data provider of the account already holds is NOT answered
+//! with the `ResourceAlreadyExistsFault` the model binds here: DMS reads the collision as a
+//! parameter VALUE it will not accept and answers HTTP 400
+//! `InvalidParameterValueException`, which is the code this service answers every rejected
+//! parameter value with ([`crate::state::data_provider_identifier_in_use_message`] carries
+//! the sentence). The modelled fault stays declared because the model declares it.
+//!
+//! `Settings` is stored as the request wrote it, with the DEFAULT the model publishes for a
+//! member the request left out resolved onto it
+//! ([`crate::state::data_provider_settings_with_defaults`]) — the provider is stored as the
+//! configuration it runs with, so a caller that omitted `SslMode` is told which mode is in
+//! effect and a later reading reports the same value. The member is otherwise documented
+//! only as "the settings in JSON format for a data provider", and the model expresses no
+//! relation between the union member a request picks and the `Engine` it names, so there is
+//! no such rule to enforce here.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -189,23 +200,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A name names ONE provider of the account — it is what a later
         // `DataProviderIdentifier` resolves — so a second provider cannot take one another
-        // already holds.
+        // already holds. DMS refuses that second create as a parameter VALUE it will not
+        // accept — `InvalidParameterValueException`, HTTP 400 — and states only the
+        // identifier the request carried, so the refusal says nothing about the provider
+        // that holds it.
         if let Some(name) = &input.data_provider_name {
-            if let Some(existing) = store
+            if store
                 .data_providers
                 .values()
-                .find(|record| record.named_by(name))
+                .any(|record| record.named_by(name))
             {
-                return Err(CreateDataProviderErrorModeled::ResourceAlreadyExistsFault(
-                    ResourceAlreadyExistsFault {
-                        message: Some(crate::state::data_provider_name_in_use_message(
-                            name,
-                            &existing.arn,
-                        )),
-                        resource_arn: Some(existing.arn.clone()),
-                    },
-                )
-                .into());
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    crate::state::data_provider_identifier_in_use_message(name),
+                ));
             }
         }
 
@@ -239,7 +246,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The doc publishes no default for `Virtual`, so the provider reports what the
             // request asked for and nothing where it asked for nothing.
             is_virtual: input.r#virtual,
-            settings: input.settings,
+            // Every member of the settings the request supplied, plus the documented
+            // default of every member it left out, so the provider stores the
+            // configuration it actually runs with.
+            settings: crate::state::data_provider_settings_with_defaults(input.settings),
             create_time: now,
             // A tag reports the ARN of the resource it was attached to
             // (`Tag$ResourceArn`), which for these is the provider's own.
