@@ -18,7 +18,9 @@
 //! output, which reaches the step's own log files and nothing else), `cat` (a file of the
 //! session's own tree), `true`,
 //! `false` and `:` (a status), `exit` (a status, ending the session) and `export`/`unset` (the
-//! session's own variables), the text filters that read one input, and the FILE utilities a
+//! session's own variables), the text filters that read one input, the `awk` programs a command
+//! line runs over one input ([`::service_common::posix_shell_awk`], whose containment and bounds
+//! are stated there), and the FILE utilities a
 //! session with a working tree of its own provides (`printf`, `mkdir`, `touch`, `rm`, `tee`,
 //! `ls`, `test`, a nested `sh`/`bash`, `.`/`source` and `sleep`) — a step's command line runs
 //! on a cluster node, which has storage, so it is given the same tree and the same catalog a

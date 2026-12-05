@@ -174,13 +174,16 @@
 //!
 //! The commands that READ that input are the text filters ([`TEXT_FILTER_COMMANDS`], whose
 //! catalog, options and output forms are stated in
-//! [`super::posix_shell_text_filters`]) and `cat` with no file operand: each answers out of ONE
+//! [`super::posix_shell_text_filters`]), `awk` ([`super::posix_shell_awk`], which runs the
+//! PROGRAM its invocation carries over that input) and `cat` with no file operand: each answers
+//! out of ONE
 //! input — the file it was given, the stage before it, or the file standard input was
 //! redirected from — and writes what it computed over it. A caller whose own ENVIRONMENT
 //! provides a program of that name keeps it: the environment is asked first, and the filter is
 //! only what a session whose environment provides none falls back to. Nothing else here reads
 //! standard input: there is no terminal behind it, so a filter with no input at all is a
-//! command that could not run.
+//! command that could not run — and `awk`, whose program may read no input at all, reads an
+//! empty one.
 //!
 //! # Command substitution
 //!
@@ -264,7 +267,8 @@
 //! * the FILES both sessions work over and the utilities that work over them — the seam, `cat`,
 //!   `ls`, `mkdir`, `touch`, `rm`, `sync`, the `test` questions about a file, and the
 //!   redirections of the three standard streams ([`super::posix_shell_files`]);
-//! * the TEXT FILTERS ([`super::posix_shell_text_filters`]);
+//! * the TEXT FILTERS ([`super::posix_shell_text_filters`]), and the `awk` language
+//!   ([`super::posix_shell_awk`]);
 //! * the `test` questions about values alone ([`value_test_answer`]);
 //! * the in-memory TREE a machine's files are held in ([`super::posix_shell_volume`]).
 //!
@@ -274,6 +278,7 @@
 use std::collections::BTreeMap;
 
 use super::posix_shell_arithmetic::{self, ArithmeticVariables};
+use super::posix_shell_awk::{performed as awk_performed, AwkInvocation, AWK_COMMAND};
 use super::posix_shell_files::{
     self, AppliedRedirect, FileRefusal, HereInput, Redirections, ShellFiles,
 };
@@ -4300,6 +4305,17 @@ impl ShellSession {
                     return status;
                 }
                 return self.run_text_filter(name, arguments, redirections);
+            }
+            // `awk` reads ONE input the same way, and runs the program it was given over it, so
+            // every session performs it too — behind the ENVIRONMENT's own program for that
+            // name, for the same reason the filters above are.
+            if name == AWK_COMMAND {
+                if let Some(status) =
+                    self.performed_environment_program(name, arguments, redirections)
+                {
+                    return status;
+                }
+                return self.run_awk(arguments, redirections);
             }
             // The commands about the DIRECTORY the session is in, which only a session
             // working over a machine's tree provides ([`MACHINE_TREE_COMMANDS`]).

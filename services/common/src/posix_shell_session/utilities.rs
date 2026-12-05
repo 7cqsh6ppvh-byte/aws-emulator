@@ -334,6 +334,67 @@ impl ShellSession {
         self.config.statuses.success
     }
 
+    /// `awk`: run the PROGRAM the invocation carries over its one input — the file it named, or
+    /// standard input.
+    ///
+    /// The program's text and the input are read out of this session (its tree, the stage before
+    /// it in a pipeline), and what the program MEANS is the language implementation's
+    /// ([`super::super::posix_shell_awk`]), whose containment and bounds are stated there. An
+    /// invocation or a program that module performs nothing of is a command this session could
+    /// not run; a program it ran answers on both streams with the status it exited with.
+    pub(super) fn run_awk(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
+        let Some(invocation) = AwkInvocation::read(arguments) else {
+            return self.config.statuses.could_not_run;
+        };
+        // `-f progfile` reads the program out of a file of this session's tree, exactly as a
+        // file operand's input is read below.
+        let program = match (invocation.program_file(), invocation.program()) {
+            (Some(path), _) => match self.read_path(path) {
+                Some(held) => held,
+                None => {
+                    let _ = self.write_stderr(
+                        &format!("{AWK_COMMAND}: can't open file {path}\n"),
+                        redirections,
+                    );
+                    return self.config.statuses.failure;
+                }
+            },
+            (None, Some(program)) => program.to_string(),
+            (None, None) => return self.config.statuses.could_not_run,
+        };
+        let input = match invocation.input_file() {
+            Some(path) => match self.read_path(path) {
+                Some(held) => held,
+                None => {
+                    let _ = self.write_stderr(
+                        &format!("{AWK_COMMAND}: can't open file {path}\n"),
+                        redirections,
+                    );
+                    return self.config.statuses.failure;
+                }
+            },
+            None => match self.read_standard_input(AWK_COMMAND, redirections) {
+                Ok(input) => input,
+                // There is no terminal behind standard input here, so a program given none
+                // reads NOTHING AT ALL: an empty input, which is also what a program with only
+                // a `BEGIN` action reads. A redirection naming a file the tree holds nothing at
+                // is the utility's own failure and keeps it.
+                Err(status) if status == self.config.statuses.could_not_run => String::new(),
+                Err(status) => return status,
+            },
+        };
+        let Some(run) = awk_performed(&invocation, &program, &input) else {
+            return self.config.statuses.could_not_run;
+        };
+        if !run.errors.is_empty() {
+            let _ = self.write_stderr(&run.errors, redirections);
+        }
+        if !run.output.is_empty() && !self.write_stdout(&run.output, redirections) {
+            return self.config.statuses.failure;
+        }
+        run.status
+    }
+
     /// `sleep`: the time the program asked to take, added to what this session has slept
     /// ([`Self::slept`]).
     ///

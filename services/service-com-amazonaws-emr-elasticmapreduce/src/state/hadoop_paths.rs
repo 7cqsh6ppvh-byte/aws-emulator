@@ -294,10 +294,16 @@ impl HadoopFileSystems {
                     bucket: bucket.clone(),
                     key: key.clone(),
                 };
-                self.objects()?
+                let objects = self.objects()?;
+                objects
                     .put_object(&address, contents)
-                    .map(|()| Vec::new())
-                    .map_err(HadoopRefusal::Detail)
+                    .map_err(HadoopRefusal::Detail)?;
+                // The places above the new object are now there BECAUSE of it — a place of an
+                // object store is the prefix its keys share — so the markers that stood for
+                // them are gone, which is what a filesystem over the store does once a file
+                // exists under them.
+                remove_place_markers(objects, bucket, key);
+                Ok(Vec::new())
             }
             HadoopPath::Local(path) => {
                 // A filesystem's own create makes the directories above the file it creates.
@@ -657,6 +663,26 @@ fn place_prefix(key: &str) -> String {
     match key.trim_end_matches('/') {
         "" => String::new(),
         trimmed => format!("{trimmed}/"),
+    }
+}
+
+/// Take away the PLACE MARKERS of every place above the object `key`
+/// ([`DIRECTORY_MARKER`]).
+///
+/// An object store holds no directories: a place of it exists because keys lie under it, so
+/// once an object has been written under a place the zero-length object that stood for that
+/// place is not what makes it exist any more — and a filesystem over the store takes those
+/// markers away, which is why a listing of the place names the object alone. A marker the store
+/// holds none of is nothing to take away, so a store that answers anything about one is left as
+/// it is: this is the write's own tidying rather than an operation the command was asked for.
+fn remove_place_markers(objects: &StepObjectCli, bucket: &str, key: &str) {
+    let mut place = key.len();
+    while let Some(separator) = key[..place].rfind('/') {
+        let _ = objects.delete_object(&S3Object {
+            bucket: bucket.to_string(),
+            key: key[..=separator].to_string(),
+        });
+        place = separator;
     }
 }
 

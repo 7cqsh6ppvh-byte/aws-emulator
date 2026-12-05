@@ -356,6 +356,23 @@ cron = "0.15"
 # `unapplied_patterns`: the same engine the framework's boundary validator compiles a
 # `@pattern` with, asked whether it compiles one at all.
 regex = "1.13"
+# `posix_shell_awk`: the AWK LANGUAGE a shell session's `awk` utility runs its program in, from a
+# maintained POSIX awk implementation rather than a pattern-action evaluator written here.
+#
+# It is an EXECUTION SUBSTRATE: it turns a caller's own program text into a parse tree and walks
+# it, so what confines a caller-supplied program is stated in that module and nowhere else — it
+# runs an ALLOW-LIST of program forms whose whole work follows from the program's own text and
+# the bytes of its input (no iteration form, no function of the program's own, nothing that
+# reaches outside the program, nothing that builds a value longer than the values it was given),
+# so no run can repeat or grow without end, and every size one run may spend is applied before
+# the interpreter is built. It declares no features, so there is nothing to turn off; what it
+# pulls in is the calendar and the regular-expression engine this workspace already carries
+# (`chrono`, `regex`), and it compiles no C and runs nothing at build time. Its ONE `unsafe`
+# block reads the host's zone abbreviation through libc's `tzset`/`tzname` behind the
+# time-formatting builtin — no byte of a caller's program or input reaches it — which is why that
+# surface is accepted. Both the confinement and the sizes are pinned by tests in
+# `posix_shell_awk`.
+awk = "0.1"
 # `pattern_syntax_fault`: the PARSER behind that crate, whose structured syntax error is what
 # places and names the fault in a caller's own regular expression — so a refusal relays that
 # statement rather than one engine's rendered diagnostic.

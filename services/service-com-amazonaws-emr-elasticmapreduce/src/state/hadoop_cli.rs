@@ -33,7 +33,8 @@
 
 use ::service_common::posix_shell_files::FileRefusal;
 use ::service_common::posix_shell_session::{
-    command_base_name, EnvironmentPrograms, ProgramFiles, ProgramOutcome,
+    command_base_name, EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome,
+    ProgramStreams,
 };
 use ::service_common::posix_shell_volume::EntryKind;
 
@@ -128,6 +129,10 @@ pub fn cluster_hadoop_cli(
 }
 
 impl EnvironmentPrograms for HadoopCli {
+    /// [`HadoopCli::performed`] for a caller that reads ONE stream: the command's own output,
+    /// which is the stream carrying what the filesystem answered. What the command REPORTED
+    /// about an operation it could not perform is the error stream's, which this form does not
+    /// carry — the form the session asks does ([`Self::run_invocation`]).
     fn run(
         &self,
         name: &str,
@@ -137,9 +142,6 @@ impl EnvironmentPrograms for HadoopCli {
         self.run_with_input(name, arguments, None, files)
     }
 
-    /// The invocations this module's header states, performed against the cluster's
-    /// filesystems; `None` for every other program name and every other invocation, which the
-    /// session reports as a command it could not run.
     fn run_with_input(
         &self,
         name: &str,
@@ -147,6 +149,48 @@ impl EnvironmentPrograms for HadoopCli {
         standard_input: Option<&str>,
         files: &mut dyn ProgramFiles,
     ) -> Option<ProgramOutcome> {
+        self.performed(name, arguments, standard_input, files)
+            .map(|streams| ProgramOutcome {
+                status: streams.status,
+                output: streams.output,
+            })
+    }
+
+    /// The invocations this module's header states, performed against the cluster's
+    /// filesystems and answered on BOTH of the command's streams; `None` for every other
+    /// program name and every other invocation, which the session reports as a command it
+    /// could not run.
+    ///
+    /// The two streams are kept apart because that is what the command does: `-cat` "copies
+    /// source paths to stdout", so what stands on standard output is the BYTES the filesystem
+    /// answered, while what the command reports about a path it could not read is a diagnostic
+    /// — "diagnostic messages … shall be written to standard error" (POSIX) — so a command line
+    /// that redirects such a read into a file leaves that file holding the bytes the filesystem
+    /// answered and nothing else.
+    fn run_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramStreams> {
+        self.performed(
+            invocation.name,
+            invocation.arguments,
+            invocation.standard_input,
+            files,
+        )
+    }
+}
+
+impl HadoopCli {
+    /// ONE invocation of the distribution: both of the command's streams and the status it
+    /// exited with.
+    fn performed(
+        &self,
+        name: &str,
+        arguments: &[String],
+        standard_input: Option<&str>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramStreams> {
         let program = command_base_name(name);
         if !HADOOP_PROGRAMS.contains(&program) {
             return None;
@@ -162,22 +206,22 @@ impl EnvironmentPrograms for HadoopCli {
             _ => None,
         }
     }
-}
 
-impl HadoopCli {
     /// What `hadoop version` prints: the version of Hadoop installed on the cluster's nodes,
     /// on the line the command writes it.
-    fn reported_version(&self) -> Option<ProgramOutcome> {
+    fn reported_version(&self) -> Option<ProgramStreams> {
         let version = self.systems.configuration.version()?;
-        Some(ProgramOutcome {
+        Some(ProgramStreams {
             status: PERFORMED,
             output: vec![format!("Hadoop {version}")],
+            errors: Vec::new(),
         })
     }
 
     /// What `hdfs getconf -confKey <key>` answers: the value the cluster's nodes resolve for
-    /// that property, or the command's own report that the configuration does not carry it.
-    fn reported_configuration(&self, operands: &[String]) -> Option<ProgramOutcome> {
+    /// that property, or the command's own report that the configuration does not carry it —
+    /// which is a diagnostic, so it stands where a diagnostic stands.
+    fn reported_configuration(&self, operands: &[String]) -> Option<ProgramStreams> {
         let [option, key] = operands else {
             return None;
         };
@@ -185,14 +229,16 @@ impl HadoopCli {
             return None;
         }
         let Some(value) = self.systems.configuration.value(key) else {
-            return Some(ProgramOutcome {
+            return Some(ProgramStreams {
                 status: REFUSED,
-                output: vec![missing_configuration_message(key)],
+                output: Vec::new(),
+                errors: vec![missing_configuration_message(key)],
             });
         };
-        Some(ProgramOutcome {
+        Some(ProgramStreams {
             status: PERFORMED,
             output: vec![value],
+            errors: Vec::new(),
         })
     }
 
@@ -203,7 +249,7 @@ impl HadoopCli {
         operands: &[String],
         standard_input: Option<&str>,
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (command, rest) = operands.split_first()?;
         let command = command.as_str();
         if rest.len() > MAX_PATH_OPERANDS {
@@ -233,7 +279,7 @@ impl HadoopCli {
         command: &str,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, paths) = split_flags(operands, &["-p"])?;
         let parents = flags.contains(&"-p");
         let paths = resolved_paths(&paths, false)?;
@@ -262,7 +308,7 @@ impl HadoopCli {
         from_local: bool,
         standard_input: Option<&str>,
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, written) = split_flags(operands, &["-f"])?;
         let overwrite = flags.contains(&"-f");
         let (destination, sources) = written.split_last()?;
@@ -295,7 +341,7 @@ impl HadoopCli {
         command: &str,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, written) = split_flags(operands, &["-f"])?;
         let overwrite = flags.contains(&"-f");
         let [source, destination] = written[..] else {
@@ -325,7 +371,7 @@ impl HadoopCli {
         command: &str,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, written) = split_flags(operands, &[])?;
         let _ = flags;
         let [source, destination] = written[..] else {
@@ -415,7 +461,7 @@ impl HadoopCli {
         command: &str,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, written) = split_flags(operands, &[])?;
         let _ = flags;
         let paths = resolved_paths(&written, false)?;
@@ -440,7 +486,7 @@ impl HadoopCli {
         command: &str,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, written) = split_flags(operands, &["-f", "-r", "-R", "-skipTrash"])?;
         let recursive = flags.contains(&"-r") || flags.contains(&"-R");
         let quiet = flags.contains(&"-f");
@@ -470,7 +516,7 @@ impl HadoopCli {
         command: &str,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, written) = split_flags(operands, &["-s"])?;
         let summary = flags.contains(&"-s");
         let paths = resolved_paths(&written, false)?;
@@ -510,7 +556,7 @@ impl HadoopCli {
         command: &str,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, written) = split_flags(operands, &[])?;
         let _ = flags;
         // The format is the first operand when the invocation carries one; a `-stat` with only
@@ -588,7 +634,7 @@ impl HadoopCli {
         &self,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let [option, written] = operands else {
             return None;
         };
@@ -607,9 +653,10 @@ impl HadoopCli {
             "-z" => entry.is_some_and(|entry| entry.size == 0),
             _ => return None,
         };
-        Some(ProgramOutcome {
+        Some(ProgramStreams {
             status: if holds { PERFORMED } else { REFUSED },
             output: Vec::new(),
+            errors: Vec::new(),
         })
     }
 
@@ -619,7 +666,7 @@ impl HadoopCli {
         command: &str,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, written) = split_flags(operands, &[])?;
         let _ = flags;
         let paths = resolved_paths(&written, false)?;
@@ -654,7 +701,7 @@ impl HadoopCli {
         command: &str,
         operands: &[String],
         files: &mut dyn ProgramFiles,
-    ) -> Option<ProgramOutcome> {
+    ) -> Option<ProgramStreams> {
         let (flags, written) = split_flags(operands, &[])?;
         let _ = flags;
         let paths = resolved_paths(&written, false)?;
@@ -713,12 +760,13 @@ impl HadoopCli {
     }
 }
 
-/// What one invocation of the filesystem shell has answered so far: the lines it wrote and
-/// whether every operation of it happened.
+/// What one invocation of the filesystem shell has answered so far: the lines it wrote, the
+/// diagnostics it reported, and whether every operation of it happened.
 #[derive(Debug, Default)]
 struct Answered {
     status: i32,
     output: Vec<String>,
+    errors: Vec<String>,
 }
 
 impl Answered {
@@ -727,20 +775,21 @@ impl Answered {
         self.output.extend(lines);
     }
 
-    /// Record that the filesystem refused the operation on `path`: the command reports it and
-    /// exits non-zero, and the operations after it in the same invocation still happen — which
-    /// is what the shell does with a list of paths.
+    /// Record that the filesystem refused the operation on `path`: the command reports it — as
+    /// a DIAGNOSTIC, which is not what it writes — and exits non-zero, and the operations after
+    /// it in the same invocation still happen, which is what the shell does with a list of
+    /// paths.
     fn refuse(&mut self, command: &str, path: &HadoopPath, refusal: &HadoopRefusal) {
-        self.output
-            .push(refusal.reported(command, &path.shown()));
+        self.errors.push(refusal.reported(command, &path.shown()));
         self.status = REFUSED;
     }
 
-    /// This invocation as the program's own answer.
-    fn outcome(self) -> ProgramOutcome {
-        ProgramOutcome {
+    /// This invocation as the program's own answer, on both of its streams.
+    fn outcome(self) -> ProgramStreams {
+        ProgramStreams {
             status: self.status,
             output: self.output,
+            errors: self.errors,
         }
     }
 }

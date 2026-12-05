@@ -801,6 +801,11 @@ pub mod posix_shell_printf;
 /// ONE input (a digest, a count, a selection) — so what a pipeline of them comes to follows
 /// from the bytes that went in.
 pub mod posix_shell_text_filters;
+/// The `awk` utility that session performs: the PATTERN-ACTION LANGUAGE its program is written
+/// in, read and run by a maintained POSIX awk implementation over one input — for the allow-list
+/// of program forms whose whole work follows from the program's own text and the bytes of that
+/// input, so no run reaches outside the program and none can repeat or grow without end.
+pub mod posix_shell_awk;
 /// The CLOCK that session reads, and the one program it reads it with (`date`) — so a script
 /// that stamps the window its work happened in reads the same instant, in the same form,
 /// whichever session performs it.
