@@ -519,6 +519,24 @@ pub fn cannot_upgrade_db_snapshot_message(from: &str, to: &str) -> String {
     format!("You can't upgrade the DB snapshot from the engine version {from} to {to}.")
 }
 
+/// How `ModifyDBSnapshot` words `DBSnapshotNotFoundFault`: a statement that the snapshot the
+/// request NAMED could not be found, `Could not find snapshot with name <id>`.
+///
+/// The model carries no message template for the fault — its shape documentation is the
+/// error-class statement alone ("DBSnapshotIdentifier doesn't refer to an existing DB
+/// snapshot") — so, exactly as for the automated-backup faults two operations share
+/// ([`describe_automated_backup_not_found_message`]), each front door that answers it is
+/// worded as Amazon RDS is recorded answering THAT operation, and the engine-version upgrade
+/// is worded this way rather than in the `<type> not found: <id>` form the REPORT of a
+/// snapshot and the calls that act on its attributes take
+/// ([`crate::state::db_snapshot_not_found_message`]). The fixed text `Could not find snapshot
+/// with name ` is the whole requirement; the only variable part is the
+/// `DBSnapshotIdentifier` the request carried, in the spelling the caller wrote it in, never
+/// the key the lookup folded it to.
+pub fn modify_db_snapshot_not_found_message(named: &str) -> String {
+    format!("Could not find snapshot with name {named}")
+}
+
 /// Refuse a `BackupRetentionPeriod` outside the range the addressed resource accepts,
 /// whichever operation carries the member: the creates, the modifications, the restores and
 /// the promotion hold ONE rule, so none of them can drift from the others. `Err` carries the

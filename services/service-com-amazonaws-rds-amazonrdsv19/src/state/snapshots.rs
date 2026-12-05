@@ -534,6 +534,11 @@ pub fn snapshot_copy_source_not_found_message(requested: &str, request_region: &
 /// form it uses for a resource a request NAMED, carrying the request's own spelling of the
 /// identifier. Stated once here so every operation that resolves a DB snapshot answers the
 /// one text.
+///
+/// This is the form the REPORT of a snapshot, the calls on its attributes, the deletion and
+/// the restores answer. The engine-version upgrade is the one front door the real service
+/// words differently ([`crate::state::modify_db_snapshot_not_found_message`]), which is why
+/// that sentence is stated beside this one rather than replacing it.
 pub fn db_snapshot_not_found_message(named: &str) -> String {
     format!("DBSnapshot not found: {named}")
 }

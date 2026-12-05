@@ -124,11 +124,12 @@ impl From<ModifyDBSnapshotErrorModeled> for ModifyDBSnapshotError {
 /// The modelled `DBSnapshotNotFoundFault` for a snapshot this store does not hold.
 ///
 /// The message is built from the request: it names the snapshot that was looked for, in the
-/// one phrasing every operation of this service that resolves a DB snapshot answers
-/// (`crate::state::db_snapshot_not_found_message`).
+/// sentence Amazon RDS words THIS front door's not-found refusal with
+/// (`crate::state::modify_db_snapshot_not_found_message`), which is not the phrasing the
+/// report of a snapshot answers.
 fn not_found(requested: &str) -> ModifyDBSnapshotError {
     ModifyDBSnapshotErrorModeled::DBSnapshotNotFoundFault(DBSnapshotNotFoundFault {
-        message: Some(crate::state::db_snapshot_not_found_message(requested)),
+        message: Some(crate::state::modify_db_snapshot_not_found_message(requested)),
     })
     .into()
 }
