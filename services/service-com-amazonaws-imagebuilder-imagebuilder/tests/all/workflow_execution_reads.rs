@@ -23,7 +23,10 @@
 //!   recorded: one entry per workflow the build ran, in the order it ran them, paged at the
 //!   size the request asked for, and agreeing with a read of each instance it names. "Image
 //!   Builder retains workflow execution records for a limited time, so this array can be
-//!   empty", so a build this Region holds none of lists no instance rather than refusing.
+//!   empty", so a build version of this endpoint that recorded no run lists no instance rather
+//!   than refusing, while an `imageBuildVersionArn` addressing another account or Region names
+//!   a build version no call here can reach and is reported as that missing resource
+//!   (`tests/all/workflow_execution_listing_resolution.rs` owns that rule's own rows).
 //! * An id no build of the calling Region recorded reaches no runtime instance and is reported
 //!   as the missing resource it names (HTTP 404 `ResourceNotFoundException`), while a value
 //!   outside the modelled `WorkflowExecutionId` pattern is refused as that parameter's value
@@ -81,10 +84,12 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 const WORKFLOW_EXECUTION_ID_PATTERN: &str =
     "^wf-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 
-/// The largest page size any listing of this service admits, which this suite walks the
-/// listing at as well as at its smallest: the maximum this crate's overlay model declares for
-/// the `RestrictedInteger` every `maxResults` of this service targets
-/// (`smithy-model/local-additions.json`, `crate::state::MAX_LIST_PAGE_SIZE`).
+/// The largest page size the listings of this service that are held to the enforced ceiling
+/// admit, which this suite walks the listing at as well as at its smallest: the maximum this
+/// crate's overlay model declares for `RestrictedInteger`
+/// (`smithy-model/local-additions.json`, `crate::state::MAX_LIST_PAGE_SIZE`). This listing
+/// serves larger pages still (`crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE`), which
+/// `tests/all/listing_page_size.rs` owns.
 const MAX_PAGE_SIZE: i64 = 25;
 
 /// A component document with one build phase, which is all a recipe these cases build needs.
@@ -899,8 +904,8 @@ async fn a_builds_workflow_runs_are_listed_and_read_back_by_the_id_the_build_rec
 /// RULE: the listing of a build's runtime instances walks the instances THAT build recorded,
 /// in the order it ran its workflows, carrying at most as many entries per page as the request
 /// asked for and a `nextToken` only while an instance it did not carry remains — and a build
-/// this Region holds none of has run no workflow, so its listing is empty rather than a
-/// refusal. A token this store did not issue is not a position in the listing.
+/// version of this endpoint that recorded no run has an empty listing rather than a refusal,
+/// as has a position this listing cannot place.
 ///
 /// The rows differ along the page size the listing is walked at, including the ends of the
 /// range the model admits.
@@ -949,7 +954,7 @@ async fn the_listing_of_a_builds_workflow_runs_pages_in_the_order_the_build_ran_
         );
     }
 
-    // A build this Region holds none of has run no workflow.
+    // A build version of this endpoint that recorded no run lists no instance.
     for (case, arn, region) in [
         (
             "an image build version nothing built",
@@ -960,11 +965,6 @@ async fn the_listing_of_a_builds_workflow_runs_pages_in_the_order_the_build_ran_
             "a build of another name that nothing built",
             format!("arn:aws:imagebuilder:{REGION}:{ACCOUNT}:image/paged-instance-recipe/9.9.9/4"),
             REGION,
-        ),
-        (
-            "a build this Region does not hold, read from another Region",
-            image.clone(),
-            OTHER_REGION,
         ),
     ] {
         let (status, page) = list_executions_in(&router, region, &arn, &[]).await;
@@ -984,30 +984,25 @@ async fn the_listing_of_a_builds_workflow_runs_pages_in_the_order_the_build_ran_
         );
     }
 
-    // A token this store did not issue is not a position in the listing.
-    let (status, refused) = list_executions_in(
+    // A token this listing cannot place names no instance of it, so the page it continues is
+    // empty rather than refused.
+    let case = "a token this store did not issue";
+    let page = list_executions(
         &router,
-        REGION,
+        case,
         &image,
         &[("nextToken", json!("not-a-token-this-store-issued"))],
     )
     .await;
-    let case = "a token this store did not issue";
-    assert_eq!(
-        status, 400,
-        "case {case:?}: expected HTTP 400, got {status} with {refused}"
+    let entries = listed_executions(case, &page);
+    assert!(
+        entries.is_empty(),
+        "case {case:?}: expected no runtime instance after a position this listing cannot \
+         place, got {entries:?}"
     );
-    let code = error_code(case, &refused);
-    assert_eq!(
-        code, INVALID_PARAMETER_VALUE,
-        "case {case:?}: expected the error code {INVALID_PARAMETER_VALUE:?}, got {code:?}"
-    );
-    let expected = "The value supplied for parameter 'nextToken' is not valid. The provided token \
-                    does not meet the required format.";
-    let actual = error_message(&refused);
-    assert_eq!(
-        actual, expected,
-        "case {case:?}: expected {expected:?}, got {actual:?}"
+    assert!(
+        page.get("nextToken").is_none_or(Value::is_null),
+        "case {case:?}: a page carrying no entry carries no nextToken, got {page}"
     );
 }
 

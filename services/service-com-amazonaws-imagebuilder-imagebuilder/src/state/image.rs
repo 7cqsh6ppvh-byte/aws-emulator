@@ -48,6 +48,48 @@ fn built_on(record: &ImageBuildVersionRecord, stored: Option<String>) -> Option<
     record.parent_image.clone().or(stored)
 }
 
+/// What `arn` names as a reference to an image resource of `request_region`, when its OWNER
+/// field is one `owned_by` admits — and `None` for an ARN that addresses any other endpoint,
+/// or that is no image ARN of this service at all.
+///
+/// The one reading of what an image ARN addresses: an endpoint is regional, so the Region the
+/// ARN carries has to be the one the request reached, and whose image it is, is the owner field
+/// — which the two callers admit differently, since this store holds the builds of ONE account
+/// while the published catalog is a second owner the same endpoint serves reads of.
+fn addressed_image_reference(
+    arn: &str,
+    request_region: &str,
+    owned_by: impl Fn(&str) -> bool,
+) -> Option<super::VersionedReference> {
+    let parsed = ::service_common::arn::parse_of(arn, ARN_SERVICE)?;
+    if !owned_by(parsed.account) {
+        return None;
+    }
+    let reference = super::VersionedReference::parse(arn, IMAGE_ARN_PREFIX)?;
+    (reference.region == request_region).then_some(reference)
+}
+
+/// Whether `arn` ADDRESSES an image resource of the endpoint a request for `request_region`
+/// reached: one in that Region, owned either by the account this emulator serves or by the
+/// published catalog this same endpoint answers reads of ([`super::managed_image`]).
+///
+/// Addressing is a question about the ARN alone and not about what this store holds: an
+/// endpoint is regional and serves one account's resources beside that catalog, so an image ARN
+/// whose own Region or account fields name another endpoint names a resource no call to this one
+/// can reach, whether or not anything was ever created under it. An operation that reports a
+/// resource MISSING for a value it cannot reach asks this, so the report follows the ARN the
+/// caller sent rather than the contents of what it addressed.
+#[must_use]
+pub fn addresses_image_build_version(arn: &str, request_region: &str) -> bool {
+    addressed_image_reference(arn, request_region, |account| {
+        // An account id in the owner field names an image an ACCOUNT built, and this endpoint
+        // serves one account; any other owner form is the published catalog's, read by its own
+        // rule ([`super::managed_image`], which admits exactly the non-account owners).
+        account == ::engine::EMULATOR_ACCOUNT_ID || !::service_common::arn::is_account_id(account)
+    })
+    .is_some()
+}
+
 impl ImageBuildVersionRecord {
     /// The semantic version this build version reports: its three assigned nodes and the
     /// build number Image Builder assigned as the fourth.
@@ -103,18 +145,12 @@ impl ComAmazonawsImagebuilderImagebuilderState {
         // An image ARN carries the account that owns the image and this store holds the
         // resources of ONE account, so an ARN naming another owner reaches nothing here —
         // Amazon's published catalog included, which is read by its own rule
-        // ([`super::managed_image_view`]).
-        if ::service_common::arn::parse_of(reference, ARN_SERVICE)
-            .is_none_or(|parsed| parsed.account != ::engine::EMULATOR_ACCOUNT_ID)
-        {
-            return None;
-        }
-        let reference = super::VersionedReference::parse(reference, IMAGE_ARN_PREFIX)?;
-        if reference.region != request_region {
-            return None;
-        }
-        // A regional endpoint serves only its own Region's resources, so a build version of
-        // another Region is reached by no reference of this one.
+        // ([`super::managed_image_view`]) — and a regional endpoint serves only its own
+        // Region's resources, so a build version of another Region is reached by no reference
+        // of this one ([`addressed_image_reference`], the one reading of both).
+        let reference = addressed_image_reference(reference, request_region, |account| {
+            account == ::engine::EMULATOR_ACCOUNT_ID
+        })?;
         let named = |record: &&ImageBuildVersionRecord| {
             record.region == request_region
                 && reference.name == normalized_name(&record.name)

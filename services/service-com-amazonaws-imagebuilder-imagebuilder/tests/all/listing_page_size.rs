@@ -2,15 +2,17 @@
 
 //! The page size EVERY listing of this service takes, end to end over restJson1.
 //!
-//! The rule under test: the page size Image Builder accepts for `maxResults` stops at 25 —
-//! the maximum the shape every listing's page size targets is declared with
-//! (`RestrictedInteger`, `range 1..25`, from this crate's overlay model
-//! `smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`) — so each
-//! listing serves that maximum and refuses the first size past it with
-//! `InvalidParameterValueException` (HTTP 400) in this API's own parameter sentence, naming
-//! the member and the bound its value had to satisfy. The bound belongs to the page size
-//! rather than to one operation, so the rows are the LISTINGS: a bound applied at one and
-//! not at another is the defect this suite exists to catch.
+//! The rule under test: the page size Image Builder accepts for `maxResults` has a ceiling
+//! per OPERATION, and each listing serves every size up to its own and refuses the first size
+//! past it with `InvalidParameterValueException` (HTTP 400) in this API's own parameter
+//! sentence, naming the member and the bound its value had to satisfy. Most listings stop at
+//! the maximum this API enforces (`crate::state::MAX_LIST_PAGE_SIZE`, carried by
+//! `RestrictedInteger` in this crate's overlay model `smithy-model/local-additions.json`, see
+//! `smithy-model/LOCAL-ADDITIONS.md`); the runtime-instance listing serves the range its own
+//! model states (`crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE`), which is the page size its
+//! recorded behaviour answers past the others' ceiling. So the rows are the LISTINGS with
+//! the ceiling each carries: a ceiling applied where that operation does not enforce one, or
+//! left off where it does, is the defect this suite exists to catch.
 //!
 //! Where each clause comes from: `smithy_query(query="operation",operation="ListComponents")`
 //! reports the `maxResults` member every listing of this model carries, and
@@ -38,27 +40,35 @@ const REGION: &str = "eu-central-1";
 /// The smallest page size a request may ask for.
 const MIN_PAGE_SIZE: i64 = 1;
 
-/// The largest page size a request may ask for: the maximum this API enforces, read from
-/// the one place this crate states it.
+/// The largest page size most listings of this API serve: the maximum it enforces for them,
+/// read from the one place this crate states it.
 const MAX_PAGE_SIZE: i64 =
     service_com_amazonaws_imagebuilder_imagebuilder::state::MAX_LIST_PAGE_SIZE as i64;
+
+/// The largest page size the runtime-instance listing serves: the maximum its own model
+/// states, read from the one place this crate states it.
+const MAX_WORKFLOW_EXECUTION_PAGE_SIZE: i64 =
+    service_com_amazonaws_imagebuilder_imagebuilder::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE
+        as i64;
 
 /// The error a refused parameter value carries.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 
-/// The sentence a page size past the maximum is refused with: this API's parameter sentence,
-/// written out here so the wording is pinned by the suite and not only by the code.
-fn page_size_refusal() -> String {
+/// The sentence a page size past a listing's `ceiling` is refused with: this API's parameter
+/// sentence, written out here so the wording is pinned by the suite and not only by the code.
+fn page_size_refusal(ceiling: i64) -> String {
     format!(
         "The value supplied for parameter 'maxResults' is not valid. maxResults must be \
-         smaller than or equal to {MAX_PAGE_SIZE}"
+         smaller than or equal to {ceiling}"
     )
 }
 
-/// One listing: the operation's path and the members it requires beside a page size.
+/// One listing: the operation's path, the members it requires beside a page size, and the
+/// largest page size that operation serves.
 struct Listing {
     operation: &'static str,
     selector: &'static [(&'static str, &'static str)],
+    ceiling: i64,
 }
 
 /// An ARN of each form a listing requires, in this account and Region. None of them names a
@@ -79,82 +89,102 @@ const LISTINGS: &[Listing] = &[
     Listing {
         operation: "ListComponents",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListComponentBuildVersions",
         selector: &[("componentVersionArn", COMPONENT_ARN)],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListContainerRecipes",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListDistributionConfigurations",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListImageBuildVersions",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListImagePackages",
         selector: &[("imageBuildVersionArn", IMAGE_BUILD_VERSION_ARN)],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListImagePipelineImages",
         selector: &[("imagePipelineArn", IMAGE_PIPELINE_ARN)],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListImagePipelines",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListImageRecipes",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListImageScanFindings",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListImages",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListInfrastructureConfigurations",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListLifecycleExecutionResources",
         selector: &[("lifecycleExecutionId", LIFECYCLE_EXECUTION_ID)],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListLifecycleExecutions",
         selector: &[("resourceArn", COMPONENT_ARN)],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListLifecyclePolicies",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListWaitingWorkflowSteps",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListWorkflowBuildVersions",
         selector: &[("workflowVersionArn", WORKFLOW_VERSION_ARN)],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListWorkflowExecutions",
         selector: &[("imageBuildVersionArn", IMAGE_BUILD_VERSION_ARN)],
+        ceiling: MAX_WORKFLOW_EXECUTION_PAGE_SIZE,
     },
     Listing {
         operation: "ListWorkflowStepExecutions",
         selector: &[("workflowExecutionId", WORKFLOW_EXECUTION_ID)],
+        ceiling: MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListWorkflows",
         selector: &[],
+        ceiling: MAX_PAGE_SIZE,
     },
 ];
 
@@ -226,14 +256,14 @@ fn error_code(case: &str, body: &Value) -> String {
 }
 
 #[tokio::test]
-async fn every_listing_serves_the_page_size_up_to_the_maximum_this_api_enforces() {
+async fn every_listing_serves_the_page_size_up_to_the_ceiling_it_enforces() {
     let router = emulator();
 
-    // Rows: every listing, at the smallest page size and at the largest one served. A
+    // Rows: every listing, at the smallest page size and at the largest one IT serves. A
     // listing whose required resource the store does not hold answers its own not-found
     // rather than a page — what matters here is that the PAGE SIZE is not what refused it.
     for listing in LISTINGS {
-        for page_size in [MIN_PAGE_SIZE, MAX_PAGE_SIZE] {
+        for page_size in [MIN_PAGE_SIZE, listing.ceiling] {
             let case = format!("{} at maxResults={page_size}", listing.operation);
             let (status, body) = listed(&router, listing, page_size).await;
             let message = body
@@ -250,20 +280,24 @@ async fn every_listing_serves_the_page_size_up_to_the_maximum_this_api_enforces(
 }
 
 #[tokio::test]
-async fn every_listing_refuses_the_first_page_size_past_the_maximum() {
+async fn every_listing_refuses_the_first_page_size_past_its_ceiling() {
     let router = emulator();
-    let expected = page_size_refusal();
 
-    // Rows: every listing, at the first page size past the maximum and far past it. The
+    // Rows: every listing, at the first page size past ITS ceiling and far past it. The
     // page is judged before the resource is resolved, so even a listing naming a resource
     // the store does not hold answers the page-size sentence.
     for listing in LISTINGS {
-        for page_size in [MAX_PAGE_SIZE + 1, 10 * MAX_PAGE_SIZE, i64::from(i32::MAX)] {
+        let expected = page_size_refusal(listing.ceiling);
+        for page_size in [
+            listing.ceiling + 1,
+            10 * listing.ceiling,
+            i64::from(i32::MAX),
+        ] {
             let case = format!("{} at maxResults={page_size}", listing.operation);
             let (status, body) = listed(&router, listing, page_size).await;
             assert_eq!(
                 status, 400,
-                "case {case:?}: a page size past the maximum must be refused, got {status} \
+                "case {case:?}: a page size past the ceiling must be refused, got {status} \
                  with {body}"
             );
             let code = error_code(&case, &body);
@@ -303,5 +337,26 @@ async fn the_rows_are_every_listing_that_takes_a_page_size() {
     assert_eq!(
         operations, distinct,
         "no listing may be a row twice, got {operations:?}"
+    );
+    // Each row carries the ceiling ITS operation enforces, and the two this API is recorded
+    // enforcing are the only ones a row may name.
+    for listing in LISTINGS {
+        assert!(
+            [MAX_PAGE_SIZE, MAX_WORKFLOW_EXECUTION_PAGE_SIZE].contains(&listing.ceiling),
+            "case {:?}: a row's ceiling must be one this API enforces, got {}",
+            listing.operation,
+            listing.ceiling
+        );
+    }
+    let modelled: Vec<&str> = LISTINGS
+        .iter()
+        .filter(|listing| listing.ceiling == MAX_WORKFLOW_EXECUTION_PAGE_SIZE)
+        .map(|listing| listing.operation)
+        .collect();
+    assert_eq!(
+        modelled,
+        vec!["ListWorkflowExecutions"],
+        "expected the runtime-instance listing to be the one held to its modelled range, got \
+         {modelled:?}"
     );
 }

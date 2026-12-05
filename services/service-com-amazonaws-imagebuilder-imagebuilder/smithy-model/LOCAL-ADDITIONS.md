@@ -14,25 +14,29 @@ traits, no hand-written schema, serializer or validator. The same mechanism is u
 (`smithy-model/local-additions.json` + `src/ops/types/describe_addon_versions_types.rs`) and
 by `services/service-com-amazonaws-pcs-awsparallelcomputingservice`.
 
-## `RestrictedInteger` — the page size every listing takes — stops at 25
+## `RestrictedInteger` — the page size most listings take stops at 25
 
-- **What AWS does**: a listing refuses a `maxResults` above 25 with
+- **What AWS does**: the component listing refuses a `maxResults` above 25 with
   `InvalidParameterValueException` (HTTP 400) in this API's own parameter sentence ("The
   value supplied for parameter 'maxResults' is not valid. maxResults must be smaller than or
-  equal to 25"), and serves every page size from 1 to 25. The bound belongs to the page size
-  rather than to one operation, so every listing that takes one applies it.
+  equal to 25"), and serves every page size from 1 to 25. The ceiling belongs to the
+  OPERATION that enforces it: the runtime-instance listing
+  (`ListWorkflowExecutions`) is recorded SERVING a page size past 25, so it keeps the
+  snapshot's range instead and its input is declared from the snapshot
+  (`src/ops/types/list_workflow_executions_types.rs`, with
+  `crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE` as the bound its handler clamps to).
 - **What the snapshot declares**: `@range(min: 1, max: 100)` on `RestrictedInteger`, the
   shape every listing's `maxResults` targets, with the member's documentation printing "The
   largest page size that you can request is 100 items." Held to it, the request walk serves a
-  page size the recorded service refuses.
-- **Where it is declared**: the twenty listing inputs that carry a page size — the
-  `src/ops/types/list_*_types.rs` modules — each naming `local-additions.json`, which
-  restates those structures against the snapshot's own members, targets and `@required`
-  markings, with `RestrictedInteger` carrying the maximum the service enforces. The
-  refusal's wording is untouched: the clause states the bound read off the violation
+  page size the recorded component listing refuses.
+- **Where it is declared**: the listing inputs held to the narrower ceiling — the
+  `src/ops/types/list_*_types.rs` modules that name `local-additions.json`, which restates
+  those structures against the snapshot's own members, targets and `@required` markings, with
+  `RestrictedInteger` carrying the maximum those operations enforce. The refusal's wording is
+  untouched: the clause states the bound read off the violation
   (`src/service/parameter_refusal.rs`), so it follows the declaration.
 - **What the handlers see**: `crate::state::MAX_LIST_PAGE_SIZE` is that same maximum — the
-  bound a handler clamps its page to, now that no larger page size reaches one.
+  bound such a handler clamps its page to, now that no larger page size reaches one.
 
 ## What else is in the overlay
 
@@ -44,7 +48,8 @@ shapes with their length and pattern traits, and the ARN and id shapes the eight
 addressed by a resource carry — each with the pattern the snapshot spells for it, because a
 refusal of such a value quotes that expression.
 
-`tests/all/listing_page_size.rs` pins both halves on the wire over every listing: the
-largest page size each serves, and the refusal of the first one past it. If the snapshot is
-ever refreshed with the enforced maximum, the local declarations should give way to it: drop
-the `model = …` argument from the twenty declarations and delete the overlay entries.
+`tests/all/listing_page_size.rs` pins both halves on the wire over every listing, each with
+the ceiling IT enforces: the largest page size it serves, and the refusal of the first one
+past it. If the snapshot is ever refreshed with the enforced maximum, the local declarations
+should give way to it: drop the `model = …` argument from the remaining declarations and
+delete the overlay entries.

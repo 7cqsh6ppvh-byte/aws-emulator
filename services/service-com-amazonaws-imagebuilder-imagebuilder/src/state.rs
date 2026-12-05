@@ -186,9 +186,10 @@ pub use image_pipeline_update::*;
 mod removals;
 
 /// Which stored image build version a reference to an image reaches, and what a read of one
-/// reports. The module adds methods to this service's state and to the build version record
-/// rather than items of its own, so there is nothing to re-export from it.
+/// reports — plus the one question about an image ARN that is not about this store's contents
+/// at all: whether the ARN addresses this endpoint ([`addresses_image_build_version`]).
 mod image;
+pub use image::addresses_image_build_version;
 
 /// What the RUN of an image build records about itself: the base image it resolved, the
 /// operating system that image carries, the workflows it ran and the identity it assumed.
@@ -465,17 +466,31 @@ pub const IMAGE_RECIPE_FILTER_NAMES: &[&str] = &["name", "parentImage", "platfor
 /// to 25 items."
 pub const DEFAULT_LIST_PAGE_SIZE: usize = 25;
 
-/// The largest page any of this service's listings answers with: the page-size maximum
-/// Image Builder enforces for `maxResults`, which every one of them shares — the shape they
-/// all target (`RestrictedInteger`) is declared with that maximum in this crate's overlay
-/// model (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`),
-/// because the published snapshot states a range the service does not apply.
+/// The largest page the listings of this service that are held to the page-size maximum
+/// Image Builder enforces for `maxResults` answer with — the shape those listings target
+/// (`RestrictedInteger`) is declared with that maximum in this crate's overlay model
+/// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`), because the
+/// published snapshot states a range the component listing's own recorded refusal does not
+/// apply. The ceiling belongs to the OPERATION: a listing whose recorded behaviour serves a
+/// larger page is held to its modelled range instead
+/// ([`MAX_WORKFLOW_EXECUTION_PAGE_SIZE`]).
 ///
 /// A request naming a page size past that range is refused by the centralized walk before a
 /// handler runs, so this is the bound the page a handler builds is held to. It is the same
 /// number as [`DEFAULT_LIST_PAGE_SIZE`], and for a different reason: that one is what a
 /// request naming NO page size gets, this one is the largest a request may ask for.
 pub const MAX_LIST_PAGE_SIZE: usize = 25;
+
+/// The largest page the listing of a build's WORKFLOW RUNTIME INSTANCES answers with: the
+/// maximum the published snapshot states for `maxResults` (`RestrictedInteger`,
+/// `@range(min: 1, max: 100)`, `smithy_query(query="operation",
+/// operation="ListWorkflowExecutions")`).
+///
+/// The enforced page-size ceiling is a property of the OPERATION rather than of the member:
+/// the component listing's recorded refusal stops at [`MAX_LIST_PAGE_SIZE`], and this
+/// listing's recorded behaviour SERVES a page size past that, so it is held to the range its
+/// own model states (`smithy-model/LOCAL-ADDITIONS.md`).
+pub const MAX_WORKFLOW_EXECUTION_PAGE_SIZE: usize = 100;
 
 /// The filter names `ListInfrastructureConfigurations` accepts, from the `filters`
 /// member's own documentation: "You can filter on name to streamline results."

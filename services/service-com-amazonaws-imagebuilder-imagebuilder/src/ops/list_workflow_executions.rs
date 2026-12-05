@@ -8,13 +8,23 @@
 //! build runs its workflows — which is the order a page walks and a `nextToken` names a
 //! position in. A pure read: nothing is written.
 //!
-//! An image build version this Region holds none of has run no workflow, so the listing
-//! reports no runtime instance for it rather than refusing: `workflowExecutions` is "an array
-//! of runtime details that represents each time a workflow ran for the requested image build
+//! WHICH build version the request names is resolved from the ARN before anything is listed:
+//! an image ARN carries the Region of the image it names and the owner that holds it, and this
+//! endpoint serves one Region — the account this emulator serves and the catalog AWS publishes
+//! in it — so an ARN naming another addresses an image no call here can reach and is reported
+//! as the missing required resource it names (HTTP 404 `ResourceNotFoundException`). An ARN that
+//! DOES address this endpoint names a build version of it, and the listing is then the runs
+//! recorded for that ARN — empty when none is, since `workflowExecutions` is "an array of
+//! runtime details that represents each time a workflow ran for the requested image build
 //! version. Image Builder retains workflow execution records for a limited time, so this array
-//! can be empty for older image build versions" — an empty listing, exactly as the package
-//! inventory of a build nothing has inventoried is empty rather than missing
-//! (`src/ops/list_image_packages.rs`).
+//! can be empty for older image build versions". So a build that has recorded no run, and one
+//! this store holds no record of at all, are both the empty listing rather than a refusal,
+//! exactly as the package inventory of a build nothing has inventoried is empty rather than
+//! missing (`src/ops/list_image_packages.rs`).
+//!
+//! A `nextToken` names a position IN that listing, so one this listing cannot place — a token
+//! it did not issue, or one naming a run it no longer holds — has nothing after it and the
+//! page it continues is empty, which is a listing's answer and not a refusal.
 //!
 //! ## Shape of an operation
 //!
@@ -63,8 +73,8 @@
 //!   ^arn:aws[^:]*:imagebuilder:[^:]+:(?:[0-9]{12}|aws(?:-[a-z-]+)?):image/[a-z0-9-_]+/[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$)
 //!   **required** — List all workflow runtime instances for the specified image build version
 //!   resource ARN.
-//! * `maxResults` (RestrictedInteger, range 1..25) — The maximum number of items to return in
-//!   a single request.
+//! * `maxResults` (RestrictedInteger, range 1..100) — The maximum number of items to return
+//!   in a single request.
 //! * `nextToken` (PaginationToken, len 1..65535) — A token to specify where to start
 //!   paginating. Use the nextToken value from a previously truncated response.
 //!
@@ -103,6 +113,8 @@
 //!   token in your request.
 //! * `InvalidRequestException` (HTTP 400) — The request is malformed or otherwise invalid.
 //!   Verify the request and try again.
+//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see below):
+//!   "At least one of the resources referenced by your request does not exist."
 //! * `ServiceException` (HTTP 500) — An internal server error occurred while Image Builder
 //!   processed the request. Retrying the request may succeed.
 //! * `ServiceUnavailableException` (HTTP 503) — The service is unable to process your request
@@ -117,13 +129,20 @@ use super::types::*;
 // `ListWorkflowExecutionsError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-imagebuilder-imagebuilder.json");
 
-// The operation's MODELED errors, plus the class every listing of this service widens in for
-// the same reason: `InvalidParameterValueException` is the class Image Builder refuses a
-// parameter of a request with, and a `nextToken` this service did not issue is a value that
-// parameter does not admit.
+// The operation's MODELED errors, plus the one this SERVICE models for a reference that
+// reaches nothing: `com.amazonaws.imagebuilder#ResourceNotFoundException` (HTTP 404, "At
+// least one of the resources referenced by your request does not exist", declared in
+// `types/shared_types.rs`) is the shape this service reports a missing resource with, and an
+// `imageBuildVersionArn` that addresses another account or Region names a build version no
+// call to this endpoint can reach — reported MISSING rather than dressed up as an invalid
+// request, exactly as `GetImage` and `DeleteImage` report that ARN.
+//
+// `InvalidParameterValueException` is deliberately NOT widened in here, unlike on the
+// listings whose own recorded refusals carry it: this listing refuses neither a page size
+// its model admits nor a `nextToken` it cannot place (see the module header).
 #[smithy_macros::operation_error(
     "com.amazonaws.imagebuilder#ListWorkflowExecutions",
-    extra_errors = ["InvalidParameterValueException"]
+    extra_errors = ["ResourceNotFoundException"]
 )]
 #[derive(Debug)]
 pub enum ListWorkflowExecutionsErrorModeled {
@@ -131,8 +150,8 @@ pub enum ListWorkflowExecutionsErrorModeled {
     ClientException(ClientException),
     ForbiddenException(ForbiddenException),
     InvalidPaginationTokenException(InvalidPaginationTokenException),
-    InvalidParameterValueException(InvalidParameterValueException),
     InvalidRequestException(InvalidRequestException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ServiceException(ServiceException),
     ServiceUnavailableException(ServiceUnavailableException),
 }
@@ -207,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_token_key = state.lock().page_token_key;
 
         // Which listing this page belongs to: the build version whose runs it walks, so a
-        // token issued for one image is refused for another.
+        // token issued for one image names no position in another's listing.
         let mut cursor = crate::state::PageCursor {
             operation: crate::state::LIST_WORKFLOW_EXECUTIONS_OPERATION.to_string(),
             region: region.clone(),
@@ -216,49 +235,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             after: String::new(),
         };
-        let after = match input.next_token.as_deref() {
-            None => String::new(),
-            Some(token) => match crate::state::decode_page_token(&page_token_key, token, &cursor) {
-                Some(after) => after,
-                None => {
-                    return Err(
-                        ListWorkflowExecutionsErrorModeled::InvalidParameterValueException(
-                            InvalidParameterValueException {
-                                message: Some(crate::state::invalid_pagination_token_message()),
-                            },
-                        )
-                        .into(),
-                    )
-                }
-            },
-        };
+        // An image build version ARN names an image of the Region and owner its own fields
+        // carry, and this endpoint serves one Region's images of this account and of the
+        // published catalog — so an ARN naming another addresses an image no call to this
+        // endpoint can reach, and is reported as the missing required resource it names rather
+        // than listed against.
+        if !crate::state::addresses_image_build_version(&input.image_build_version_arn, &region) {
+            return Err(ListWorkflowExecutionsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::required_resource_not_found_message(
+                        &input.image_build_version_arn,
+                    )),
+                },
+            )
+            .into());
+        }
 
-        // A page carries at most `maxResults` entries, held to the modelled maximum, and at
-        // most the documented default when the request names no page size: "if you don't
-        // specify a value, Image Builder returns up to 25 items".
+        // A page carries at most `maxResults` entries, held to the maximum THIS listing serves
+        // ([`crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE`], the range its own model states),
+        // and at most the documented default when the request names no page size: "if you
+        // don't specify a value, Image Builder returns up to 25 items".
         let page_size = input
             .max_results
             .and_then(|requested| usize::try_from(requested).ok())
             .unwrap_or(crate::state::DEFAULT_LIST_PAGE_SIZE)
-            .clamp(1, crate::state::MAX_LIST_PAGE_SIZE);
+            .clamp(1, crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE);
 
         // A pure read: the guard is taken, this page of the build's own runtime instances is
         // copied out as modelled metadata, and nothing is written. The instances are held in
         // the order the build runs its workflows, so the listing has one order and a token's
-        // position in it is stable. A build version this Region holds none of has run no
-        // workflow, so it contributes no entry at all, which is the empty page such a read
-        // answers with.
+        // position in it is stable. A build version of this endpoint that this store holds no
+        // record of has recorded no run, so it contributes no entry at all, which is the empty
+        // page such a read answers with.
         let store = state.lock();
         let build = store.image(&input.image_build_version_arn, &region);
         let recorded: &[crate::state::WorkflowExecutionRecord] =
             build.map_or(&[], |build| build.workflow_executions.as_slice());
-        let start = if after.is_empty() {
-            0
-        } else {
-            recorded
-                .iter()
-                .position(|execution| execution.workflow_execution_id == after)
-                .map_or(recorded.len(), |position| position + 1)
+        // Where this page starts: after the runtime instance the previous page ended at. A
+        // token this listing cannot place — one it did not issue, and one naming an instance
+        // it no longer holds — names no instance of it, so nothing follows the position it
+        // names and the page is empty.
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => crate::state::decode_page_token(&page_token_key, token, &cursor)
+                .and_then(|after| {
+                    recorded
+                        .iter()
+                        .position(|execution| execution.workflow_execution_id == after)
+                })
+                .map_or(recorded.len(), |position| position + 1),
         };
         let page: Vec<WorkflowExecutionMetadata> = build
             .into_iter()
