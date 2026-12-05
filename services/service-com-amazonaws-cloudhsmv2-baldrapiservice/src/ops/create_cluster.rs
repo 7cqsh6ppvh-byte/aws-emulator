@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than stored.
         if !crate::state::HSM_TYPES.contains(&input.hsm_type.as_str()) {
             return Err(invalid_request(
-                "Provided HsmType is not supported.".to_string(),
+                crate::state::HSM_TYPE_UNSUPPORTED_TEXT.to_string(),
             ));
         }
 
@@ -200,7 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        let backup_retention_policy = retention_policy(input.backup_retention_policy.as_ref())?;
+        // The retention policy a request names has to be one this service accepts,
+        // whichever operation carries it: `crate::state` owns that rule, and the sentence
+        // it refuses with is lifted into the error this operation models.
+        let backup_retention_policy = match input.backup_retention_policy.as_ref() {
+            Some(requested) => {
+                crate::state::validate_backup_retention_policy(requested)
+                    .map_err(|refusal| invalid_request(refusal.message()))?;
+                requested.clone()
+            }
+            None => crate::state::default_backup_retention_policy(),
+        };
 
         // A cluster is only restorable from a backup this emulator holds, and it holds
         // none: every backup operation (DescribeBackups through RestoreBackup) is still
@@ -209,9 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateClusterErrorModeled::CloudHsmResourceNotFoundException(
                     CloudHsmResourceNotFoundException {
-                        message: Some(format!(
-                            "backup {source_backup_id} does not exist in this account"
-                        )),
+                        message: Some(crate::state::resource_not_found_text(source_backup_id)),
                     },
                 )
                 .into(),
@@ -352,44 +360,4 @@ fn limit_exceeded(message: String) -> CreateClusterError {
     .into()
 }
 
-/// The backup retention policy the new cluster gets.
-///
-/// Absent, it is the service default of [`crate::state::DEFAULT_BACKUP_RETENTION_DAYS`]
-/// days. Present, it must carry both members, and a `DAYS` value must lie inside the
-/// range the `BackupRetentionPolicy$Value` doc publishes ("Use a value between 7 -
-/// 379."), which the modelled `len 1..3` + `^[0-9]+$` constraints do not express.
-fn retention_policy(
-    requested: Option<&BackupRetentionPolicy>,
-) -> Result<BackupRetentionPolicy, CreateClusterError> {
-    let Some(requested) = requested else {
-        return Ok(BackupRetentionPolicy {
-            r#type: Some(crate::state::BACKUP_RETENTION_TYPE_DAYS.to_string()),
-            value: Some(crate::state::DEFAULT_BACKUP_RETENTION_DAYS.to_string()),
-        });
-    };
 
-    let (Some(retention_type), Some(value)) = (&requested.r#type, &requested.value) else {
-        return Err(invalid_request(
-            "BackupRetentionPolicy must carry both Type and Value".to_string(),
-        ));
-    };
-
-    if retention_type == crate::state::BACKUP_RETENTION_TYPE_DAYS {
-        let days: u32 = value.parse().map_err(|_| {
-            invalid_request(format!(
-                "BackupRetentionPolicy Value {value} is not a number of days"
-            ))
-        })?;
-        if !(crate::state::BACKUP_RETENTION_DAYS_MIN..=crate::state::BACKUP_RETENTION_DAYS_MAX)
-            .contains(&days)
-        {
-            return Err(invalid_request(format!(
-                "BackupRetentionPolicy Value {days} is outside the supported range {}-{}",
-                crate::state::BACKUP_RETENTION_DAYS_MIN,
-                crate::state::BACKUP_RETENTION_DAYS_MAX
-            )));
-        }
-    }
-
-    Ok(requested.clone())
-}

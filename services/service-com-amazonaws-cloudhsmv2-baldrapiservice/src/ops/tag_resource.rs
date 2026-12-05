@@ -209,11 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse the request because it names a resource this emulator does not hold, with the
-/// error the operation models for "a resource that cannot be found".
+/// error the operation models for "a resource that cannot be found", in the words
+/// CloudHSM refuses an unresolvable identifier with.
 fn resource_not_found(resource_id: &str) -> TagResourceError {
-    let kind = crate::state::resource_kind(resource_id);
     TagResourceErrorModeled::CloudHsmResourceNotFoundException(CloudHsmResourceNotFoundException {
-        message: Some(format!("{kind} {resource_id} does not exist")),
+        message: Some(crate::state::resource_not_found_text(resource_id)),
     })
     .into()
 }

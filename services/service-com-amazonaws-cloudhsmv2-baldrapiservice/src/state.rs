@@ -44,13 +44,84 @@ pub const BACKUP_RETENTION_DAYS_MIN: u32 = 7;
 /// Upper bound of the published `BackupRetentionPolicy$Value` range.
 pub const BACKUP_RETENTION_DAYS_MAX: u32 = 379;
 
-/// The HSM types a new cluster can be created with.
+/// Why a requested `BackupRetentionPolicy` is not one this service accepts.
+///
+/// The refusal belongs to the policy rather than to the operation that carries it, so
+/// `CreateCluster` and `ModifyCluster` refuse the same policy for the same reason and in
+/// the same words; each lifts the sentence into the error its own model declares for a
+/// request that is not valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetentionRefusal {
+    /// The policy names only one of its two members.
+    Incomplete,
+    /// A `DAYS` policy whose value is not a number of days.
+    NotANumber(String),
+    /// A `DAYS` policy outside the published range.
+    OutOfRange(u32),
+}
+
+impl RetentionRefusal {
+    /// The sentence a refusal of this kind carries.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Incomplete => "BackupRetentionPolicy must carry both Type and Value".to_string(),
+            Self::NotANumber(value) => {
+                format!("BackupRetentionPolicy Value {value} is not a number of days")
+            }
+            Self::OutOfRange(days) => format!(
+                "BackupRetentionPolicy Value {days} is outside the supported range {}-{}",
+                BACKUP_RETENTION_DAYS_MIN, BACKUP_RETENTION_DAYS_MAX
+            ),
+        }
+    }
+}
+
+/// Whether `requested` is a backup retention policy this service accepts.
+///
+/// A policy must carry both members, and a `DAYS` value must lie inside the range the
+/// `BackupRetentionPolicy$Value` doc publishes ("Use a value between 7 - 379."), which
+/// the modelled `len 1..3` + `^[0-9]+$` constraints do not express.
+pub fn validate_backup_retention_policy(
+    requested: &BackupRetentionPolicy,
+) -> Result<(), RetentionRefusal> {
+    let (Some(retention_type), Some(value)) = (&requested.r#type, &requested.value) else {
+        return Err(RetentionRefusal::Incomplete);
+    };
+
+    if retention_type == BACKUP_RETENTION_TYPE_DAYS {
+        let days: u32 = value
+            .parse()
+            .map_err(|_| RetentionRefusal::NotANumber(value.clone()))?;
+        if !(BACKUP_RETENTION_DAYS_MIN..=BACKUP_RETENTION_DAYS_MAX).contains(&days) {
+            return Err(RetentionRefusal::OutOfRange(days));
+        }
+    }
+
+    Ok(())
+}
+
+/// The backup retention policy a cluster gets when the request names none:
+/// [`DEFAULT_BACKUP_RETENTION_DAYS`] days.
+pub fn default_backup_retention_policy() -> BackupRetentionPolicy {
+    BackupRetentionPolicy {
+        r#type: Some(BACKUP_RETENTION_TYPE_DAYS.to_string()),
+        value: Some(DEFAULT_BACKUP_RETENTION_DAYS.to_string()),
+    }
+}
+
+/// The HSM types this service provisions a cluster with.
 ///
 /// The `HsmType` member doc publishes two ("The allowed values are hsm1.medium and
 /// hsm2m.medium"), but `hsm1.medium` is retired: CloudHSM no longer provisions a cluster
-/// of that type, so `CreateCluster` refuses one naming it instead of serving it. Only a
-/// type in this catalog is accepted.
+/// of that type, so `CreateCluster` refuses one naming it instead of serving it, and
+/// `ModifyCluster` refuses to move a cluster to one. Only a type in this catalog is
+/// accepted.
 pub const HSM_TYPES: &[&str] = &["hsm2m.medium"];
+
+/// The sentence this service refuses a request naming an `HsmType` outside
+/// [`HSM_TYPES`] with, as CloudHSM states it. One sentence for the class, with no part
+/// of the request in it, shared by every operation that takes an `HsmType`.
+pub const HSM_TYPE_UNSUPPORTED_TEXT: &str = "Provided HsmType is not supported.";
 
 /// The `NetworkType` a cluster gets when the request names none: the
 /// `Cluster$NetworkType` doc says "The cluster's NetworkType can be IPv4 (the
@@ -296,8 +367,12 @@ impl ClusterRecord {
             create_timestamp: Some(::aws_smithy_types::DateTime::from(self.create_timestamp)),
             hsms: Some(self.hsms.iter().map(HsmRecord::to_shape).collect()),
             hsm_type: Some(self.hsm_type.clone()),
-            // Only a cluster whose HSM type was modified can be rolled back, and
-            // `ModifyCluster` is not implemented yet.
+            // Only a cluster whose HSM type was MOVED to another type can be rolled
+            // back to the one it had. Every type this service provisions is in
+            // [`HSM_TYPES`], which holds one, so the only type `ModifyCluster` accepts
+            // for a cluster is the type that cluster already has: no cluster of this
+            // emulator has an original type to roll back to, and none reports a rollback
+            // window.
             hsm_type_rollback_expiration: None,
             pre_co_password: self.pre_co_password.clone(),
             security_group: Some(self.security_group.clone()),
@@ -507,6 +582,15 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
         let digest = self.digest("sg");
         format!("sg-{}", hex_body(&digest, 17))
     }
+}
+
+/// The sentence CloudHSM refuses a request naming a resource it cannot find with.
+///
+/// AWS answers `CloudHsmResourceNotFoundException` with one fixed text for the class and
+/// the identifier the request named in it, whatever kind of resource that identifier
+/// names, so every operation that cannot resolve one refuses it in these words.
+pub fn resource_not_found_text(resource_id: &str) -> String {
+    format!("The resource '{resource_id}' was not found.")
 }
 
 /// The word a refusal names the resource `resource_id` identifies by.

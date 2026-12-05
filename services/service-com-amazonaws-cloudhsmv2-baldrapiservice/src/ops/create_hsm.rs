@@ -283,10 +283,10 @@ fn limit_exceeded(message: String) -> CreateHsmError {
 }
 
 /// Refuse the request with the error this operation models for a resource that cannot
-/// be found.
+/// be found, in the words CloudHSM refuses an unresolvable identifier with.
 fn not_found(cluster_id: &str) -> CreateHsmError {
     CreateHsmErrorModeled::CloudHsmResourceNotFoundException(CloudHsmResourceNotFoundException {
-        message: Some(format!("cluster {cluster_id} does not exist")),
+        message: Some(crate::state::resource_not_found_text(cluster_id)),
     })
     .into()
 }

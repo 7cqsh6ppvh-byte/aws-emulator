@@ -257,14 +257,11 @@ fn invalid_request(message: String) -> ListTagsError {
 }
 
 /// Refuse the request because it names a resource this emulator does not hold, with the
-/// error the operation models for "a resource that cannot be found".
-///
-/// `ResourceId` is modelled `^(?:cluster|backup)-[2-7a-zA-Z]{11,16}$`, so the sentence
-/// names the kind of resource the identifier itself names.
+/// error the operation models for "a resource that cannot be found", in the words
+/// CloudHSM refuses an unresolvable identifier with.
 fn resource_not_found(resource_id: &str) -> ListTagsError {
-    let kind = crate::state::resource_kind(resource_id);
     ListTagsErrorModeled::CloudHsmResourceNotFoundException(CloudHsmResourceNotFoundException {
-        message: Some(format!("{kind} {resource_id} does not exist")),
+        message: Some(crate::state::resource_not_found_text(resource_id)),
     })
     .into()
 }

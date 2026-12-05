@@ -269,10 +269,10 @@ impl Selector<'_> {
 }
 
 /// Refuse the request with the error this operation models for a cluster that cannot be
-/// found.
+/// found, in the words CloudHSM refuses an unresolvable identifier with.
 fn cluster_not_found(cluster_id: &str) -> DeleteHsmError {
     DeleteHsmErrorModeled::CloudHsmResourceNotFoundException(CloudHsmResourceNotFoundException {
-        message: Some(format!("cluster {cluster_id} does not exist")),
+        message: Some(crate::state::resource_not_found_text(cluster_id)),
     })
     .into()
 }

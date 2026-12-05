@@ -288,7 +288,8 @@ fn cloudhsmv2_tags_written_through_the_router_are_the_ones_its_readers_report() 
                 );
 
                 // An identifier the account holds no resource for is refused as a missing
-                // resource, naming the kind its identifier names.
+                // resource, in the one sentence CloudHSM refuses an identifier it cannot
+                // resolve with.
                 let case = "an identifier the account holds no cluster for";
                 let (status, response) = cloudhsm(
                     &router,
@@ -310,7 +311,7 @@ fn cloudhsmv2_tags_written_through_the_router_are_the_ones_its_readers_report() 
                 );
                 assert_eq!(
                     response["Message"].as_str().unwrap_or_default(),
-                    format!("cluster {UNHELD_CLUSTER} does not exist"),
+                    format!("The resource '{UNHELD_CLUSTER}' was not found."),
                     "case {case:?}: got {response}"
                 );
             });

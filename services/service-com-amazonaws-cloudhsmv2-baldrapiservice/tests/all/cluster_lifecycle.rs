@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end cover for the cluster/HSM lifecycle this crate implements:
-//! `CreateCluster`, `DescribeClusters`, `CreateHsm`, `DeleteHsm`, `DeleteCluster`,
-//! `ListTags`, `TagResource`, `UntagResource`.
+//! `CreateCluster`, `DescribeClusters`, `CreateHsm`, `DeleteHsm`, `ModifyCluster`,
+//! `DeleteCluster`, `ListTags`, `TagResource`, `UntagResource`.
 //!
 //! Every case drives the real wire path — `POST /` with
 //! `X-Amz-Target: BaldrApiService.<Operation>` through the multi-service router — so
@@ -1217,13 +1217,6 @@ async fn operations_outside_this_slice_still_answer_501() {
                 "TrustAnchor": "YW5jaG9y",
             }),
         ),
-        (
-            "ModifyCluster",
-            json!({
-                "ClusterId": "cluster-aaaaaaaaaaa2",
-                "BackupRetentionPolicy": { "Type": "DAYS", "Value": "90" },
-            }),
-        ),
         ("DescribeBackups", json!({})),
     ] {
         let (status, response) = emulator.call(operation, &body).await;
@@ -1488,13 +1481,13 @@ async fn list_tags_refuses_an_identifier_and_a_token_it_cannot_resolve() {
             "a cluster this emulator does not hold",
             json!({ "ResourceId": UNHELD_CLUSTER }),
             NOT_FOUND,
-            Some(format!("cluster {UNHELD_CLUSTER} does not exist")),
+            Some(format!("The resource '{UNHELD_CLUSTER}' was not found.")),
         ),
         (
             "a backup, of which this emulator holds none",
             json!({ "ResourceId": UNHELD_BACKUP }),
             NOT_FOUND,
-            Some(format!("backup {UNHELD_BACKUP} does not exist")),
+            Some(format!("The resource '{UNHELD_BACKUP}' was not found.")),
         ),
         (
             "an identifier outside the modelled ResourceId pattern",
@@ -1859,19 +1852,19 @@ async fn tag_resource_refuses_what_it_cannot_tag() {
             "a cluster this emulator does not hold",
             json!({ "ResourceId": UNHELD_CLUSTER, "TagList": tags }),
             NOT_FOUND,
-            Some(format!("cluster {UNHELD_CLUSTER} does not exist")),
+            Some(format!("The resource '{UNHELD_CLUSTER}' was not found.")),
         ),
         (
             "a backup, of which this emulator holds none",
             json!({ "ResourceId": UNHELD_BACKUP, "TagList": tags }),
             NOT_FOUND,
-            Some(format!("backup {UNHELD_BACKUP} does not exist")),
+            Some(format!("The resource '{UNHELD_BACKUP}' was not found.")),
         ),
         (
             "a cluster whose deletion has been accepted",
             json!({ "ResourceId": deleting, "TagList": tags }),
             NOT_FOUND,
-            Some(format!("cluster {deleting} does not exist")),
+            Some(format!("The resource '{deleting}' was not found.")),
         ),
         (
             "an identifier outside the modelled ResourceId pattern",
@@ -2527,19 +2520,19 @@ async fn untag_resource_refuses_what_it_cannot_untag() {
             "a cluster this emulator does not hold",
             json!({ "ResourceId": UNHELD_CLUSTER, "TagKeyList": ["Team"] }),
             NOT_FOUND,
-            Some(format!("cluster {UNHELD_CLUSTER} does not exist")),
+            Some(format!("The resource '{UNHELD_CLUSTER}' was not found.")),
         ),
         (
             "a backup, of which this emulator holds none",
             json!({ "ResourceId": UNHELD_BACKUP, "TagKeyList": ["Team"] }),
             NOT_FOUND,
-            Some(format!("backup {UNHELD_BACKUP} does not exist")),
+            Some(format!("The resource '{UNHELD_BACKUP}' was not found.")),
         ),
         (
             "a cluster whose deletion has been accepted",
             json!({ "ResourceId": deleting, "TagKeyList": ["Team"] }),
             NOT_FOUND,
-            Some(format!("cluster {deleting} does not exist")),
+            Some(format!("The resource '{deleting}' was not found.")),
         ),
         (
             "an identifier outside the modelled ResourceId pattern",
@@ -2918,6 +2911,399 @@ async fn a_drawn_removal_leaves_exactly_the_tags_it_does_not_name() {
             "case {case:?}: expected the cluster the request did not name to keep its tags, \
              got {:?}",
             tag_keys(&bystander_listed)
+        );
+    }
+}
+
+// --- `ModifyCluster` ----------------------------------------------------------------
+//
+// The rule: a modification writes exactly the members the request names — the backup
+// retention policy, the HSM type, or both — onto the stored cluster, leaves every other
+// member of it as it stands, and is what every later read of that cluster reports. A
+// request that names no modification, names a value the service does not accept, or
+// names a cluster it cannot resolve changes NOTHING.
+
+/// The cluster state a created cluster settles in, where it waits for
+/// `InitializeCluster` (`smithy_query(query="shape",shape="ClusterState")`): terminal
+/// until a caller moves it, so a modification is the only thing that changes the record.
+const SETTLED_STATE: &str = "UNINITIALIZED";
+
+/// The `HsmType` this service provisions a cluster with, and so the only one a
+/// modification of one can name.
+const SERVED_HSM_TYPE: &str = "hsm2m.medium";
+
+/// The retired type the `HsmType` member doc names beside it ("The allowed values are
+/// hsm1.medium and hsm2m.medium"), which CloudHSM no longer provisions.
+const RETIRED_HSM_TYPE: &str = "hsm1.medium";
+
+/// The retention window a cluster created without a `BackupRetentionPolicy` carries:
+/// CloudHSM's default of 90 days.
+const DEFAULT_RETENTION: (&str, &str) = ("DAYS", "90");
+
+/// The bounds the `BackupRetentionPolicy$Value` doc publishes for the `DAYS` type ("Use
+/// a value between 7 - 379.").
+const RETENTION_DAYS_MIN: u32 = 7;
+/// See [`RETENTION_DAYS_MIN`].
+const RETENTION_DAYS_MAX: u32 = 379;
+
+/// Every member of `Cluster` a modification of the two it CAN write must leave exactly as
+/// it stands (`smithy_query(query="shape",shape="Cluster")`), `HsmTypeRollbackExpiration`
+/// included: no type this service accepts differs from the one a cluster already has, so
+/// no cluster has an original type to roll back to.
+const UNTOUCHED_MEMBERS: &[&str] = &[
+    "BackupPolicy",
+    "Certificates",
+    "ClusterId",
+    "CreateTimestamp",
+    "Hsms",
+    "HsmTypeRollbackExpiration",
+    "Mode",
+    "NetworkType",
+    "SecurityGroup",
+    "SourceBackupId",
+    "State",
+    "StateMessage",
+    "SubnetMapping",
+    "TagList",
+    "VpcId",
+];
+
+/// One `ModifyCluster` request, and what the cluster it modifies must report afterwards.
+struct ModifyRow {
+    name: &'static str,
+    /// The `BackupRetentionPolicy` the request names, if any.
+    retention: Option<(&'static str, &'static str)>,
+    /// The `HsmType` the request names, if any.
+    hsm_type: Option<&'static str>,
+    /// The policy the cluster must carry after the call.
+    expected_retention: (&'static str, &'static str),
+}
+
+/// The table: rows differ in WHICH of the two modifiable members the request names and in
+/// the value it names for the retention policy — each published bound of the `DAYS` range
+/// and a value inside it — so what is asserted is the rule rather than one request.
+fn modify_rows() -> Vec<ModifyRow> {
+    vec![
+        ModifyRow {
+            name: "the retention policy only, at the published lower bound",
+            retention: Some(("DAYS", "7")),
+            hsm_type: None,
+            expected_retention: ("DAYS", "7"),
+        },
+        ModifyRow {
+            name: "the retention policy only, at the published upper bound",
+            retention: Some(("DAYS", "379")),
+            hsm_type: None,
+            expected_retention: ("DAYS", "379"),
+        },
+        ModifyRow {
+            name: "the retention policy only, inside the published range",
+            retention: Some(("DAYS", "180")),
+            hsm_type: None,
+            expected_retention: ("DAYS", "180"),
+        },
+        ModifyRow {
+            // The one type this service provisions is the type every cluster of it
+            // already has, so this row modifies the cluster to the type it carries: the
+            // call is served and the record keeps every value it had.
+            name: "the HsmType only",
+            retention: None,
+            hsm_type: Some(SERVED_HSM_TYPE),
+            expected_retention: DEFAULT_RETENTION,
+        },
+        ModifyRow {
+            name: "both modifiable members in one request",
+            retention: Some(("DAYS", "30")),
+            hsm_type: Some(SERVED_HSM_TYPE),
+            expected_retention: ("DAYS", "30"),
+        },
+    ]
+}
+
+impl ModifyRow {
+    /// This row as a `ModifyCluster` request body against `cluster_id`.
+    fn request(&self, cluster_id: &str) -> Value {
+        let mut body = json!({ "ClusterId": cluster_id });
+        if let Some((retention_type, value)) = self.retention {
+            body["BackupRetentionPolicy"] = json!({ "Type": retention_type, "Value": value });
+        }
+        if let Some(hsm_type) = self.hsm_type {
+            body["HsmType"] = json!(hsm_type);
+        }
+        body
+    }
+}
+
+/// The `BackupRetentionPolicy` a projected cluster carries, as a (Type, Value) pair.
+fn retention_of(cluster: &Value) -> (String, String) {
+    let policy = &cluster["BackupRetentionPolicy"];
+    (
+        policy["Type"].as_str().unwrap_or_default().to_string(),
+        policy["Value"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+/// The cluster `DescribeClusters` reports for `cluster_id`.
+async fn described_cluster(emulator: &Emulator, case: &str, cluster_id: &str) -> Value {
+    let described = emulator
+        .ok(
+            case,
+            "DescribeClusters",
+            &json!({ "Filters": { "clusterIds": [cluster_id] } }),
+        )
+        .await;
+    described["Clusters"][0].clone()
+}
+
+/// A cluster of the account in `subnet`, settled in the state it waits for
+/// `InitializeCluster` in, so the record a modification writes onto is not moving under
+/// the case. Answers its id and the cluster as it stands before the modification.
+async fn settled_cluster(emulator: &Emulator, case: &str, subnet: &str) -> (String, Value) {
+    let created = emulator
+        .ok(
+            case,
+            "CreateCluster",
+            &json!({ "HsmType": SERVED_HSM_TYPE, "SubnetIds": [subnet] }),
+        )
+        .await;
+    let cluster_id = created["Cluster"]["ClusterId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no cluster id in {created}"))
+        .to_string();
+    poll_until(case, || async {
+        described_cluster(emulator, case, &cluster_id).await["State"].as_str()
+            == Some(SETTLED_STATE)
+    })
+    .await;
+    let before = described_cluster(emulator, case, &cluster_id).await;
+    (cluster_id, before)
+}
+
+#[tokio::test]
+async fn modify_cluster_writes_the_members_the_request_names_and_leaves_the_rest() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    for row in modify_rows() {
+        let case = row.name;
+        let (cluster_id, before) = settled_cluster(&emulator, case, &subnets[0]).await;
+        assert_eq!(
+            retention_of(&before),
+            (
+                DEFAULT_RETENTION.0.to_string(),
+                DEFAULT_RETENTION.1.to_string()
+            ),
+            "case {case:?}: expected the created cluster to carry the default retention \
+             window, got {before}"
+        );
+
+        let answered = emulator
+            .ok(case, "ModifyCluster", &row.request(&cluster_id))
+            .await;
+        let modified = answered
+            .get("Cluster")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: no Cluster in {answered}"));
+
+        let expected = (
+            row.expected_retention.0.to_string(),
+            row.expected_retention.1.to_string(),
+        );
+        assert_eq!(
+            retention_of(&modified),
+            expected,
+            "case {case:?}: expected the modified cluster to carry {expected:?}, got {modified}"
+        );
+        assert_eq!(
+            modified["HsmType"].as_str(),
+            Some(SERVED_HSM_TYPE),
+            "case {case:?}: expected the cluster to carry the type this service provisions, \
+             got {:?}",
+            modified["HsmType"]
+        );
+        for member in UNTOUCHED_MEMBERS {
+            assert_eq!(
+                modified.get(member),
+                before.get(member),
+                "case {case:?}: expected {member} to be left as it stands, got {:?} where the \
+                 cluster carried {:?}",
+                modified.get(member),
+                before.get(member)
+            );
+        }
+
+        // The answer is the stored cluster, not a projection of the request: the reader
+        // reports exactly what the modification wrote.
+        let described = described_cluster(&emulator, case, &cluster_id).await;
+        assert_eq!(
+            described, modified,
+            "case {case:?}: expected DescribeClusters to report the modified cluster, got \
+             {described}"
+        );
+
+        // And the same modification applied again leaves the same cluster: a modification
+        // names a value, never a step.
+        let again = emulator
+            .ok(case, "ModifyCluster", &row.request(&cluster_id))
+            .await;
+        assert_eq!(
+            again.get("Cluster"),
+            Some(&modified),
+            "case {case:?}: expected the same modification to be idempotent, got {again}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn modify_cluster_refuses_what_it_cannot_modify_and_changes_nothing() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    // The cluster every row that names a live one modifies, and the one row that names a
+    // cluster whose deletion has been accepted: no longer a resource that can be
+    // modified, whether the store still holds its terminal record or has reclaimed it.
+    let (live, before) = settled_cluster(&emulator, "the live cluster", &subnets[0]).await;
+    let (deleting, _) = settled_cluster(&emulator, "a deleted cluster", &subnets[0]).await;
+    emulator
+        .ok(
+            "a deleted cluster",
+            "DeleteCluster",
+            &json!({ "ClusterId": deleting }),
+        )
+        .await;
+
+    // Each row: the rule it breaks, the request, the modelled error it must answer with,
+    // and the sentence that error carries when the rule fixes one. Every row is a 400.
+    let cases: Vec<(&str, Value, &str, Option<String>)> = vec![
+        (
+            "no modification at all: neither modifiable member",
+            json!({ "ClusterId": live }),
+            INVALID_REQUEST,
+            Some("Either BackupRetentionPolicy or HsmType must be specified.".to_string()),
+        ),
+        (
+            "the retired HsmType no cluster is provisioned with",
+            json!({ "ClusterId": live, "HsmType": RETIRED_HSM_TYPE }),
+            INVALID_REQUEST,
+            Some("Provided HsmType is not supported.".to_string()),
+        ),
+        (
+            "an HsmType outside the modelled pattern",
+            json!({ "ClusterId": live, "HsmType": "not-an-hsm-type" }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "a retention policy naming only its Type",
+            json!({ "ClusterId": live, "BackupRetentionPolicy": { "Type": "DAYS" } }),
+            INVALID_REQUEST,
+            Some("BackupRetentionPolicy must carry both Type and Value".to_string()),
+        ),
+        (
+            "a retention policy naming only its Value",
+            json!({ "ClusterId": live, "BackupRetentionPolicy": { "Value": "90" } }),
+            INVALID_REQUEST,
+            Some("BackupRetentionPolicy must carry both Type and Value".to_string()),
+        ),
+        (
+            "a DAYS value one below the published minimum",
+            json!({
+                "ClusterId": live,
+                "BackupRetentionPolicy": {
+                    "Type": "DAYS",
+                    "Value": (RETENTION_DAYS_MIN - 1).to_string(),
+                },
+            }),
+            INVALID_REQUEST,
+            Some(format!(
+                "BackupRetentionPolicy Value {} is outside the supported range \
+                 {RETENTION_DAYS_MIN}-{RETENTION_DAYS_MAX}",
+                RETENTION_DAYS_MIN - 1
+            )),
+        ),
+        (
+            "a DAYS value one above the published maximum",
+            json!({
+                "ClusterId": live,
+                "BackupRetentionPolicy": {
+                    "Type": "DAYS",
+                    "Value": (RETENTION_DAYS_MAX + 1).to_string(),
+                },
+            }),
+            INVALID_REQUEST,
+            Some(format!(
+                "BackupRetentionPolicy Value {} is outside the supported range \
+                 {RETENTION_DAYS_MIN}-{RETENTION_DAYS_MAX}",
+                RETENTION_DAYS_MAX + 1
+            )),
+        ),
+        (
+            "a retention value outside the modelled Value pattern",
+            json!({
+                "ClusterId": live,
+                "BackupRetentionPolicy": { "Type": "DAYS", "Value": "ten" },
+            }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "a cluster this emulator does not hold",
+            json!({
+                "ClusterId": UNHELD_CLUSTER,
+                "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" },
+            }),
+            NOT_FOUND,
+            Some(format!("The resource '{UNHELD_CLUSTER}' was not found.")),
+        ),
+        (
+            "a cluster whose deletion has been accepted",
+            json!({
+                "ClusterId": deleting,
+                "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" },
+            }),
+            NOT_FOUND,
+            Some(format!("The resource '{deleting}' was not found.")),
+        ),
+        (
+            "an identifier outside the modelled ClusterId pattern",
+            json!({
+                "ClusterId": "cluster-not+an+id",
+                "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" },
+            }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "no ClusterId at all, which the input requires",
+            json!({ "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" } }),
+            INVALID_REQUEST,
+            None,
+        ),
+    ];
+
+    for (name, body, expected, expected_message) in cases {
+        let (status, response) = emulator.call("ModifyCluster", &body).await;
+        let code = error_code(&response);
+        assert_eq!(
+            (status, code.contains(expected)),
+            (400, true),
+            "case {name:?}: expected ModifyCluster to answer 400 {expected}, got {status} \
+             {response}"
+        );
+        if let Some(sentence) = expected_message {
+            let message = response["Message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, sentence,
+                "case {name:?}: expected the refusal to say {sentence:?}, got {message:?}"
+            );
+        }
+
+        // A refused modification writes nothing: the live cluster is the record it was.
+        let still = described_cluster(&emulator, name, &live).await;
+        assert_eq!(
+            still, before,
+            "case {name:?}: expected a refused modification to leave the cluster as it \
+             stands, got {still}"
         );
     }
 }
