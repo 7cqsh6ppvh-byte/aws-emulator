@@ -93,21 +93,23 @@ struct Case {
 }
 
 /// One node of a generated script, as the script writes it out.
+///
+/// Read the same way by every suite that asserts on generated code ([`nodes_of`]).
 #[derive(Debug)]
-struct Node {
+pub(crate) struct Node {
     /// The name the node binds, from its `@return` annotation.
-    name: String,
+    pub(crate) name: String,
     /// The text of its `@args` annotation.
-    args: String,
+    pub(crate) args: String,
     /// The text of its `@inputs` annotation.
-    inputs: String,
+    pub(crate) inputs: String,
     /// The statement that binds its name.
-    statement: String,
+    pub(crate) statement: String,
 }
 
 /// The nodes of `script`, in the order it writes them: each is the annotations that stand
 /// above one statement and the statement itself.
-fn nodes_of(script: &str, comment: &str) -> Vec<Node> {
+pub(crate) fn nodes_of(script: &str, comment: &str) -> Vec<Node> {
     let args_prefix = format!("{comment} @args: ");
     let return_prefix = format!("{comment} @return: ");
     let inputs_prefix = format!("{comment} @inputs: ");

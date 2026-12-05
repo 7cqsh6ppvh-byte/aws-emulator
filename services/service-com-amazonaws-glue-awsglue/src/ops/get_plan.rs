@@ -515,7 +515,10 @@ fn plan(
 
 /// One string as the generated code spells it: double-quoted, with a quote or a backslash
 /// in the value escaped, so a catalog name carrying either still generates code that parses.
-fn quoted(value: &str) -> String {
+///
+/// ONE copy, shared with `CreateScript` ([`crate::ops::create_script`]), which spells the
+/// context it synthesizes for a node the same way.
+pub(crate) fn quoted(value: &str) -> String {
     let escaped: String = value
         .chars()
         .flat_map(|character| match character {
@@ -713,7 +716,7 @@ fn scala_call(kind: &NodeKind, name: &str, input: &str) -> String {
 /// The `@params` line is part of the skeleton, not of any node: it is the codegen annotation
 /// naming the job arguments the script resolves, so it stands with the
 /// `getResolvedOptions` call it annotates — the same annotation the Scala skeleton carries
-/// above its own argument parser ([`SCALA_PREAMBLE`]).
+/// above its own argument parser ([`SCALA_SKELETON`]).
 pub(crate) const PYTHON_PREAMBLE: &str = "\
 import sys
 from awsglue.transforms import *
@@ -741,15 +744,31 @@ job.init(args['JOB_NAME'], args)
 /// terminator that is not written, because nothing follows it.
 pub(crate) const PYTHON_EPILOGUE: &str = "job.commit()";
 
-/// The same for Scala: the object and `main` the nodes run in.
-pub(crate) const SCALA_PREAMBLE: &str = "\
-import com.amazonaws.services.glue.ChoiceOption
-import com.amazonaws.services.glue.GlueContext
-import com.amazonaws.services.glue.util.GlueArgParser
-import com.amazonaws.services.glue.util.Job
-import com.amazonaws.services.glue.util.JsonOptions
-import org.apache.spark.SparkContext
-import scala.collection.JavaConverters._
+/// The classes EVERY generated Scala script imports, whatever its nodes are: the Glue
+/// context the script reads and writes through, the call site generated Glue code reports an
+/// error at, the argument parser and the job the skeleton stands on, the options document the
+/// Glue reader and writer take, the Spark context and the Java conversions the job's
+/// arguments are handed over as. A class only SOME scripts name is imported only by those
+/// scripts ([`SCALA_OPTIONAL_IMPORTS`]).
+const SCALA_BASE_IMPORTS: &[&str] = &[
+    "com.amazonaws.services.glue.GlueContext",
+    "com.amazonaws.services.glue.errors.CallSite",
+    "com.amazonaws.services.glue.util.GlueArgParser",
+    "com.amazonaws.services.glue.util.Job",
+    "com.amazonaws.services.glue.util.JsonOptions",
+    "org.apache.spark.SparkContext",
+    "scala.collection.JavaConverters._",
+];
+
+/// A class a generated Scala script imports only where one of its own statements names it,
+/// as the text that statement names it with: a script resolving a choice constructs the
+/// choice, so only such a script imports the class it is constructed from.
+const SCALA_OPTIONAL_IMPORTS: &[(&str, &str)] =
+    &[("ChoiceOption(", "com.amazonaws.services.glue.ChoiceOption")];
+
+/// What the imports of a generated Scala script are followed by: the object and `main` the
+/// nodes run in.
+const SCALA_SKELETON: &str = "\
 
 object GlueApp {
   def main(sysArgs: Array[String]) {
@@ -764,6 +783,37 @@ object GlueApp {
 /// ([`PYTHON_EPILOGUE`]).
 pub(crate) const SCALA_EPILOGUE: &str = "    Job.commit()\n  }\n}";
 
+/// The import block a generated Scala script opens with, for a script whose statements are
+/// `body`: the classes every script imports and every optional class the statements name,
+/// each written once and in the order a Scala source file sorts its imports, so the same
+/// statements always open with the same block.
+fn scala_imports(body: &str) -> String {
+    let mut imported: Vec<&str> = SCALA_BASE_IMPORTS.to_vec();
+    for (named, class) in SCALA_OPTIONAL_IMPORTS {
+        if body.contains(named) && !imported.contains(class) {
+            imported.push(class);
+        }
+    }
+    imported.sort_unstable();
+    imported
+        .into_iter()
+        .map(|class| format!("import {class}\n"))
+        .collect()
+}
+
+/// What a generated script of one language opens with, for a script whose statements are
+/// `body`: a Python script opens with the one skeleton every Python script carries, and a
+/// Scala script with the imports its own statements need and then the skeleton.
+///
+/// ONE copy, shared with `CreateScript` ([`crate::ops::create_script`]), like the rest of the
+/// skeleton ([`ScriptFrame`]).
+pub(crate) fn script_preamble(language: ScriptLanguage, body: &str) -> String {
+    match language {
+        ScriptLanguage::Python => PYTHON_PREAMBLE.to_string(),
+        ScriptLanguage::Scala => format!("{imports}{SCALA_SKELETON}", imports = scala_imports(body)),
+    }
+}
+
 /// The skeleton a generated script is written in, in one language: how a codegen annotation
 /// is commented, how far a statement is indented, and the preamble and close the nodes stand
 /// between.
@@ -776,25 +826,22 @@ pub(crate) struct ScriptFrame {
     pub(crate) comment: &'static str,
     /// How far a statement of this language's script is indented.
     pub(crate) indent: &'static str,
-    /// What the script opens with.
-    pub(crate) preamble: &'static str,
     /// What it closes with.
     pub(crate) epilogue: &'static str,
 }
 
-/// The skeleton one language's script is written in.
+/// The skeleton one language's script is written in. What the script OPENS with is
+/// [`script_preamble`], which a Scala script's own statements have a say in.
 pub(crate) fn script_frame(language: ScriptLanguage) -> ScriptFrame {
     match language {
         ScriptLanguage::Python => ScriptFrame {
             comment: "##",
             indent: "",
-            preamble: PYTHON_PREAMBLE,
             epilogue: PYTHON_EPILOGUE,
         },
         ScriptLanguage::Scala => ScriptFrame {
             comment: "//",
             indent: "    ",
-            preamble: SCALA_PREAMBLE,
             epilogue: SCALA_EPILOGUE,
         },
     }
@@ -813,10 +860,11 @@ fn script(nodes: &[Node], language: ScriptLanguage) -> String {
     let ScriptFrame {
         comment,
         indent,
-        preamble,
         epilogue,
     } = script_frame(language);
-    let mut script = String::from(preamble);
+    // The statements are written FIRST: what a Scala script imports is what its own
+    // statements name ([`script_preamble`]).
+    let mut body = String::new();
     for (index, node) in nodes.iter().enumerate() {
         let name = node_name(&node.kind, index);
         let input = node
@@ -828,7 +876,7 @@ fn script(nodes: &[Node], language: ScriptLanguage) -> String {
         } else {
             format!("frame = {input}")
         };
-        script.push_str(&format!(
+        body.push_str(&format!(
             "{indent}{comment} @type: {type_name}\n{indent}{comment} @args: [{args}]\n\
              {indent}{comment} @return: {name}\n{indent}{comment} @inputs: [{inputs}]\n",
             type_name = node.kind.type_name(),
@@ -842,8 +890,10 @@ fn script(nodes: &[Node], language: ScriptLanguage) -> String {
                 format!("val {name} = {}", scala_call(&node.kind, &name, &input))
             }
         };
-        script.push_str(&format!("{indent}{statement}\n"));
+        body.push_str(&format!("{indent}{statement}\n"));
     }
+    let mut script = script_preamble(language, &body);
+    script.push_str(&body);
     script.push_str(epilogue);
     script
 }

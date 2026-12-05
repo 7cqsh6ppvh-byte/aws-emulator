@@ -21,7 +21,10 @@
 //! writer, each addressed by catalog table or by connection options according to the
 //! properties the node carries, and any other type is the Glue transform of that name applied
 //! to the frames it reads — and a property is passed under the parameter the Glue ETL library
-//! of the requested language takes it as.
+//! of the requested language takes it as. Every node also runs under a transformation context
+//! of its own, which is the name the node binds wherever the node's own properties name no
+//! context, and every frame an edge names is read under the parameter that edge names it as —
+//! under `frame`, the parameter a Glue call reads its frame as, where the edge names none.
 //!
 //! `Language` picks which member carries the answer: `SCALA` answers `ScalaCode`, and
 //! `PYTHON` or no language at all answers `PythonScript`. Nothing is persisted and nothing is
@@ -100,7 +103,9 @@ use super::types::*;
 
 use ::std::collections::HashMap;
 
-use super::get_plan::{requested_language, script_frame, ScriptFrame, ScriptLanguage};
+use super::get_plan::{
+    quoted, requested_language, script_frame, script_preamble, ScriptFrame, ScriptLanguage,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -172,6 +177,11 @@ const MAPPINGS_PARAMETER: &str = "mappings";
 /// Scala Glue ETL library takes it (the Python library takes it under the graph's own name).
 const TRANSFORMATION_CTX_ARG: &str = "transformation_ctx";
 const TRANSFORMATION_CONTEXT_PARAMETER: &str = "transformationContext";
+
+/// The parameter a generated call reads a frame under where the edge naming that frame names
+/// no parameter of its own: Glue's generated reader, writer and transform calls all take the
+/// frame they read as this one, so the frame an edge names is never read positionally.
+const FRAME_PARAMETER: &str = "frame";
 
 /// The connection options a source or sink carries, and the parameter the Scala reader and
 /// writer take them as (`options = JsonOptions(…)`, as `GetPlan` generates for Scala).
@@ -319,8 +329,6 @@ fn ordered<'dag>(
         }
     }
 
-    // The frames are moved out of the per-node lists in the order the script writes the
-    // nodes, so each node carries the edges that name into it and nothing is cloned.
     let mut taken: Vec<Option<Vec<Frame<'dag>>>> = frames.into_iter().map(Some).collect();
     Ok(order
         .into_iter()
@@ -331,25 +339,53 @@ fn ordered<'dag>(
         .collect())
 }
 
+/// Whether a node's own properties name the transformation context it runs under.
+fn carries_context(args: &[CodeGenNodeArg]) -> bool {
+    args.iter().any(|arg| arg.name == TRANSFORMATION_CTX_ARG)
+}
+
+/// The context argument a node is annotated with and its call passes, under `parameter` —
+/// and none at all where the node's own properties already name a context.
+///
+/// Every node of a generated Glue script runs under a transformation context of its own, so
+/// the context a node whose properties name none runs under is the name that node binds: it
+/// is SYNTHESIZED rather than read off the graph, which is why it is spelled as a string
+/// literal whatever quoting the node's own properties carry. It stands after the node's own
+/// properties, which is where Glue's codegen writes it — in a planned script
+/// ([`crate::ops::get_plan`]) and in one written from a graph alike.
+fn context_argument(node: &CodeGenNode, parameter: &str) -> Option<String> {
+    (!carries_context(&node.args))
+        .then(|| format!("{parameter} = {context}", context = quoted(&node.id)))
+}
+
 /// The properties a node is annotated with, as the graph spells them: each property's own
 /// name and the text its value is carried as, which is what a reading of the script reads
-/// back as that node's `Args`.
-fn annotated_args(args: &[CodeGenNodeArg]) -> String {
-    args.iter()
+/// back as that node's `Args`, and then the context the node runs under where the graph names
+/// none ([`context_argument`]).
+fn annotated_args(node: &CodeGenNode) -> String {
+    node.args
+        .iter()
         .map(|arg| format!("{name} = {value}", name = arg.name, value = arg.value))
+        .chain(context_argument(node, TRANSFORMATION_CTX_ARG))
         .collect::<Vec<String>>()
         .join(", ")
 }
 
-/// The frames a node is annotated with: each under the parameter its edge names it as, and
-/// bare where the edge names none.
+/// One frame as a call passes it and as the node reading it is annotated with it: under the
+/// parameter its edge names it as, and under [`FRAME_PARAMETER`] where the edge names none.
+fn passed_frame(frame: &Frame<'_>) -> String {
+    format!(
+        "{parameter} = {source}",
+        parameter = frame.parameter.unwrap_or(FRAME_PARAMETER),
+        source = frame.source,
+    )
+}
+
+/// The frames a node is annotated with, each under the parameter it is read as.
 fn annotated_inputs(frames: &[Frame<'_>]) -> String {
     frames
         .iter()
-        .map(|frame| match frame.parameter {
-            Some(parameter) => format!("{parameter} = {source}", source = frame.source),
-            None => frame.source.to_string(),
-        })
+        .map(passed_frame)
         .collect::<Vec<String>>()
         .join(", ")
 }
@@ -421,7 +457,8 @@ fn scala_value(value: &str) -> String {
     text.to_string()
 }
 
-/// The node's properties as the Python call passes them, in the order the graph carries them.
+/// The node's properties as the Python call passes them, in the order the graph carries them,
+/// and then the context the node runs under where the graph names none.
 fn python_args(node: &CodeGenNode) -> Vec<String> {
     node.args
         .iter()
@@ -432,10 +469,12 @@ fn python_args(node: &CodeGenNode) -> Vec<String> {
                 value = arg.value,
             )
         })
+        .chain(context_argument(node, TRANSFORMATION_CTX_ARG))
         .collect()
 }
 
-/// The same for the Scala call.
+/// The same for the Scala call, which takes the context under the name the Scala Glue ETL
+/// library spells it with.
 fn scala_args(node: &CodeGenNode) -> Vec<String> {
     node.args
         .iter()
@@ -446,24 +485,14 @@ fn scala_args(node: &CodeGenNode) -> Vec<String> {
                 value = scala_value(&arg.value),
             )
         })
+        .chain(context_argument(node, TRANSFORMATION_CONTEXT_PARAMETER))
         .collect()
 }
 
-/// The frames a Python call reads, as it passes them: the ones read positionally first,
-/// because Python takes a positional argument only before a named one, and then the ones
-/// their edges name a parameter for.
+/// The frames a Python call reads, as it passes them: each under the parameter it is read as,
+/// in the order the edges name them.
 fn python_frames(frames: &[Frame<'_>]) -> Vec<String> {
-    let mut passed: Vec<String> = frames
-        .iter()
-        .filter(|frame| frame.parameter.is_none())
-        .map(|frame| frame.source.to_string())
-        .collect();
-    passed.extend(frames.iter().filter_map(|frame| {
-        frame
-            .parameter
-            .map(|parameter| format!("{parameter} = {source}", source = frame.source))
-    }));
-    passed
+    frames.iter().map(passed_frame).collect()
 }
 
 /// The Python statement one node of the script stands on: the name the node binds, bound to
@@ -573,12 +602,7 @@ fn scala_statement(scripted: &Scripted<'_>) -> String {
                 .frames
                 .iter()
                 .skip(1)
-                .map(|frame| match frame.parameter {
-                    Some(parameter) => {
-                        format!("{parameter} = {source}", source = frame.source)
-                    }
-                    None => frame.source.to_string(),
-                })
+                .map(passed_frame)
                 .collect();
             passed.extend(arguments);
             let applied = format!(
@@ -618,16 +642,17 @@ fn script(nodes: &[Scripted<'_>], language: ScriptLanguage) -> String {
     let ScriptFrame {
         comment,
         indent,
-        preamble,
         epilogue,
     } = script_frame(language);
-    let mut script = String::from(preamble);
+    // The statements are written FIRST: what a Scala script imports is what its own
+    // statements name (`crate::ops::get_plan::script_preamble`).
+    let mut body = String::new();
     for scripted in nodes {
-        script.push_str(&format!(
+        body.push_str(&format!(
             "{indent}{comment} @type: {node_type}\n{indent}{comment} @args: [{args}]\n\
              {indent}{comment} @return: {id}\n{indent}{comment} @inputs: [{inputs}]\n",
             node_type = scripted.node.node_type,
-            args = annotated_args(&scripted.node.args),
+            args = annotated_args(scripted.node),
             id = scripted.node.id,
             inputs = annotated_inputs(&scripted.frames),
         ));
@@ -635,8 +660,10 @@ fn script(nodes: &[Scripted<'_>], language: ScriptLanguage) -> String {
             ScriptLanguage::Python => python_statement(scripted),
             ScriptLanguage::Scala => scala_statement(scripted),
         };
-        script.push_str(&format!("{indent}{statement}\n"));
+        body.push_str(&format!("{indent}{statement}\n"));
     }
+    let mut script = script_preamble(language, &body);
+    script.push_str(&body);
     script.push_str(epilogue);
     script
 }

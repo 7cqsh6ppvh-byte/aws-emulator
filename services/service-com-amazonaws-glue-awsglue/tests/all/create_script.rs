@@ -8,7 +8,10 @@
 //! operation writes that graph out as a Glue ETL script: the codegen annotations above each
 //! node (`@type`, `@args`, `@return`, `@inputs`) and then the statement binding the node's
 //! name to the call its type names over the frames its edges name and the properties it
-//! carries, inside the Glue job skeleton every generated script is written in. Every node
+//! carries, inside the Glue job skeleton every generated script is written in. Every node runs
+//! under a transformation context of its own — the name it binds, where its own properties
+//! name no context — and every frame an edge names is read under the parameter that edge names
+//! it as, or under `frame` where the edge names none. Every node
 //! stands after the nodes binding the frames it reads, whatever order the request lists them
 //! in. `Language` picks the member the code comes back in (`SCALA` → `ScalaCode`, `PYTHON` or
 //! nothing → `PythonScript`), nothing is persisted, and a graph the model's own shapes cannot
@@ -21,10 +24,11 @@
 //! The rows differ along what the rule generalises over: how many nodes the graph carries and
 //! how they are chained, which node types it carries (a catalog-addressed source and sink, a
 //! connection-addressed one, a transform), how many frames a node reads and whether each is
-//! named by parameter or positionally, how a property's value is spelled (quoted, a list of
-//! tuples, a key-value object, a number, a reference), the order the request lists the nodes
+//! named by parameter or by none at all, whether a node's own properties name a context, how a
+//! property's value is spelled (quoted, a list of tuples, a key-value object, a number, a
+//! reference), the order the request lists the nodes
 //! in, and which language the code is asked in. Two invariants are checked over whole classes
-//! of input: the graph read back out of a generated script is the graph it was generated from,
+//! of input: the graph read back out of a generated script is the graph that script carries,
 //! and every order a chain can be listed in generates a script binding each frame before it is
 //! read.
 
@@ -121,6 +125,35 @@ fn edge_row(edge: &Value) -> EdgeRow {
             .get("TargetParameter")
             .and_then(Value::as_str)
             .map(str::to_string),
+    )
+}
+
+/// The property a node's transformation context is carried under, and the parameter a frame
+/// an edge names no parameter for is read under: both are what the SCRIPT carries, so both
+/// stand in the graph read back out of a generated script.
+const CONTEXT_ARG: &str = "transformation_ctx";
+const FRAME_PARAMETER: &str = "frame";
+
+/// The row a node of a GENERATED script makes: the node the request stated, and the context
+/// the script gives a node whose own properties name none — the name that node binds, as the
+/// script spells a string.
+fn generated_node_row(node: &Value) -> NodeRow {
+    let (id, node_type, mut args) = node_row(node);
+    if !args.iter().any(|(name, _)| name == CONTEXT_ARG) {
+        args.push((CONTEXT_ARG.to_string(), format!("\"{id}\"")));
+    }
+    (id, node_type, args)
+}
+
+/// The row an edge of a generated script makes: an edge naming no parameter of its own names
+/// its frame as the frame parameter a Glue call reads a frame under, so that is the parameter
+/// the script carries and the reading reports.
+fn generated_edge_row(edge: &Value) -> EdgeRow {
+    let (source, target, parameter) = edge_row(edge);
+    (
+        source,
+        target,
+        Some(parameter.unwrap_or_else(|| FRAME_PARAMETER.to_string())),
     )
 }
 
@@ -329,30 +362,30 @@ fn rows() -> Vec<Row> {
             language: Language::Python,
             body: concat!(
                 "## @type: DataSource\n",
-                "## @args: [database = \"sales\", table_name = \"orders\"]\n",
+                "## @args: [database = \"sales\", table_name = \"orders\", transformation_ctx = \"left\"]\n",
                 "## @return: left\n",
                 "## @inputs: []\n",
-                "left = glueContext.create_dynamic_frame.from_catalog(database = \"sales\", table_name = \"orders\")\n",
+                "left = glueContext.create_dynamic_frame.from_catalog(database = \"sales\", table_name = \"orders\", transformation_ctx = \"left\")\n",
                 "## @type: DataSource\n",
-                "## @args: [database = \"sales\", table_name = \"customers\"]\n",
+                "## @args: [database = \"sales\", table_name = \"customers\", transformation_ctx = \"right\"]\n",
                 "## @return: right\n",
                 "## @inputs: []\n",
-                "right = glueContext.create_dynamic_frame.from_catalog(database = \"sales\", table_name = \"customers\")\n",
+                "right = glueContext.create_dynamic_frame.from_catalog(database = \"sales\", table_name = \"customers\", transformation_ctx = \"right\")\n",
                 "## @type: Join\n",
-                "## @args: [keys1 = [\"customer_id\"], keys2 = [\"id\"]]\n",
+                "## @args: [keys1 = [\"customer_id\"], keys2 = [\"id\"], transformation_ctx = \"joined\"]\n",
                 "## @return: joined\n",
                 "## @inputs: [frame1 = left, frame2 = right]\n",
-                "joined = Join.apply(frame1 = left, frame2 = right, keys1 = [\"customer_id\"], keys2 = [\"id\"])\n",
+                "joined = Join.apply(frame1 = left, frame2 = right, keys1 = [\"customer_id\"], keys2 = [\"id\"], transformation_ctx = \"joined\")\n",
                 "## @type: DataSink\n",
-                "## @args: [database = \"sales\", table_name = \"joined\"]\n",
+                "## @args: [database = \"sales\", table_name = \"joined\", transformation_ctx = \"written\"]\n",
                 "## @return: written\n",
                 "## @inputs: [frame = joined]\n",
-                "written = glueContext.write_dynamic_frame.from_catalog(frame = joined, database = \"sales\", table_name = \"joined\")\n",
+                "written = glueContext.write_dynamic_frame.from_catalog(frame = joined, database = \"sales\", table_name = \"joined\", transformation_ctx = \"written\")\n",
             )
             .to_string(),
         },
         Row {
-            case: "a frame read positionally, and a property that is a reference",
+            case: "a frame an edge names no parameter for, and a property that is a reference",
             nodes: vec![
                 node(
                     "source",
@@ -365,15 +398,17 @@ fn rows() -> Vec<Row> {
             language: Language::Python,
             body: concat!(
                 "## @type: DataSource\n",
-                "## @args: [database = args[\"DATABASE\"], table_name = \"orders\"]\n",
+                "## @args: [database = args[\"DATABASE\"], table_name = \"orders\", transformation_ctx = \"source\"]\n",
                 "## @return: source\n",
                 "## @inputs: []\n",
-                "source = glueContext.create_dynamic_frame.from_catalog(database = args[\"DATABASE\"], table_name = \"orders\")\n",
+                "source = glueContext.create_dynamic_frame.from_catalog(database = args[\"DATABASE\"], table_name = \"orders\", transformation_ctx = \"source\")\n",
                 "## @type: DropFields\n",
-                "## @args: [paths = [\"secret\"]]\n",
+                "## @args: [paths = [\"secret\"], transformation_ctx = \"dropped\"]\n",
                 "## @return: dropped\n",
-                "## @inputs: [source]\n",
-                "dropped = DropFields.apply(source, paths = [\"secret\"])\n",
+                // An edge naming no parameter names the frame parameter a Glue call reads
+                // its frame as.
+                "## @inputs: [frame = source]\n",
+                "dropped = DropFields.apply(frame = source, paths = [\"secret\"], transformation_ctx = \"dropped\")\n",
             )
             .to_string(),
         },
@@ -384,10 +419,10 @@ fn rows() -> Vec<Row> {
             language: Language::Python,
             body: concat!(
                 "## @type: Spigot\n",
-                "## @args: [num_records = 10]\n",
+                "## @args: [num_records = 10, transformation_ctx = \"sampled\"]\n",
                 "## @return: sampled\n",
                 "## @inputs: []\n",
-                "sampled = Spigot.apply(num_records = 10)\n",
+                "sampled = Spigot.apply(num_records = 10, transformation_ctx = \"sampled\")\n",
             )
             .to_string(),
         },
@@ -429,15 +464,15 @@ fn rows() -> Vec<Row> {
             language: Language::Scala,
             body: concat!(
                 "    // @type: DataSource\n",
-                "    // @args: [database = \"sales\", table_name = \"orders\"]\n",
+                "    // @args: [database = \"sales\", table_name = \"orders\", transformation_ctx = \"source\"]\n",
                 "    // @return: source\n",
                 "    // @inputs: []\n",
-                "    val source = glueContext.getCatalogSource(database = \"sales\", tableName = \"orders\", redshiftTmpDir = \"\").getDynamicFrame()\n",
+                "    val source = glueContext.getCatalogSource(database = \"sales\", tableName = \"orders\", redshiftTmpDir = \"\", transformationContext = \"source\").getDynamicFrame()\n",
                 "    // @type: DataSink\n",
-                "    // @args: [database = \"sales\", table_name = \"orders_copy\"]\n",
+                "    // @args: [database = \"sales\", table_name = \"orders_copy\", transformation_ctx = \"sink\"]\n",
                 "    // @return: sink\n",
                 "    // @inputs: [frame = source]\n",
-                "    val sink = glueContext.getCatalogSink(database = \"sales\", tableName = \"orders_copy\", redshiftTmpDir = \"\").writeDynamicFrame(source)\n",
+                "    val sink = glueContext.getCatalogSink(database = \"sales\", tableName = \"orders_copy\", redshiftTmpDir = \"\", transformationContext = \"sink\").writeDynamicFrame(source)\n",
             )
             .to_string(),
         },
@@ -498,10 +533,11 @@ async fn the_script_is_the_code_the_graph_describes() {
     }
 }
 
-/// The graph read back out of a script this operation generated is the graph that script was
-/// generated from: every node with its type and its properties as the graph spells them, and
-/// every edge from the node whose frame is read to the node reading it, under the same
-/// parameter. A property whose value is a reference the script resolves rather than a literal
+/// The graph read back out of a script this operation generated is the graph that script
+/// carries: every node with its type and its properties as the graph spells them, plus the
+/// context the script gives a node whose own properties name none, and every edge from the
+/// node whose frame is read to the node reading it, under the parameter the script reads it
+/// as. A property whose value is a reference the script resolves rather than a literal
 /// comes back with `Param` set, which is a reading of the value's text.
 #[tokio::test]
 async fn the_graph_of_a_generated_script_is_the_graph_it_describes() {
@@ -535,7 +571,7 @@ async fn the_graph_of_a_generated_script_is_the_graph_it_describes() {
                     .iter()
                     .find(|node| node["Id"].as_str() == Some(id.as_str()))
                     .unwrap_or_else(|| panic!("case {case:?}: the row states {id}", case = row.case));
-                node_row(node)
+                generated_node_row(node)
             })
             .collect();
         let answered: Vec<NodeRow> = rows_of(row.case, &read, "DagNodes")
@@ -548,7 +584,7 @@ async fn the_graph_of_a_generated_script_is_the_graph_it_describes() {
             case = row.case,
         );
 
-        let mut expected: Vec<EdgeRow> = row.edges.iter().map(edge_row).collect();
+        let mut expected: Vec<EdgeRow> = row.edges.iter().map(generated_edge_row).collect();
         let mut sorted: Vec<EdgeRow> = rows_of(row.case, &read, "DagEdges")
             .iter()
             .map(edge_row)
@@ -598,6 +634,9 @@ async fn the_graph_of_a_generated_script_is_the_graph_it_describes() {
         vec![
             ("database".to_string(), true),
             ("table_name".to_string(), false),
+            // The context the script synthesizes is a string literal, not a reference the
+            // script resolves.
+            (CONTEXT_ARG.to_string(), false),
         ],
         "a property spelled as a reference must come back as a parameter, got {read}"
     );
