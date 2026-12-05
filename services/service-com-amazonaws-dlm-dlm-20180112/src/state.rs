@@ -1750,6 +1750,10 @@ pub struct DefaultPolicyOnlyRequest<'details> {
     /// a create can carry one; an update may not change the resource type
     /// ([`resource_type_cannot_be_updated`]) and its body declares no member for
     /// it, so an update states none.
+    ///
+    /// That member is itself a `[Default policies only]` parameter, so it is
+    /// refused for a policy that is not a default policy and is a second
+    /// statement of the resource type when the structure states one as well.
     pub body_resource_type: bool,
     /// Whether the policy this request writes carries the MultiAvailabilityZone
     /// class ([`multi_availability_zone_policy`]), which admits the one member of
@@ -1774,13 +1778,18 @@ impl DefaultPolicyOnlyRequest<'_> {
     /// * a policy that is NOT a default policy may carry none of those members,
     ///   so a request stating one anywhere — in the request body or inside the
     ///   configuration structure — is refused naming every place it stated one
-    ///   ([`default_policy_only_parameters_refused`]). `Exclusions` is the one
-    ///   member of the set the documentation gives to another kind of policy too
-    ///   ("[Default and MultiAvailabilityZone policies only]"), so it is not
-    ///   refused for a policy of that class, and the rest of the set still is —
-    ///   `CrossRegionCopyTargets` most of all, which such a policy is told to
-    ///   state as `CrossRegionCopyConfiguration` instead
-    ///   ([`policy_class_configuration`]);
+    ///   ([`default_policy_only_parameters_refused`]). The member that states
+    ///   WHICH kind of default policy to create is one of them
+    ///   ([`DEFAULT_POLICY_MEMBER`], read through [`Self::body_resource_type`]),
+    ///   so a create naming it for a policy the class makes a
+    ///   MultiAvailabilityZone policy is refused for it too, rather than storing
+    ///   a record that is a default policy and a MultiAvailabilityZone policy at
+    ///   once. `Exclusions` is the one member of the set the documentation gives
+    ///   to another kind of policy too ("[Default and MultiAvailabilityZone
+    ///   policies only]"), so it is not refused for a policy of that class, and
+    ///   the rest of the set still is — `CrossRegionCopyTargets` most of all,
+    ///   which such a policy is told to state as `CrossRegionCopyConfiguration`
+    ///   instead ([`policy_class_configuration`]);
     /// * a request whose policy admits a parameter states it "either in the
     ///   request body, or in the PolicyDetails request structure, but not both",
     ///   so a request is refused for the parameters it states in BOTH places,
@@ -1803,7 +1812,18 @@ impl DefaultPolicyOnlyRequest<'_> {
     /// structure-stated member qualified by [`POLICY_DETAILS_PREFIX`] so a
     /// refusal tells the caller WHERE it stated the parameter.
     fn stated_names(&self) -> Vec<String> {
-        let mut stated = self.admitted_nowhere(self.body).stated_names("");
+        // The request body states the resource type as [`DEFAULT_POLICY_MEMBER`],
+        // itself one of the parameters of the set ("[Default policies only]
+        // Specify the type of default policy to create"), so a request for a
+        // policy that is NOT a default policy is refused for it like any other
+        // member of the set. It leads the list, the position
+        // [`DefaultPolicyOnlyParameters::stated_names`] gives the resource type.
+        let mut stated: Vec<String> = self
+            .body_resource_type
+            .then(|| DEFAULT_POLICY_MEMBER.to_string())
+            .into_iter()
+            .collect();
+        stated.extend(self.admitted_nowhere(self.body).stated_names(""));
         stated.extend(
             self.admitted_nowhere(self.in_details())
                 .stated_names(POLICY_DETAILS_PREFIX),

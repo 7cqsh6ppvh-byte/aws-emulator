@@ -224,14 +224,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A default policy is one created either by naming `DefaultPolicy`, the
         // member documented "Specify the type of default policy to create", or by
         // a `PolicyDetails` whose `PolicyLanguage` asks for the SIMPLIFIED
-        // language without asking for the other kind of policy written in it:
-        // that language is documented "To create a default or
-        // MultiAvailabilityZone policy", so it names a default policy only in a
-        // request that states no MultiAvailabilityZone class. Everything else is
-        // a custom policy.
-        let is_default = input.default_policy.is_some()
-            || (!multi_availability_zone
-                && states_simplified_policy_language(input.policy_details.as_ref()));
+        // language, documented "To create a default or MultiAvailabilityZone
+        // policy". Both of those name a KIND of policy, and the class decides
+        // between the two kinds they can name: a MultiAvailabilityZone policy is
+        // not a default policy, so a request stating that class creates no
+        // default policy however else it states itself, and the
+        // `[Default policies only]` parameters it states anyway — `DefaultPolicy`
+        // among them — are refused just below rather than stored on a record that
+        // is both. Everything else is a custom policy.
+        let is_default = !multi_availability_zone
+            && (input.default_policy.is_some()
+                || states_simplified_policy_language(input.policy_details.as_ref()));
 
         // The two cross-member rules the `[Default policies only]` parameters
         // follow, composed where the member list they read lives: the one
@@ -538,11 +541,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A create has no stored kind to contradict, so the kind the request
         // asks for is the one it gets: `DefaultPolicy` is the member documented
         // as creating one ("Specify the type of default policy to create"), so a
-        // request naming it creates a default policy whichever language the
-        // structure beside it states, and the configuration stored for it is a
-        // default policy's. Whether a request naming the two ways round each
-        // other should instead be refused as a pair that cannot be provided
-        // together belongs to the request-body/structure alternatives rule
+        // request naming it and no MultiAvailabilityZone class creates a default
+        // policy whichever language the structure beside it states, and the
+        // configuration stored for it is a default policy's. A request naming it
+        // BESIDE that class describes no single kind of policy and never reaches
+        // here: it is refused above, with the rest of the
+        // `[Default policies only]` parameters it states. Whether a request
+        // naming the two ways round each other should instead be refused as a
+        // pair that cannot be provided together belongs to the
+        // request-body/structure alternatives rule
         // ([`crate::state::configuration_stated_twice`]), which this path leaves
         // as it stands; what is fixed here is that no record is left holding a
         // configuration whose language or type contradicts its kind.
