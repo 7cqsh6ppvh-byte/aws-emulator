@@ -276,6 +276,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(MeterUsageError::validation)?;
 
+        // Whether the allocations this request carries are tag sets at all is read off the
+        // tags themselves, with the rest of the request: an allocation naming one key twice
+        // carries an invalid tag, which is its own modelled refusal.
+        if let Some(message) = crate::state::allocation_tags_problem(
+            input.usage_allocations.as_deref().unwrap_or_default(),
+        ) {
+            return Err(MeterUsageErrorModeled::InvalidTagException(
+                InvalidTagException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Then WHO may meter at all. This operation is served only to software signing with
         // the compute platform's own role, so a caller presenting any other credential is
         // refused before the seller's catalog is consulted: the request is fine, the caller

@@ -1359,7 +1359,10 @@ async fn batch_meter_usage_refuses_an_invalid_request_whole() {
                 {"Timestamp": now - 10, "Dimension": "Users", "Quantity": 1},
             ]}),
             400,
-            "InvalidCustomerIdentifierException",
+            // A record that identifies nobody is a malformed request, not a statement
+            // about a customer; the sentence it carries is pinned by
+            // `a_record_that_names_no_customer_is_refused_as_a_malformed_request`.
+            "ValidationException",
         ),
     ];
     for (label, request, status, code) in rows {
@@ -2293,8 +2296,10 @@ async fn batch_meter_usage_refuses_license_arns_that_do_not_resolve() {
 }
 
 /// `InvalidProductCodeException` stays the refusal of a request whose own `ProductCode`
-/// names no published product, while a request that names NEITHER identifier supplied
-/// nothing for that member at all and is refused as the absent member it is.
+/// names a product nobody published, while a request that names NEITHER identifier names
+/// no product at all and is refused as the member it left unnamed — as no value where it
+/// carried none, as a too-short value where it submitted one. A request that names BOTH
+/// identifiers is refused for the member the license integration does not support.
 #[tokio::test]
 async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
     let (router, _engine) = seeded();
@@ -2303,12 +2308,31 @@ async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
     // (case, the request, the error code, the message)
     let rows: &[(&str, Value, &str, String)] = &[
         (
-            "a product code nobody published, even where the records carry licenses",
+            "a product code nobody published, in a batch whose records name no license",
+            json!({"ProductCode": UNKNOWN_PRODUCT, "UsageRecords": [
+                {"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
+                 "Dimension": "Users", "Quantity": 1},
+            ]}),
+            "InvalidProductCodeException",
+            format!("ProductCode: {UNKNOWN_PRODUCT} is invalid"),
+        ),
+        (
+            "a product code beside the licenses the records carry",
             json!({"ProductCode": UNKNOWN_PRODUCT, "UsageRecords": [
                 licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
             ]}),
             "InvalidProductCodeException",
-            format!("ProductCode: {UNKNOWN_PRODUCT} is invalid"),
+            "ProductCode is not supported for this product. Provide LicenseArn and retry"
+                .to_string(),
+        ),
+        (
+            "a PUBLISHED product code beside the licenses the records carry",
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
+            ]}),
+            "InvalidProductCodeException",
+            "ProductCode is not supported for this product. Provide LicenseArn and retry"
+                .to_string(),
         ),
         (
             "neither a product code nor a license anywhere in the request",
@@ -2327,7 +2351,8 @@ async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
                  "Dimension": "Users", "Quantity": 1},
             ]}),
             "ValidationException",
-            "Value null at 'productCode' failed to satisfy constraint: Member must not be null"
+            "Value '' at 'productCode' failed to satisfy constraint: Member must have length \
+             greater than or equal to 1"
                 .to_string(),
         ),
     ];
@@ -2350,6 +2375,24 @@ async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
             error_message(&answered)
         );
     }
+
+    // A member submitted EMPTY names no product, so it names nothing twice either: a batch
+    // whose records name their licenses is on the license style whether the member is absent
+    // or submitted empty, and is metered against the product those licenses grant.
+    let served = ok_call(
+        &router,
+        "BatchMeterUsage",
+        &json!({"ProductCode": "", "UsageRecords": [
+            licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        served["Results"][0]["Status"].as_str(),
+        Some("Success"),
+        "case an empty product code beside the licenses the records carry: expected the \
+         licensed record to be metered, got {served}"
+    );
 }
 
 /// An instant outside the window its operation accepts is refused naming THAT instant:
@@ -2631,12 +2674,14 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
     }
 }
 
-/// A `@required` member whose shape admits the empty string is refused when the request
-/// names nothing in it, before anything resolves what it names.
+/// A member whose shape admits the empty string and that must still name something is
+/// refused when the request names nothing in it, before anything resolves what it names.
 ///
-/// The rows differ along the operation and along how the request failed to name a
-/// product: the empty string, and the member left out of a request whose records name no
-/// license either.
+/// Naming nothing has two forms and they are two clauses: a value the request submitted
+/// that is too short to name anything, and no value at all — which is what a member the
+/// request omitted carries, whatever the model would default it to. The rows differ along
+/// the operation, along whether the member is `@required` or carries a `""`
+/// `@addedDefault`, and along which of the two forms the request is in.
 #[tokio::test]
 async fn a_required_member_that_names_nothing_is_refused_as_the_constraint_it_breaks() {
     let (router, _engine) = seeded();
@@ -2659,6 +2704,15 @@ async fn a_required_member_that_names_nothing_is_refused_as_the_constraint_it_br
             "RegisterUsage with an empty product code",
             "RegisterUsage",
             json!({"ProductCode": "", "PublicKeyVersion": KEY_VERSION_CURRENT}),
+            empty_value,
+        ),
+        (
+            "BatchMeterUsage with an empty product code and no license anywhere",
+            "BatchMeterUsage",
+            json!({"ProductCode": "", "UsageRecords": [
+                {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 1},
+            ]}),
             empty_value,
         ),
         (
@@ -2782,61 +2836,416 @@ async fn a_boundary_clause_quotes_the_collection_the_request_carried() {
     }
 }
 
+/// One `UsageRecord` as a boundary clause of this service prints it: over the members the
+/// validation layer's own request type carries, in the order it prints them, with a member
+/// the request left unset printed as `null`.
+///
+/// The first eight are the members `UsageRecord` declares, in declaration order
+/// (`smithy_query(query="shape", shape="UsageRecord")`); `resource` is the one that layer
+/// prints beyond them, which no caller can set, so it always prints unset.
+fn printed_usage_record(
+    printed_instant: &str,
+    customer_identifier: &str,
+    dimension: &str,
+    quantity: &str,
+    quantity_as_decimal: &str,
+    customer_aws_account_id: &str,
+    license_arn: &str,
+) -> String {
+    format!(
+        "UsageRecord(timestamp={printed_instant}, customerIdentifier={customer_identifier}, \
+         dimension={dimension}, quantity={quantity}, quantityAsDecimal={quantity_as_decimal}, \
+         usageAllocations=null, customerAWSAccountId={customer_aws_account_id}, \
+         licenseArn={license_arn}, resource=null)"
+    )
+}
+
 /// A batch carrying more records than `BatchMeterUsage` accepts is refused with the
-/// records themselves quoted: each over every member its shape declares, in declaration
-/// order, with a member the request left unset printed as `null` and the instant it
-/// reports usage at printed as a date.
+/// records themselves quoted: each over every member the printed record carries, in the
+/// order it prints them, with a member the request left unset printed as `null` and the
+/// instant it reports usage at printed as a date.
+///
+/// The rows differ along what the rule generalises over: how many records the batch
+/// carries past the cap, which of the two quantity members spells the quantity, which
+/// members identify the customer and the agreement, and the instant the records report.
 #[tokio::test]
 async fn a_batch_over_the_record_cap_quotes_the_records_it_carried() {
     let (router, _engine) = seeded();
 
-    // 2026-01-01T00:00:00Z, spelled here as the clause prints it rather than read back
-    // from the service, and fixed so the printed date is the test's own expected text.
-    let instant = 1_767_225_600_i64;
-    let printed_instant = "Thu Jan 01 00:00:00 UTC 2026";
-    // One more record than `UsageRecordList`'s `@length` maximum of 25.
-    let records: Vec<Value> = (0..26)
-        .map(|index| {
-            json!({"Timestamp": instant, "CustomerIdentifier": format!("customer-{index}"),
-                   "Dimension": "Users", "Quantity": 1})
-        })
-        .collect();
-    let quoted = (0..26)
-        .map(|index| {
-            format!(
-                "UsageRecord(timestamp={printed_instant}, customerIdentifier=customer-{index}, \
-                 dimension=Users, quantity=1, quantityAsDecimal=null, usageAllocations=null, \
-                 customerAWSAccountId=null, licenseArn=null)"
-            )
-        })
-        .collect::<Vec<String>>()
-        .join(", ");
+    // Two fixed instants, spelled here as the clause prints them rather than read back
+    // from the service, so the printed date is the test's own expected text:
+    // 2026-01-01T00:00:00Z and 2019-07-04T12:34:56Z.
+    let new_year = 1_767_225_600_i64;
+    let printed_new_year = "Thu Jan 01 00:00:00 UTC 2026";
+    let midsummer = 1_562_243_696_i64;
+    let printed_midsummer = "Thu Jul 04 12:34:56 UTC 2019";
+    // A license ARN one of the rows names its agreement by. Its shape is the one
+    // `LicenseArn`'s `@pattern` admits; whether it resolves is never reached, because the
+    // batch is refused at the boundary.
+    let license = "arn:aws:license-manager:us-east-1:315241236658:license/l-6f2b9a";
 
-    let (status, answered) = call(
+    // (case, the records the batch carries, the elements the clause quotes)
+    let rows: Vec<(&str, Vec<Value>, Vec<String>)> = vec![
+        (
+            "one record past the cap, each metering a whole quantity for a named customer",
+            (0..26)
+                .map(|index| {
+                    json!({"Timestamp": new_year, "CustomerIdentifier": format!("customer-{index}"),
+                           "Dimension": "Users", "Quantity": 1})
+                })
+                .collect(),
+            (0..26)
+                .map(|index| {
+                    printed_usage_record(
+                        printed_new_year,
+                        &format!("customer-{index}"),
+                        "Users",
+                        "1",
+                        "null",
+                        "null",
+                        "null",
+                    )
+                })
+                .collect(),
+        ),
+        (
+            "five records past the cap, spelling a fractional quantity and naming an agreement",
+            (0..30)
+                .map(|index| {
+                    json!({"Timestamp": midsummer, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                           "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT, "LicenseArn": license,
+                           "Dimension": "Bandwidth",
+                           "QuantityAsDecimal": format!("{index}.5")})
+                })
+                .collect(),
+            (0..30)
+                .map(|index| {
+                    printed_usage_record(
+                        printed_midsummer,
+                        CUSTOMER_BY_IDENTIFIER,
+                        "Bandwidth",
+                        "null",
+                        &format!("{index}.5"),
+                        CUSTOMER_BY_ACCOUNT,
+                        license,
+                    )
+                })
+                .collect(),
+        ),
+        (
+            "one record past the cap, every record identical",
+            (0..26)
+                .map(|_| {
+                    json!({"Timestamp": new_year, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                           "Dimension": "Hours", "Quantity": 7})
+                })
+                .collect(),
+            (0..26)
+                .map(|_| {
+                    printed_usage_record(
+                        printed_new_year,
+                        CUSTOMER_BY_IDENTIFIER,
+                        "Hours",
+                        "7",
+                        "null",
+                        "null",
+                        "null",
+                    )
+                })
+                .collect(),
+        ),
+    ];
+
+    for (case, records, quoted) in rows {
+        let carried = records.len();
+        let (status, answered) = call(
+            &router,
+            "BatchMeterUsage",
+            &json!({"ProductCode": PRODUCT, "UsageRecords": records}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a batch of {carried} records is refused, got {status}: {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "ValidationException",
+            "case {case:?}: a batch over the cap is a boundary refusal, got {}",
+            error_code(&answered)
+        );
+        let expected = format!(
+            "1 validation error detected: Value '[{}]' at 'usageRecords' failed to satisfy \
+             constraint: Member must have length less than or equal to 25",
+            quoted.join(", ")
+        );
+        assert_eq!(
+            error_message(&answered),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
+}
+
+/// A `UsageRecord` that names NO customer is a malformed request, not a statement about a
+/// customer: it takes the framework validation refusal, naming the two members either of
+/// which identifies a buyer, and never the modelled `InvalidCustomerIdentifierException`,
+/// which the model reserves for an identifier the request PRESENTED that names no buyer.
+///
+/// The rows differ along how the record fails to identify anyone (the member omitted, the
+/// member submitted empty), which position in the batch it sits at, and whether the batch
+/// names its product by `ProductCode` or leaves the records' `LicenseArn` to name it.
+#[tokio::test]
+async fn a_record_that_names_no_customer_is_refused_as_a_malformed_request() {
+    let (router, engine) = seeded();
+    let now = now_secs();
+    let licensed_arn = license_rows()[0].0;
+
+    let named = |customer: &str| {
+        json!({"Timestamp": now - 60, "CustomerIdentifier": customer, "Dimension": "Users",
+               "Quantity": 1})
+    };
+
+    // (case, the request)
+    let rows: &[(&str, Value)] = &[
+        (
+            "the only record omits both identifying members",
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                {"Timestamp": now - 60, "Dimension": "Users", "Quantity": 1},
+            ]}),
+        ),
+        (
+            "the only record submits an empty CustomerIdentifier",
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                {"Timestamp": now - 60, "CustomerIdentifier": "", "Dimension": "Users",
+                 "Quantity": 1},
+            ]}),
+        ),
+        (
+            "the SECOND record of three names nobody",
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                named(CUSTOMER_BY_IDENTIFIER),
+                {"Timestamp": now - 60, "CustomerIdentifier": "", "Dimension": "Users",
+                 "Quantity": 2},
+                named(CUSTOMER_BY_ACCOUNT),
+            ]}),
+        ),
+        (
+            "a license-named batch whose record names nobody",
+            json!({"UsageRecords": [
+                {"Timestamp": now - 60, "LicenseArn": licensed_arn, "Dimension": "Users",
+                 "Quantity": 1},
+            ]}),
+        ),
+    ];
+
+    for (case, body) in rows {
+        let (status, answered) = call(&router, "BatchMeterUsage", body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {}",
+            error_code(&answered)
+        );
+        assert_eq!(
+            error_message(&answered),
+            "CustomerIdentifier or CustomerAWSAccountId is required in Usage record",
+            "case {case:?}: expected the sentence naming both members, got {:?}",
+            error_message(&answered)
+        );
+    }
+
+    let state = engine.state::<MeteringState>();
+    let state = state.lock();
+    assert!(
+        state.metering_records.is_empty(),
+        "case a batch carrying a record that names nobody: expected nothing metered, got {:?}",
+        state.metering_records
+    );
+}
+
+/// An identifier the request PRESENTED keeps the decisions the ledger makes about a
+/// customer: a record naming a buyer the product's seller never entitled is reported back
+/// unhonored, record by record, rather than refused as a malformed request.
+#[tokio::test]
+async fn a_presented_identifier_that_names_no_entitled_buyer_is_reported_per_record() {
+    let (router, _engine) = seeded();
+    let now = now_secs();
+
+    let answered = ok_call(
         &router,
         "BatchMeterUsage",
-        &json!({"ProductCode": PRODUCT, "UsageRecords": records}),
+        &json!({"ProductCode": PRODUCT, "UsageRecords": [
+            {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+             "Dimension": "Users", "Quantity": 1},
+            {"Timestamp": now - 60, "CustomerIdentifier": "a-buyer-nobody-resolved",
+             "Dimension": "Users", "Quantity": 1},
+        ]}),
     )
     .await;
+    let statuses: Vec<String> = answered["Results"]
+        .as_array()
+        .expect("Results is a list")
+        .iter()
+        .map(|result| {
+            result["Status"]
+                .as_str()
+                .unwrap_or("<no Status>")
+                .to_string()
+        })
+        .collect();
     assert_eq!(
-        status, 400,
-        "a batch of 26 records is refused: got {status}: {answered}"
+        statuses,
+        vec!["Success".to_string(), "CustomerNotSubscribed".to_string()],
+        "case a batch naming one entitled and one unresolved buyer: expected a status per \
+         record, got {statuses:?}"
     );
-    assert_eq!(
-        error_code(&answered),
-        "ValidationException",
-        "a batch over the cap is a boundary refusal, got {}",
-        error_code(&answered)
+}
+
+/// An allocation that names one tag key twice is not a tag set: it is refused as the
+/// invalid tag it carries, quoting the tags the allocation held, and nothing is metered.
+///
+/// The rows differ along the operation, which key repeats, how many tags the allocation
+/// carries, which allocation of several holds the repeat, and which of a batch's records
+/// it sits in. A distinct key in every allocation is accepted, so the rule refuses the
+/// repeat and not the tags.
+#[tokio::test]
+async fn an_allocation_that_repeats_a_tag_key_is_refused_as_an_invalid_tag() {
+    let (router, engine) = seeded();
+    let now = now_secs();
+
+    let allocation = |quantity: i64, tags: Value| {
+        json!({"AllocatedUsageQuantity": quantity, "Tags": tags})
+    };
+    let tag = |key: &str, value: &str| json!({"Key": key, "Value": value});
+    // The tags one allocation carried, quoted as a modelled structure is printed.
+    let quoted = |tags: &[(&str, &str)]| {
+        let elements: Vec<String> = tags
+            .iter()
+            .map(|(key, value)| format!("Tag(key={key}, value={value})"))
+            .collect();
+        format!(
+            "Tag keys are not unique in one of the usage allocation: [{}]",
+            elements.join(", ")
+        )
+    };
+
+    // (case, the operation, the request, the message)
+    let rows: &[(&str, &str, Value, String)] = &[
+        (
+            "MeterUsage, one allocation naming its key twice",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 3,
+                   "Timestamp": now - 60,
+                   "UsageAllocations": [allocation(3, json!([
+                       tag("team", "north"), tag("team", "south"),
+                   ]))]}),
+            quoted(&[("team", "north"), ("team", "south")]),
+        ),
+        (
+            "MeterUsage, a third tag repeating the FIRST key",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 4,
+                   "Timestamp": now - 60,
+                   "UsageAllocations": [allocation(4, json!([
+                       tag("env", "prod"), tag("team", "north"), tag("env", "test"),
+                   ]))]}),
+            quoted(&[("env", "prod"), ("team", "north"), ("env", "test")]),
+        ),
+        (
+            "MeterUsage, the SECOND of two allocations repeating a key",
+            "MeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 2,
+                   "Timestamp": now - 60,
+                   "UsageAllocations": [
+                       allocation(1, json!([tag("team", "north")])),
+                       allocation(1, json!([tag("env", "prod"), tag("env", "test")])),
+                   ]}),
+            quoted(&[("env", "prod"), ("env", "test")]),
+        ),
+        (
+            "BatchMeterUsage, the SECOND record's allocation repeating a key",
+            "BatchMeterUsage",
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 1},
+                {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
+                 "Dimension": "Users", "Quantity": 2,
+                 "UsageAllocations": [allocation(2, json!([
+                     tag("team", "north"), tag("team", "south"),
+                 ]))]},
+            ]}),
+            quoted(&[("team", "north"), ("team", "south")]),
+        ),
+        (
+            "BatchMeterUsage, a license-named record whose allocation repeats a key",
+            "BatchMeterUsage",
+            json!({"UsageRecords": [
+                {"Timestamp": now - 3600, "LicenseArn": LICENSE_BY_ACCOUNT,
+                 "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT, "Dimension": "Users",
+                 "Quantity": 2,
+                 "UsageAllocations": [allocation(2, json!([
+                     tag("team", "north"), tag("team", "south"),
+                 ]))]},
+            ]}),
+            quoted(&[("team", "north"), ("team", "south")]),
+        ),
+    ];
+
+    for (case, operation, body, message) in rows {
+        let (status, answered) = call(&router, operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "InvalidTagException",
+            "case {case:?}: expected InvalidTagException, got {}",
+            error_code(&answered)
+        );
+        assert_eq!(
+            &error_message(&answered),
+            message,
+            "case {case:?}: expected {message:?}, got {:?}",
+            error_message(&answered)
+        );
+    }
+
+    assert!(
+        engine
+            .state::<MeteringState>()
+            .lock()
+            .metering_records
+            .is_empty(),
+        "case an allocation repeating a tag key: expected nothing metered, got {:?}",
+        engine.state::<MeteringState>().lock().metering_records
     );
-    let expected = format!(
-        "1 validation error detected: Value '[{quoted}]' at 'usageRecords' failed to satisfy \
-         constraint: Member must have length less than or equal to 25"
-    );
-    assert_eq!(
-        error_message(&answered),
-        expected,
-        "case a batch of 26 records: expected {expected:?}, got {:?}",
-        error_message(&answered)
+
+    // The rule refuses the repeat, not the tags: allocations whose keys are distinct are
+    // metered, including two allocations that use the same key for different values.
+    let accepted = ok_call(
+        &router,
+        "MeterUsage",
+        &json!({"ProductCode": PRODUCT, "UsageDimension": "Users", "UsageQuantity": 3,
+                "Timestamp": now - 60,
+                "UsageAllocations": [
+                    allocation(1, json!([tag("env", "prod"), tag("team", "north")])),
+                    allocation(2, json!([tag("env", "test"), tag("team", "south")])),
+                ]}),
+    )
+    .await;
+    assert!(
+        accepted
+            .get("MeteringRecordId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty()),
+        "case allocations whose keys are distinct: expected a metering record id, got {accepted}"
     );
 }
 

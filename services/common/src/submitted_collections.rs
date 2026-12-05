@@ -256,7 +256,9 @@ impl StatedClause {
     /// The same clause, with the form this service prints a STRUCTURE inside the value a
     /// clause quotes in — every member the shape declares, with an unset one as `null`, for a
     /// service whose recordings show the form the server-side validation layer prints rather
-    /// than the one the client SDKs do.
+    /// than the one the client SDKs do, or that layer's own printed member list for a shape
+    /// whose printed form carries a member the public model does not declare
+    /// ([`crate::validation::PrintedStructures::MembersPrinted`]).
     #[must_use]
     pub fn printing_structures(self, structures: PrintedStructures) -> Self {
         Self { structures, ..self }

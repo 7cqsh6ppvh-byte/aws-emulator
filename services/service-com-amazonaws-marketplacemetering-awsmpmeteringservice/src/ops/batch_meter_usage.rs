@@ -22,10 +22,15 @@
 //!
 //! Anything that makes the REQUEST invalid rather than one record unbillable is a
 //! modelled operation error and no record is written: an unknown `ProductCode`, an
-//! unresolvable `LicenseArn`, an unpublished dimension, allocations that do not add up,
-//! a record naming no customer at all, or a timestamp outside the window — "For
+//! unresolvable `LicenseArn`, an unpublished dimension, allocations that do not add up, an
+//! allocation naming one tag key twice, or a timestamp outside the window — "For
 //! BatchMeterUsage, if any of the records are outside of the allowed range, the entire
 //! batch is not processed."
+//!
+//! A record that names NO customer is not one of them: it identifies nothing the
+//! operation could resolve, so it is a malformed request and takes the service's
+//! framework validation refusal ([`RECORD_WITHOUT_CUSTOMER`]) rather than a modelled
+//! error about a customer.
 //!
 //! ## Which identifier names the product
 //!
@@ -36,14 +41,19 @@
 //! The LicenseArn in each UsageRecord identifies both the product and the specific
 //! agreement."
 //!
-//! * A request that NAMES a `ProductCode` meters against that published product, and an
-//!   unpublished code is `InvalidProductCodeException`.
+//! * A request that NAMES a `ProductCode`, whose records name no license, meters against
+//!   that published product, and an unpublished code is `InvalidProductCodeException`.
 //! * A request that names none, whose records carry `LicenseArn`s, meters against the
 //!   single product those licenses grant — so a set of ARNs that does not resolve to
 //!   one published product, for the customers the records name, inside the licenses'
 //!   activation periods, is `InvalidLicenseException`.
-//! * A request that names neither identifies no product at all: it supplied nothing for the
-//!   member that names one, and is refused as that absent member.
+//! * A request that names BOTH is on the license style and carries a member that style does
+//!   not support: the license already identifies the product, so the request-level member is
+//!   refused as unsupported ([`crate::state::UNSUPPORTED_PRODUCT_CODE_MESSAGE`]) rather than
+//!   resolved. A `ProductCode` submitted EMPTY names no product, so it is not a second
+//!   identifier: such a request is on the license style like one that left the member out.
+//! * A request that names neither identifies no product at all: it named nothing for the
+//!   member that names one, and is refused as that unnamed member.
 //!
 //! A license is the agreement the usage is billed under, so it is part of the ledger's
 //! de-duplication key: one buyer holding two licenses for one product meters under each
@@ -271,27 +281,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is: the request's own `ProductCode` when it carries one (the member's `""`
         // default names no product), otherwise the licenses the records carry.
         let named_product_code = input.product_code.clone().unwrap_or_default();
-        let licensed = named_product_code.is_empty()
-            && input
-                .usage_records
-                .iter()
-                .any(|record| record_license_arn(record).is_some());
+        let license_named = input
+            .usage_records
+            .iter()
+            .any(|record| record_license_arn(record).is_some());
+        let licensed = named_product_code.is_empty() && license_named;
 
         // A `ProductCode` is the REQUEST's own member, so it is resolved before the
         // records are read at all: a batch naming a product nobody published is refused
         // for that, not for what one of its records reports. A request naming NEITHER
-        // identifier supplied nothing for the member that names the product — the
-        // member's `""` default names no product — so it is refused as the absent member
-        // it is rather than as a product code nobody published.
+        // identifier names no product for a member that must name one, so it is refused in
+        // the clause this service states for a member that names nothing — the absent one
+        // where the request carried no `ProductCode`, the too-short one where it submitted
+        // an empty value, because the `""` the model would default to is not a value a
+        // caller sent.
+        //
+        // A request that names BOTH identifies its product twice. The license is the one
+        // that identifies "both the product and the specific agreement", so the
+        // request-level member is the one that is not supported for such a product — and
+        // it is refused as that member, whatever code it carried, before any catalog is
+        // consulted.
         let named_product = if licensed {
             None
         } else {
-            if named_product_code.is_empty() {
-                return Err(BatchMeterUsageError::validation(
-                    crate::service::required_members::absent_required_member(
-                        crate::service::required_members::PRODUCT_CODE_MEMBER,
-                    ),
-                ));
+            if let Some(clause) = crate::service::required_members::member_naming_nothing(
+                crate::service::required_members::PRODUCT_CODE_MEMBER,
+                input.product_code.as_deref(),
+            ) {
+                return Err(BatchMeterUsageError::validation(clause));
+            }
+            if license_named {
+                return Err(BatchMeterUsageErrorModeled::InvalidProductCodeException(
+                    InvalidProductCodeException {
+                        message: Some(
+                            crate::state::UNSUPPORTED_PRODUCT_CODE_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into());
             }
             if !state.products.contains_key(&named_product_code) {
                 return Err(BatchMeterUsageErrorModeled::InvalidProductCodeException(
@@ -319,6 +346,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // declares no error of this operation for a member combination that cannot
             // hold together, so the batch is refused as invalid input.
             let reported = record_quantity(record).map_err(BatchMeterUsageError::validation)?;
+            // Whether the record's allocations are tag sets at all is read off the tags
+            // themselves, before the shares they name are added up: an allocation naming
+            // one key twice carries an invalid tag, which is its own modelled refusal.
+            if let Some(message) = crate::state::allocation_tags_problem(
+                record.usage_allocations.as_deref().unwrap_or_default(),
+            ) {
+                return Err(BatchMeterUsageErrorModeled::InvalidTagException(
+                    InvalidTagException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             // The record's allocations split the record's OWN quantity, so whether they
             // add up is arithmetic among the members it carries: a record whose allocated
             // shares do not sum to what it reported is refused as the allocation failure
@@ -349,17 +389,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
             if record_customer(record).is_none() {
-                return Err(
-                    BatchMeterUsageErrorModeled::InvalidCustomerIdentifierException(
-                        InvalidCustomerIdentifierException {
-                            message: Some(
-                                "Each UsageRecord must identify its customer by CustomerIdentifier or CustomerAWSAccountId"
-                                    .to_string(),
-                            ),
-                        },
-                    )
-                    .into(),
-                );
+                return Err(BatchMeterUsageError::validation(
+                    RECORD_WITHOUT_CUSTOMER,
+                ));
             }
         }
 
@@ -430,9 +462,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default();
 
             // The agreement this record's usage is billed under, for a request that
-            // identified its product by license. A record metered against a named
-            // `ProductCode` is billed under that product, so it carries no agreement of
-            // its own here even when it spells a `LicenseArn`.
+            // identified its product by license. A request that named a `ProductCode`
+            // never reaches here with a license in its records — naming both is refused
+            // above — so a product-identified record carries no agreement of its own.
             let license_arn = if licensed {
                 record_license_arn(&record).map(ToString::to_string)
             } else {
@@ -502,6 +534,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// Why a batch carrying a record that names no customer is refused.
+///
+/// A member combination that identifies nothing the operation needs is a malformed REQUEST,
+/// not a statement about a customer: `UsageRecord$CustomerIdentifier` carries a `""`
+/// `@addedDefault` (so it identifies nobody when empty) and `UsageRecord$CustomerAWSAccountId`
+/// is optional, so a record supplying neither names no buyer at all. It therefore takes this
+/// operation's framework validation refusal — HTTP 400 `ValidationException`, the channel an
+/// absent `@required` member is refused through — and never the modelled
+/// `InvalidCustomerIdentifierException`, which the model reserves for "usage for a
+/// `CustomerIdentifier` that does not exist": an identifier the request PRESENTED that names
+/// no buyer.
+///
+/// `MeterUsage` and `RegisterUsage` declare no customer member at all — they meter for the
+/// account the caller signs as — so the two identifying members, and this refusal, are
+/// `BatchMeterUsage`'s alone.
+const RECORD_WITHOUT_CUSTOMER: &str =
+    "CustomerIdentifier or CustomerAWSAccountId is required in Usage record";
 
 /// The customer a record meters usage for: its `CustomerIdentifier` when it carries a
 /// non-empty one (the member has a `""` default, which identifies nobody), otherwise

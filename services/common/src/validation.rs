@@ -1006,12 +1006,14 @@ pub type DeclaringShapes = &'static [&'static Schema];
 
 /// How a clause states a STRUCTURE inside the value it quotes.
 ///
-/// Both forms are printed by AWS, by different layers: the client SDKs print the members a
-/// request SET, while the server-side validation layer in front of a service prints every
-/// member the shape declares, with one the request left unset as [`UNSET_MEMBER`]. Which one a
-/// service states is a fact about the layer it reproduces, so it is stated beside the other
-/// renderings a service chooses (`crate::submitted_collections::StatedClause`) rather than
-/// picked here.
+/// Every form here is printed by AWS, by a different layer: the client SDKs print the
+/// members a request SET, while the server-side validation layer in front of a service
+/// prints every member the shape declares, with one the request left unset as
+/// [`UNSET_MEMBER`] — over the members of that layer's OWN request type, which for some
+/// services carries a member the public model does not declare and which therefore always
+/// prints unset. Which form a service states is a fact about the layer it reproduces, so it
+/// is stated beside the other renderings a service chooses
+/// (`crate::submitted_collections::StatedClause`) rather than picked here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PrintedStructures {
     /// The members the request SET, in the order the value wrote them.
@@ -1020,6 +1022,13 @@ pub enum PrintedStructures {
     /// Every member the shape DECLARES, in declaration order, with an unset one printed as
     /// [`UNSET_MEMBER`].
     MembersDeclared,
+    /// Every member the shapes this names are PRINTED with, in the order it states them,
+    /// with an unset one printed as [`UNSET_MEMBER`] — for a validation layer whose own
+    /// request type carries a member the public model does not declare, which therefore
+    /// always prints unset. A shape it does not name prints as [`Self::MembersDeclared`]
+    /// prints it, so a service states only the shapes whose printed form its recordings
+    /// show.
+    MembersPrinted(PrintedMembers),
 }
 
 impl PrintedStructures {
@@ -1028,6 +1037,7 @@ impl PrintedStructures {
         match self {
             Self::MembersSubmitted => StructureForm::MembersSet,
             Self::MembersDeclared => StructureForm::EveryMemberDeclared,
+            Self::MembersPrinted(printed) => StructureForm::MembersPrinted(printed),
         }
     }
 }

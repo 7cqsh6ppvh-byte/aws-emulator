@@ -41,9 +41,13 @@ mod quantity;
 /// The granted licenses a license-named metering record resolves its product through.
 mod licenses;
 
+/// Whether the tags one usage allocation carries name its share once each.
+mod allocation_tags;
+
 /// The window a reported usage instant must fall in, for either metering operation.
 mod usage_window;
 
+pub use allocation_tags::*;
 pub use licenses::*;
 pub use quantity::*;
 pub use usage_window::*;
@@ -116,6 +120,18 @@ pub struct Product {
 pub fn invalid_product_code_message(product_code: &str) -> String {
     format!("ProductCode: {product_code} is invalid")
 }
+
+/// What a caller whose `BatchMeterUsage` request names a product code BESIDE the licenses its
+/// records carry is told.
+///
+/// Cited: `BatchMeterUsageRequest$ProductCode` — "ProductCode is required only for legacy
+/// integrations that use CustomerIdentifier. For new integrations using LicenseArn (Concurrent
+/// Agreements), do NOT include ProductCode at the request level. The LicenseArn in each
+/// UsageRecord identifies both the product and the specific agreement." A license names the
+/// product, so the request-level member names nothing the call still needs, and it is the
+/// member that is refused — never the code it carried, which is why no code is interpolated.
+pub const UNSUPPORTED_PRODUCT_CODE_MESSAGE: &str =
+    "ProductCode is not supported for this product. Provide LicenseArn and retry";
 
 /// The key a `RegisterUsage` registration is stored under: the product, the public
 /// key version it registered with, and the caller's nonce (empty when it sent none).

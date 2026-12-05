@@ -297,6 +297,10 @@ pub const MISMATCHED_QUANTITY_TYPE_MESSAGE: &str = "Sum of allocated usage quant
 /// carries no allocations at all allocated nothing, which is not an allocation
 /// problem. The returned text is what the caller needs to fix the request; the error
 /// CODE it is reported under is the modelled `InvalidUsageAllocationsException`.
+///
+/// Whether the tags of ONE allocation name its share once each is the other tag rule, and
+/// it is a different refusal (`InvalidTagException`), so it lives on its own in
+/// [`crate::state::allocation_tags_problem`].
 pub fn allocations_problem(
     allocations: &[UsageAllocation],
     quantity: ReportedQuantity,
