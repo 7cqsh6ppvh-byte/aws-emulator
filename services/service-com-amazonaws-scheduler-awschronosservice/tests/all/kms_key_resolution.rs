@@ -19,6 +19,9 @@
 //! request is signed for, another Region), and along whether KMS holds anything it resolves
 //! to. The row stating no key at all is the control that what refuses a write is the key and
 //! not the member.
+//!
+//! What the key the identifier resolves to has to BE — a symmetric encryption key in a state
+//! that admits cryptographic use — is [`crate::kms_key_kind_and_state`].
 
 use serde_json::{json, Value};
 use service_com_amazonaws_scheduler_awschronosservice::state::kms_key_refusal;
@@ -80,7 +83,10 @@ pub(crate) fn emulator_with_kms(with_kms: bool) -> MultiServiceRouter {
 }
 
 /// One awsJson1_1 call against KMS, addressed to `region`'s endpoint.
-async fn kms(
+///
+/// The ONE KMS call this crate's suites make: the suite about WHICH KMS keys a write admits
+/// ([`crate::kms_key_kind_and_state`]) mints and moves its keys through it too.
+pub(crate) async fn kms(
     router: &MultiServiceRouter,
     region: &str,
     operation: &str,

@@ -94,7 +94,9 @@ pub use dead_letter::RETRY_INTERVAL;
 pub(crate) use ecs_target::ecs_target_violation;
 pub(crate) use event_bridge_target::unapplied_source_violations;
 pub use invocation::{drive_invocation_clock, Invocations};
-pub use kms_key::{kms_key_refusal, kms_key_violation};
+pub use kms_key::{
+    asymmetric_kms_key_refusal, kms_key_refusal, kms_key_violation, unusable_kms_key_refusal,
+};
 pub use occurrence::Occurrences;
 pub use reported_timestamps::to_wire_timestamp;
 pub use schedule_definition::*;

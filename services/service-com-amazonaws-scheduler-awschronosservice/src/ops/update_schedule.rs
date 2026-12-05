@@ -377,8 +377,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An update states the schedule's whole configuration, `KmsKeyArn` included, so
         // the key it names is resolved against KMS exactly as the create resolves it: an
-        // update naming a key this account and Region hold none of is refused before the
-        // stored schedule is touched, so the schedule keeps the key the last accepted
+        // update naming a key this account and Region hold none of, a key whose material is
+        // a key pair, or a key in a state that admits no cryptographic use is refused before
+        // the stored schedule is touched, so the schedule keeps the key the last accepted
         // write left on it. The lookup runs before the store is locked: the guard is not
         // held across an await.
         if let Some(message) =

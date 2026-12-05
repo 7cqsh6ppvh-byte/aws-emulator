@@ -25,7 +25,10 @@
 //! service asks before it stores an encryption configuration it will have to encrypt under. A
 //! caller whose own refusal relays the failed CALL rather than its sentence asks the third
 //! ([`key_lookup_refusal`]), which answers the same judgement with the facts of the answer it
-//! came in.
+//! came in. A service that words its OWN sentence for each way a key fails its rule — the key
+//! is not there, it is in a state that admits no use, it is of a kind no data key can be
+//! generated under — reads the facts themselves ([`described_key`]), which is the one lookup
+//! the existence question is answered from too.
 //!
 //! Ahead of both sits the question that needs no lookup: whether the identifier names anything
 //! KMS has or could ever have had ([`could_name_a_key`]), which a service whose own member
@@ -58,16 +61,25 @@ pub async fn key_is_absent(
     request_region: &str,
     identifier: &str,
 ) -> bool {
-    let Some(client) = endpoint_holding(ctx, request_region, identifier) else {
-        return false;
-    };
-    let error = match client.describe_key().key_id(identifier).send().await {
-        Ok(_) => return false,
-        Err(error) => error,
-    };
-    // `NotFoundException` is the ONE answer that says this account and Region hold no key the
-    // identifier resolves to; a 5xx is about KMS rather than about the key, whatever code
-    // travels with it.
+    matches!(
+        described_key(ctx, request_region, identifier).await,
+        KeyAnswer::Absent
+    )
+}
+
+/// Whether KMS's refusal of a `DescribeKey` SAYS this account and Region hold no key the
+/// identifier resolves to — and the one place an answer nothing can be read from is reported to
+/// an operator.
+///
+/// `NotFoundException` is the ONE answer that says the key is not there; a 5xx is about KMS
+/// rather than about the key, whatever code travels with it.
+fn answered_no_such_key(
+    identifier: &str,
+    error: &::aws_sdk_kms::error::SdkError<
+        ::aws_sdk_kms::operation::describe_key::DescribeKeyError,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+    >,
+) -> bool {
     let about_the_key = error.as_service_error().is_some_and(
         ::aws_sdk_kms::operation::describe_key::DescribeKeyError::is_not_found_exception,
     );
@@ -83,10 +95,126 @@ pub async fn key_is_absent(
     // forge a log line.
     ::tracing::warn!(
         kms_key = ?identifier,
-        error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+        error = %::aws_smithy_types::error::display::DisplayErrorContext(error),
         "KMS gave no answer about this key, so nothing is established about its existence"
     );
     false
+}
+
+/// What KMS stated about one key it RESOLVED: the facts a caller judges the key by, each
+/// exactly as KMS reported it (`KeyMetadata`), and `None` for a member it stated none of —
+/// which establishes nothing and therefore refuses nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DescribedKey {
+    /// The ARN KMS reports the key under (`KeyMetadata$Arn`), which is the key the caller asked
+    /// for however the identifier named it — falling back to that identifier where KMS reported
+    /// no ARN.
+    pub key_arn: String,
+    /// The lifecycle state KMS reports (`KeyMetadata$KeyState`).
+    pub key_state: Option<String>,
+    /// The kind of key material the key holds (`KeyMetadata$KeySpec`).
+    pub key_spec: Option<String>,
+    /// The cryptographic operations the key may be used for (`KeyMetadata$KeyUsage`).
+    pub key_usage: Option<String>,
+}
+
+impl DescribedKey {
+    /// The state KMS reported the key in when that state admits no cryptographic use
+    /// ([`STATES_THAT_ADMIT_NO_USE`]) — and `None` for a usable key, and for a state this
+    /// emulator does not know, which says nothing about the key being unusable.
+    #[must_use]
+    pub fn state_that_admits_no_use(&self) -> Option<&str> {
+        let state = self.key_state.as_deref()?;
+        STATES_THAT_ADMIT_NO_USE.contains(&state).then_some(state)
+    }
+
+    /// Whether KMS reported this key under an ASYMMETRIC key spec ([`ASYMMETRIC_KEY_SPECS`]):
+    /// a key whose material is a key PAIR, so what it performs is public-key cryptography and
+    /// no data key can be generated under it.
+    ///
+    /// Grounded in what KMS ANSWERED: a spec it did not state, and one this emulator does not
+    /// know, decide nothing.
+    #[must_use]
+    pub fn is_asymmetric(&self) -> bool {
+        self.key_spec
+            .as_deref()
+            .is_some_and(|spec| ASYMMETRIC_KEY_SPECS.contains(&spec))
+    }
+
+    /// Whether KMS reported this key as a SYMMETRIC ENCRYPTION key: the one kind a service can
+    /// wrap its data under, since envelope encryption asks the key for a data key and decrypts
+    /// with it ([`SYMMETRIC_ENCRYPTION_KEY_SPEC`] under `ENCRYPT_DECRYPT`).
+    ///
+    /// Grounded in what KMS ANSWERED, the other way round from [`is_asymmetric`](Self::is_asymmetric):
+    /// a fact KMS stated none of is not read as evidence that the key is the wrong kind, so a
+    /// metadata answer carrying neither member reports `true`.
+    #[must_use]
+    pub fn is_symmetric_encryption(&self) -> bool {
+        let right_spec = self
+            .key_spec
+            .as_deref()
+            .is_none_or(|spec| spec == SYMMETRIC_ENCRYPTION_KEY_SPEC);
+        let right_usage = self.key_usage.as_deref().is_none_or(|usage| {
+            usage == ::aws_sdk_kms::types::KeyUsageType::EncryptDecrypt.as_str()
+        });
+        right_spec && right_usage
+    }
+}
+
+/// What KMS answered when asked to describe one key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyAnswer {
+    /// KMS resolved the identifier and stated these facts about the key.
+    Described(DescribedKey),
+    /// KMS answered that this account and Region hold no key the identifier resolves to.
+    Absent,
+    /// KMS stated nothing about the key itself. Not a negative, so not a refusal.
+    Unknown,
+}
+
+/// Ask KMS to describe the key `identifier` names, as the facts a caller judges it by.
+///
+/// The ONE lookup every question in this module is answered from: `DescribeKey` resolves every
+/// form a key identifier takes (a key id, a key ARN, an alias name, an alias ARN) and reports
+/// the key's ARN — what a refusal names — beside the state it is in and the kind of key it is.
+///
+/// The same reading of the identifier, in the same Region, as every other question here
+/// ([`endpoint_holding`]): the empty identifier, a key of another account and a Region that
+/// would name an authority the caller chose are all [`KeyAnswer::Unknown`], and a key named by
+/// an ARN is resolved in the Region THAT ARN names. Only KMS's own "no such key" answer is a
+/// definite negative; see the module docs for why everything else establishes nothing.
+///
+/// A READ: it asks and judges, and changes nothing in KMS.
+pub async fn described_key(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    request_region: &str,
+    identifier: &str,
+) -> KeyAnswer {
+    let Some(client) = endpoint_holding(ctx, request_region, identifier) else {
+        return KeyAnswer::Unknown;
+    };
+    match client.describe_key().key_id(identifier).send().await {
+        Ok(answer) => match answer.key_metadata() {
+            Some(metadata) => KeyAnswer::Described(DescribedKey {
+                key_arn: metadata
+                    .arn()
+                    .map_or_else(|| identifier.to_string(), str::to_string),
+                key_state: metadata
+                    .key_state()
+                    .map(|state| state.as_str().to_string()),
+                key_spec: metadata.key_spec().map(|spec| spec.as_str().to_string()),
+                key_usage: metadata.key_usage().map(|usage| usage.as_str().to_string()),
+            }),
+            None => KeyAnswer::Unknown,
+        },
+        Err(error) => {
+            if answered_no_such_key(identifier, &error) {
+                KeyAnswer::Absent
+            } else {
+                KeyAnswer::Unknown
+            }
+        }
+    }
 }
 
 /// The KMS endpoint the key `identifier` names is held by, as a client to ask about it — and
@@ -231,6 +359,38 @@ pub const STATES_THAT_ADMIT_NO_USE: &[&str] = &[
     "PendingReplicaDeletion",
     "Unavailable",
     "Updating",
+];
+
+/// The `KeySpec` of a SYMMETRIC ENCRYPTION KMS key: the one kind of key a service can wrap its
+/// data under, because envelope encryption asks the key for a data key and decrypts with it
+/// (source: `smithy_query(query="shape",shape="KeySpec")` of the key service's model).
+pub const SYMMETRIC_ENCRYPTION_KEY_SPEC: &str = "SYMMETRIC_DEFAULT";
+
+/// The `KeySpec` values whose key material is a key PAIR — the ASYMMETRIC KMS keys, whose
+/// public half performs encryption, verification or key establishment outside KMS, so no data
+/// key is ever generated under one (source: `smithy_query(query="shape",shape="KeySpec")` of
+/// the key service's model lists these beside [`SYMMETRIC_ENCRYPTION_KEY_SPEC`] and the
+/// `HMAC_*` specs of a MAC key).
+///
+/// Named rather than taken as "anything but the symmetric encryption spec", so neither a spec
+/// this emulator does not know nor an HMAC key — a SYMMETRIC key that authenticates rather than
+/// encrypts — is read as asymmetric.
+pub const ASYMMETRIC_KEY_SPECS: &[&str] = &[
+    "RSA_2048",
+    "RSA_3072",
+    "RSA_4096",
+    "ECC_NIST_P256",
+    "ECC_NIST_P384",
+    "ECC_NIST_P521",
+    "ECC_NIST_EDWARDS25519",
+    "ECC_SECG_P256K1",
+    "SM2",
+    "ML_DSA_44",
+    "ML_DSA_65",
+    "ML_DSA_87",
+    "ML_KEM_512",
+    "ML_KEM_768",
+    "ML_KEM_1024",
 ];
 
 /// Why the key an identifier names cannot be used, as KMS states it — and `None` where nothing
@@ -398,7 +558,11 @@ pub fn key_state_sentence(key_arn: &str, key_state: &str) -> String {
 
 /// A `KeyState` value as prose: its camel-case words, lowercased and separated by spaces, so a
 /// state is worded the same way without a case for it.
-fn key_state_prose(key_state: &str) -> String {
+///
+/// Public because a service that words its OWN sentence about the state KMS reported — rather
+/// than carrying KMS's ([`key_state_sentence`]) — still states that state as the same words.
+#[must_use]
+pub fn key_state_prose(key_state: &str) -> String {
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
     for letter in key_state.chars() {
@@ -594,6 +758,154 @@ mod tests {
                 state != STATE_ENABLED,
                 "case {state:?}: expected admits-no-use {}, got {admits_no_use}",
                 state != STATE_ENABLED
+            );
+        }
+    }
+
+    /// RULE: a key KMS described is read as asymmetric exactly where its spec's material is a
+    /// key PAIR, and as a symmetric encryption key exactly where its spec is the symmetric
+    /// encryption one under the encrypt-and-decrypt usage.
+    ///
+    /// The rows are EVERY value of the key service's `KeySpec` enum
+    /// (`smithy_query(query="shape",shape="KeySpec")`), so each spec is read as exactly one
+    /// kind — key pair, MAC key or symmetric encryption key — and no spec is left unclassified.
+    #[test]
+    fn every_key_spec_is_read_as_one_kind_of_key() {
+        // (the spec, whether its material is a key pair)
+        let rows: [(&str, bool); 20] = [
+            ("SYMMETRIC_DEFAULT", false),
+            ("HMAC_224", false),
+            ("HMAC_256", false),
+            ("HMAC_384", false),
+            ("HMAC_512", false),
+            ("RSA_2048", true),
+            ("RSA_3072", true),
+            ("RSA_4096", true),
+            ("ECC_NIST_P256", true),
+            ("ECC_NIST_P384", true),
+            ("ECC_NIST_P521", true),
+            ("ECC_NIST_EDWARDS25519", true),
+            ("ECC_SECG_P256K1", true),
+            ("SM2", true),
+            ("ML_DSA_44", true),
+            ("ML_DSA_65", true),
+            ("ML_DSA_87", true),
+            ("ML_KEM_512", true),
+            ("ML_KEM_768", true),
+            ("ML_KEM_1024", true),
+        ];
+        for (spec, key_pair) in rows {
+            let described = DescribedKey {
+                key_arn: "arn:aws:kms:us-west-2:000000000000:key/a-key".to_string(),
+                key_state: Some(STATE_ENABLED.to_string()),
+                key_spec: Some(spec.to_string()),
+                key_usage: Some("ENCRYPT_DECRYPT".to_string()),
+            };
+            let asymmetric = described.is_asymmetric();
+            assert_eq!(
+                asymmetric, key_pair,
+                "case {spec:?}: expected asymmetric={key_pair}, got {asymmetric}"
+            );
+            let symmetric_encryption = described.is_symmetric_encryption();
+            assert_eq!(
+                symmetric_encryption,
+                spec == SYMMETRIC_ENCRYPTION_KEY_SPEC,
+                "case {spec:?}: expected symmetric-encryption={}, got {symmetric_encryption}",
+                spec == SYMMETRIC_ENCRYPTION_KEY_SPEC
+            );
+        }
+    }
+
+    /// RULE: a usage other than encrypt-and-decrypt is not a symmetric encryption key's, and a
+    /// fact KMS stated none of decides nothing — so a described key carrying neither member is
+    /// not read as the wrong kind.
+    #[test]
+    fn a_usage_other_than_encryption_is_not_a_symmetric_encryption_key() {
+        let described = |spec: Option<&str>, usage: Option<&str>| DescribedKey {
+            key_arn: "arn:aws:kms:us-west-2:000000000000:key/a-key".to_string(),
+            key_state: None,
+            key_spec: spec.map(str::to_string),
+            key_usage: usage.map(str::to_string),
+        };
+        // (case, the spec KMS stated, the usage it stated, whether that is a key a data key can
+        // be generated under). Every value of the key service's `KeyUsageType` enum
+        // (`smithy_query(query="shape",shape="KeyUsageType")`) appears.
+        let rows: [(&str, Option<&str>, Option<&str>, bool); 7] = [
+            (
+                "the symmetric encryption key",
+                Some("SYMMETRIC_DEFAULT"),
+                Some("ENCRYPT_DECRYPT"),
+                true,
+            ),
+            (
+                "a MAC key",
+                Some("HMAC_256"),
+                Some("GENERATE_VERIFY_MAC"),
+                false,
+            ),
+            (
+                "a signing key pair",
+                Some("RSA_4096"),
+                Some("SIGN_VERIFY"),
+                false,
+            ),
+            (
+                "a key-agreement key pair",
+                Some("ECC_NIST_P384"),
+                Some("KEY_AGREEMENT"),
+                false,
+            ),
+            (
+                "an encapsulation key pair",
+                Some("ML_KEM_768"),
+                Some("ENCAPSULATE_DECAPSULATE"),
+                false,
+            ),
+            ("a key KMS stated no facts about", None, None, true),
+            (
+                "a key KMS stated only the spec of",
+                Some("SYMMETRIC_DEFAULT"),
+                None,
+                true,
+            ),
+        ];
+        for (case, spec, usage, expected) in rows {
+            let symmetric_encryption = described(spec, usage).is_symmetric_encryption();
+            assert_eq!(
+                symmetric_encryption, expected,
+                "case {case:?}: expected symmetric-encryption={expected}, got \
+                 {symmetric_encryption}"
+            );
+        }
+    }
+
+    /// RULE: the state a refusal is grounded in is the one KMS reported, and only where that
+    /// state admits no cryptographic use; a state this emulator does not know grounds nothing.
+    #[test]
+    fn the_state_that_admits_no_use_is_the_one_kms_reported() {
+        // (case, the state KMS stated, the state a refusal names)
+        let rows: [(&str, Option<&str>, Option<&str>); 5] = [
+            ("an enabled key", Some("Enabled"), None),
+            ("a disabled key", Some("Disabled"), Some("Disabled")),
+            (
+                "a key whose deletion is scheduled",
+                Some("PendingDeletion"),
+                Some("PendingDeletion"),
+            ),
+            ("a state this emulator does not know", Some("Rotating"), None),
+            ("a key KMS stated no state for", None, None),
+        ];
+        for (case, state, expected) in rows {
+            let described = DescribedKey {
+                key_arn: "arn:aws:kms:us-west-2:000000000000:key/a-key".to_string(),
+                key_state: state.map(str::to_string),
+                key_spec: Some(SYMMETRIC_ENCRYPTION_KEY_SPEC.to_string()),
+                key_usage: Some("ENCRYPT_DECRYPT".to_string()),
+            };
+            let reported = described.state_that_admits_no_use();
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {expected:?}, got {reported:?}"
             );
         }
     }
