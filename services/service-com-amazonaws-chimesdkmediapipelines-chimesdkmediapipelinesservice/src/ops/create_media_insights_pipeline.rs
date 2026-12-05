@@ -4,7 +4,11 @@
 //! Creates a media insights pipeline against a stored media insights pipeline
 //! CONFIGURATION and persists it: the pipeline is minted with its own id and ARN, starts
 //! in the non-terminal `Initializing` status the clock moves to `InProgress`, and a
-//! configuration ARN the store does not hold is the modelled 404 `NotFoundException`.
+//! configuration ARN the store does not hold is the modelled 404 `NotFoundException` — as is a
+//! Kinesis Video Streams source stream that service holds nothing under
+//! ([`crate::state::source_stream`]). A configuration running voice analytics with neither a
+//! transcription processor nor a recording sink is the modelled 400 `BadRequestException`
+//! ([`crate::state::voice_analytics_is_unpaired`]).
 //!
 //! ## Shape of an operation
 //!
@@ -183,6 +187,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+
+        // A media insights pipeline INGESTS from the Kinesis Video Streams the runtime
+        // configurations name, so a stream that service holds none of is one of the "resources
+        // in the request" this operation's 404 is about. Every named ARN is resolved where
+        // Kinesis Video Streams holds it — at most the four the two members' modelled lists
+        // allow (`crate::state::source_stream::MAX_NAMED_STREAMS`), one after another, and
+        // before the store is locked, so a refused start leaves no pipeline behind — and only
+        // that service's own answer refuses one (`crate::state::source_stream`).
+        if let Some(absent) = crate::state::source_stream::absent_source_stream(
+            ctx,
+            &region,
+            input.kinesis_video_stream_source_runtime_configuration.as_ref(),
+            input
+                .kinesis_video_stream_recording_source_runtime_configuration
+                .as_ref(),
+        )
+        .await
+        {
+            ::tracing::debug!(
+                stream_arn = ?absent,
+                "a media insights pipeline start named a video stream Kinesis Video Streams \
+                 holds none under"
+            );
+            return Err(CreateMediaInsightsPipelineErrorModeled::NotFoundException(
+                crate::state::not_found(),
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // Idempotent replay: the same `ClientRequestToken` answers with the pipeline the
@@ -198,10 +232,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A pipeline runs the elements of a stored configuration, so one whose
         // configuration the store does not hold names a resource that does not exist.
         // Taken from the STORED record, so the pipeline reports the configuration's own
-        // ARN rather than whichever of its two identifying forms the request carried.
-        let Some(configuration_arn) = store
+        // ARN rather than whichever of its two identifying forms the request carried — and
+        // the ELEMENT SET the pipeline would run is read from that same record, because what
+        // a start is refused for is the composition the configuration holds now.
+        let Some((configuration_arn, voice_analytics_is_unpaired)) = store
             .insights_configuration(&input.media_insights_pipeline_configuration_arn)
-            .map(|configuration| configuration.arn.clone())
+            .map(|configuration| {
+                (
+                    configuration.arn.clone(),
+                    crate::state::voice_analytics_is_unpaired(&configuration.elements),
+                )
+            })
         else {
             return Err(CreateMediaInsightsPipelineErrorModeled::NotFoundException(
                 crate::state::not_found(),
@@ -209,11 +250,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Voice analytics is computed over the call a transcription processor segments or a
+        // recording sink captures, so a configuration running it with neither describes
+        // insights that could never be delivered: the start is refused as the input-restriction
+        // failure it is, before anything is minted. The configuration itself stays as it is —
+        // it is created and read like any other.
+        if voice_analytics_is_unpaired {
+            return Err(CreateMediaInsightsPipelineErrorModeled::BadRequestException(
+                crate::state::bad_request(crate::state::VOICE_ANALYTICS_UNPAIRED_MESSAGE),
+            )
+            .into());
+        }
+
         let media_pipeline_id = store.mint_media_pipeline_id();
-        let media_pipeline_arn = crate::state::media_pipeline_arn(
-            &crate::state::request_region(ctx.parts()),
-            &media_pipeline_id,
-        );
+        let media_pipeline_arn =
+            crate::state::media_pipeline_arn(&region, &media_pipeline_id);
         let pipeline = crate::state::InsightsPipeline {
             // Replaced by the store, which owns the creation sequence.
             seq: 0,

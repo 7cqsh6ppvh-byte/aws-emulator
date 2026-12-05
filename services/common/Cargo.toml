@@ -75,6 +75,11 @@ aws-sdk-xray = { version = "1", default-features = false }
 # needed — the emulator supplies the transport, so the SDK's own HTTPS stack and runtime
 # are left out and the client can reach nothing off this process.
 aws-sdk-kinesis = { version = "1", default-features = false }
+# `kinesis_video_client`: the in-process Kinesis Video Streams client a service RESOLVING a
+# caller-supplied video-stream ARN asks `DescribeStream` through — whether that control plane
+# holds the stream a media source names — built once here for every such service, with the same
+# features left out for the same reason.
+aws-sdk-kinesisvideo = { version = "1", default-features = false }
 # `sqs_client`: the in-process Amazon SQS client a service DELIVERING a message sends through,
 # built once here for the same reason and with the same features left out, so it too can reach
 # nothing off this process.

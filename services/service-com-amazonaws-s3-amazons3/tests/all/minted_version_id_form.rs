@@ -34,6 +34,7 @@
 use std::collections::BTreeSet;
 
 use super::bucket_lifecycle::{router, Answer};
+use super::copy_source_url_encoding::copy_source_header;
 use super::object_and_tagging_roundtrip::{bucket, get_object, put_object, text};
 use super::object_versioning::{delete_object, set_versioning};
 
@@ -154,7 +155,7 @@ async fn every_minted_version_id_is_written_in_the_published_form() {
                 name,
                 &destination,
                 b"",
-                &[("x-amz-copy-source", &format!("/{name}/{key}"))],
+                &[("x-amz-copy-source", &copy_source_header(name, key))],
             )
             .await;
             assert_eq!(

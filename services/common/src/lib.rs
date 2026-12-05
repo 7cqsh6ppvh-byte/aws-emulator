@@ -721,6 +721,10 @@ pub mod iot_mqtt_broker;
 /// through, so that hop — and the fact that it opens no socket — is configured once rather
 /// than per service.
 pub mod kinesis_client;
+/// The ONE construction of the in-process Kinesis Video Streams client a service RESOLVES a
+/// caller-supplied video-stream ARN through — whether that control plane holds the stream the
+/// ARN names — built once here for every service pointed at one.
+pub mod kinesis_video_client;
 /// The ONE reading of a caller-supplied AWS KMS key identifier — whether this account and
 /// Region hold a key it resolves to — for every service that resolves such a value before it
 /// stores an encryption configuration.

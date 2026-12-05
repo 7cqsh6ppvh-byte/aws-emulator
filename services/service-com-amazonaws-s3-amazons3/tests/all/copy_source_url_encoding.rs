@@ -374,3 +374,23 @@ async fn a_version_qualified_copy_source_decodes_its_key_the_same_way() {
 fn percent_encoded_path(key: &str) -> String {
     key.replace(' ', "%20")
 }
+
+/// The `x-amz-copy-source` value naming `key` in `bucket`, for a suite whose keys are written
+/// as the text a request line carries rather than as hand-spelled escapes.
+///
+/// The member's value "must be URL-encoded"
+/// (`smithy_query(query="doc",shape="CopyObjectRequest",member="CopySource")`) and an HTTP
+/// header carries visible ASCII only, so the bytes a header cannot carry — the UTF-8 of a
+/// non-ASCII name, and the controls — are written as the escapes a client writes them as, by
+/// the crate this workspace percent-encodes with. Every byte a header CAN carry is passed
+/// through, so a key already spelling an escape (`april%20report.jpg`) is not escaped twice
+/// and a row that spells its own escapes keeps spelling them.
+///
+/// `pub(crate)`: the minted-version-id suite copies the same keys it writes, and must spell
+/// this value the one way rather than its own.
+pub(crate) fn copy_source_header(bucket: &str, key: &str) -> String {
+    format!(
+        "/{bucket}/{}",
+        ::percent_encoding::utf8_percent_encode(key, ::percent_encoding::CONTROLS)
+    )
+}

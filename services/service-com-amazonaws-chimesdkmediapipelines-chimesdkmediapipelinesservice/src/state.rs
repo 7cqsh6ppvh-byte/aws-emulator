@@ -50,6 +50,12 @@ use crate::ops::types::{
 /// It reaches another service, so it lives beside the store rather than in it.
 pub mod sink_bucket;
 
+/// The SOURCE STREAM resolution `CreateMediaInsightsPipeline` makes before it starts a
+/// pipeline: whether this emulator's Kinesis Video Streams holds the streams the runtime
+/// configuration names. It reaches another service, so it lives beside the store rather than in
+/// it.
+pub mod source_stream;
+
 /// The `MediaPipelineStatus` value a freshly created pipeline carries.
 /// From `smithy_query(query="shape", shape="MediaPipelineStatus")`:
 /// `Initializing | InProgress | Failed | Stopping | Stopped | Paused | NotStarted`.
@@ -668,6 +674,58 @@ pub fn duplicate_transcribe_processors(
         .filter(|element| TRANSCRIBE_PROCESSOR_TYPES.contains(&element.r#type.as_str()))
         .count()
         > MAX_TRANSCRIBE_PROCESSORS
+}
+
+/// The `MediaInsightsPipelineConfigurationElementType` value that names the VOICE ANALYTICS
+/// processor — the element whose insights (speaker search, voice tone analysis) are delivered
+/// per call rather than per utterance.
+///
+/// Source: `smithy_query(query="shape",
+/// shape="MediaInsightsPipelineConfigurationElementType")` — `VoiceAnalyticsProcessor` of
+/// `AmazonTranscribeCallAnalyticsProcessor | VoiceAnalyticsProcessor |
+/// AmazonTranscribeProcessor | KinesisDataStreamSink | LambdaFunctionSink | SqsQueueSink |
+/// SnsTopicSink | S3RecordingSink | VoiceEnhancementSink`.
+pub const VOICE_ANALYTICS_PROCESSOR_TYPE: &str = "VoiceAnalyticsProcessor";
+
+/// The `MediaInsightsPipelineConfigurationElementType` values that name a RECORDING SINK: the
+/// sink that writes the call's own media, as opposed to the sinks that carry the insights
+/// computed from it (the data stream, queue, topic and function sinks).
+///
+/// Source: the same enum [`VOICE_ANALYTICS_PROCESSOR_TYPE`] cites — `S3RecordingSink`.
+pub const RECORDING_SINK_TYPES: [&str; 1] = ["S3RecordingSink"];
+
+/// The `message` a start whose configuration runs voice analytics with neither a transcription
+/// processor nor a recording sink is refused with.
+///
+/// The model carries no text for it, so this is RECORDED behaviour: a fixed string with no
+/// variable parts — it names neither the configuration nor the element that is missing.
+pub const VOICE_ANALYTICS_UNPAIRED_MESSAGE: &str =
+    "Voice Analytics without a Transcribe processor or a recording sink are not allowed";
+
+/// Whether `elements` runs VOICE ANALYTICS without anything to pair it with: a
+/// `VoiceAnalyticsProcessor` element and neither a transcription processor
+/// ([`TRANSCRIBE_PROCESSOR_TYPES`], either of the two) nor a recording sink
+/// ([`RECORDING_SINK_TYPES`]).
+///
+/// Voice analytics is computed over the call a transcription processor segments or a recording
+/// sink captures, so a configuration carrying the processor alone — whichever insight sinks sit
+/// beside it — describes work that could never be delivered. Judged over each element's `Type`,
+/// the member that names what an element IS, so the rule holds however the elements are ordered
+/// and an element carrying a configuration under another type is judged as the type it declares.
+///
+/// `false` for a configuration with no voice-analytics processor at all: the pairing is only
+/// required of the element that needs it.
+pub fn voice_analytics_is_unpaired(
+    elements: &[MediaInsightsPipelineConfigurationElement],
+) -> bool {
+    let runs_voice_analytics = elements
+        .iter()
+        .any(|element| element.r#type == VOICE_ANALYTICS_PROCESSOR_TYPE);
+    let paired = elements.iter().any(|element| {
+        TRANSCRIBE_PROCESSOR_TYPES.contains(&element.r#type.as_str())
+            || RECORDING_SINK_TYPES.contains(&element.r#type.as_str())
+    });
+    runs_voice_analytics && !paired
 }
 
 /// The `message` a configuration naming a role this account's IAM holds nothing under is
