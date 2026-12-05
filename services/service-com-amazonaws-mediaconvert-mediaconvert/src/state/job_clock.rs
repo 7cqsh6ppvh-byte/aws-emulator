@@ -212,6 +212,12 @@ pub fn drive_job_clock<Eng: Send + Sync + 'static>(
     let Some(state) = super::service_state(&**engine) else {
         return;
     };
+    // What this store's due moves owe is also handed over by whoever SERVES the consumer
+    // that waits for it, so this records HOW before it starts a pump of its own
+    // ([`super::record_owed_job_events`]): a client watching the queue an EventBridge rule
+    // delivers to calls Amazon SQS and nothing else, so the request that reads that queue is
+    // the other thing that can materialise what the clock has already made due.
+    super::record_owed_job_events(engine, region);
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         return;
     };
