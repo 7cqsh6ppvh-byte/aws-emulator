@@ -341,8 +341,10 @@ async fn every_destination_type_publishes_the_renderings_it_can_store() {
                 "case {case}: the raw record is published only where a delivery streams records, got {formats:?}"
             );
             assert!(
-                formats.contains(&PER_RECORD_FORMATS[0].to_string()),
-                "case {case}: a destination that receives records takes the record as the delivered line, got {formats:?}"
+                formats.contains(&PER_RECORD_FORMATS[0].to_string())
+                    || formats.contains(&PER_RECORD_FORMATS[1].to_string()),
+                "case {case}: a destination that receives records takes the record as one of the \
+                 per-record renderings, got {formats:?}"
             );
         }
     }
@@ -369,7 +371,7 @@ async fn the_envelope_fields_a_delivery_may_not_drop_are_published_per_sender() 
         (
             "aidevops",
             "APPLICATION_LOGS",
-            "agent-space",
+            "subscription",
             &["resource_arn", "event_timestamp"],
         ),
         (

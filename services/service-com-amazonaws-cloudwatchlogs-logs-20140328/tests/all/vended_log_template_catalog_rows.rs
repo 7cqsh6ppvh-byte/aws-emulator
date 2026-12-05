@@ -299,7 +299,7 @@ async fn the_default_record_fields_are_the_allowed_fields_a_delivery_carries_by_
     let logs = Logs::new();
 
     // (service, log type, resource type, the default record field list the catalogue publishes)
-    let cases: [(&str, &str, &str, &[&str]); 8] = [
+    let cases: [(&str, &str, &str, &[&str]); 9] = [
         // A generic vended-log envelope: the record's own timestamp and the sending resource's
         // bare id are allowed without being delivered by default.
         (
@@ -414,9 +414,9 @@ async fn the_default_record_fields_are_the_allowed_fields_a_delivery_carries_by_
                 "level",
             ],
         ),
-        // An AgentCore record: the vended-log envelope the resource attributes it with,
-        // followed by the OpenTelemetry log record it envelopes. The record's own `timestamp`
-        // and the bare `resource_id` are allowed without being delivered by default.
+        // An AgentCore record: the vended-log envelope the resource attributes it with, the
+        // request it answered, then the OpenTelemetry log record it envelopes. The record's own
+        // `timestamp` and the bare `resource_id` are allowed without being delivered by default.
         (
             "bedrock-agentcore",
             "APPLICATION_LOGS",
@@ -424,15 +424,17 @@ async fn the_default_record_fields_are_the_allowed_fields_a_delivery_carries_by_
             &[
                 "resource_arn",
                 "event_timestamp",
-                "account_id",
                 "request_id",
-                "session_id",
-                "span_id",
+                "operation_name",
+                "operation_type",
+                "start_time",
+                "end_time",
+                "duration_ms",
+                "account_id",
+                "request",
+                "response",
                 "trace_id",
-                "service_name",
-                "operation",
-                "request_payload",
-                "response_payload",
+                "span_id",
                 "resource",
                 "attributes",
                 "timeUnixNano",
@@ -458,13 +460,51 @@ async fn the_default_record_fields_are_the_allowed_fields_a_delivery_carries_by_
                 "eventType",
                 "sessionType",
                 "requestId",
+                "eventDescription",
                 "sessionId",
-                "playbackConfigurationName",
+                "vodVastResponseTimeOffset",
+                "adsRequestUrl",
+                "adMarkers",
+                "segmentationUpid",
+                "segmentationTypeId",
+                "originalTargetUrl",
+                "updatedTargetUrl",
+                "rawAdsRequest",
+                "rawAdsRequestIndex",
+                "rawAdsResponse",
+                "rawAdsResponseIndex",
+                "avail",
                 "vastResponse",
-                "vastAds",
-                "adBreaks",
+                "vastAd",
+                "vodCreativeOffsets",
+                "requestHeaders",
                 "beaconInfo",
-                "trackingEvents",
+                "adBreakCorrelationId",
+                "prefetchScheduleName",
+                "eventId",
+                "functionId",
+                "executionTimeMs",
+                "functionType",
+                "status",
+                "errorType",
+                "error",
+                "additionalInfo",
+                "cause",
+            ],
+        ),
+        // A record whose own named fields carry a NESTED DOCUMENT: everything but the record's
+        // own ingestion timestamp is mandatory, so a delivery that names no fields carries them
+        // all.
+        (
+            "ecs",
+            "ACTION_LOGS",
+            "cluster",
+            &[
+                "resourceArn",
+                "actionSourceId",
+                "logLevel",
+                "eventTimestamp",
+                "detail",
             ],
         ),
     ];

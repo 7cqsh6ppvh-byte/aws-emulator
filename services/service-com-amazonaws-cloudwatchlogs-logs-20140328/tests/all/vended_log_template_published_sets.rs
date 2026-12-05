@@ -131,8 +131,9 @@ const SENDERS: &[Sender] = &[
         ],
         does_not_send: &["ACCESS_LOGS", TRACE_LOG_TYPE],
     },
-    // A sender of eleven log types: the four Amazon EKS Auto Mode logs and the seven capability
-    // logs the `logType` member's catalogue names.
+    // A sender of four log types from its CLUSTER: the Amazon EKS Auto Mode logs the `logType`
+    // member's catalogue names. The capability logs are sent by the capability that writes them,
+    // so each is a sender of its own below.
     Sender {
         service: "eks",
         resource_type: "cluster",
@@ -141,15 +142,70 @@ const SENDERS: &[Sender] = &[
             "AUTO_MODE_BLOCK_STORAGE_LOGS",
             "AUTO_MODE_COMPUTE_LOGS",
             "AUTO_MODE_IPAM_LOGS",
-            "EKS_CAPABILITY_ACK_LOGS",
+        ],
+        does_not_send: &[
+            "ACTION_LOGS",
+            "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
+            TRACE_LOG_TYPE,
+        ],
+    },
+    // The five Argo CD capability logs the `logType` member's catalogue names, sent by that
+    // capability of a cluster rather than by the cluster itself.
+    Sender {
+        service: "eks",
+        resource_type: "argocd",
+        sends: &[
+            "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
             "EKS_CAPABILITY_ARGOCD_APPLICATION_LOGS",
             "EKS_CAPABILITY_ARGOCD_APPLICATIONSET_LOGS",
-            "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
             "EKS_CAPABILITY_ARGOCD_REPOSERVER_LOGS",
             "EKS_CAPABILITY_ARGOCD_SERVER_LOGS",
+        ],
+        does_not_send: &[
+            "AUTO_MODE_LOAD_BALANCING_LOGS",
+            "EKS_CAPABILITY_ACK_LOGS",
             "EKS_CAPABILITY_KRO_LOGS",
         ],
-        does_not_send: &["ACTION_LOGS", TRACE_LOG_TYPE],
+    },
+    Sender {
+        service: "eks",
+        resource_type: "ack",
+        sends: &["EKS_CAPABILITY_ACK_LOGS"],
+        does_not_send: &[
+            "EKS_CAPABILITY_KRO_LOGS",
+            "AUTO_MODE_COMPUTE_LOGS",
+            TRACE_LOG_TYPE,
+        ],
+    },
+    Sender {
+        service: "eks",
+        resource_type: "kro",
+        sends: &["EKS_CAPABILITY_KRO_LOGS"],
+        does_not_send: &[
+            "EKS_CAPABILITY_ACK_LOGS",
+            "AUTO_MODE_IPAM_LOGS",
+            TRACE_LOG_TYPE,
+        ],
+    },
+    // A sender of ONE log type whose record carries a nested document: "For Amazon ECS, the
+    // valid value is ACTION_LOGS."
+    Sender {
+        service: "ecs",
+        resource_type: "cluster",
+        sends: &["ACTION_LOGS"],
+        does_not_send: &[
+            "APPLICATION_LOGS",
+            "AUTO_MODE_COMPUTE_LOGS",
+            TRACE_LOG_TYPE,
+        ],
+    },
+    // A sender of ONE log type from each of two kinds of resource: "For DevOps Agent, the valid
+    // value is APPLICATION_LOGS."
+    Sender {
+        service: "aidevops",
+        resource_type: "subscription",
+        sends: &["APPLICATION_LOGS"],
+        does_not_send: &["EVENT_LOGS", "ACTION_LOGS", TRACE_LOG_TYPE],
     },
     // A sender of ONE log type: "For Amazon CodeWhisperer, the valid value is EVENT_LOGS."
     Sender {
@@ -556,10 +612,11 @@ async fn a_senders_own_record_and_object_layout_are_reported_as_it_publishes_the
             ],
             None,
         ),
-        // The other kind of resource the same service sends those logs from publishes the same
-        // record, so the rule is about the sender rather than one row of it.
+        // The OTHER kind of resource the same service sends those logs from publishes the same
+        // record with its OWN name in it, so the rule is about what the sender names the
+        // resource the records belong to rather than about one row of it.
         (
-            "the same record from the other kind of resource that sends it",
+            "the other kind of resource that sends those logs names itself",
             "events",
             "event-bus",
             "ERROR_LOGS",
@@ -567,7 +624,7 @@ async fn a_senders_own_record_and_object_layout_are_reported_as_it_publishes_the
                 ("timestamp", false),
                 ("resource_arn", false),
                 ("message_timestamp_ms", false),
-                ("subscriber_name", false),
+                ("event_bus_name", false),
                 ("request_id", false),
                 ("event_id", false),
                 ("invocation_id", false),
@@ -579,7 +636,7 @@ async fn a_senders_own_record_and_object_layout_are_reported_as_it_publishes_the
             &[
                 "resource_arn",
                 "message_timestamp_ms",
-                "subscriber_name",
+                "event_bus_name",
                 "request_id",
                 "event_id",
                 "invocation_id",

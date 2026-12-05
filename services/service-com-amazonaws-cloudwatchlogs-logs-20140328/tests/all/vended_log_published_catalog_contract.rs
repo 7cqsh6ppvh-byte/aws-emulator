@@ -239,7 +239,7 @@ const RECORDS: &[Record] = &[
         label: "an EKS capability log",
         service: "eks",
         log_type: "EKS_CAPABILITY_KRO_LOGS",
-        resource_type: "cluster",
+        resource_type: "kro",
         fields: &[
             ("resource_arn", true),
             ("event_timestamp", true),
@@ -271,7 +271,7 @@ const RECORDS: &[Record] = &[
             ("timestamp", false),
             ("resource_arn", false),
             ("message_timestamp_ms", false),
-            ("subscriber_name", false),
+            ("event_bus_name", false),
             ("request_id", false),
             ("event_id", false),
             ("invocation_id", false),

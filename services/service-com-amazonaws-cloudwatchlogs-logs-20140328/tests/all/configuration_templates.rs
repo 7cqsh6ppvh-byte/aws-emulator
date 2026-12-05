@@ -53,6 +53,12 @@ const OUTPUT_FORMATS: [&str; 5] = ["json", "parquet", "plain", "raw", "w3c"];
 const DOCUMENT_RECORD_SOURCES: [(&str, &str); 1] = [("securityhub", "SECURITY_FINDING_LOGS")];
 const DOCUMENT_RECORD_FORMAT: &str = "plain";
 
+/// The log sources whose record carries a NESTED DOCUMENT among its named fields — (service, log
+/// type) — and the one rendering such a record is on offer in: the record as a structured
+/// document, because no delimited line and no column of a file can carry that document.
+const STRUCTURED_RECORD_SOURCES: [(&str, &str); 1] = [("ecs", "ACTION_LOGS")];
+const STRUCTURED_RECORD_FORMAT: &str = "json";
+
 /// The `logType` of a source that sends traces rather than log records, as the `logType`
 /// member's own catalogue spells it
 /// (`smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`).
@@ -80,13 +86,21 @@ const SUFFIX_PATH_TIME_FIELDS: [&str; 4] = ["yyyy", "MM", "dd", "HH"];
 /// Which of its fields a sender leaves out is published per log source, so a sender that
 /// publishes a list of its own is named beside it: the CodeWhisperer customization sender leaves
 /// out the identifier of the customization, the variable it also publishes for an S3 suffix
-/// path.
+/// path, and the Bedrock agent alias sender leaves out the bare identifiers of the agent and of
+/// the alias, which the ARNs beside them already name.
 const FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resource_id"];
-const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 1] = [(
-    "codewhisperer",
-    "EVENT_LOGS",
-    &["timestamp", "customization_id"],
-)];
+const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 2] = [
+    (
+        "codewhisperer",
+        "EVENT_LOGS",
+        &["timestamp", "customization_id"],
+    ),
+    (
+        "bedrock",
+        "APPLICATION_LOGS",
+        &["timestamp", "resource_id", "agent_id", "agent_alias_id"],
+    ),
+];
 
 /// The log sources whose sender publishes NO COLUMNAR file layout for its delivered objects —
 /// (service, log type) — so an S3 template of theirs publishes every other rendering an object
@@ -107,7 +121,7 @@ const VENDED_LOGS_DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 /// Security Hub finding log delivered to a LOG GROUP from each of the two hub resources that
 /// send one — the only kind of destination that sender delivers to — and an Amazon Q Business
 /// event log delivered to a log group.
-const CATALOGUE_TEMPLATES: usize = 179;
+const CATALOGUE_TEMPLATES: usize = 185;
 const PINNED_TEMPLATES: [&str; 9] = [
     "cloudfront|ACCESS_LOGS|distribution|S3",
     "workmail|ACCESS_CONTROL_LOGS|organization|CWL",
@@ -462,11 +476,19 @@ async fn every_template_derives_its_allowed_values_from_its_destination_type() {
             "case {case}: the trace destination is published no template at all"
         );
         let document_record = DOCUMENT_RECORD_SOURCES.contains(&(service.as_str(), field(&case, 1)));
+        let structured_record =
+            STRUCTURED_RECORD_SOURCES.contains(&(service.as_str(), field(&case, 1)));
         if document_record {
             assert_eq!(
                 formats,
                 vec![DOCUMENT_RECORD_FORMAT.to_string()],
                 "case {case}: a record that is one document is on offer as that document alone, got {formats:?}"
+            );
+        } else if structured_record {
+            assert_eq!(
+                formats,
+                vec![STRUCTURED_RECORD_FORMAT.to_string()],
+                "case {case}: a record carrying a nested document is on offer as a structured document alone, got {formats:?}"
             );
         } else {
             // The columnar FILE layout needs both an object destination to write the file and a

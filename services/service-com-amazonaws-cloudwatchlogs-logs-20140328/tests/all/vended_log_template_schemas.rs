@@ -70,11 +70,24 @@ const COLUMNAR_FORMAT: &str = "parquet";
 const FIELD_DELIMITERS: [&str; 3] = ["\t", " ", ","];
 const DEFAULT_FIELD_DELIMITER: &str = "";
 
+/// The `OutputFormat`s a field delimiter applies to: `allowedFieldDelimiters` is "the valid
+/// values that a caller can use as field delimiters [...] on a delivery that delivers in Plain,
+/// W3C, or Raw format", so a template none of whose renderings is one of those publishes no
+/// delimiter and defaults to none.
+const FIELD_DELIMITED_FORMATS: [&str; 3] = ["plain", "raw", "w3c"];
+
 /// The log sources whose record is the SENDING SERVICE'S OWN DOCUMENT, published as the one
 /// field that carries it — (service, log type) — and the one rendering such a record is on offer
 /// in: the document as the delivered line.
 const DOCUMENT_RECORD_SOURCES: [(&str, &str); 1] = [("securityhub", "SECURITY_FINDING_LOGS")];
 const DOCUMENT_RECORD_FORMAT: &str = "plain";
+
+/// The log sources whose record carries a NESTED DOCUMENT among its named fields — (service,
+/// log type) — and the one rendering such a record is on offer in: the record as a structured
+/// document. A delivery of them is written in no delimited rendering, so no delimiter applies to
+/// it either.
+const STRUCTURED_RECORD_SOURCES: [(&str, &str); 1] = [("ecs", "ACTION_LOGS")];
+const STRUCTURED_RECORD_FORMAT: &str = "json";
 
 /// One published log source, and the record schema of its log type: the field names in the
 /// order `recordFields` restates them, each paired with whether a delivery MUST carry it.
@@ -118,23 +131,54 @@ struct Row {
 
 /// One row per log source the catalogue publishes a distinct record schema for.
 const ROWS: &[Row] = &[
-    // A generic vended-log envelope: the record's own timestamp and the bare id of the sending
-    // resource are allowed around it, while the ARN of the resource the record came from and the
-    // instant of the event are the attribution this sender publishes as MANDATORY — a delivery
-    // of these logs may not drop them.
+    // A sender that publishes its OWN family of dimensions around the vended-log envelope: the
+    // ARN of the resource the record came from and the instant of the event are the attribution
+    // this sender publishes as MANDATORY — a delivery of these logs may not drop them — while
+    // the record's own timestamp, the bare id of the resource and every dimension the event only
+    // sometimes carries are allowed around them.
     Row {
         service: "aidevops",
-        resource_type: "agent-space",
+        resource_type: "subscription",
         log_type: "APPLICATION_LOGS",
         schema: &[
             ("timestamp", false),
             ("resource_arn", true),
             ("resource_id", false),
             ("event_timestamp", true),
-            ("log_level", false),
-            ("operation", false),
-            ("request_id", false),
-            ("message", false),
+            ("optional_account_id", false),
+            ("optional_agent_space_id", false),
+            ("optional_level", false),
+            ("optional_association_id", false),
+            ("optional_status", false),
+            ("optional_webhook_id", false),
+            ("optional_mcp_endpoint_url", false),
+            ("optional_service_type", false),
+            ("optional_service_endpoint_url", false),
+            ("optional_service_id", false),
+            ("optional_request_id", false),
+            ("optional_operation", false),
+            ("optional_task_type", false),
+            ("optional_task_id", false),
+            ("optional_reference", false),
+            ("optional_error_type", false),
+            ("optional_error_message", false),
+            ("optional_details", false),
+        ],
+    },
+    // A record one of whose fields is a NESTED DOCUMENT: everything but the record's own
+    // ingestion timestamp is mandatory, because a record that drops the cluster, the source,
+    // the severity, the instant or the action is not an action log.
+    Row {
+        service: "ecs",
+        resource_type: "cluster",
+        log_type: "ACTION_LOGS",
+        schema: &[
+            ("timestamp", false),
+            ("resourceArn", true),
+            ("actionSourceId", true),
+            ("logLevel", true),
+            ("eventTimestamp", true),
+            ("detail", true),
         ],
     },
     // A sender that publishes its OWN record rather than that envelope: the instant of the
@@ -252,8 +296,8 @@ const ROWS: &[Row] = &[
             ("level", true),
         ],
     },
-    // An AgentCore record: the vended-log envelope the resource attributes it with, then the
-    // OpenTelemetry log record it envelopes.
+    // An AgentCore record: the vended-log envelope the resource attributes it with, the request
+    // it answered, then the OpenTelemetry log record it envelopes.
     Row {
         service: "bedrock-agentcore",
         resource_type: "workload-identity",
@@ -263,21 +307,23 @@ const ROWS: &[Row] = &[
             ("resource_arn", true),
             ("resource_id", false),
             ("event_timestamp", true),
-            ("account_id", false),
             ("request_id", false),
-            ("session_id", false),
-            ("span_id", false),
+            ("operation_name", false),
+            ("operation_type", false),
+            ("start_time", false),
+            ("end_time", false),
+            ("duration_ms", false),
+            ("account_id", false),
+            ("request", false),
+            ("response", false),
             ("trace_id", false),
-            ("service_name", false),
-            ("operation", false),
-            ("request_payload", false),
-            ("response_payload", false),
+            ("span_id", false),
             ("resource", false),
             ("attributes", false),
-            ("timeUnixNano", true),
+            ("timeUnixNano", false),
             ("severityNumber", false),
             ("severityText", false),
-            ("body", true),
+            ("body", false),
             ("traceId", false),
             ("spanId", false),
         ],
@@ -320,13 +366,36 @@ const ROWS: &[Row] = &[
             ("eventType", false),
             ("sessionType", false),
             ("requestId", false),
+            ("eventDescription", false),
             ("sessionId", false),
-            ("playbackConfigurationName", false),
+            ("vodVastResponseTimeOffset", false),
+            ("adsRequestUrl", false),
+            ("adMarkers", false),
+            ("segmentationUpid", false),
+            ("segmentationTypeId", false),
+            ("originalTargetUrl", false),
+            ("updatedTargetUrl", false),
+            ("rawAdsRequest", false),
+            ("rawAdsRequestIndex", false),
+            ("rawAdsResponse", false),
+            ("rawAdsResponseIndex", false),
+            ("avail", false),
             ("vastResponse", false),
-            ("vastAds", false),
-            ("adBreaks", false),
+            ("vastAd", false),
+            ("vodCreativeOffsets", false),
+            ("requestHeaders", false),
             ("beaconInfo", false),
-            ("trackingEvents", false),
+            ("adBreakCorrelationId", false),
+            ("prefetchScheduleName", false),
+            ("eventId", false),
+            ("functionId", false),
+            ("executionTimeMs", false),
+            ("functionType", false),
+            ("status", false),
+            ("errorType", false),
+            ("error", false),
+            ("additionalInfo", false),
+            ("cause", false),
         ],
     },
     Row {
@@ -561,6 +630,19 @@ async fn the_packaging_a_template_publishes_follows_from_its_destination_type() 
             ));
             let expected_formats: Vec<String> = if document_record {
                 vec![DOCUMENT_RECORD_FORMAT.to_string()]
+            } else if STRUCTURED_RECORD_SOURCES.contains(&(
+                template
+                    .get("service")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                template
+                    .get("logType")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )) {
+                // A record one of whose fields is a document of its own: the structured
+                // rendering is the only one that says anything about it.
+                vec![STRUCTURED_RECORD_FORMAT.to_string()]
             } else if SOURCES_WITHOUT_COLUMNAR_OBJECTS.contains(&(
                 template
                     .get("service")
@@ -596,7 +678,22 @@ async fn the_packaging_a_template_publishes_follows_from_its_destination_type() 
                 .map(ToString::to_string);
             // A delimited rendering is on offer at every destination that receives records and
             // at the one that writes objects, so the delimiters to choose from are published
-            // there too.
+            // there too — and nowhere a delimited rendering is not on offer at all, because a
+            // delimiter says nothing about a record no delimited rendering can carry.
+            let delimited = expected_formats
+                .iter()
+                .any(|format| FIELD_DELIMITED_FORMATS.contains(&format.as_str()));
+            if !delimited {
+                assert_eq!(
+                    delimiters, None,
+                    "case {case}: a template whose renderings take no delimiter publishes none, got {delimiters:?}"
+                );
+                assert_eq!(
+                    default_delimiter, None,
+                    "case {case}: a template whose renderings take no delimiter defaults to none, got {default_delimiter:?}"
+                );
+                continue;
+            }
             assert_eq!(
                 delimiters.as_deref(),
                 Some(expected_delimiters.as_slice()),
