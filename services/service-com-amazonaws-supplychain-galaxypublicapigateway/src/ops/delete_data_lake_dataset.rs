@@ -185,6 +185,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // called this operation.
         store.materialize_due_transitions(now);
 
+        // Same gateway rule as every instance-scoped call, asked through the module that
+        // states it: an `instanceId` naming no instance of this account is refused by the
+        // authorization step, before the addressed dataset is looked up at all — so the
+        // delete removes nothing and the caller is told about the instance.
+        if let Some(message) =
+            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
+        {
+            return Err(DeleteDataLakeDatasetErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let key = crate::state::dataset_key(&input.instance_id, &input.namespace, &input.name);
         if store.datasets.remove(&key).is_none() {
             return Err(DeleteDataLakeDatasetErrorModeled::ResourceNotFoundException(

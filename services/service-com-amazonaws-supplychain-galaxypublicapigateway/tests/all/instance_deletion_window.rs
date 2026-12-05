@@ -8,9 +8,12 @@
 //! RULES under test:
 //!
 //! * the not-found refusal of a call whose `instanceId` names no instance this service
-//!   holds is `ResourceNotFoundException` (HTTP 404) carrying ONE fixed sentence —
+//!   holds, where the INSTANCE is the resource the call addresses, is
+//!   `ResourceNotFoundException` (HTTP 404) carrying ONE fixed sentence —
 //!   "Instance not found." — which names the resource kind and interpolates nothing from
-//!   the request, whichever operation was called and whichever id it carried;
+//!   the request, whichever of those operations was called and whichever id it carried (a
+//!   call addressing a resource WITHIN an instance is refused one step earlier, by the
+//!   gateway's authorization step, which `constraint_refusal_wording` drives);
 //! * `DeleteInstance` ACCEPTS a deletion rather than performing it: the instance moves to
 //!   `Deleting` and stays addressable while the deletion settles — a read reports it, with
 //!   the members it carried — and only afterwards does the record, with everything
@@ -206,10 +209,10 @@ fn error_message(body: &Value) -> String {
         .to_string()
 }
 
-/// RULE: every operation that refuses a call because the addressed instance does not exist
-/// answers 404 `ResourceNotFoundException` with the one fixed sentence, echoing nothing of
-/// the request — so the sentence does not depend on the operation, on the id, or on whether
-/// that id was ever an instance.
+/// RULE: every operation whose own resource IS the instance refuses a call naming one that
+/// does not exist with 404 `ResourceNotFoundException` and the one fixed sentence, echoing
+/// nothing of the request — so the sentence does not depend on the operation, on the id, or
+/// on whether that id was ever an instance.
 #[tokio::test]
 async fn an_instance_not_found_is_one_fixed_sentence_that_echoes_nothing() {
     let emulator = Emulator::new();
@@ -238,8 +241,10 @@ async fn an_instance_not_found_is_one_fixed_sentence_that_echoes_nothing() {
     ];
 
     for (case, id) in ids {
-        // Rows differ along the operation: every one that addresses one instance, read and
-        // mutation alike, plus a call addressing a resource WITHIN the instance.
+        // Rows differ along the operation: every one that addresses the instance ITSELF,
+        // read and mutation alike. A call addressing a resource within the instance is not
+        // here: it never reaches a resource lookup, because the gateway authorizes the
+        // instance first and answers its own refusal.
         let calls: Vec<(&str, (u16, Value))> = vec![
             ("GetInstance", emulator.get(&id).await),
             (
@@ -249,21 +254,6 @@ async fn an_instance_not_found_is_one_fixed_sentence_that_echoes_nothing() {
                     .await,
             ),
             ("DeleteInstance", emulator.delete(&id).await),
-            (
-                "CreateDataLakeDataset",
-                emulator
-                    .send(
-                        "PUT",
-                        &format!("/api/datalake/instance/{id}/namespaces/default/datasets/probe"),
-                        Some(json!({
-                            "schema": {
-                                "name": "Probe",
-                                "fields": [{ "name": "id", "type": "STRING", "isRequired": true }],
-                            },
-                        })),
-                    )
-                    .await,
-            ),
         ];
 
         for (what, (status, body)) in calls {

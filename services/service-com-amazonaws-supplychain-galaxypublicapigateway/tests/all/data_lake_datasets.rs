@@ -9,8 +9,9 @@
 //! (`instanceId`, `namespace`, `name`) triple of an existing instance and one of its
 //! namespaces, and every member of the dataset it answers with (`arn`, `schema`,
 //! `description`, `partitionSpec`, the timestamps) is read back unchanged by
-//! `GetDataLakeDataset`; a triple that is already taken is a conflict, an instance or
-//! namespace that does not exist is a not-found, and a create carrying no `schema` is a
+//! `GetDataLakeDataset`; a triple that is already taken is a conflict, a namespace that
+//! does not exist is a not-found, an `instanceId` no instance of this account exists under
+//! is the gateway's authorization failure, and a create carrying no `schema` is a
 //! validation failure that persists nothing.
 
 use std::sync::Arc;
@@ -706,45 +707,57 @@ async fn a_second_create_of_one_triple_is_a_conflict() {
     }
 }
 
-/// RULE: a dataset exists only under an instance the store holds and a namespace that
-/// instance has, so a create or read naming either of them wrongly is
-/// `ResourceNotFoundException` (404) — and an `instanceId` outside the modelled `UUID`
-/// shape is refused `ValidationException` (400) before any handler runs.
+/// RULE: a dataset exists only INSIDE an instance, so an `instanceId` no instance of this
+/// account exists under is refused by the gateway's authorization step before the dataset
+/// is looked up (`AccessDeniedException`, 403), while a namespace the instance does not
+/// have is the dataset operations' own `ResourceNotFoundException` (404) — and an
+/// `instanceId` outside the modelled `UUID` shape is refused `ValidationException` (400)
+/// before any handler runs.
 #[tokio::test]
 async fn an_unknown_instance_or_namespace_is_not_found() {
     let emulator = Emulator::new();
     let instance_id = emulator.create_instance("not found").await;
 
-    // Rows: (case, instanceId, namespace, expected status).
-    let rows: Vec<(&str, String, &str, u16)> = vec![
+    // Rows: (case, instanceId, namespace, expected status, expected error shape).
+    let rows: Vec<(&str, String, &str, u16, &str)> = vec![
         (
             "well-formed instance id no instance holds",
             "00000000-0000-0000-0000-000000000000".to_string(),
             "default",
-            404,
+            403,
+            "AccessDeniedException",
         ),
         (
             "a namespace that was never created",
             instance_id.clone(),
             "custom_namespace",
             404,
+            "ResourceNotFoundException",
         ),
         (
             "a namespace one character off a pre-defined one",
             instance_id.clone(),
             "defaults",
             404,
+            "ResourceNotFoundException",
         ),
         (
             "an instance id outside the modelled UUID shape",
             "not-a-uuid".to_string(),
             "default",
             400,
+            "ValidationException",
         ),
-        ("a live instance and a pre-defined namespace", instance_id.clone(), "default", 200),
+        (
+            "a live instance and a pre-defined namespace",
+            instance_id.clone(),
+            "default",
+            200,
+            "",
+        ),
     ];
 
-    for (case, instance, namespace, expected) in rows {
+    for (case, instance, namespace, expected, kind) in rows {
         let (status, body) = emulator
             .create_dataset(
                 REGION,
@@ -759,11 +772,6 @@ async fn an_unknown_instance_or_namespace_is_not_found() {
             "case {case}: CreateDataLakeDataset expected {expected}, got {status} with {body}"
         );
         if expected != 200 {
-            let kind = if expected == 404 {
-                "ResourceNotFoundException"
-            } else {
-                "ValidationException"
-            };
             assert!(
                 body.get("__type")
                     .and_then(Value::as_str)
@@ -925,9 +933,11 @@ async fn deleting_an_instance_drops_its_datasets() {
     wait_until_deleted(&emulator, &doomed).await;
 
     for namespace in PREDEFINED_NAMESPACES {
+        // Once the instance is gone the dataset is addressed INSIDE an instance this
+        // account no longer holds, so the gateway's authorization step answers first.
         let (status, body) = emulator.get_dataset(&doomed, namespace, "kept").await;
         assert_eq!(
-            status, 404,
+            status, 403,
             "case {namespace}: a deleted instance's dataset is gone, got {status} with {body}"
         );
         let (status, body) = emulator.get_dataset(&survivor, namespace, "kept").await;
@@ -1200,18 +1210,15 @@ async fn an_update_of_an_absent_dataset_is_a_not_found_that_writes_nothing() {
     );
 
     // Rows differing along which part of the triple names nothing: the dataset name, the
-    // namespace, the instance — plus the triple of a dataset that was deleted.
+    // namespace, another instance of this account — plus the triple of a dataset that was
+    // deleted. (An `instanceId` no instance exists under is refused one step earlier, by
+    // the gateway's authorization step, which `data_lake_dataset_refusal_wording` drives.)
     let rows: Vec<(&str, &str, &str, &str)> = vec![
         ("a name no dataset was created under", instance_id.as_str(), "default", "never_created"),
         ("the triple of a deleted dataset", instance_id.as_str(), "default", "deleted"),
         ("a namespace nobody created", instance_id.as_str(), "shipments", "lines"),
         ("another instance's triple", other.as_str(), "default", "deleted"),
-        (
-            "a well-formed instance id no instance holds",
-            "00000000-0000-0000-0000-000000000000",
-            "asc",
-            "inbound_order",
-        ),
+        ("a pre-defined namespace of a live instance", instance_id.as_str(), "asc", "inbound_order"),
     ];
 
     for (case, instance, namespace, name) in rows {

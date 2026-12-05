@@ -2,8 +2,10 @@
 
 //! @op GetDataLakeDataset
 //! IMPLEMENTED: this operation reports one data-lake dataset from the shared store
-//! ([`crate::state`]) — exactly what `CreateDataLakeDataset` persisted. Nothing here
-//! changes a stored dataset, so repeated reads answer identically.
+//! ([`crate::state`]) — exactly what `CreateDataLakeDataset` persisted, once the addressed
+//! instance has passed the gateway's authorization step
+//! ([`crate::service::instance_authorization`]). Nothing here changes a stored dataset, so
+//! repeated reads answer identically.
 //!
 //! ## Shape of an operation
 //!
@@ -169,6 +171,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The only write a read performs: the transition the clock owed at `now`, which
         // was due whether or not anybody read anything.
         store.materialize_due_transitions(now);
+
+        // Same gateway rule as every instance-scoped call, asked through the module that
+        // states it: an `instanceId` naming no instance of this account is refused by the
+        // authorization step, before the addressed dataset is looked up at all — so a
+        // caller naming no instance is told that, and never told about a dataset inside an
+        // instance that does not exist.
+        if let Some(message) =
+            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
+        {
+            return Err(GetDataLakeDatasetErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         let key = crate::state::dataset_key(&input.instance_id, &input.namespace, &input.name);
         match store.datasets.get(&key) {

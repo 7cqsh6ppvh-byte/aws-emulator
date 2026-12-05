@@ -210,13 +210,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.materialize_due_transitions(now);
 
-        // A dataset belongs to an instance and to one of that instance's namespaces, so
-        // either of them not existing is a not-found rather than a dataset created under
-        // nothing.
-        if !store.instances.contains_key(&input.instance_id) {
-            return Err(CreateDataLakeDatasetErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::INSTANCE_NOT_FOUND_MESSAGE.to_string()),
+        // Same gateway rule as every instance-scoped call, asked through the module that
+        // states it: an `instanceId` naming no instance of this account is refused by the
+        // authorization step, before the addressed namespace and dataset are looked up at
+        // all — so nothing is created under an instance that does not exist.
+        if let Some(message) =
+            crate::service::instance_authorization::instance_refusal(&store, &input.instance_id)
+        {
+            return Err(CreateDataLakeDatasetErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
                 },
             )
             .into());

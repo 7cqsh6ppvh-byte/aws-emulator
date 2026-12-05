@@ -828,6 +828,18 @@ const FLOW_NAME: &str = "orders-flow";
 /// A `DataLakeNamespaceName` the shape admits and the service does not reserve.
 const NAMESPACE_NAME: &str = "orders";
 
+/// A `DataLakeDatasetName` the shape admits.
+const DATASET_NAME: &str = "shipment_lines";
+
+/// The smallest `DataLakeDatasetSchema` the model admits (`fields` is `@length` 1..500), so
+/// a dataset write reaches its handler rather than being refused at the boundary.
+fn minimal_dataset_schema() -> Value {
+    json!({
+        "name": "MinimalSchema",
+        "fields": [{ "name": "id", "type": "STRING", "isRequired": true }],
+    })
+}
+
 /// The smallest flow payload the model admits: one S3 source, no transformation, an S3
 /// target — so a flow write reaches its handler rather than being refused at the boundary
 /// for an absent `@required` member.
@@ -855,15 +867,18 @@ fn minimal_flow_body() -> Value {
 /// INSIDE
 /// (`smithy_query(query="digest", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`)
 /// and that model `AccessDeniedException` for it — the data-integration flows, their
-/// executions, the data-integration events and the data-lake namespaces and dataset
-/// listings. The instance operations themselves are not here (the instance IS their
-/// resource, so an unknown one is their own not-found), nor are the dataset write
-/// operations, which answer the instance's not-found, nor the tagging operations, which
-/// address a resource by ARN.
+/// executions, the data-integration events and the data-lake namespaces and datasets, reads
+/// and writes alike. The instance operations themselves are not here (the instance IS their
+/// resource, so an unknown one is their own not-found), nor are the tagging operations,
+/// which address a resource by ARN, nor the withdrawn bill-of-materials import API, which
+/// refuses every caller whatever it addresses.
 fn instance_scoped_routes(instance_id: &str) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
     let flow_path =
         format!("/api/data-integration/instance/{instance_id}/data-integration-flows/{FLOW_NAME}");
     let namespace = namespace_path(instance_id, NAMESPACE_NAME);
+    let dataset = format!(
+        "/api/datalake/instance/{instance_id}/namespaces/{NAMESPACE_NAME}/datasets/{DATASET_NAME}"
+    );
     let event = json!({
         "eventType": DATA_INTEGRATION_EVENT_TYPE_VALUES[0],
         "eventGroupId": "group-one",
@@ -952,6 +967,20 @@ fn instance_scoped_routes(instance_id: &str) -> Vec<(&'static str, &'static str,
             format!("/api/datalake/instance/{instance_id}/namespaces/{NAMESPACE_NAME}/datasets"),
             None,
         ),
+        (
+            "CreateDataLakeDataset",
+            "PUT",
+            dataset.clone(),
+            Some(json!({ "schema": minimal_dataset_schema() })),
+        ),
+        ("GetDataLakeDataset", "GET", dataset.clone(), None),
+        (
+            "UpdateDataLakeDataset",
+            "PATCH",
+            dataset.clone(),
+            Some(json!({ "description": "the orders dataset" })),
+        ),
+        ("DeleteDataLakeDataset", "DELETE", dataset, None),
     ]
 }
 
