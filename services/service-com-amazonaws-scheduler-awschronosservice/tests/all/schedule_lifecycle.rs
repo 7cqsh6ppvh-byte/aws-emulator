@@ -79,7 +79,10 @@ fn lifecycle_cases() -> Vec<LifecycleCase> {
                 "ActionAfterCompletion": "NONE",
                 "FlexibleTimeWindow": { "Mode": "FLEXIBLE", "MaximumWindowInMinutes": 1440 },
                 "Target": {
-                    "Arn": "arn:aws:lambda:eu-west-2:000000000000:function:fn",
+                    // `EventBridgeParameters` templates EventBridge's `PutEvents`
+                    // (`smithy_query(query="shape", shape="com.amazonaws.scheduler#Target")`),
+                    // so it stands on an event-bus target and on no other.
+                    "Arn": "arn:aws:events:eu-west-2:000000000000:event-bus/orders",
                     "RoleArn": "arn:aws:iam::000000000000:role/r",
                     "EventBridgeParameters": { "DetailType": "d", "Source": "s" }
                 }

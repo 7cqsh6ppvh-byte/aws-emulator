@@ -12,13 +12,14 @@
 //! Members whose clauses are stated in several of them keep the order the operation's input
 //! shape declares them.
 //!
-//! The rows below drive every binding the shapes that declare both classes appear in. Four
+//! The rows below drive every binding the shapes that declare both classes appear in. Five
 //! shapes do, each `@length 1..64`: `ScheduleGroupName` (`DeleteSchedule$GroupName`,
 //! `CreateScheduleGroup$Name`, `ListSchedules$GroupName`), `Name`
-//! (`DeleteSchedule$Name`) and `NamePrefix` (`ListSchedules$NamePrefix`), which declare
+//! (`DeleteSchedule$Name`), `NamePrefix` (`ListSchedules$NamePrefix`) and
+//! `ScheduleGroupNamePrefix` (`ListScheduleGroups$NamePrefix`), which declare
 //! `@pattern ^[0-9a-zA-Z-_.]+$`, and `ClientToken` (`DeleteSchedule$ClientToken`,
 //! `CreateScheduleGroup$ClientToken`), which declares `@pattern ^[a-zA-Z0-9-_]+$` — read off
-//! `smithy_query(query="operation", operation="DeleteSchedule,CreateScheduleGroup,ListSchedules")`.
+//! `smithy_query(query="operation", operation="DeleteSchedule,CreateScheduleGroup,ListSchedules,ListScheduleGroups")`.
 //! Every row is a REFUSAL answered before the request is resolved against anything this
 //! service holds, so no row needs a schedule or a group to exist.
 
@@ -213,6 +214,35 @@ async fn one_members_bound_clause_precedes_its_expression_clause_in_every_bindin
             "namePrefix",
             over_long_outside.clone(),
             vec![max_length(MAX_LENGTH), pattern_requirement(NAME_PATTERN)],
+        ),
+        (
+            "ListScheduleGroups with an empty name prefix query parameter".to_string(),
+            "GET",
+            "/schedule-groups?NamePrefix=".to_string(),
+            None,
+            "namePrefix",
+            String::new(),
+            vec![min_length(1), pattern_requirement(NAME_PATTERN)],
+        ),
+        (
+            "ListScheduleGroups with a name prefix past the maximum and outside the expression"
+                .to_string(),
+            "GET",
+            format!("/schedule-groups?NamePrefix={over_long_outside}"),
+            None,
+            "namePrefix",
+            over_long_outside.clone(),
+            vec![max_length(MAX_LENGTH), pattern_requirement(NAME_PATTERN)],
+        ),
+        (
+            "ListScheduleGroups with a name prefix past the maximum the expression admits"
+                .to_string(),
+            "GET",
+            format!("/schedule-groups?NamePrefix={over_long_admitted}"),
+            None,
+            "namePrefix",
+            over_long_admitted.clone(),
+            vec![max_length(MAX_LENGTH)],
         ),
     ];
 

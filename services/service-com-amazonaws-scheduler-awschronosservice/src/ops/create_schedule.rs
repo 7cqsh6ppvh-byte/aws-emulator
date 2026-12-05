@@ -260,6 +260,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.target.input.as_deref(),
                 )
             })
+            // A TEMPLATED parameter block states the one API operation it templates, and
+            // which operation an occurrence makes is decided by the target's own ARN: a
+            // block whose operation belongs to another service describes a call this
+            // schedule would never make, so the write is refused rather than storing
+            // parameters that would be ignored for ever
+            // (`crate::state::target_parameters`).
+            .or_else(|| crate::state::target_parameters_violation(&input.target))
             // `AwsVpcConfiguration$AssignPublicIp` states a requirement about TWO
             // members of a target's ECS parameters, which no boundary walk can
             // apply: a task asking for a public address under a launch type that

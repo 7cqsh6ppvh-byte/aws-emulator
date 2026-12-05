@@ -31,7 +31,9 @@
 //! templated EventBridge target, whose own kind and the parameters it carries are
 //! [`event_bridge_target`]. A target naming an ECS CLUSTER is a templated ECS
 //! target, whose parameters carry one requirement across two members:
-//! [`ecs_target`], and whose occurrence RUNS the task those parameters describe:
+//! [`ecs_target`]. WHICH templated parameter block a target may carry at all — the block's
+//! own API operation and the target's own ARN naming the same service — is
+//! [`target_parameters`], and an ECS target's occurrence RUNS the task those parameters describe:
 //! [`ecs_run_task`]. A target naming a SageMaker PIPELINE is a templated SageMaker target,
 //! whose occurrence STARTS a run of that pipeline with the parameters it carries:
 //! [`sagemaker_pipeline`]. A target naming a Kinesis DATA STREAM is a templated Kinesis
@@ -74,6 +76,7 @@ mod schedule_definition;
 mod server_defaults;
 mod target_arn;
 mod target_input;
+mod target_parameters;
 mod target_policy;
 mod universal_target;
 
@@ -100,6 +103,7 @@ pub use server_defaults::{
 };
 pub use target_arn::{dead_letter_region_violation, target_arn_violation};
 pub use target_input::{target_input_violation, MAX_TARGET_INPUT_BYTES};
+pub(crate) use target_parameters::target_parameters_violation;
 pub use universal_target::universal_target_violation;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -204,12 +208,25 @@ pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 pub const SYSTEM_TAG_REFUSAL_MESSAGE: &str =
     "Caller is an end user and not allowed to modify system tags.";
 
-/// Largest number of tags one schedule group holds.
+/// Largest number of tags one resource of this service holds.
 ///
-/// `TagList` (what `TagResource$Tags` sends and `ListTagsForResourceOutput$Tags`
-/// answers) is modelled `length 0..200`, so a group that held more could not be
-/// reported: a merge past the bound is refused instead.
-pub const MAX_TAGS_PER_RESOURCE: usize = 200;
+/// A PER-RESOURCE cap, which is not the `@length` bound of the list a request sends
+/// them in: `TagList` is modelled `length 0..200` and bounds ONE request's list,
+/// while this bounds the set the resource ends up holding however many requests
+/// built it. The two are separate refusals, and the list bound — being a modelled
+/// constraint — is already answered at the request boundary before any handler
+/// runs; this one is the service's own, so every entry point that puts tags on a
+/// resource applies it.
+pub const MAX_TAGS_PER_RESOURCE: usize = 50;
+
+/// What a request that would carry a resource past [`MAX_TAGS_PER_RESOURCE`] is
+/// refused with.
+///
+/// Entirely fixed text: it names neither the cap, nor the resource, nor the keys the
+/// request stated, so the sentence is the same at every entry point that takes tags
+/// and for every resource — exactly as the reserved-namespace refusal above is.
+pub const TAGS_PER_RESOURCE_REFUSAL_MESSAGE: &str =
+    "The request exceeds the maximum number of tags allowed per resource.";
 
 /// The ARN infix that separates a schedule group's ARN prefix from its name.
 const SCHEDULE_GROUP_ARN_INFIX: &str = ":schedule-group/";
@@ -315,6 +332,21 @@ pub fn tag_keys_after<'a>(held: &'a [Tag], incoming: &'a [Tag]) -> BTreeSet<&'a 
         .chain(incoming.iter())
         .map(|tag| tag.key.as_str())
         .collect()
+}
+
+/// Refuse a tag write that would leave the resource holding more tags than
+/// [`MAX_TAGS_PER_RESOURCE`]; `None` for one that keeps it inside the cap.
+///
+/// The cap is on the resulting SET, so a key the resource already holds is no new
+/// tag ([`tag_keys_after`]) and re-tagging it is admitted at the cap. `held` is what
+/// the resource carries now — empty for a resource this request is minting — and
+/// `incoming` what the request states.
+///
+/// The ONE place this cap is applied, so every entry point that puts tags on a
+/// resource of this service refuses the same request in the same words.
+pub fn tags_per_resource_violation(held: &[Tag], incoming: &[Tag]) -> Option<String> {
+    (tag_keys_after(held, incoming).len() > MAX_TAGS_PER_RESOURCE)
+        .then(|| TAGS_PER_RESOURCE_REFUSAL_MESSAGE.to_string())
 }
 
 /// A `Schedule` as this emulator persists it.

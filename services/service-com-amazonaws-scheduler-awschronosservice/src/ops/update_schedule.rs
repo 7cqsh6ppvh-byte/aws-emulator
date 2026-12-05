@@ -290,6 +290,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.target.input.as_deref(),
                 )
             })
+            // The same requirement about WHICH templated parameter block a target may
+            // carry: an update that would leave a block templating a call on another
+            // service's resource is refused rather than applied.
+            .or_else(|| crate::state::target_parameters_violation(&input.target))
             // The same cross-member requirement a create is held to: an update that
             // would leave a task asking for a public address under a launch type
             // that assigns none is refused rather than applied.

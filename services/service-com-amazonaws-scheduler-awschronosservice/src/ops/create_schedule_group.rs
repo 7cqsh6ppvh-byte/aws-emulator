@@ -220,6 +220,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // ...and so does the service's PER-RESOURCE tag cap, which is not the
+        // `@length` of the list the request sent them in: the boundary has already
+        // applied that bound, while this one bounds the set the group would be
+        // minted holding (`crate::state::tags_per_resource_violation`). The group
+        // is new, so it holds nothing yet.
+        if let Some(message) = crate::state::tags_per_resource_violation(&[], &tags) {
+            return Err(
+                CreateScheduleGroupErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+                .into(),
+            );
+        }
+
         if store.group_exists(&input.name) {
             // The two forms of this conflict: a request that carries TAGS would have
             // written the held group's tags, so it collided with a group another

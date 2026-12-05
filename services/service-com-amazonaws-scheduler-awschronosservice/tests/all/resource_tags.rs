@@ -573,48 +573,69 @@ async fn an_empty_tag_value_is_refused_by_the_modelled_length_bound() {
 }
 
 #[tokio::test]
-async fn a_merge_past_the_modelled_tag_bound_is_refused() {
+async fn a_merge_past_the_per_resource_tag_cap_is_refused() {
     let router = scheduler_router();
     let arn = create_group(&router, "bulk-tags").await;
 
-    // `TagList` is modelled `length 0..200`, so 200 pairs is the most one group
-    // can hold and still be reported by ListTagsForResource.
-    let full: Vec<Pair> = (0..200)
+    // The service's PER-RESOURCE tag cap, which is not the `@length` of the list
+    // one request sends: `TagList` is modelled `length 0..200`
+    // (`smithy_query(query="shape", shape="com.amazonaws.scheduler#TagList")`) and
+    // bounds one request, while a resource holds at most 50 tags however many
+    // requests built the set.
+    const CAP: usize = 50;
+    let full: Vec<Pair> = (0..CAP)
         .map(|index| (format!("bulk-{index:03}"), "held".to_string()))
         .collect();
     let (status, body) = tag(&router, &arn, &full).await;
     assert_eq!(
         status, 200,
-        "case \"200 tags, the modelled maximum\": got {status} {body}"
+        "case \"the cap exactly\": got {status} {body}"
     );
 
     let (status, body) = list_tags(&router, &arn).await;
     assert_eq!(
         (status, tags_of(&body).len()),
         (200, full.len()),
-        "case \"200 tags, the modelled maximum\": got {status} {body}"
+        "case \"the cap exactly\": got {status} {body}"
     );
 
-    // One more distinct key would carry the group past the bound.
-    let (status, body) = tag(&router, &arn, &pairs(&[("bulk-200", "one too many")])).await;
-    assert_eq!(
-        (status, error_code(&body).as_str()),
-        (400, "ValidationException"),
-        "case \"one tag past the bound\": got {status} {body}"
-    );
+    // One more distinct key would carry the group past the cap — in one request, and
+    // in a request split over two merges, since the cap is on the resulting set.
+    let expected = "The request exceeds the maximum number of tags allowed per resource.";
+    for (case, incoming) in [
+        (
+            "one tag past the cap",
+            pairs(&[("bulk-050", "one too many")]),
+        ),
+        (
+            "two tags past the cap, one of them already held",
+            vec![
+                (full[0].0.clone(), "replaced".to_string()),
+                ("bulk-051".to_string(), "one too many".to_string()),
+            ],
+        ),
+    ] {
+        let (status, body) = tag(&router, &arn, &incoming).await;
+        let message = crate::wire_harness::error_message(&body);
+        assert_eq!(
+            (status, error_code(&body).as_str(), message.as_str()),
+            (400, "ValidationException", expected),
+            "case {case:?}: got {status} {body}"
+        );
+    }
 
-    // A key already held is not a new key, so re-tagging it stays inside it.
+    // A key already held is not a new key, so re-tagging it stays inside the cap.
     let held = full[0].0.clone();
     let (status, body) = tag(&router, &arn, &[(held.clone(), "replaced".to_string())]).await;
     assert_eq!(
         status, 200,
-        "case \"replacing a held key at the bound\": got {status} {body}"
+        "case \"replacing a held key at the cap\": got {status} {body}"
     );
     let (status, body) = list_tags(&router, &arn).await;
     let listed = tags_of(&body);
     assert_eq!(
         (status, listed.len(), listed.get(&held).map(String::as_str)),
-        (200, 200, Some("replaced")),
-        "case \"replacing a held key at the bound\": got {listed:?}"
+        (200, CAP, Some("replaced")),
+        "case \"replacing a held key at the cap\": got {listed:?}"
     );
 }

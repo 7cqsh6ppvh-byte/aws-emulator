@@ -198,22 +198,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The ACCUMULATED tag set is bounded: `TagList` is modelled 0..200, so a
-        // group holding more tags than that could not be reported by
-        // `ListTagsForResource`. Refuse the merge instead of storing what cannot
-        // be read back.
-        let resulting =
-            crate::state::tag_keys_after(store.group_tags(&group_name), &input.tags).len();
-        if resulting > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(TagResourceErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!(
-                        "A resource holds at most {} tags; this request would leave it with {resulting}.",
-                        crate::state::MAX_TAGS_PER_RESOURCE
-                    ),
-                },
-            )
-            .into());
+        // The ACCUMULATED tag set is bounded by the service's per-resource cap,
+        // which is not the `@length` of the list one request sends: the boundary
+        // has already applied that bound, while this one is about the set the group
+        // ends up holding however many requests built it
+        // (`crate::state::tags_per_resource_violation`).
+        if let Some(message) = crate::state::tags_per_resource_violation(
+            store.group_tags(&group_name),
+            &input.tags,
+        ) {
+            return Err(
+                TagResourceErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
         }
 
         // `TagList` is modelled `length 0..200`, so an empty list is a legal
