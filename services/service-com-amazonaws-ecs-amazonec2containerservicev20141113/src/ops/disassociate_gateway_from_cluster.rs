@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateGatewayFromCluster
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateGatewayFromCluster`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateGatewayFromCluster::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: the association the request names is removed from this service's state, and
+//! the removal is answered with the status it leaves the association in.
 //!
 //! ## Shape of an operation
 //!
@@ -119,17 +112,19 @@ pub enum DisassociateGatewayFromClusterErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::disassociate_gateway_from_cluster::DisassociateGatewayFromClusterError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DisassociateGatewayFromClusterError = crate::scaffolded::Scaffolded<DisassociateGatewayFromClusterErrorModeled>;
+/// (`crate::ops::disassociate_gateway_from_cluster::DisassociateGatewayFromClusterError`).
+///
+/// Widened by [`crate::state::GatewayRefusable`]: a `gateway` reference this account resolves
+/// no gateway of its own for is refused with the one sentence this surface publishes for it, at
+/// the status that surface answers it with rather than the one the modelled shape declares.
+pub type DisassociateGatewayFromClusterError =
+    crate::state::GatewayRefusable<DisassociateGatewayFromClusterErrorModeled>;
 
-/// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
-/// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
-/// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
-/// this operation is implemented.
+/// Lets `?` and `.into()` lift a modeled failure into the error channel, so the handler
+/// writes `Err(SomeModeledError.into())` rather than naming the wrapper variant.
 impl From<DisassociateGatewayFromClusterErrorModeled> for DisassociateGatewayFromClusterError {
     fn from(modeled: DisassociateGatewayFromClusterErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::GatewayRefusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -169,18 +164,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateGatewayFromCluster` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateGatewayFromClusterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateGatewayFromCluster"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| -> Self::Error {
+            DisassociateGatewayFromClusterErrorModeled::ServerException(ServerException {
+                message: Some("the ECS store is unavailable".to_string()),
+            })
+            .into()
+        })?;
+
+        // Both members take "the name or Amazon Resource Name (ARN)" of the resource they name,
+        // and an ARN is a WHOLE identifier, Region and account included — so both segments of
+        // each are checked before either is resolved, exactly as the association's own call
+        // checks them ([`crate::state::request_arn_violation`]).
+        if let Some(message) = crate::state::request_arn_violation(
+            ctx,
+            [input.cluster.as_str(), input.gateway.as_str()],
+        ) {
+            return Err(
+                DisassociateGatewayFromClusterErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let region = crate::state::request_region(ctx);
+        let cluster_name = crate::state::cluster_name_from_reference(Some(&input.cluster));
+
+        let now = ::std::time::SystemTime::now();
+        let mut guard = state.lock();
+        // Only the transitions the clock already made due, which were owed at this instant
+        // whether or not anybody called.
+        guard.advance_clock(now);
+
+        // The CLUSTER the association is with, resolved exactly as the associate resolves it:
+        // the pair is what this call acts on, so a reference that names no cluster this
+        // endpoint may act in names no association either.
+        let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
+            return Err(
+                DisassociateGatewayFromClusterErrorModeled::ClusterNotFoundException(
+                    ClusterNotFoundException {
+                        message: Some(crate::state::cluster_refusal_message(
+                            guard.cluster(&region, &cluster_name),
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        let cluster_arn = cluster.arn.clone();
+
+        // The removal is carried out by this call: it waits on the gateway routes of the
+        // cluster ("The association remains in the DISASSOCIATING state until you remove all of
+        // the gateway routes for the cluster ... after which the association is deleted"), and
+        // no service of this store holds one, so there is none left to remove. What the call
+        // answers is therefore the association it removed, in the status a carried-out removal
+        // leaves it in.
+        let association = guard
+            .disassociate_gateway_from_cluster(&input.gateway, &cluster_arn)
+            .map_err(|refusal| -> Self::Error {
+                match refusal {
+                    // A reference this account resolves no gateway of its own for: the one
+                    // refusal this surface publishes for a gateway it will not act on.
+                    crate::state::GatewayDisassociationRefusal::UnresolvableGateway => {
+                        crate::state::GatewayWireRefusal::reference_denied().into()
+                    }
+                    // Both references resolve and this account holds no association between
+                    // them: there is no resource for this call to remove, which is the
+                    // condition this operation alone of the pair models an error for
+                    // (`ResourceNotFoundException`: "The specified resource wasn't found").
+                    crate::state::GatewayDisassociationRefusal::NoAssociation => {
+                        DisassociateGatewayFromClusterErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(
+                                    crate::state::GATEWAY_ASSOCIATION_NOT_FOUND_MESSAGE
+                                        .to_string(),
+                                ),
+                            },
+                        )
+                        .into()
+                    }
+                }
+            })?;
+
+        // The stored association as the removal left it: the pair it related and the status a
+        // carried-out removal reports, so the answer names the association that went rather
+        // than the request that removed it.
+        Ok(DisassociateGatewayFromClusterOutput {
+            gateway_arn: association.gateway_arn,
+            cluster_arn: association.cluster_arn,
+            status: association.status,
+        })
     }
 }

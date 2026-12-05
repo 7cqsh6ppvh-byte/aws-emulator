@@ -305,6 +305,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The load balancers and other infrastructure that a gateway manages aren't
             // created until a service in an associated cluster begins using the gateway."
             allocated_albs: 0,
+            // A created gateway is associated with no cluster: the association is a call of its
+            // own ("Associates a gateway with an Amazon ECS cluster").
+            cluster_associations: crate::state::GatewayClusterAssociations::new(),
         };
         // Inserted and reported back through the store, so the response is the stored record
         // rather than the request that produced it.

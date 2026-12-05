@@ -38,6 +38,11 @@ use super::{
     ComAmazonawsEcsAmazonec2containerservicev20141113State, ARN_NAMESPACE,
 };
 
+/// The CLUSTER ASSOCIATIONS a gateway holds, and the lifecycle the two association operations
+/// and the clock move them through.
+mod cluster_associations;
+pub use cluster_associations::*;
+
 /// The resource-type segment a gateway's ARN carries.
 pub const GATEWAY_RESOURCE_TYPE: &str = "gateway";
 
@@ -356,6 +361,10 @@ pub struct GatewayRecord {
     /// other infrastructure that a gateway manages aren't created until a service in an
     /// associated cluster begins using the gateway."
     pub allocated_albs: i32,
+    /// The CLUSTERS this gateway is associated with, keyed by each cluster's ARN — what
+    /// `AssociateGatewayWithCluster` writes and `DisassociateGatewayFromCluster` starts the
+    /// removal of ([`cluster_associations`]).
+    pub cluster_associations: GatewayClusterAssociations,
 }
 
 impl GatewayRecord {
@@ -410,6 +419,8 @@ impl GatewayRecord {
 pub enum GatewayDeleteRefusal {
     /// The reference names a gateway whose own deletion protection is still on.
     DeletionProtected,
+    /// It names a gateway that still holds cluster associations.
+    ClusterAssociated,
     /// It names a gateway this account held and whose delete has been carried out.
     AlreadyDeleted,
     /// It resolves to no gateway this account holds and none it has deleted.
@@ -529,12 +540,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// refusals are told apart by.
     ///
     /// The documented preconditions are answered here rather than in the handler, so whatever
-    /// else comes to delete a gateway meets the same ones. Deletion protection is the one this
-    /// store holds the state for: "Before you can delete a gateway, deletion protection must be
-    /// disabled." The other is the gateway's CLUSTER ASSOCIATIONS ("the gateway must not have
-    /// any cluster associations that are in the ACTIVE or DISASSOCIATING state") — an
-    /// association is written by `AssociateGatewayWithCluster` alone, which this emulator does
-    /// not serve yet, so no gateway this store holds carries one for a delete to be blocked by.
+    /// else comes to delete a gateway meets the same ones: "Before you can delete a gateway,
+    /// deletion protection must be disabled and the gateway must not have any cluster
+    /// associations that are in the ACTIVE or DISASSOCIATING state. If associations exist, the
+    /// operation fails; disassociate all clusters first." Both are read off this gateway's own
+    /// record — its `deletionProtection` setting and the associations it holds
+    /// ([`cluster_associations`]), which are exactly the associations in one of those two
+    /// states, since an association whose removal has been carried out is deleted.
     pub fn delete_gateway(
         &mut self,
         reference: &str,
@@ -548,6 +560,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let removed = match self.gateways.entry(name.clone()) {
             Entry::Occupied(held) if held.get().deletion_protection => {
                 return Err(GatewayDeleteRefusal::DeletionProtected)
+            }
+            Entry::Occupied(held) if !held.get().cluster_associations.is_empty() => {
+                return Err(GatewayDeleteRefusal::ClusterAssociated)
             }
             Entry::Occupied(held) => held.remove(),
             Entry::Vacant(_) if self.deleted_gateways.contains_key(&name) => {

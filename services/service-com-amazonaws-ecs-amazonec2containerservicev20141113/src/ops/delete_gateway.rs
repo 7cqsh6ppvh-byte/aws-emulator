@@ -219,6 +219,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         })
                         .into()
                     }
+                    // The gateway is there and still associated with clusters: "If associations
+                    // exist, the operation fails; disassociate all clusters first" — the same
+                    // client-action class as the other precondition of this delete, and the
+                    // gateway stands.
+                    crate::state::GatewayDeleteRefusal::ClusterAssociated => {
+                        DeleteGatewayErrorModeled::ClientException(ClientException {
+                            message: Some(
+                                crate::state::GATEWAY_HAS_CLUSTER_ASSOCIATIONS_MESSAGE.to_string(),
+                            ),
+                        })
+                        .into()
+                    }
                     // A gateway of this account whose delete has already been carried out:
                     // "After you delete a gateway, subsequent requests for it return a
                     // GatewayNotFoundException", naming the identifier this call could not act

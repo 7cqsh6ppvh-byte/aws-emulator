@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateGatewayWithCluster
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateGatewayWithCluster`'s real behaviour. Implement it here — this is
+//! Implement it here — this is
 //! the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
@@ -115,17 +114,19 @@ pub enum AssociateGatewayWithClusterErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::associate_gateway_with_cluster::AssociateGatewayWithClusterError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type AssociateGatewayWithClusterError = crate::scaffolded::Scaffolded<AssociateGatewayWithClusterErrorModeled>;
+/// (`crate::ops::associate_gateway_with_cluster::AssociateGatewayWithClusterError`).
+///
+/// Widened by [`crate::state::GatewayRefusable`]: a `gateway` reference this account resolves
+/// no gateway of its own for is refused with the one sentence this surface publishes for it, at
+/// the status that surface answers it with rather than the one the modelled shape declares.
+pub type AssociateGatewayWithClusterError =
+    crate::state::GatewayRefusable<AssociateGatewayWithClusterErrorModeled>;
 
-/// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
-/// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
-/// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
-/// this operation is implemented.
+/// Lets `?` and `.into()` lift a modeled failure into the error channel, so the handler
+/// writes `Err(SomeModeledError.into())` rather than naming the wrapper variant.
 impl From<AssociateGatewayWithClusterErrorModeled> for AssociateGatewayWithClusterError {
     fn from(modeled: AssociateGatewayWithClusterErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::GatewayRefusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -165,18 +166,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateGatewayWithCluster` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateGatewayWithClusterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateGatewayWithCluster"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| -> Self::Error {
+            AssociateGatewayWithClusterErrorModeled::ServerException(ServerException {
+                message: Some("the ECS store is unavailable".to_string()),
+            })
+            .into()
+        })?;
+
+        // Both members take "the name or Amazon Resource Name (ARN)" of the resource they name,
+        // and an ARN is a WHOLE identifier, Region and account included — so both segments of
+        // each are checked before either is resolved
+        // ([`crate::state::request_arn_violation`]).
+        if let Some(message) =
+            crate::state::request_arn_violation(ctx, [input.cluster.as_str(), input.gateway.as_str()])
+        {
+            return Err(
+                AssociateGatewayWithClusterErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Amazon ECS is regional ("Amazon ECS clusters are Region specific"), so the cluster an
+        // association is with is the one of THIS endpoint's Region.
+        let region = crate::state::request_region(ctx);
+        let cluster_name = crate::state::cluster_name_from_reference(Some(&input.cluster));
+
+        let now = ::std::time::SystemTime::now();
+        let mut guard = state.lock();
+        // Only the transitions the clock already made due, which were owed at this instant
+        // whether or not anybody called.
+        guard.advance_clock(now);
+
+        // The CLUSTER the gateway is associated with. A reference that names no cluster this
+        // endpoint may act in is refused as the missing cluster it is, with the sentence the
+        // state of that record earns ([`crate::state::cluster_refusal_message`]) — a deleted
+        // cluster is no cluster to associate a gateway with either.
+        let Some(cluster) = guard.active_cluster(&region, &cluster_name) else {
+            return Err(
+                AssociateGatewayWithClusterErrorModeled::ClusterNotFoundException(
+                    ClusterNotFoundException {
+                        message: Some(crate::state::cluster_refusal_message(
+                            guard.cluster(&region, &cluster_name),
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        let cluster_arn = cluster.arn.clone();
+
+        // The association itself, written by the store, which resolves the gateway: the
+        // association this call leaves and the one a later read reports are one record.
+        let association = guard
+            .associate_gateway_with_cluster(&input.gateway, &cluster_arn)
+            .map_err(|refusal| -> Self::Error {
+                match refusal {
+                    // A reference this account resolves no gateway of its own for: the one
+                    // refusal this surface publishes for a gateway it will not act on, which
+                    // says no more to a caller that may not see it than to one naming a
+                    // gateway that was never there.
+                    crate::state::GatewayAssociationRefusal::UnresolvableGateway => {
+                        crate::state::GatewayWireRefusal::reference_denied().into()
+                    }
+                    // "A single cluster can be associated with up to 5 gateways": the cluster
+                    // already holds that many, so nothing is written. The client action this
+                    // service states as such (`ClientException`: "These errors are usually
+                    // caused by a client action") — every parameter of the request is valid,
+                    // and what refuses it is what the cluster already holds.
+                    crate::state::GatewayAssociationRefusal::ClusterLimitReached => {
+                        AssociateGatewayWithClusterErrorModeled::ClientException(ClientException {
+                            message: Some(crate::state::gateway_cluster_limit_message()),
+                        })
+                        .into()
+                    }
+                }
+            })?;
+
+        // The stored association, reported through its own summary, so the answer names the
+        // gateway and the cluster the store related and the status it holds them in.
+        Ok(AssociateGatewayWithClusterOutput {
+            gateway_arn: association.gateway_arn,
+            cluster_arn: association.cluster_arn,
+            status: association.status,
+        })
     }
 }
