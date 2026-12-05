@@ -544,6 +544,12 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// The listing `ListCertificateAuthorities` pages over, as its cursors name it.
 pub const LISTING_CERTIFICATE_AUTHORITIES: &str = "certificate-authorities";
 
+/// The listing `ListCertificateAuthorityReplicas` pages over, as its cursors name it.
+pub const LISTING_CERTIFICATE_AUTHORITY_REPLICAS: &str = "certificate-authority-replicas";
+
+/// The listing `ListCertificateAuthorityAssociations` pages over, as its cursors name it.
+pub const LISTING_CERTIFICATE_AUTHORITY_ASSOCIATIONS: &str = "certificate-authority-associations";
+
 /// What Amazon Web Services Private CA answers for a `NextToken` it did not issue for
 /// the listing being paged: its own two-sentence refusal, whose only variable part is
 /// `listing_operation` — the operation that mints the tokens of the listing the caller

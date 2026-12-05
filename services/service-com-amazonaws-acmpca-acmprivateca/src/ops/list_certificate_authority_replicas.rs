@@ -174,11 +174,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let resume_after = input
-            .next_token
-            .as_deref()
-            .map(decode_next_token)
-            .transpose()?;
+        // A cursor is one of THIS listing's own tokens or it is not a cursor at all: a
+        // token this service did not issue for this listing — another listing's cursor
+        // among them — is refused, never read as "start again from the beginning", which
+        // would silently serve the first page to a caller that asked to resume.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::decode_page_token(
+                    crate::state::LISTING_CERTIFICATE_AUTHORITY_REPLICAS,
+                    token,
+                )
+                .ok_or_else(invalid_next_token)?,
+            ),
+            None => None,
+        };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(not_found(
@@ -240,7 +249,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             page[..emitted]
                 .last()
                 .and_then(|replica| replica.region.as_deref())
-                .map(encode_next_token)
+                .map(|region| {
+                    crate::state::encode_page_token(
+                        crate::state::LISTING_CERTIFICATE_AUTHORITY_REPLICAS,
+                        region,
+                    )
+                })
         } else {
             None
         };
@@ -257,38 +271,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `range 1..1000`).
 const MAX_PAGE_SIZE: usize = 1000;
 
-/// The opaque `NextToken` for the last replica a page emitted: its Region, which is
-/// everything the next page needs to resume even if that replica has since been deleted.
-///
-/// Hex-encoded so the token is opaque to the caller.
-fn encode_next_token(region: &str) -> String {
-    ::hex::encode(region)
-}
-
-/// The Region inside a `NextToken`, or `InvalidNextTokenException` when the token did not
-/// come from [`encode_next_token`].
-///
-/// Every step is fallible on purpose: the token is caller-supplied, so no value read out of
-/// it may panic the handler.
-fn decode_next_token(token: &str) -> Result<String, ListCertificateAuthorityReplicasError> {
-    let invalid = || {
-        ListCertificateAuthorityReplicasErrorModeled::InvalidNextTokenException(
-            InvalidNextTokenException {
-                message: Some(crate::state::invalid_next_token_message(
-                    "ListCertificateAuthorityReplicas",
-                )),
-            },
-        )
-    };
-    let bytes = ::hex::decode(token).map_err(|_| invalid())?;
-    let region = String::from_utf8(bytes).map_err(|_| invalid())?;
-    // A token this service issued always decodes to a Region a replica lives in, which is
-    // never empty (`AwsRegion`, len 1..64), so a forged-but-well-encoded token is refused
-    // instead of silently answering the whole listing.
-    if region.is_empty() {
-        return Err(invalid().into());
-    }
-    Ok(region)
+/// The refusal for a cursor this listing did not issue, worded the way the service words it
+/// and naming the operation whose tokens resume this listing.
+fn invalid_next_token() -> ListCertificateAuthorityReplicasError {
+    ListCertificateAuthorityReplicasErrorModeled::InvalidNextTokenException(
+        InvalidNextTokenException {
+            message: Some(crate::state::invalid_next_token_message(
+                "ListCertificateAuthorityReplicas",
+            )),
+        },
+    )
+    .into()
 }
 
 /// "A resource such as a private CA, S3 bucket, certificate, audit report, or policy

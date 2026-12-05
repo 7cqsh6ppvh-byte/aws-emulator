@@ -23,8 +23,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_acmpca_acmprivateca::state::{
-    association_quota_message, invalid_next_token_message, CA_NOT_FOUND_MESSAGE,
-    INVALID_ARN_MESSAGE, MULTI_REGION_PRIMARY, MULTI_REGION_REPLICA, NOT_SERVICE_AFFILIATED_MESSAGE,
+    association_quota_message, encode_page_token, invalid_next_token_message, CA_NOT_FOUND_MESSAGE,
+    INVALID_ARN_MESSAGE, LISTING_CERTIFICATE_AUTHORITY_REPLICAS, MULTI_REGION_PRIMARY,
+    MULTI_REGION_REPLICA, NOT_SERVICE_AFFILIATED_MESSAGE,
     NOT_THE_PRIMARY_CA_MESSAGE, REPLICATE_INVALID_STATE_MESSAGE, REPLICA_ALREADY_EXISTS_MESSAGE,
     REPLICA_FAILURE_CONFLICT, REPLICA_FAILURE_INVALID_TAG, REPLICA_FAILURE_REQUEST_IN_PROGRESS,
     REPLICA_REGION_IS_THE_PRIMARYS_MESSAGE, REPLICA_REGION_REPEATED_MESSAGE,
@@ -3675,6 +3676,221 @@ async fn associations_are_paged_and_resumed_in_one_order() {
         invalid_next_token_message("ListCertificateAuthorityAssociations"),
         "case \"a forged token\": expected the service's own sentence, got {forged:?}"
     );
+}
+
+/// A `NextToken` resumes the ONE listing that minted it.
+///
+/// The rule every paginated listing of this service follows: a `NextToken` that is not one
+/// of THIS listing's own cursors — another listing's cursor among them — is refused with
+/// `InvalidNextTokenException`, never read as "start again from the beginning", while the
+/// cursor a listing did mint resumes it where its previous page stopped.
+///
+/// The table crosses every paginated listing of this service with every cursor the others
+/// mint over the same state, and with payloads no listing minted at all.
+#[tokio::test]
+async fn a_next_token_resumes_only_the_listing_that_minted_it() {
+    let emulator = Emulator::new();
+    let case = "cursor-provenance";
+
+    // Enough state that every listing truncates at `MaxResults=1` and so mints a cursor:
+    // a primary CA with replicas in two Regions, two tags and two grants on it, and a
+    // service-affiliated CA with two associated resources.
+    let (primary_arn, _) = active_ca(&emulator, "cursor-provenance-root").await;
+    emulator
+        .ok(
+            case,
+            "BatchCreateCertificateAuthorityReplica",
+            &json!({
+                "CertificateAuthorityArn": primary_arn,
+                "Replicas": [
+                    {
+                        "ReplicaRegion": "us-west-2",
+                        "IdempotencyToken": "cursor-provenance-us-west-2",
+                    },
+                    {
+                        "ReplicaRegion": "ap-southeast-1",
+                        "IdempotencyToken": "cursor-provenance-ap-southeast-1",
+                    },
+                ],
+            }),
+        )
+        .await;
+    replicas_once_settled(&emulator, case, &primary_arn).await;
+    emulator
+        .ok(
+            case,
+            "TagCertificateAuthority",
+            &json!({
+                "CertificateAuthorityArn": primary_arn,
+                "Tags": [{"Key": "one", "Value": "1"}, {"Key": "two", "Value": "2"}],
+            }),
+        )
+        .await;
+    for source_account in ["000000000001", "000000000002"] {
+        emulator
+            .ok(
+                case,
+                "CreatePermission",
+                &json!({
+                    "CertificateAuthorityArn": primary_arn,
+                    "Principal": "acm.amazonaws.com",
+                    "SourceAccount": source_account,
+                    "Actions": ["IssueCertificate", "GetCertificate", "ListPermissions"],
+                }),
+            )
+            .await;
+    }
+    let affiliated = service_affiliated_ca(&emulator, "cursor-provenance-affiliated", "ACM").await;
+    for name in ["alpha", "bravo"] {
+        emulator
+            .ok(
+                case,
+                "CreateCertificateAuthorityAssociation",
+                &json!({
+                    "CertificateAuthorityArn": affiliated,
+                    "AssociatedResourceArn":
+                        format!("arn:aws:es:{REGION}:{ACCOUNT}:domain/{name}"),
+                }),
+            )
+            .await;
+    }
+
+    // Every paginated listing of this service: the member its page carries its items in,
+    // and the members it needs beside `NextToken`.
+    let listings: [(&str, &str, Value); 5] = [
+        (
+            "ListCertificateAuthorities",
+            "CertificateAuthorities",
+            json!({}),
+        ),
+        (
+            "ListTags",
+            "Tags",
+            json!({"CertificateAuthorityArn": primary_arn}),
+        ),
+        (
+            "ListPermissions",
+            "Permissions",
+            json!({"CertificateAuthorityArn": primary_arn}),
+        ),
+        (
+            "ListCertificateAuthorityReplicas",
+            "Replicas",
+            json!({"CertificateAuthorityArn": primary_arn}),
+        ),
+        (
+            "ListCertificateAuthorityAssociations",
+            "Associations",
+            json!({"CertificateAuthorityArn": affiliated}),
+        ),
+    ];
+    let item_members = [
+        "CertificateAuthorities",
+        "Tags",
+        "Permissions",
+        "Replicas",
+        "Associations",
+    ];
+
+    // The first page of one item from each listing: the cursor it mints, and the item it
+    // reported, which the cursor's own listing must not report again.
+    let mut minted: Vec<(&str, String, Value)> = Vec::new();
+    for (operation, item_member, members) in &listings {
+        let mut body = members.clone();
+        body["MaxResults"] = json!(1);
+        let page = emulator.ok(operation, operation, &body).await;
+        let first = page
+            .get(*item_member)
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("case {operation:?}: expected one {item_member}, got {page:?}")
+            });
+        minted.push((operation, string(&page, "NextToken", operation), first));
+    }
+
+    // The ways a token fails to be one of a listing's cursors without any other listing
+    // minting it: text carrying a listing stamp but no cursor, a cursor whose key is empty,
+    // hex of an odd length, hex that decodes to no text at all, and a payload that is not
+    // this service's encoding.
+    let never_minted: [(&str, String); 5] = [
+        (
+            "a payload carrying no cursor separator",
+            hex::encode(LISTING_CERTIFICATE_AUTHORITY_REPLICAS),
+        ),
+        (
+            "a cursor whose key is empty",
+            encode_page_token(LISTING_CERTIFICATE_AUTHORITY_REPLICAS, ""),
+        ),
+        ("a token of odd hex length", "abc".to_string()),
+        (
+            "hex that decodes to no cursor at all",
+            "deadbeef".to_string(),
+        ),
+        (
+            "a token that is not this service's encoding",
+            "not-a-pagination-token".to_string(),
+        ),
+    ];
+
+    for (operation, item_member, members) in &listings {
+        let expected = invalid_next_token_message(operation);
+        let foreign = minted
+            .iter()
+            .filter(|(minter, _, _)| minter != operation)
+            .map(|(minter, token, _)| (format!("a cursor of {minter}"), token.clone()));
+        let invented = never_minted
+            .iter()
+            .map(|(what, token)| ((*what).to_string(), token.clone()));
+        for (token_case, token) in foreign.chain(invented) {
+            let case = format!("{operation} with {token_case}");
+            let mut body = members.clone();
+            body["NextToken"] = json!(token);
+            let answer = emulator
+                .refused(&case, operation, &body, "InvalidNextTokenException")
+                .await;
+            let message = error_message(&answer, &case);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            assert!(
+                !message.contains(token.as_str()),
+                "case {case:?}: the rejected token must not be echoed, got {message:?}"
+            );
+            for member in item_members.iter().chain(["NextToken"].iter()) {
+                assert!(
+                    answer.get(member).is_none(),
+                    "case {case:?}: a refusal must report no page, got {answer:?}"
+                );
+            }
+        }
+
+        // Its OWN cursor is a cursor: it resumes the listing past the item the first page
+        // reported rather than restarting it.
+        let (_, own, first) = minted
+            .iter()
+            .find(|(minter, _, _)| minter == operation)
+            .unwrap_or_else(|| panic!("case {operation:?}: the listing minted a cursor above"));
+        let case = format!("{operation} resumed on its own cursor");
+        let mut body = members.clone();
+        body["MaxResults"] = json!(1);
+        body["NextToken"] = json!(own);
+        let page = emulator.ok(&case, operation, &body).await;
+        let resumed = page
+            .get(*item_member)
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the item after the first page, got {page:?}")
+            });
+        assert_ne!(
+            &resumed, first,
+            "case {case:?}: a cursor must resume the listing, not restart it, got {resumed:?}"
+        );
+    }
 }
 
 // --- the wire protocols this service declares -------------------------------------------
