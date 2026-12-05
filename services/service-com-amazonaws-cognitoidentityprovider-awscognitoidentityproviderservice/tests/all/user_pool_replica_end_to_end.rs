@@ -30,10 +30,7 @@
 //! Every wait looks again for the CONDITION — the status the clock owes — rather
 //! than for a duration, so no row's outcome depends on how fast the host runs.
 
-use std::time::{Duration, Instant};
-
 use serde_json::json;
-use smithy_server_runtime::MultiServiceRouter;
 
 use cognito_idp::state::{
     REPLICA_ROLE_PRIMARY, REPLICA_ROLE_SECONDARY, REPLICA_STATUS_ACTIVE, REPLICA_STATUS_CREATING,
@@ -41,21 +38,12 @@ use cognito_idp::state::{
 };
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
+// The listing readers and the clock-owed wait live in the shared replica harness
+// (`super::user_pool_replicas`), so every replica suite drives one of each.
 use super::user_pool_replicas::{
-    call, error_code, error_message, expected_entry, ok, pool_in_tier, replicas, router,
+    call, error_code, error_message, expected_entry, listed_status, ok, pool_in_tier, replicas,
+    router, wait_for, PRIMARY_REGION,
 };
-
-/// The Region the shared harness signs its requests for, which is therefore the
-/// Region a created pool — the PRIMARY replica — lives in.
-const PRIMARY_REGION: &str = "us-east-1";
-
-/// How long a leg of the lifecycle may take before the suite calls it stuck.
-/// Generous: the span the emulator owes a transition is far shorter, and only
-/// the condition decides when a wait ends.
-const BUDGET: Duration = Duration::from_secs(60);
-
-/// How long a wait pauses before looking again.
-const LOOK_AGAIN: Duration = Duration::from_millis(20);
 
 /// One row: the secondary Region to replicate to and the statuses an update asks
 /// for, in order, before the replica is deleted. A sequence ends `INACTIVE`
@@ -88,55 +76,6 @@ const LIFECYCLES: &[Lifecycle] = &[
         ],
     },
 ];
-
-/// The status `ListUserPoolReplicas` reports for `region`, or `None` when the
-/// listing holds no entry for that Region at all.
-async fn listed_status(
-    router: &MultiServiceRouter,
-    case: &str,
-    user_pool_id: &str,
-    region: &str,
-) -> Option<String> {
-    let found = replicas(router, user_pool_id)
-        .await
-        .into_iter()
-        .find(|entry| entry["RegionName"] == json!(region))?;
-    Some(
-        found["Status"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: a listed replica carries a status: {found}"))
-            .to_string(),
-    )
-}
-
-/// Look again until `ListUserPoolReplicas` reports `want` for `region` — `None`
-/// meaning the listing holds no entry for it — and return every status seen
-/// along the way, in order. The wait ends on the CONDITION; the budget is only
-/// there so a stuck lifecycle fails instead of hanging.
-async fn wait_for(
-    router: &MultiServiceRouter,
-    case: &str,
-    user_pool_id: &str,
-    region: &str,
-    want: Option<&str>,
-) -> Vec<Option<String>> {
-    let deadline = Instant::now() + BUDGET;
-    let mut seen: Vec<Option<String>> = Vec::new();
-    loop {
-        let status = listed_status(router, case, user_pool_id, region).await;
-        if seen.last() != Some(&status) {
-            seen.push(status.clone());
-        }
-        if status.as_deref() == want {
-            return seen;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the replica in {region} never reached {want:?}, saw {seen:?}"
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
-}
 
 #[tokio::test]
 async fn the_replica_lifecycle_is_observable_end_to_end() {

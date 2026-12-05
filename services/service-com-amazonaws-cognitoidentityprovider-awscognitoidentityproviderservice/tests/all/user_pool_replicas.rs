@@ -38,8 +38,10 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      SignedHeaders=host;x-amz-date, Signature=0000";
 
 /// The Region the requests above are signed for, so the Region every pool this
-/// suite creates is primary in.
-const PRIMARY_REGION: &str = "us-east-1";
+/// harness creates is primary in. Exported with the harness, because it is a
+/// property of the credential scope that routes these requests rather than of
+/// any one suite.
+pub(crate) const PRIMARY_REGION: &str = "us-east-1";
 
 /// A `KeyConfiguration.KmsKeyArn`-shaped ARN (`EncryptionKeyArnType`, len
 /// 20..2048) standing for the multi-Region customer-managed key a replicated
@@ -191,6 +193,79 @@ pub(crate) async fn replicas(router: &MultiServiceRouter, user_pool_id: &str) ->
         .as_array()
         .unwrap_or_else(|| panic!("ListUserPoolReplicas answers a list, got {listed}"))
         .clone()
+}
+
+/// The entry `ListUserPoolReplicas` reports for `region` on `user_pool_id`, or
+/// `None` when the listing holds no entry for that Region at all.
+///
+/// Shared with the sibling replica suites, which all read one replica out of the
+/// listing that serves every replica of a pool.
+pub(crate) async fn listed_entry(
+    router: &MultiServiceRouter,
+    user_pool_id: &str,
+    region: &str,
+) -> Option<Value> {
+    replicas(router, user_pool_id)
+        .await
+        .into_iter()
+        .find(|entry| entry["RegionName"] == json!(region))
+}
+
+/// The status `ListUserPoolReplicas` reports for `region`, or `None` when the
+/// listing holds no entry for that Region at all.
+pub(crate) async fn listed_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    user_pool_id: &str,
+    region: &str,
+) -> Option<String> {
+    let entry = listed_entry(router, user_pool_id, region).await?;
+    Some(
+        entry["Status"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a listed replica carries a status: {entry}"))
+            .to_string(),
+    )
+}
+
+/// How long a wait over one replica may look before a suite calls the lifecycle
+/// stuck. Generous: the span the emulator owes a transition is far shorter, and
+/// only the condition decides when the wait ends.
+pub(crate) const WAIT_BUDGET: Duration = Duration::from_secs(60);
+
+/// How long a wait pauses before looking again.
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+/// Look again until `ListUserPoolReplicas` reports `want` for `region` — `None`
+/// meaning the listing holds no entry for it — and answer every distinct status
+/// seen on the way there, in order. The wait ends on the CONDITION; the budget
+/// is only there so a stuck lifecycle fails instead of hanging.
+///
+/// Shared with the sibling replica suites, so one wait is what they all drive a
+/// clock-owed transition with.
+pub(crate) async fn wait_for(
+    router: &MultiServiceRouter,
+    case: &str,
+    user_pool_id: &str,
+    region: &str,
+    want: Option<&str>,
+) -> Vec<Option<String>> {
+    let deadline = std::time::Instant::now() + WAIT_BUDGET;
+    let mut seen: Vec<Option<String>> = Vec::new();
+    loop {
+        let status = listed_status(router, case, user_pool_id, region).await;
+        if seen.last() != Some(&status) {
+            seen.push(status.clone());
+        }
+        if status.as_deref() == want {
+            return seen;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the replica in {region} never reached {want:?}, saw {seen:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
 }
 
 /// The entry `ListUserPoolReplicas` must carry for the replica in `region`.

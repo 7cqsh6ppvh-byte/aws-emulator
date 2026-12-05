@@ -46,3 +46,39 @@ Cause 2 — cognito-idp.user-pool-replica-lifecycle: "AssertionError: expected a
 ## Steps to Reproduce
 Cause 1: CreateUserPool, GetCSVHeader, CreateUserImportJob(JobName, UserPoolId, CloudWatchLogsRoleArn of a role trusting cognito-idp.amazonaws.com), then PUT the header-only CSV to the returned UserImportJob.PreSignedUrl with header x-amz-server-side-encryption: aws:kms. AWS answers 200 and StartUserImportJob then succeeds; the emulator answers HTTP 403 Forbidden. Replay cognito-idp.user-import-job-lifecycle (or any of the eight import checks listed).
 Cause 2: create a multi-Region customer-managed KMS key (replicated into the target region), CreateUserPool(UserPoolTier=PLUS, KeyConfiguration={CUSTOMER_MANAGED_KEY, KmsKeyArn}), CreateUserPoolReplica(RegionName=<other region>), then poll ListUserPoolReplicas — AWS reports CREATING then INACTIVE for that region; the emulator drops the region from the listing. Then UpdateUserPoolReplica(Status=ACTIVE), UpdateUserPoolReplica(Status=INACTIVE), DeleteUserPoolReplica and poll ListUserPoolReplicas — AWS removes the entry; the emulator leaves it 'DELETING'. Replay cognito-idp.user-pool-replica-lifecycle and cognito-idp.user-pool-replica-update-lifecycle.
+
+## Resolution note (added by the fix that closed this report)
+
+CAUSE 1 (the user-import job's pre-signed upload target) is FIXED in this code base: all eight
+import keys of this report replay as passing. The published address is signed through the
+framework's own URL signer and the write it admits is verified at the emulator's front door and
+then held by the object store, which is what `StartUserImportJob` imports — pinned by the owning
+crate's `user_import_csv_presigned_target`, `user_import_presigned_upload_round_trip` and
+`user_import_csv_refusal_envelope` suites. Nothing in this change was needed for it.
+
+CAUSE 2 (the replica lifecycle) is DECLINED: the behaviour this report calls unobservable is
+served, and the two recorded assertions cannot be satisfied by any answer this service may give.
+
+* Every leg is served and read back: a created secondary replica is listed continuously, comes up
+  `CREATING` and settles `INACTIVE`; `UpdateUserPoolReplica` stores `ACTIVE`/`INACTIVE` and every
+  later read reports what it stored; `DeleteUserPoolReplica` answers `DELETING` and the Region then
+  leaves the listing, after which operations addressing it are refused `ResourceNotFoundException`
+  with the fixed sentence `Replica not found in the requested region`. Pinned in-process
+  (`user_pool_replicas`, `user_pool_replica_end_to_end`, `user_pool_replica_deletion`,
+  `core/router/tests/all/cognito_user_pool_replica_over_a_multi_region_key`) and on the emulator a
+  client STARTS, in the recorded configuration — a multi-Region customer-managed key the key
+  service minted and replicated, a `PLUS` pool carrying it, signed calls for both Regions —
+  by `core/router/tests/all/cognito_user_pool_replica_lifecycle_on_a_started_emulator`.
+* Why the two keys still answer as they do. Both are raised by a poll the runner granted 0.0 s
+  (`condition not met within 0.0s, last value='DELETING'`), so each takes at most ONE look, at the
+  instant of the call that started the transition. At that instant the model's own answer is the
+  transient status: `ReplicaStatusType` declares `CREATING` ("the replica is being created") and
+  `DELETING` ("the replica is being deleted"), and `CreateUserPoolReplica` /
+  `DeleteUserPoolReplica` answer exactly those. Reading `INACTIVE`, or no entry at all, from that
+  single look would require the transient statuses the model declares never to exist.
+* NEW: `tests/all/user_pool_replica_clock_owed_transitions.rs` pins what the report's claim
+  actually turns on — that the transitions are owed to the CLOCK and not to a read. Each row drives
+  a watched replica and a twin that nothing reads until one look taken after the watched one has
+  settled: the twin reports the settled status on its first read, re-reads of a settled listing
+  answer what the first one did, and a replica a delete started is gone from the first read after
+  its span without anything having polled it.

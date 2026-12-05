@@ -128,27 +128,40 @@ mod tests {
 
     #[test]
     fn an_assigned_id_is_drawn_rather_than_counted() {
-        // Enough draws that a generator walking a sequence shows up as a repeat, and that
-        // every position of a counter-rendered id would hold its constant characters.
-        const DRAWS: usize = 1_000;
+        // Enough distinct ids that a generator walking a sequence shows up as a repeat, and
+        // that every position of a counter-rendered id would hold its constant characters.
+        const DISTINCT: usize = 1_000;
+        // Each id is drawn INDEPENDENTLY, so the draws are not a permutation: two of them
+        // may land on the same word, and at the narrower width that is expected to happen
+        // about once in four thousand runs of this test (the birthday bound,
+        // DISTINCT^2 / 2 / 36^6). The requirement is that the independent draw REACHES
+        // DISTINCT different ids, which it does within a couple of extra draws — while a
+        // generator that repeats a value, walks a short cycle or draws from a small space
+        // cannot reach it however many times it is asked.
+        const DRAW_BUDGET: usize = 2 * DISTINCT;
         for width in [SUB_RESOURCE_ID_LEN, ACCOUNT_RECORD_ID_LEN] {
-            let mut ids: Vec<String> = (0..DRAWS).map(|_| drawn_id(width)).collect();
+            let mut drawn: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            for _ in 0..DRAW_BUDGET {
+                if drawn.len() == DISTINCT {
+                    break;
+                }
+                drawn.insert(drawn_id(width));
+            }
+            assert_eq!(
+                drawn.len(),
+                DISTINCT,
+                "case width {width}: expected {DISTINCT} distinct ids within {DRAW_BUDGET} \
+                 draws, got {}",
+                drawn.len()
+            );
             for position in 0..width {
                 let seen: std::collections::BTreeSet<Option<char>> =
-                    ids.iter().map(|id| id.chars().nth(position)).collect();
+                    drawn.iter().map(|id| id.chars().nth(position)).collect();
                 assert!(
                     seen.len() > 1,
                     "case width {width}: character {position} never varies, got {seen:?}"
                 );
             }
-            ids.sort_unstable();
-            ids.dedup();
-            assert_eq!(
-                ids.len(),
-                DRAWS,
-                "case width {width}: expected {DRAWS} distinct ids, got {}",
-                ids.len()
-            );
         }
     }
 }

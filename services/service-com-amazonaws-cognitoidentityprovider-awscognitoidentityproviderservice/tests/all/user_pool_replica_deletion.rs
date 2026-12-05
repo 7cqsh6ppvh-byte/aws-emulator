@@ -31,12 +31,12 @@ use cognito_idp::state::{
 };
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
-/// The Region every request is signed for unless it names another one: a
-/// request's SigV4 credential scope is what routes it to this service and what
-/// names the Region it was made in, so it is the Region a created pool — the
-/// PRIMARY replica — lives in. The signature is never checked here: the suite
-/// turns request authentication off.
-const PRIMARY_REGION: &str = "us-east-1";
+// The Region every request is signed for unless it names another one: a request's
+// SigV4 credential scope is what routes it to this service and what names the
+// Region it was made in, so it is the Region a created pool — the PRIMARY replica
+// — lives in. Taken from the shared replica harness, which is what signs these
+// requests, rather than stated a second time here.
+use super::user_pool_replicas::PRIMARY_REGION;
 
 /// The Region the replica under test is created in.
 const REPLICA_REGION: &str = "us-west-2";
