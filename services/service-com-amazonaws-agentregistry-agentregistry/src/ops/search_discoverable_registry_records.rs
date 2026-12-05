@@ -246,6 +246,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing about it — not even whether it exists. Each registry the request NAMES is
         // a resource of its own, resolved to its ARN from whichever form
         // `RegistryIdentifier` carried.
+        //
+        // How many registries one request may name is the model's own bound:
+        // `registryIds` is `@length{min:1,max:1}` ("Currently, you must specify exactly one
+        // registry identifier"), so the framework's constraint validator has already refused
+        // an empty list and a list naming a second registry with a 400 `ValidationException`
+        // before `handle` runs — pinned by the collection-bound rows of
+        // `core/router/tests/all/agent_registry_discovery_collection_bounds.rs`. The walk
+        // below is therefore over ONE registry, whatever the list shape allows, and nothing a
+        // request carries can multiply the authorization decisions or the ranking walk that
+        // follows. It is written over the list the model declares rather than over the one
+        // element it currently admits, so the bound lives where the model states it.
         for registry_id in &input.registry_ids {
             crate::state::authorization::authorize(
                 &*self.engine,
@@ -263,6 +274,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // across the yield: each registry was already resolved into an owned projection.
         const RECORDS_PER_YIELD: usize = 64;
 
+        // The records this request ranks. The buffer holds at most the discoverable records
+        // of the registries the request named — one, by the modelled bound above — and that
+        // registry holds at most the records the quota the plane that OWNS them enforces on a
+        // create, so neither the memory this takes nor the work it costs grows with anything
+        // the request carries: `maxResults` bounds the page served out of it, and
+        // [`MAX_RANKED_TEXT_BYTES`] bounds the text read of each record ranked into it.
         let mut ranked: Vec<Ranked> = Vec::new();
         let mut read: usize = 0;
         for registry_id in &input.registry_ids {
@@ -508,19 +525,54 @@ fn outside_term_bounds(count: usize) -> bool {
 /// The `customMetadata.{key}` form the `filters` member's own doc documents.
 const CUSTOM_METADATA_PREFIX: &str = "customMetadata.";
 
-/// The record fields a metadata filter may name: the scalar members of
-/// `RegistryRecordSummary`, the shape this operation returns.
-const FILTERABLE_RECORD_FIELDS: &[&str] = &[
-    "registryArn",
-    "recordArn",
-    "recordId",
-    "name",
-    "displayName",
-    "description",
-    "recordType",
-    "recordVersion",
-    "status",
+/// How the value of ONE filterable record field is read off a record: the accessor half
+/// of [`FILTERABLE_RECORD_FIELDS`]. A field the record carries nothing for reads as `None`.
+type RecordFieldValue = fn(&RegistryRecord) -> Option<&str>;
+
+/// The record fields a metadata filter may name — the scalar members of
+/// `RegistryRecordSummary`, the shape this operation returns — each paired with how the
+/// value a filter compares against is read off the record, in the order a refusal
+/// enumerates them ([`validate_field_name`]).
+///
+/// Which fields a filter may name and what each of them resolves to are ONE table: a field
+/// is filterable exactly because this table says how to read it, so a field admitted with
+/// no value to read — accepted by the admissibility check and then resolving to "this
+/// record carries no such field", which no `$eq` or `$in` can hold for and every `$ne`
+/// does — is not expressible. Adding a published scalar member to the filterable set is
+/// one entry here, the way the parallel descriptor-key list is one list
+/// ([`crate::state::descriptor_types`]).
+const FILTERABLE_RECORD_FIELDS: &[(&str, RecordFieldValue)] = &[
+    ("registryArn", |record| Some(record.registry_arn.as_str())),
+    ("recordArn", |record| Some(record.record_arn.as_str())),
+    ("recordId", |record| Some(record.record_id.as_str())),
+    ("name", |record| Some(record.name.as_str())),
+    ("displayName", |record| record.display_name.as_deref()),
+    ("description", |record| record.description.as_deref()),
+    ("recordType", |record| Some(record.record_type.as_str())),
+    ("recordVersion", |record| {
+        Some(record.record_version.as_str())
+    }),
+    ("status", |record| Some(record.status.as_str())),
 ];
+
+/// How the record field `field` is read, or `None` for a name no metadata filter may name:
+/// the one lookup into [`FILTERABLE_RECORD_FIELDS`] that both the admissibility check and
+/// the value lookup go through.
+fn record_field_value(field: &str) -> Option<RecordFieldValue> {
+    FILTERABLE_RECORD_FIELDS
+        .iter()
+        .find(|(name, _)| *name == field)
+        .map(|(_, value)| *value)
+}
+
+/// The filterable field names a refusal enumerates, in the order the table declares them.
+fn filterable_field_names() -> String {
+    FILTERABLE_RECORD_FIELDS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<&str>>()
+        .join(", ")
+}
 
 /// The record fields a `searchQuery` is matched against, most specific first: `name`,
 /// `displayName`, `description`, `descriptors` and the record's custom-metadata text
@@ -861,17 +913,22 @@ fn validate_field_name(field: &str) -> Result<(), String> {
     let custom_metadata_key = field
         .strip_prefix(CUSTOM_METADATA_PREFIX)
         .is_some_and(|key| !key.is_empty());
-    if custom_metadata_key || FILTERABLE_RECORD_FIELDS.contains(&field) {
+    if custom_metadata_key || record_field_value(field).is_some() {
         return Ok(());
     }
     Err(format!(
         "'{field}' is not a filterable field; name one of {} or a {CUSTOM_METADATA_PREFIX}{{key}} field.",
-        FILTERABLE_RECORD_FIELDS.join(", ")
+        filterable_field_names()
     ))
 }
 
-/// The stored value of the field a filter names, or `None` when this record does
-/// not carry it. The field name is validated by [`validate_field_name`] first.
+/// The stored value of the field a filter names, or `None` when this record carries none:
+/// a record field it holds nothing for, or a custom-metadata key its metadata does not
+/// carry.
+///
+/// A record field is read through the same table that decides a filter may name it
+/// ([`FILTERABLE_RECORD_FIELDS`]), so the names this resolves a value for are exactly the
+/// names [`validate_field_name`] admits — which the walk applies before this is reached.
 fn field_value(record: &RegistryRecord, field: &str) -> Option<FilterValue> {
     if let Some(key) = field.strip_prefix(CUSTOM_METADATA_PREFIX) {
         let Some(Document::Object(metadata)) = record.custom_metadata.as_ref() else {
@@ -879,20 +936,8 @@ fn field_value(record: &RegistryRecord, field: &str) -> Option<FilterValue> {
         };
         return metadata.get(key).and_then(FilterValue::from_document);
     }
-    let text = match field {
-        "registryArn" => Some(record.registry_arn.as_str()),
-        "recordArn" => Some(record.record_arn.as_str()),
-        "recordId" => Some(record.record_id.as_str()),
-        "name" => Some(record.name.as_str()),
-        "displayName" => record.display_name.as_deref(),
-        "description" => record.description.as_deref(),
-        "recordType" => Some(record.record_type.as_str()),
-        "recordVersion" => Some(record.record_version.as_str()),
-        "status" => Some(record.status.as_str()),
-        // Unreachable: the field name is validated before this is reached.
-        _ => None,
-    };
-    text.map(|value| FilterValue::Text(value.to_string()))
+    let read = record_field_value(field)?;
+    read(record).map(|value| FilterValue::Text(value.to_string()))
 }
 
 /// Whether the field-level operator object `value` holds for `field` on `record`,
