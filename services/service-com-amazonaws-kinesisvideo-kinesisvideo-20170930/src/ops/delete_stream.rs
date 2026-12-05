@@ -18,8 +18,14 @@
 //!   way, which is the case `ResourceInUseException` (400) is modeled for, while
 //!   `ResourceNotFoundException` (404) is reserved for a `StreamARN` no stored record
 //!   answers to.
+//! * A stream the channel↔stream media-storage mapping holds — a signaling channel whose
+//!   configuration is `ENABLED` names it as the stream its media is stored in — is NOT
+//!   deletable: removing it would strand that configuration on a stream nothing answers
+//!   for, so the delete is refused with `ResourceInUseException` (400) and the caller
+//!   disables the configuration first. The same interlock `DeleteSignalingChannel`
+//!   applies from the channel's side of the one mapping.
 //! * An optional `CurrentVersion` is the optimistic-concurrency guard, checked once
-//!   the stream's status allows the delete at all.
+//!   the stream's status and its mapping allow the delete at all.
 //!
 //! ## Shape of an operation
 //!
@@ -186,10 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock();
 
-        // ONE resolution per call, straight to the record this delete marks: the gates
-        // below read it and the mark writes it through the same borrow.
+        // ONE resolution per call, to the record this delete marks. It is read through the
+        // immutable resolution and the mark is written through a re-borrow of the same
+        // record, because the mapping gate below reads the channel index of the same store.
         let stream = store
-            .resolve_mut(None, Some(input.stream_arn.as_str()))
+            .resolve(None, Some(input.stream_arn.as_str()))
             .map_err(|_| {
                 DeleteStreamError::from(DeleteStreamErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -197,6 +204,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 ))
             })?;
+
+        // Everything the gates below read, taken off the resolved record in one place so
+        // the store is free for the mapping read.
+        let stream_name = stream.stream_name.clone();
+        let stream_arn = stream.stream_arn.clone();
+        let stored_version = stream.version.clone();
+        let deletion_under_way = stream.status == crate::state::STATUS_DELETING;
 
         // The state gate, before the version guard: the ONE state that blocks marking a
         // stream for deletion is a deletion already under way, and that is the condition
@@ -208,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // clock has settled its move to `ACTIVE` yet: AWS hands back the stream's ARN
         // and then serves the delete addressed to it. 404 stays reserved for the ARN
         // that resolved to nothing.
-        if stream.status == crate::state::STATUS_DELETING {
+        if deletion_under_way {
             return Err(DeleteStreamErrorModeled::ResourceInUseException(
                 ResourceInUseException {
                     message: Some(crate::state::STREAM_NOT_ACTIVE_MESSAGE.to_string()),
@@ -217,10 +231,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The mapping gate, the stream's side of the interlock `DeleteSignalingChannel`
+        // applies to a channel: a stream a channel's ENABLED media-storage configuration
+        // names is "already mapped" to that channel, which is the other case
+        // `ResourceInUseException` is modeled for ("When the input StreamARN or ChannelARN
+        // in CLOUD_STORAGE_MODE is already mapped to a different Kinesis Video Stream
+        // resource … The DescribeMappedResourceConfiguration API to determine the channel
+        // that the given stream is mapped to"). The configuration is the ONE place the
+        // mapping is held, so deleting the stream under it would leave an ENABLED
+        // configuration naming a stream the store does not hold; the caller disables the
+        // configuration and deletes the stream then. Placed before the version guard, as
+        // the channel-side interlock is.
+        if store.is_mapped_stream(&stream_arn) {
+            return Err(DeleteStreamErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(
+                        crate::state::MEDIA_STORAGE_MAPPED_DELETE_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         // The optimistic-concurrency check: a `CurrentVersion` that is not the stored
         // one means the caller is acting on a stale read, so the stream is left intact.
         if let Some(current_version) = input.current_version.as_deref() {
-            if current_version != stream.version {
+            if current_version != stored_version {
                 return Err(DeleteStreamErrorModeled::VersionMismatchException(
                     VersionMismatchException {
                         message: Some(
@@ -238,6 +274,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // deleted rather than a re-identified one. Any activation the clock still owed
         // is dropped with the same write: `DELETING` is where this record goes next, so
         // a pending promotion to `ACTIVE` must not undo the mark.
+        let Some(stream) = store.streams.get_mut(&stream_name) else {
+            return Err(DeleteStreamErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::STREAM_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
         stream.status = crate::state::STATUS_DELETING.to_string();
         stream.activates_at = None;
         stream.deletes_at =

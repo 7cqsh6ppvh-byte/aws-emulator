@@ -265,6 +265,20 @@ pub const MEDIA_STORAGE_IN_USE_MESSAGE: &str =
 pub const MEDIA_STORAGE_ENABLED_DELETE_MESSAGE: &str =
     "Disable MediaStorageConfiguration to delete the channel";
 
+/// How this service words the `ResourceInUseException` of a STREAM delete blocked by the
+/// media-storage mapping a signaling channel holds on it.
+///
+/// The stream-shaped companion of [`MEDIA_STORAGE_ENABLED_DELETE_MESSAGE`]: one mapping,
+/// read from the stream's side, so the refusal states the same remedy — the channel's
+/// media-storage configuration is disabled first — and names the resource THIS delete
+/// addressed. Entirely fixed text: the channel holding the mapping appears in it by
+/// neither name nor ARN, so the refusal discloses nothing of the store, and the error
+/// class itself tells the caller where to read it ("The
+/// `DescribeMappedResourceConfiguration` API to determine the channel that the given
+/// stream is mapped to").
+pub const MEDIA_STORAGE_MAPPED_DELETE_MESSAGE: &str =
+    "Disable MediaStorageConfiguration to delete the stream";
+
 /// How this service words a `NoDataRetentionException`.
 ///
 /// The runtime message of the failure class, which is NOT the modelled shape's
@@ -796,6 +810,15 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
             .collect();
         items.sort_by(|left, right| left.arn.cmp(&right.arn));
         items
+    }
+
+    /// Whether the channel↔stream mapping holds the stream `stream_arn`, i.e. whether any
+    /// signaling channel's ENABLED media-storage configuration points at it.
+    ///
+    /// Read through [`Self::mapped_resources`], so the delete that is interlocked on the
+    /// mapping and the listing that reports it read the one record the one way.
+    pub fn is_mapped_stream(&self, stream_arn: &str) -> bool {
+        !self.mapped_resources(stream_arn).is_empty()
     }
 
     /// A fresh opaque `Version` token for ONE record: alphanumeric, 1..64 characters,
