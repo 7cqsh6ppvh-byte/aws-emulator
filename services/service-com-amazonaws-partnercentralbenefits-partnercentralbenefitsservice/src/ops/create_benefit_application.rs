@@ -34,7 +34,11 @@
 //! `Arns` elements carry no length while the `ResourceArn` of an association carries
 //! `length {min: 0, max: 1600}` — so an ARN past it is refused the same way and nothing is
 //! created: see [`crate::state::associated_resources_refusal`] and
-//! [`crate::state::MAX_ASSOCIATED_RESOURCE_ARN_LEN`].
+//! [`crate::state::MAX_ASSOCIATED_RESOURCE_ARN_LEN`]. Those bounds are this service's own
+//! and no refusal the modelled service has, so each is answered only AFTER every refusal
+//! the modelled service owns for the same request — the catalog lookup and the entitlement
+//! gate, the `ClientToken` conflict, the benefit lookup's 404 and the benefit's status —
+//! the order the update and the amendment answer the same bounds in.
 //!
 //! The create's own `Tags` are caller-supplied tag keys, so they go through the same
 //! reserved-namespace rule the tagging operations apply: a key in the AWS-reserved `aws:`
@@ -261,40 +265,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every string pattern and length the model states on this input, and the length
         // of every list it carries, is a modelled constraint the centralized walk has
         // already enforced. What the model constrains NOT AT ALL this handler bounds
-        // itself, because the value is persisted: `BenefitApplicationDetails` is an
-        // unconstrained `Document` (see [`crate::state::details_refusal`]), and the
-        // `Phone` of a supplied contact and the `BusinessUseCase` of a supplied attachment
-        // are unconstrained strings (see
-        // [`crate::state::unconstrained_members_refusal`]) — each refused in the same
-        // envelope the walk's own refusals carry, and each the same rule the amendment
-        // that writes those members applies. An `AssociatedResources` ARN is the third
-        // such value: the elements of the modelled `Arns` carry no length of their own,
-        // while the member an association names one resource on carries the model's own
-        // bound on it, so this handler applies that published bound to the list form of
-        // the same write (see [`crate::state::associated_resources_refusal`]).
-        if let Some(refusal) = crate::state::details_refusal(
-            crate::state::DETAILS_MEMBER,
-            input.benefit_application_details.as_ref(),
-        ) {
-            return Err(
-                CreateBenefitApplicationErrorModeled::ValidationException(refusal).into(),
-            );
-        }
-        if let Some(refusal) = crate::state::unconstrained_members_refusal(
-            input.partner_contacts.as_deref(),
-            input.file_details.as_deref(),
-        ) {
-            return Err(
-                CreateBenefitApplicationErrorModeled::ValidationException(refusal).into(),
-            );
-        }
-        if let Some(refusal) =
-            crate::state::associated_resources_refusal(input.associated_resources.as_deref())
-        {
-            return Err(
-                CreateBenefitApplicationErrorModeled::ValidationException(refusal).into(),
-            );
-        }
+        // itself, because the value is persisted — and because the model states no such
+        // bound, AWS refuses such a value on nothing of its own: those bounds judge the
+        // CONTENT of the write, so they are answered further down, below every refusal the
+        // modelled service owns for this request (the token conflict, the benefit lookup
+        // and the benefit's own status), exactly where the update and the amendment answer
+        // the same bounds.
 
         // A create carrying its own `Tags` supplies tag keys exactly as `TagResource` does,
         // so it applies the same rule: a key in the AWS-reserved `aws:` namespace is
@@ -458,6 +434,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     CreateBenefitApplicationErrorModeled::ValidationException(refusal).into(),
                 );
             }
+
+            // The bounds this service puts on members the model constrains not at all:
+            // `BenefitApplicationDetails` is an unconstrained `Document` (see
+            // [`crate::state::details_refusal`]), the `Phone` of a supplied contact and the
+            // `BusinessUseCase` of a supplied attachment are unconstrained strings (see
+            // [`crate::state::unconstrained_members_refusal`]), and an
+            // `AssociatedResources` ARN is the third such value — the elements of the
+            // modelled `Arns` carry no length of their own, while the member an association
+            // names one resource on carries the model's own bound on it, so this handler
+            // applies that published bound to the list form of the same write (see
+            // [`crate::state::associated_resources_refusal`]). The model states none of
+            // these bounds, so AWS refuses such a value on nothing of its own: they judge
+            // the CONTENT of the write, so they are answered HERE — after the spent-token
+            // conflict, the benefit lookup's 404 and the benefit's status, every refusal the
+            // modelled service owns for this request — so a request the modelled service
+            // would answer with one of those still gets that answer. This is the order
+            // `crate::ops::update_benefit_application` and
+            // `crate::ops::amend_benefit_application` answer the same bounds in, each below
+            // the gates its own request's state owns.
+            if let Some(refusal) = crate::state::details_refusal(
+                crate::state::DETAILS_MEMBER,
+                input.benefit_application_details.as_ref(),
+            ) {
+                return Err(
+                    CreateBenefitApplicationErrorModeled::ValidationException(refusal).into(),
+                );
+            }
+            if let Some(refusal) = crate::state::unconstrained_members_refusal(
+                input.partner_contacts.as_deref(),
+                input.file_details.as_deref(),
+            ) {
+                return Err(
+                    CreateBenefitApplicationErrorModeled::ValidationException(refusal).into(),
+                );
+            }
+            if let Some(refusal) =
+                crate::state::associated_resources_refusal(input.associated_resources.as_deref())
+            {
+                return Err(
+                    CreateBenefitApplicationErrorModeled::ValidationException(refusal).into(),
+                );
+            }
+
             if let Some(refusal) = crate::state::benefit_schema_refusal(
                 benefit.benefit_request_schema.as_ref(),
                 input.benefit_application_details.as_ref(),

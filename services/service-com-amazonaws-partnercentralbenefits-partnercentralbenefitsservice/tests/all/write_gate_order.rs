@@ -22,7 +22,11 @@
 //! application's STATUS and its `Revision` each answer the modelled `ConflictException`, so
 //! a request aimed at a record that admits no content change is answered about that record
 //! whatever content it carries, and one logical request gets ONE answer on either write
-//! path.
+//! path. On the CREATE, which holds no record yet, the refusals that outrank such a bound
+//! the same way are the ones its own request state owns: the `ClientToken` another create
+//! already spent (the modelled `ConflictException`), the benefit lookup's 404
+//! `ResourceNotFoundException`, and the `BenefitStatus` of a benefit the catalog no longer
+//! offers.
 //!
 //! The tables span the class the rule covers rather than one call: every operation that
 //! binds a `Catalog` member, split into the writing and the reporting side (and the split
@@ -49,15 +53,19 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::ops::types::BENEFIT_APPLICATION_STATUS_VALUES;
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
-    MAX_AMENDMENTS_PER_REQUEST, MAX_DETAILS_MEMBERS, MAX_DETAILS_VALUE_LEN, SEEDED_CATALOGS,
-    STATUS_PENDING_SUBMISSION, TERMINAL_STATUSES, UPDATABLE_STATUSES, VALIDATION_REASON_FIELD,
+    benefit_arn, IDEMPOTENT_PARAMETER_MISMATCH, MAX_AMENDMENTS_PER_REQUEST,
+    MAX_ASSOCIATED_RESOURCE_ARN_LEN, MAX_DETAILS_MEMBERS, MAX_DETAILS_VALUE_LEN, SEEDED_CATALOGS,
+    STATUS_PENDING_SUBMISSION, TERMINAL_STATUSES, UPDATABLE_STATUSES, VALIDATION_REASON_BUSINESS,
+    VALIDATION_REASON_FIELD,
 };
 
 use crate::amend_benefit_application::{amend_body, amendment};
 use crate::application_status_gates::reach;
-use crate::benefit_application_lifecycle::{error_code, text, Harness, CATALOG};
+use crate::benefit_application_lifecycle::{error_code, text, Harness, CATALOG, REGION};
 use crate::catalog_resolution_one_accessor::store_snapshot;
 use crate::details_document_guard::flat_object;
+use crate::member_refusal_one_construction::withdrawn_benefit;
+use crate::reserved_tag_keys::element_requirement;
 use crate::service_error_rules::{
     assert_validation_invariants, clause, message_of, one, pattern_clause,
     APPLICATION_IDENTIFIER_PATTERN, BENEFIT_IDENTIFIER_PATTERN, UNKNOWN_APPLICATION,
@@ -987,4 +995,230 @@ async fn one_logical_request_gets_one_answer_on_either_write_path() {
             "case {seed_case:?}: neither refused write may change anything, got {after:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The same rule on the CREATE path, against the refusals the modelled service owns for a
+// create: the benefit lookup's 404, the benefit's own status and the spent `ClientToken`
+// ---------------------------------------------------------------------------
+
+/// An `AssociatedResources` element one character past the length this service applies to a
+/// resource ARN it would persist, written as an ARN so the row differs from its neighbours
+/// only in that length.
+fn over_long_arn() -> String {
+    const PREFIX: &str = "arn:aws:s3:::";
+    let arn = format!(
+        "{PREFIX}{}",
+        "a".repeat(MAX_ASSOCIATED_RESOURCE_ARN_LEN + 1 - PREFIX.chars().count())
+    );
+    assert_eq!(
+        arn.chars().count(),
+        MAX_ASSOCIATED_RESOURCE_ARN_LEN + 1,
+        "case \"an over-long ARN\": the row must sit exactly one character past the bound"
+    );
+    arn
+}
+
+/// Every bound the CREATE owns, as the bodies that break one of them by a single unit and
+/// satisfy every modelled constraint: the rows the table above carries for this operation,
+/// plus the `AssociatedResources` ARN — whose elements the modelled `Arns` leaves
+/// unconstrained while the member an association names one resource on carries the model's
+/// own `length {max}` (`MAX_ASSOCIATED_RESOURCE_ARN_LEN`), so the create applies that
+/// published bound to the list form of the same write.
+///
+/// `benefit_identifier` is the benefit the create applies for, so one table drives both
+/// sides of the order: a benefit the catalog does not hold, one it no longer offers, and the
+/// active benefit the bound itself answers for.
+fn create_rows(benefit_identifier: &str) -> Vec<OwnBound> {
+    let mut rows: Vec<OwnBound> =
+        requests_breaking_a_bound_this_service_owns(benefit_identifier, UNKNOWN_APPLICATION, "1")
+            .into_iter()
+            .filter(|row| row.operation == "CreateBenefitApplication")
+            .collect();
+    rows.push(OwnBound {
+        case: "a create whose associated resource ARN is one character past the bound".to_string(),
+        operation: "CreateBenefitApplication",
+        body: json!({
+            "Catalog": CATALOG,
+            "ClientToken": "own-bound-create-arn",
+            "BenefitIdentifier": benefit_identifier,
+            "Name": "own-bound-order",
+            "AssociatedResources": [over_long_arn()],
+        }),
+        member: "associatedResources",
+        requirement: element_requirement(&max_length(MAX_ASSOCIATED_RESOURCE_ARN_LEN)),
+    });
+    assert_eq!(
+        rows.len(),
+        4,
+        "case \"the create table\": every member the create bounds must be a row, got {:?}",
+        rows.iter().map(|row| row.case.clone()).collect::<Vec<_>>()
+    );
+    rows
+}
+
+/// The sentence the benefit lookup refuses with, written out here rather than read from the
+/// service's own helper so the text itself is under test; the variable part is the
+/// identifier the request named.
+fn benefit_not_found(identifier: &str) -> String {
+    format!("Benefit `{identifier}` not found")
+}
+
+/// Require the benefit lookup's own answer: 404 `ResourceNotFoundException` naming the
+/// benefit the request asked for.
+async fn assert_benefit_not_found(harness: &Harness, case: &str, body: &Value, identifier: &str) {
+    let (status, out) = harness.call("CreateBenefitApplication", body).await;
+    assert_eq!(
+        status, 404,
+        "case {case:?}: expected the benefit lookup's 404, got {status} with {out:?}"
+    );
+    assert_eq!(
+        error_code(&out),
+        "ResourceNotFoundException",
+        "case {case:?}: expected ResourceNotFoundException, got {out:?}"
+    );
+    let message = message_of(&out)
+        .unwrap_or_else(|| panic!("case {case:?}: the refusal carries no Message: {out:?}"));
+    let expected = benefit_not_found(identifier);
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
+    );
+}
+
+/// The benefit the create applies for outranks every bound this service owns: a create
+/// naming a benefit the catalog does not hold is answered with that lookup's 404
+/// `ResourceNotFoundException` whatever content the request carries, and nothing is created.
+///
+/// The rows are each bound the create owns crossed with both spellings the modelled
+/// `BenefitIdentifier` admits for a benefit nothing answers to
+/// (`^(arn:.+|ben-[0-9a-z]{14})$`, `smithy_query(query="shape",shape="BenefitId")`): the
+/// bare id, and the ARN this service issues for a benefit of this catalog.
+#[tokio::test]
+async fn the_benefit_lookup_outranks_a_bound_this_service_owns() {
+    let harness = Harness::new();
+    let snapshot = store_snapshot(&harness);
+    let unheld: [(&str, String); 2] = [
+        ("a bare benefit id no catalog holds", UNKNOWN_BENEFIT.to_string()),
+        (
+            "a benefit ARN no catalog holds",
+            benefit_arn(REGION, CATALOG, UNKNOWN_BENEFIT),
+        ),
+    ];
+    for (form, identifier) in &unheld {
+        for row in create_rows(identifier) {
+            let case = format!("{form}, {}", row.case);
+            assert_benefit_not_found(&harness, &case, &row.body, identifier).await;
+        }
+    }
+    assert_eq!(
+        store_snapshot(&harness),
+        snapshot,
+        "a create refused by the benefit lookup must change no stored record"
+    );
+}
+
+/// The benefit's own `BenefitStatus` outranks them too: a create for a benefit the catalog
+/// no longer offers is answered about that benefit — 400 `ValidationException` naming
+/// `benefitIdentifier`, with the business-rule reason — even when the content it carries
+/// breaks a bound this service owns.
+#[tokio::test]
+async fn the_benefits_status_outranks_a_bound_this_service_owns() {
+    let harness = Harness::new();
+    let (withdrawn_catalog, withdrawn_id, withdrawn_status) = withdrawn_benefit(&harness).await;
+    let snapshot = store_snapshot(&harness);
+    // The requirement states the status the record is in, which is the service's own data.
+    let requirement = format!(
+        "Member must name a benefit the catalog offers, which a {withdrawn_status} benefit is not"
+    );
+    for row in create_rows(&withdrawn_id) {
+        let case = format!("a {withdrawn_status} benefit, {}", row.case);
+        let body = with_catalog(&row.body, withdrawn_catalog);
+        let (status, out) = harness.call(row.operation, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the benefit's own 400, got {status} with {out:?}"
+        );
+        assert_eq!(
+            error_code(&out),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {out:?}"
+        );
+        let message = message_of(&out)
+            .unwrap_or_else(|| panic!("case {case:?}: the refusal carries no Message: {out:?}"));
+        assert_validation_invariants(&case, &message);
+        let expected = one(&clause("benefitIdentifier", &requirement));
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        assert_eq!(
+            out["Reason"],
+            json!(VALIDATION_REASON_BUSINESS),
+            "case {case:?}: expected the business-rule reason, got {out:?}"
+        );
+    }
+    assert_eq!(
+        store_snapshot(&harness),
+        snapshot,
+        "a create refused for the benefit it names must change no stored record"
+    );
+}
+
+/// A spent `ClientToken` outranks them as well: a DIFFERENT create carrying a token another
+/// create already spent is refused as the reuse it is — 409 `ConflictException` in AWS's
+/// words for this error class — whatever content it carries, while the SAME bodies under a
+/// token nothing spent are answered by the bound itself.
+#[tokio::test]
+async fn a_spent_client_token_outranks_a_bound_this_service_owns() {
+    let harness = Harness::new();
+    let benefit_identifier = text("seed", &harness.active_benefit().await, "Id");
+    const SPENT: &str = "spent-token-order-seed";
+    harness
+        .create(
+            "seed",
+            &json!({
+                "Catalog": CATALOG,
+                "ClientToken": SPENT,
+                "BenefitIdentifier": benefit_identifier,
+                "Name": "spent-token-order",
+            }),
+        )
+        .await;
+    let snapshot = store_snapshot(&harness);
+
+    // Each row is a create whose every modelled constraint is satisfied, whose benefit is
+    // the ACTIVE one the seed applied for, and which differs from the seed in the content
+    // the bound refuses — so the only refusals left for it are the token's and the bound's.
+    for row in create_rows(&benefit_identifier) {
+        let case = format!("a token already spent, {}", row.case);
+        let body = with_client_token(&row.body, SPENT);
+        assert_state_gate_refused(
+            &harness,
+            &case,
+            row.operation,
+            &body,
+            IDEMPOTENT_PARAMETER_MISMATCH,
+        )
+        .await;
+    }
+    assert_eq!(
+        store_snapshot(&harness),
+        snapshot,
+        "a create refused as a token reuse must change no stored record"
+    );
+
+    // The other side of the order, so the table pins a decision and not a constant: the
+    // same bodies under a fresh token are answered by the bound this service owns.
+    for (index, row) in create_rows(&benefit_identifier).into_iter().enumerate() {
+        let case = format!("a token nothing spent, {}", row.case);
+        let body = with_client_token(&row.body, &format!("spent-token-order-fresh-{index}"));
+        let (status, out) = harness.call(row.operation, &body).await;
+        assert_own_bound_refused(&case, status, &out, row.member, &row.requirement);
+    }
+    assert_eq!(
+        store_snapshot(&harness),
+        snapshot,
+        "a create refused by a bound this service owns must change no stored record"
+    );
 }
