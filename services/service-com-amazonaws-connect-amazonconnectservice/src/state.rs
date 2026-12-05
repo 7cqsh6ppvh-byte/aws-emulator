@@ -38,10 +38,10 @@ mod chat_contacts;
 pub use chat_contacts::{
     attributes_problem, chat_attached_file_limits, chat_duration, chat_session_for,
     chat_session_state, connection_token_expiry, publish_chat_file_configuration,
-    ChatContactRecord, ChatStreaming, ATTACHMENTS_STORAGE_RESOURCE_TYPE, CHAT_ATTACHMENT_SCOPE,
-    CHAT_CONTACTS_PER_INSTANCE_QUOTA, CHAT_CONTACT_INITIATION_METHOD, CHAT_DURATION_DEFAULT_MINUTES,
-    CHAT_MESSAGE_CONTENT_TYPES, MAX_ATTRIBUTES_BYTES, REQUIRED_MESSAGING_CONTENT_TYPE,
-    SUPPORTED_MESSAGING_CONTENT_TYPES,
+    ChatContactRecord, ChatStreaming, ContactStop, ATTACHMENTS_STORAGE_RESOURCE_TYPE,
+    CHAT_ATTACHMENT_SCOPE, CHAT_CONTACTS_PER_INSTANCE_QUOTA, CHAT_CONTACT_INITIATION_METHOD,
+    CHAT_DURATION_DEFAULT_MINUTES, CHAT_MESSAGE_CONTENT_TYPES, MAX_ATTRIBUTES_BYTES,
+    REQUIRED_MESSAGING_CONTENT_TYPE, SUPPORTED_MESSAGING_CONTENT_TYPES,
 };
 
 /// The in-flight message processing a chat contact's messages run through: what

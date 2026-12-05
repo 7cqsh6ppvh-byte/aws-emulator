@@ -166,13 +166,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        session.connected = false;
         let contact_id = session.contact_id.clone();
-        // The participant's connection tokens can never serve another request, so they
-        // are released rather than kept. `ClientToken` therefore records nothing: the
-        // token a retry would present is already gone, so the retry is the 403 above
-        // rather than a repeat of this result.
-        state.drop_connections(&contact_id);
+        // The one end of a chat session (`crate::state::...::end_session`): the participant
+        // is disconnected and its connection tokens are released rather than kept, since
+        // they can never serve another request. `ClientToken` therefore records nothing: the
+        // token a retry would present is already gone, so the retry is the 403 above rather
+        // than a repeat of this result.
+        state.end_session(&contact_id);
         Ok(DisconnectParticipantOutput {})
     }
 }

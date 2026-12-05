@@ -732,6 +732,25 @@ impl ComAmazonawsConnectparticipantAmazonconnectparticipantservicelambdaState {
             .retain(|_, binding| binding.contact_id != contact_id);
     }
 
+    /// End the chat session of `contact_id`: its participant is disconnected and every
+    /// connection token that reaches it is released, so no later call of that chat is
+    /// served.
+    ///
+    /// The ONE end of a session, so every caller ends one the same way: `DisconnectParticipant`
+    /// is the call a PARTICIPANT ends their own chat with, and the component that owns the
+    /// contact ends it too when the contact itself ends (Amazon Connect's `StopContact`), since
+    /// a chat's data plane cannot outlive its contact. The session itself is kept, so what the
+    /// chat said is still readable until [`ComAmazonawsConnectparticipantAmazonconnectparticipantservicelambdaState::prune_expired`]
+    /// reclaims it.
+    ///
+    /// Idempotent, and writes nothing for a contact this store holds no session for.
+    pub fn end_session(&mut self, contact_id: &str) {
+        if let Some(session) = self.sessions.get_mut(contact_id) {
+            session.connected = false;
+        }
+        self.drop_connections(contact_id);
+    }
+
     /// Register `session` as the session `participant_token` reaches.
     ///
     /// The one way a participant token becomes one this service serves: a chat is STARTED

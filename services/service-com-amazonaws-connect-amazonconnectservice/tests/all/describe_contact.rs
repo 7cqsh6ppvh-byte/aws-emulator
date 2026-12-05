@@ -438,6 +438,7 @@ fn seeded_chat(id: &str, started_at: SystemTime, ends_at: SystemTime) -> ChatCon
         // reporting the start instant instead of the stored one.
         last_updated_at: started_at + Duration::from_secs(90),
         ends_at,
+        stopped: None,
         media_processing_stopped: false,
         media_processing: None,
     }

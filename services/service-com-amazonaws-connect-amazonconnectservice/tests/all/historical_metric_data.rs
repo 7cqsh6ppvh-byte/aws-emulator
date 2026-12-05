@@ -241,6 +241,7 @@ fn seeded_chat(id: &str, started: u64, ends: u64, subtype: Option<&str>) -> Chat
         started_at: instant(started),
         ends_at: instant(ends),
         last_updated_at: instant(started),
+        stopped: None,
         media_processing_stopped: false,
         media_processing: None,
     }

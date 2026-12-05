@@ -1,15 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopContact
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopContact`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopContact::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Ends one contact of one instance: the contact disconnects now, records the reason the
+//! call carried, and its chat's data plane ends with it.
+//!
+//! RULE: a stop ENDS the contact its members resolve to — the contact disconnected at the
+//! instant of the call, which is what a contact read then reports as its
+//! `DisconnectTimestamp` beside the `DisconnectReason$Code` the call carried, and the chat
+//! session the Connect Participant Service serves for it is disconnected, so no later
+//! data-plane call of that chat is served — while a contact that has ALREADY disconnected
+//! is left exactly as it disconnected, since "Chat and task contacts can be terminated in
+//! any state" and a contact already ended has nothing left to end. A contact the addressed
+//! instance does not hold is the modelled `ContactNotFoundException` (HTTP 410) in that
+//! error shape's own sentence, and an instance this account does not hold is the one
+//! sentence this service states for a resource it never held (`ResourceNotFoundException`,
+//! HTTP 404) — in both cases nothing is written.
+//!
+//! The contacts this service holds are the chats `StartChatContact` records, which are
+//! `CHAT`-channel contacts the documentation says may be terminated in any state; the
+//! initiation methods this operation "does not work for" (`DISCONNECT`, `TRANSFER`,
+//! `QUEUE_TRANSFER`, `EXTERNAL_OUTBOUND`, `MONITOR`) are all VOICE contacts, and every
+//! operation that would start one is a scaffold of its own, so no contact this emulator
+//! holds can be one — the refusal belongs with the operation that first records such a
+//! contact rather than here, where no state could reach it.
+//!
+//! Both members carry their modelled constraints at the request boundary (no
+//! `skip_validation` in `super::types`), so a request that omits one, or carries a value
+//! outside its `@length` bound, is refused before this handler runs and every value that
+//! reaches it is one a contact of this service could carry.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +176,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopContact` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopContactErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopContact"))
+        // Which contact is ended follows the request's own members and this service's
+        // state, so nothing about the request's metadata is read.
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
+
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| unavailable_store("the Amazon Connect store"))?;
+        let chats = crate::state::chat_session_state(&*self.engine)
+            .ok_or_else(|| unavailable_store("the chat-session store"))?;
+        // LOCK ORDER: this service's store first, the chat-session store second — the order
+        // `crate::state::chat_session_state` documents. Both are held for the whole write,
+        // so the contact and the chat session it ends land together.
+        let mut store = state.lock();
+        let mut sessions = chats.lock();
+
+        // The instance is resolved on its own first: a request naming an instance this
+        // account does not hold names no contact that could exist, whatever else the store
+        // holds, and is answered in the one sentence this service states for a resource it
+        // never held — the same sentence a contact read states (`crate::ops::describe_contact`).
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            StopContactErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        })?;
+        // A contact of that instance that it does not hold is what this operation's OWN
+        // modelled error is for, rather than the service-wide not-found above: the error
+        // shape states the sentence itself, and it quotes neither the identifier the request
+        // carried nor the instance it was looked for in.
+        let contact = instance
+            .chat_contacts
+            .get_mut(&input.contact_id)
+            .ok_or_else(|| {
+                StopContactErrorModeled::ContactNotFoundException(ContactNotFoundException {
+                    message: Some(CONTACT_NOT_FOUND_MESSAGE.to_string()),
+                })
+            })?;
+
+        // The end itself. A contact still running disconnects now, carrying the code the
+        // request named; one that has already disconnected — stopped before, or past the
+        // close of its own window — stays as it disconnected, so a repeated stop of one
+        // contact is the same answer and the same state.
+        contact.stop(input.disconnect_reason.and_then(|reason| reason.code), now);
+        // The chat's data plane ends with its contact: the participant service serves no
+        // further call of a chat whose contact has ended. That end is the participant
+        // service's own (`end_session`, the one its `DisconnectParticipant` reaches), so
+        // there is one ending of a session rather than a second spelling of it here.
+        sessions.end_session(&input.contact_id);
+
+        Ok(StopContactOutput {})
     }
+}
+
+/// The sentence this operation's `ContactNotFoundException` (HTTP 410) carries: the error
+/// shape's OWN documented sentence
+/// (`smithy_query(query="shape",shape="ContactNotFoundException")` -> doc "The contact with
+/// the specified ID does not exist.").
+///
+/// Entirely fixed text, with no variable part: it neither names the instance the contact
+/// was looked for in nor quotes the identifier the caller sent.
+const CONTACT_NOT_FOUND_MESSAGE: &str = "The contact with the specified ID does not exist.";
+
+/// The modelled `InternalServiceException` (HTTP 500) this operation answers when a store
+/// it has to write is not mounted on the engine — never a fresh store of its own, which
+/// would end a contact nobody else can see.
+fn unavailable_store(store: &str) -> StopContactError {
+    StopContactErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some(format!("{store} is unavailable")),
+    })
+    .into()
 }

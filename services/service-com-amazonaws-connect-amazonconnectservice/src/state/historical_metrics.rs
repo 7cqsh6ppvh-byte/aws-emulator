@@ -368,7 +368,7 @@ impl ContactFacts {
                 .get(CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE)
                 .and_then(|attribute| attribute.value_string.clone()),
             arrived_at: record.started_at,
-            disconnected_at: record.ends_at,
+            disconnected_at: record.disconnected_at(),
         }
     }
 

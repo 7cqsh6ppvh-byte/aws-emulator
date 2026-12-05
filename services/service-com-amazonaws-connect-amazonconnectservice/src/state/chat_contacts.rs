@@ -132,6 +132,10 @@ pub struct ChatContactRecord {
     pub last_updated_at: SystemTime,
     /// When the chat's own window closes: `started_at` plus its chat duration.
     pub ends_at: SystemTime,
+    /// How a call ENDED this contact, if one did: what `StopContact` recorded when it
+    /// stopped it. `None` for a contact no call has ended — the close of its own window
+    /// ([`ChatContactRecord::ends_at`]) is what ends it then.
+    pub stopped: Option<ContactStop>,
     /// Whether a `StopContactMediaProcessing` has stopped this contact's in-flight message
     /// processing. It lives on the contact, so it is dropped with the contact and cannot
     /// outlive it; a later `StartContactMediaProcessing` is what clears it again.
@@ -141,6 +145,23 @@ pub struct ChatContactRecord {
     /// of one whose processing failed. What the contact is running NOW — this record unless
     /// a stop stopped it — is [`ChatContactRecord::message_processing`].
     pub media_processing: Option<super::ContactMediaProcessingRecord>,
+}
+
+/// The end a call made of a contact: `StopContact` ends the contact it names, and this is
+/// what that call recorded of it.
+///
+/// It is kept beside the contact rather than in a set of its own, so it is dropped with the
+/// contact and cannot outlive it, and so every reader of the contact sees one end.
+#[derive(Debug, Clone)]
+pub struct ContactStop {
+    /// When the call ended the contact — which is when the contact disconnected, so it is
+    /// what a contact read reports as its `DisconnectTimestamp`.
+    pub at: SystemTime,
+    /// `DisconnectReason$Code` that call carried, when it carried a reason at all: "A code
+    /// that indicates how the contact was terminated", which is what a contact read reports
+    /// as its `DisconnectReason`. A stop that named none leaves it unset rather than
+    /// standing a code in for it.
+    pub reason: Option<String>,
 }
 
 /// The real-time message streaming a chat was started with.
@@ -154,10 +175,38 @@ pub struct ChatStreaming {
 }
 
 impl ChatContactRecord {
-    /// Whether the chat is still inside its own window at `now` — derived from the
-    /// stored end instant, so reading it changes nothing a later caller sees.
+    /// Whether the chat is still running at `now`: no call has ended it and the clock has
+    /// not closed its own window — derived from the stored instants, so reading it changes
+    /// nothing a later caller sees.
     pub fn is_active(&self, now: SystemTime) -> bool {
-        now < self.ends_at
+        self.stopped.is_none() && now < self.ends_at
+    }
+
+    /// When this contact disconnected: the instant the call that ended it did so, or else
+    /// the close of its own window.
+    ///
+    /// A contact still running has not disconnected at all, and this answers the instant its
+    /// window is due to close instead — [`ChatContactRecord::is_active`] is what decides
+    /// whether it has disconnected, so a reporter asks both.
+    pub fn disconnected_at(&self) -> SystemTime {
+        self.stopped
+            .as_ref()
+            .map_or(self.ends_at, |stopped| stopped.at)
+    }
+
+    /// End this contact at `now`, recording `reason` as the code the call that ended it
+    /// carried, and moving its last-update instant with it.
+    ///
+    /// A contact that has already disconnected — one a call ended, and one whose own window
+    /// the clock has closed — is left exactly as it disconnected: it is already ended, so
+    /// nothing about it changes and the instant it disconnected at cannot move. That is what
+    /// makes a repeated end of one contact the same state as the first.
+    pub fn stop(&mut self, reason: Option<String>, now: SystemTime) {
+        if !self.is_active(now) {
+            return;
+        }
+        self.stopped = Some(ContactStop { at: now, reason });
+        self.last_updated_at = now;
     }
 
     /// This contact as the modelled `Contact` a contact read reports, for the instance
@@ -176,7 +225,8 @@ impl ChatContactRecord {
     /// * `DisconnectTimestamp` is the chat's own end, reported only once the clock has
     ///   passed it: before that the chat is still running and nothing has disconnected.
     ///   Closing the window is due at that instant whether or not anybody called, so
-    ///   reporting it writes nothing.
+    ///   reporting it writes nothing. A contact a call ENDED disconnected when that call
+    ///   ended it, and reports the code that call carried as its `DisconnectReason`.
     /// * `InitialContactId` is the chain's first contact, reported only when that is
     ///   another contact — the member documents it for a contact "related to other
     ///   contacts", and a chat that continues none is the first contact of its own chain.
@@ -198,7 +248,11 @@ impl ChatContactRecord {
             channel: Some(super::CHAT_CHANNEL.to_string()),
             initiation_timestamp: Some(super::to_date_time(self.started_at)),
             disconnect_timestamp: (!self.is_active(now))
-                .then(|| super::to_date_time(self.ends_at)),
+                .then(|| super::to_date_time(self.disconnected_at())),
+            disconnect_reason: self
+                .stopped
+                .as_ref()
+                .and_then(|stopped| stopped.reason.clone()),
             last_update_timestamp: Some(super::to_date_time(self.last_updated_at)),
             related_contact_id: self.related_contact_id.clone(),
             customer_id: self.customer_id.clone(),

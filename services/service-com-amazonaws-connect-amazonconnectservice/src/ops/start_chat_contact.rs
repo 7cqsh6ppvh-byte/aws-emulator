@@ -456,6 +456,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             started_at: now,
             last_updated_at: now,
             ends_at: now + crate::state::chat_duration(input.chat_duration_in_minutes),
+            // A new chat is running: the only ends it has are the close of its own window
+            // and a `StopContact` of its own.
+            stopped: None,
             // A new chat processes its own messages only once a start says what with:
             // `StartContactMediaProcessing` records the processor, and
             // `StopContactMediaProcessing` stops that processing again.
