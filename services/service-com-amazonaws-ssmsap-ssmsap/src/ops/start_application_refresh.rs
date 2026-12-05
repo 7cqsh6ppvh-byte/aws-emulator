@@ -154,7 +154,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::store_unavailable(),
             )
         })?;
-        let now = ::std::time::SystemTime::now();
 
         // A refresh RE-RUNS the DISCOVERY of the application it names, so it runs the one
         // discovery this crate has ([`crate::state::discovery::run_document`]) on the
@@ -170,6 +169,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::discovery::run_document(ctx, &region, &instances).await;
 
         let mut state = state.lock();
+        // The clock is read HERE, under the guard and after the hop, not before it: every
+        // instant this handler then decides with — the one it settles the store at and the
+        // ones it stamps the work it files with — is the instant its own store access
+        // happens at. Read before the awaited hop, it would be a reading older than the
+        // store access it governs, by however long the other service took: a change the
+        // clock already owed by then would not be materialised, so this call would report
+        // an application every other call of this service reports as settled
+        // ([`crate::state::RegionState::settle`]), and the work filed below would be dated
+        // into the past, so the transient state a caller is meant to observe straight
+        // after this call would already be over. `RegisterApplication`, which awaits the
+        // same hop, reads the clock at this same point for the same reason.
+        let now = ::std::time::SystemTime::now();
         state.settle(now);
 
         let Some(mut application) = state
