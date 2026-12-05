@@ -141,15 +141,22 @@ const NO_VALUE_KIND: &str = "None";
 /// trains a binary classifier, a multiclass classifier and a regressor from the same container,
 /// so it publishes the binary metrics, the multiclass ones and the regression losses alike. The
 /// token is the metric's own name except where the container logs it differently (the binary log
-/// loss is logged as `binary_logloss`), and the kind is the one the metric's value IS — a loss or
-/// an error is a loss, an accuracy, a precision, a recall or a gain is a score.
+/// loss is logged as `binary_logloss`, the multiclass balanced accuracy as `balanced_accuracy`),
+/// and the kind is the one the metric's value IS — a loss or an error is a loss, an accuracy, a
+/// precision, a recall or a gain is a score.
+///
+/// Where the logged token carries a value the RUN's own configuration chooses, the published
+/// expression WILDCARDS that part of it rather than naming one run's value: the F-score is logged
+/// with the beta it was computed for (`binary_f_<beta>`, whose beta is the `f_beta`
+/// hyperparameter's), so one expression reads that metric whatever beta the job was configured
+/// with — see [`OBJECTIVE_LOGGED_TOKEN`] for the same rule on the objective's own name.
 ///
 /// `MetricDefinitionList` is `@length 0..40`, so the whole set — these metrics across
 /// [`EVALUATED_CHANNELS`], plus the three metrics of the run itself below — is reportable as it
 /// stands.
 const LINEAR_MODELS_METRICS: &[(&str, &str, &str)] = &[
     ("absolute_loss", "absolute_loss", LOSS_VALUE),
-    ("binary_f_beta", "binary_f_beta", SCORE_VALUE),
+    ("binary_f_beta", "binary_f_\\S+", SCORE_VALUE),
     ("binary_log_loss", "binary_logloss", NO_VALUE_KIND),
     ("dcg", "dcg", SCORE_VALUE),
     ("mae", "mae", LOSS_VALUE),
@@ -157,11 +164,7 @@ const LINEAR_MODELS_METRICS: &[(&str, &str, &str)] = &[
     ("macro_recall", "macro_recall", SCORE_VALUE),
     ("mse", "mse", LOSS_VALUE),
     ("multiclass_accuracy", "multiclass_accuracy", SCORE_VALUE),
-    (
-        "multiclass_balanced_accuracy",
-        "multiclass_balanced_accuracy",
-        SCORE_VALUE,
-    ),
+    ("multiclass_balanced_accuracy", "balanced_accuracy", SCORE_VALUE),
     ("precision", "precision", SCORE_VALUE),
     ("recall", "recall", SCORE_VALUE),
 ];
@@ -179,6 +182,17 @@ const OBJECTIVE_LOSS_METRIC: &str = "objective_loss";
 /// The objective loss of the run as a WHOLE, published beside the per-pass one.
 const FINAL_OBJECTIVE_LOSS_METRIC: &str = "objective_loss:final";
 
+/// The token the container LOGS the objective it minimises as.
+///
+/// The objective a fit minimises is the one the PREDICTOR being fitted has — that algorithm
+/// trains a binary classifier, a multiclass classifier or a regressor from the same container,
+/// each logging its own objective (`binary_classifier_objective`, `multiclass_objective`,
+/// `regressor_objective`) — and which one a run fits is the run's own configuration. So the
+/// published expression wildcards the part of the token that names the predictor, exactly as the
+/// F-score's beta is wildcarded in [`LINEAR_MODELS_METRICS`]: one expression reads the objective
+/// of whichever predictor the job fits, rather than reading one and missing the others.
+const OBJECTIVE_LOGGED_TOKEN: &str = "\\S+_objective";
+
 /// How far through its work the run is, published through that container's own progress line
 /// rather than as a quality metric.
 const PROGRESS_METRIC: &str = "progress";
@@ -192,6 +206,18 @@ const PROGRESS_METRIC: &str = "progress";
 #[must_use]
 fn linear_models_quality_regex(channel: &str, token: &str, kind: &str) -> String {
     format!("#quality_metric: host=\\S+, {channel} {token} <{kind}>=(\\S+)")
+}
+
+/// The expression that reads the quality metric logged as `token` for the channel `channel` out
+/// of a line that container writes for ONE PASS over the data.
+///
+/// A measurement taken per pass is logged with the pass it was taken on, between the host that
+/// measured it and the channel it measured — so the expression that reads such a metric anchors
+/// on that part of the line too, and a measurement of the run as a whole is read by
+/// [`linear_models_quality_regex`], whose line carries no pass.
+#[must_use]
+fn linear_models_pass_quality_regex(channel: &str, token: &str, kind: &str) -> String {
+    format!("#quality_metric: host=\\S+, epoch=\\S+, {channel} {token} <{kind}>=(\\S+)")
 }
 
 /// The linear models algorithm's published metric set: every quality metric of
@@ -211,12 +237,21 @@ fn linear_models_metric_definitions() -> Vec<MetricDefinition> {
                 })
         })
         .collect();
-    for metric in [OBJECTIVE_LOSS_METRIC, FINAL_OBJECTIVE_LOSS_METRIC] {
-        definitions.push(MetricDefinition {
-            name: format!("{TRAINING_CHANNEL}:{metric}"),
-            regex: linear_models_quality_regex(TRAINING_CHANNEL, metric, LOSS_VALUE),
-        });
-    }
+    // The objective is measured on every pass over the data, so the line the per-pass value is
+    // read off carries the pass it was measured on, and the one the run's FINAL value is read
+    // off — the same objective, measured once for the whole run — carries none.
+    definitions.push(MetricDefinition {
+        name: format!("{TRAINING_CHANNEL}:{OBJECTIVE_LOSS_METRIC}"),
+        regex: linear_models_pass_quality_regex(
+            TRAINING_CHANNEL,
+            OBJECTIVE_LOGGED_TOKEN,
+            LOSS_VALUE,
+        ),
+    });
+    definitions.push(MetricDefinition {
+        name: format!("{TRAINING_CHANNEL}:{FINAL_OBJECTIVE_LOSS_METRIC}"),
+        regex: linear_models_quality_regex(TRAINING_CHANNEL, OBJECTIVE_LOGGED_TOKEN, LOSS_VALUE),
+    });
     definitions.push(MetricDefinition {
         name: format!("{TRAINING_CHANNEL}:{PROGRESS_METRIC}"),
         // The progress line carries no channel and no kind: it reports the share of the work

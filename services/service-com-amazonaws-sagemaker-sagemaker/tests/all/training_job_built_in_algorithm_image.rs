@@ -38,13 +38,14 @@ use crate::training_job_algorithm_image_detail::{
 const EVALUATED_CHANNELS: &[&str] = &["train", "validation", "test"];
 
 /// The metrics the linear models algorithm publishes per evaluated channel, with the token its
-/// container logs each one as.
+/// container logs each one as — wildcarded where the logged token carries a value the run's own
+/// configuration chooses (the beta an F-score was computed for).
 ///
 /// Written out here rather than read from `state::builtin_algorithm_metrics`, so a set edited
 /// in the implementation fails this test instead of silently moving with it.
 const LINEAR_MODELS_METRICS: &[(&str, &str)] = &[
     ("absolute_loss", "absolute_loss"),
-    ("binary_f_beta", "binary_f_beta"),
+    ("binary_f_beta", "binary_f_\\S+"),
     ("binary_log_loss", "binary_logloss"),
     ("dcg", "dcg"),
     ("mae", "mae"),
@@ -52,7 +53,7 @@ const LINEAR_MODELS_METRICS: &[(&str, &str)] = &[
     ("macro_recall", "macro_recall"),
     ("mse", "mse"),
     ("multiclass_accuracy", "multiclass_accuracy"),
-    ("multiclass_balanced_accuracy", "multiclass_balanced_accuracy"),
+    ("multiclass_balanced_accuracy", "balanced_accuracy"),
     ("precision", "precision"),
     ("recall", "recall"),
 ];
