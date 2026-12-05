@@ -2,8 +2,9 @@
 
 //! @op DeletePreparedStatement
 //! IMPLEMENTED: removes the prepared statement the named workgroup holds under the
-//! requested name, so a later read of it reports it as absent, and reports a workgroup or
-//! a statement this account does not hold as not found.
+//! requested name, so a later read of it reports it as absent. A workgroup this account
+//! does not hold is refused as an invalid request, and a name the held workgroup carries no
+//! statement under as a resource that was not found.
 //!
 //! ## Shape of an operation
 //!
@@ -154,10 +155,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
-        // The same two misses the read of a statement reports, and for the same reason: a
-        // resource the request named that this account does not hold.
+        // A request that names a workgroup this account does not hold is refused for the
+        // workgroup itself, as "something wrong with the input to the request" — the class
+        // `InvalidRequestException` (HTTP 400) reports, which is how every operation of this
+        // service that resolves a `WorkGroup` states that miss. Nothing is removed by it.
         if !store.holds_work_group(&input.work_group) {
-            return Err(not_found(crate::state::WORK_GROUP_NOT_FOUND));
+            return Err(work_group_not_found());
         }
 
         if store
@@ -177,12 +180,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The operation's modelled miss (HTTP 400 `ResourceNotFoundException`), stating
-/// `message`.
+/// The refusal a request naming a workgroup this account does not hold is answered with:
+/// HTTP 400 `InvalidRequestException` under the class of a refusal the request itself
+/// caused, carrying the one fixed sentence this service words that miss with.
 ///
-/// Both refusals above are resources the request named that this account does not hold,
-/// which is the class that shape reports ("A resource, such as a workgroup, was not
-/// found").
+/// Stated here as well as in every other operation that resolves a `WorkGroup`, so a client
+/// branching on the error code sees ONE class for "this account holds no such workgroup",
+/// whichever operation it asked.
+fn work_group_not_found() -> DeletePreparedStatementError {
+    DeletePreparedStatementError::invalid_request(
+        crate::state::ERROR_CODE_INVALID_INPUT,
+        crate::state::WORK_GROUP_NOT_FOUND,
+    )
+}
+
+/// The operation's modelled miss (HTTP 400 `ResourceNotFoundException`), stating
+/// `message`: the workgroup is held, but it holds no statement under the name asked for,
+/// which is the resource that shape reports was not found.
 fn not_found(message: impl Into<String>) -> DeletePreparedStatementError {
     DeletePreparedStatementErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message.into()),

@@ -33,8 +33,8 @@ const DEFAULT_WORK_GROUP: &str = "primary";
 /// The wire error code a request this service refuses itself carries.
 const INVALID_REQUEST: &str = "InvalidRequestException";
 
-/// The wire error code the three single-statement operations report a resource this
-/// account does not hold with.
+/// The wire error code the three single-statement operations report a statement name the
+/// held workgroup carries none under with.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// A statement name of `length` characters drawn from the documented
@@ -829,7 +829,7 @@ async fn an_operation_naming_a_resource_this_account_does_not_hold_is_refused() 
             "a read in a workgroup this account does not hold",
             "GetPreparedStatement",
             json!({ "WorkGroup": ABSENT_WORK_GROUP, "StatementName": "held" }),
-            NOT_FOUND,
+            INVALID_REQUEST,
             WORK_GROUP_NOT_FOUND.to_string(),
         ),
         (
@@ -851,7 +851,7 @@ async fn an_operation_naming_a_resource_this_account_does_not_hold_is_refused() 
                 "StatementName": "held",
                 "QueryStatement": "SELECT 1",
             }),
-            NOT_FOUND,
+            INVALID_REQUEST,
             WORK_GROUP_NOT_FOUND.to_string(),
         ),
         (
@@ -865,7 +865,7 @@ async fn an_operation_naming_a_resource_this_account_does_not_hold_is_refused() 
             "a delete in a workgroup this account does not hold",
             "DeletePreparedStatement",
             json!({ "WorkGroup": ABSENT_WORK_GROUP, "StatementName": "held" }),
-            NOT_FOUND,
+            INVALID_REQUEST,
             WORK_GROUP_NOT_FOUND.to_string(),
         ),
         (
