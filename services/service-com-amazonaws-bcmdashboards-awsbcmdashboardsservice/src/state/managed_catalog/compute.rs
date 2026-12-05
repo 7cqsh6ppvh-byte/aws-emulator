@@ -8,10 +8,13 @@
 //! its published title and description; the published title, description and
 //! `PURCHASE_TYPE` grouping of the committed-vs-flexible panel; the published title,
 //! description, `BAR` graph and `INSTANCE_TYPE` grouping of the cost-by-instance-type panel,
-//! which the record shows drawn as a graph and NOT as a table; and that the usage panel is
-//! drawn as a `STACK` graph of `UsageQuantity` grouped by `USAGE_TYPE`. Three of its panels
-//! are the EC2 and commitment panels the catalog also publishes on another entry, so they are
-//! defined once in [`super::shared_panels`].
+//! which the record shows drawn as a graph and NOT as a table; that the usage panel is
+//! drawn as a `STACK` graph of `UsageQuantity` grouped by `USAGE_TYPE` and is published as
+//! the EC2 running-hours panel, under that title and description; the published title,
+//! description and `PLATFORM` grouping of the panel that splits the compute bill by
+//! operating platform; and the published title and description of the on-demand panel.
+//! Three of its panels are the EC2 and commitment panels the catalog also publishes on
+//! another entry, so they are defined once in [`super::shared_panels`].
 //!
 //! The remaining panels are this emulator's reading of the compute bill under the ids the
 //! catalog publishes for them: the record does not disclose their title, description or
@@ -25,10 +28,10 @@ use crate::ops::types::Widget;
 use super::panels::{
     all_of, cost_and_usage, dimension_filter, graph_display, monthly_cost, panel,
     savings_plans_coverage, table_display, trailing_year, wide_panel, DIMENSION_INSTANCE_TYPE,
-    DIMENSION_INSTANCE_TYPE_FAMILY, DIMENSION_LINKED_ACCOUNT, DIMENSION_PURCHASE_TYPE,
-    DIMENSION_SERVICE, DIMENSION_USAGE_TYPE, DIMENSION_USAGE_TYPE_GROUP, GRANULARITY_MONTHLY,
-    METRIC_AMORTIZED_COST, METRIC_UNBLENDED_COST, METRIC_USAGE_QUANTITY, PANEL_WIDTH_WIDE,
-    VISUAL_TYPE_BAR, VISUAL_TYPE_STACK,
+    DIMENSION_INSTANCE_TYPE_FAMILY, DIMENSION_LINKED_ACCOUNT, DIMENSION_PLATFORM,
+    DIMENSION_PURCHASE_TYPE, DIMENSION_SERVICE, DIMENSION_USAGE_TYPE, DIMENSION_USAGE_TYPE_GROUP,
+    GRANULARITY_MONTHLY, METRIC_AMORTIZED_COST, METRIC_UNBLENDED_COST, METRIC_USAGE_QUANTITY,
+    PANEL_WIDTH_WIDE, VISUAL_TYPE_BAR, VISUAL_TYPE_STACK,
 };
 use super::scopes::{
     COMPUTE_SERVICES, EC2_RUNNING_HOURS_USAGE_TYPE_GROUP, PURCHASE_TYPE_COMMITTED,
@@ -41,7 +44,7 @@ use super::shared_panels::{
 /// The published `WidgetId`s of this entry's own panels, from its recorded detail read.
 const WIDGET_ID_COST_PER_SERVICE: &str = "5b409f68aa9093525bfe5195b04cb975";
 const WIDGET_ID_COMMITTED_VS_FLEXIBLE: &str = "548b95216f045ec2f5da23067f8e3768";
-const WIDGET_ID_COST_PER_ACCOUNT_GRAPH: &str = "0241f9abbdbd20e3d93b196f40678f0f";
+const WIDGET_ID_COST_PER_PLATFORM: &str = "0241f9abbdbd20e3d93b196f40678f0f";
 const WIDGET_ID_COST_PER_ACCOUNT: &str = "064adb1bb9690bf0fa1c85e9876c9ae4";
 const WIDGET_ID_COST_PER_INSTANCE_FAMILY: &str = "0874d882ac0b7b8d1343d6f54245ce8f";
 const WIDGET_ID_SAVINGS_PLANS_COVERAGE: &str = "16d66087316cf44454a2efdc86c0e2cf";
@@ -88,12 +91,12 @@ pub(super) fn widgets() -> Vec<Widget> {
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_BAR),
         ),
         panel(
-            WIDGET_ID_COST_PER_ACCOUNT_GRAPH,
-            "Compute Cost By Account",
-            "Monthly unblended compute cost by account.",
+            WIDGET_ID_COST_PER_PLATFORM,
+            "Cost By Platform",
+            "Monthly unblended Linux vs Windows cost split.",
             monthly_cost(
                 METRIC_UNBLENDED_COST,
-                &[DIMENSION_LINKED_ACCOUNT],
+                &[DIMENSION_PLATFORM],
                 Some(compute()),
             ),
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_BAR),
@@ -113,8 +116,8 @@ pub(super) fn widgets() -> Vec<Widget> {
         // files them under rather than by service.
         panel(
             WIDGET_ID_USAGE_PER_USAGE_TYPE,
-            "Compute Usage Quantity By Usage Type",
-            "Monthly compute usage quantity by usage type.",
+            "EC2 Running Hours",
+            "Monthly EC2 running hours by usage type.",
             cost_and_usage(
                 METRIC_USAGE_QUANTITY,
                 GRANULARITY_MONTHLY,
@@ -131,8 +134,8 @@ pub(super) fn widgets() -> Vec<Widget> {
         // its scope as a compound `and` of the service family and the purchase type.
         panel(
             WIDGET_ID_ON_DEMAND_SPEND,
-            "On Demand Compute Spend",
-            "Monthly unblended on-demand compute spend by service.",
+            "On Demand Spend By Compute Service",
+            "Monthly unblended on-demand spend for compute services.",
             monthly_cost(
                 METRIC_UNBLENDED_COST,
                 &[DIMENSION_SERVICE],
@@ -162,10 +165,9 @@ pub(super) fn widgets() -> Vec<Widget> {
             WIDGET_ID_SAVINGS_PLANS_SPEND,
             "Compute Savings Plans Spend",
             "Monthly amortized compute spend covered by your Savings Plans.",
-            // The record shows this panel's scope as ONE `dimensions` filter over the
-            // purchase type, not the compound `and` the two panels above carry, so the
-            // Savings Plans spend it reports is the account's rather than the compute
-            // bill's alone.
+            // The record shows this panel's scope as ONE `dimensions` filter, not the
+            // compound `and` the two panels above carry, so the Savings Plans spend it
+            // reports is the account's rather than the compute bill's alone.
             monthly_cost(
                 METRIC_AMORTIZED_COST,
                 &[DIMENSION_SERVICE],
@@ -183,7 +185,7 @@ pub(super) fn widgets() -> Vec<Widget> {
             "Compute Savings Plans Coverage",
             "Shows percentage of eligible compute usage covered by Compute Savings Plans.",
             PANEL_WIDTH_WIDE,
-            savings_plans_coverage(trailing_year(), &[], Some(compute())),
+            savings_plans_coverage(trailing_year(), Some(compute())),
             table_display(),
         ),
         // The commitment panels this entry shares with the dashboards published for the

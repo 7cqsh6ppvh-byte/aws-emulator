@@ -15,6 +15,11 @@
 //! over an UNFILTERED monthly `costAndUsage` query — one of them grouped by
 //! `LINKED_ACCOUNT` and drawn `STACK`.
 //!
+//! Recorded too is the prose of the four panels that read the TOTAL bill a different way
+//! each: the published description of the by-region, by-charge-type and by-account panels,
+//! and the published title and description of the panel that reads it operation by
+//! operation.
+//!
 //! The remaining prose is this emulator's, written to the reading each published panel
 //! carries: a title and a description are text the record does not disclose for every
 //! panel, and the model only bounds them (`WidgetTitle` 2..50, `Description` 1..200).
@@ -77,7 +82,8 @@ pub(super) fn widgets() -> Vec<Widget> {
         panel(
             WIDGET_ID_COST_PER_REGION,
             "Cost By Region",
-            "Monthly unblended cost by region.",
+            "Geographic distribution of your total monthly unblended cost across AWS \
+             regions.",
             monthly_cost(METRIC_UNBLENDED_COST, &[DIMENSION_REGION], None),
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
         ),
@@ -92,8 +98,8 @@ pub(super) fn widgets() -> Vec<Widget> {
         // chart, read operation by operation and service by service.
         panel(
             WIDGET_ID_OPERATION_TABLE,
-            "Cost By Operation",
-            "Tabular breakdown of monthly unblended costs by operation.",
+            "Cost By API Operation",
+            "Total monthly unblended cost breakdown by API operation.",
             monthly_cost(METRIC_UNBLENDED_COST, &[DIMENSION_OPERATION], None),
             table_display(),
         ),
@@ -110,14 +116,15 @@ pub(super) fn widgets() -> Vec<Widget> {
         panel(
             WIDGET_ID_COST_PER_CHARGE_TYPE,
             "Cost By Charge Type",
-            "Monthly unblended cost split by record type.",
+            "Total monthly unblended cost composition by charge type.",
             monthly_cost(METRIC_UNBLENDED_COST, &[DIMENSION_RECORD_TYPE], None),
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
         ),
         panel(
             WIDGET_ID_COST_PER_ACCOUNT,
             "Cost By Linked Account",
-            "Monthly unblended cost of each linked account in your organization.",
+            "Total monthly unblended cost distribution across linked accounts in your \
+             organization.",
             monthly_cost(METRIC_UNBLENDED_COST, &[DIMENSION_LINKED_ACCOUNT], None),
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
         ),

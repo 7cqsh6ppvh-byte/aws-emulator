@@ -9,9 +9,10 @@
 //! panels' published descriptions, their wider layout and the one `SERVICE` value each is
 //! narrowed to; and the RDS cost-by-instance-type panel in full (a `BAR` graph of unblended
 //! cost over a MONTHLY `costAndUsage` query grouped by instance type and narrowed to the
-//! relational-database charge, and NOT a coverage query). Four of this entry's panels are the
-//! EC2 and database reservation panels the catalog also publishes on the dashboard of the
-//! spend they cover, so they are defined once in [`super::shared_panels`].
+//! relational-database charge, and NOT a coverage query); and that the panel reporting what
+//! the reservations themselves cost graphs UNBLENDED cost. Four of this entry's panels are
+//! the EC2 and database reservation panels the catalog also publishes on the dashboard of
+//! the spend they cover, so they are defined once in [`super::shared_panels`].
 //!
 //! The remaining panels are this emulator's reading of the reserved part of the bill under
 //! the ids the catalog publishes for them: the record does not disclose their title,
@@ -25,14 +26,14 @@ use super::panels::{
     dimension_filter, graph_display, monthly_cost, reservation_coverage, table_display,
     trailing_year, wide_panel, DIMENSION_INSTANCE_TYPE, DIMENSION_LINKED_ACCOUNT,
     DIMENSION_PLATFORM, DIMENSION_PURCHASE_TYPE, DIMENSION_REGION, DIMENSION_SERVICE,
-    DIMENSION_TENANCY, METRIC_AMORTIZED_COST, METRIC_UNBLENDED_COST, PANEL_WIDTH_WIDE,
-    VISUAL_TYPE_BAR, VISUAL_TYPE_STACK,
+    DIMENSION_TENANCY, METRIC_UNBLENDED_COST, PANEL_WIDTH_WIDE, VISUAL_TYPE_BAR,
+    VISUAL_TYPE_STACK,
 };
 use super::scopes::{
     EC2_COMPUTE_SERVICE, EC2_SERVICES, PURCHASE_TYPE_RESERVED_INSTANCES, RDS_SERVICE,
 };
 use super::shared_panels::{
-    database_reservation_coverage, ec2_reservation_coverage, ec2_reservation_utilization,
+    ec2_reservation_coverage, ec2_reservation_utilization, elasticache_reservation_coverage,
     rds_reservation_coverage,
 };
 
@@ -82,14 +83,14 @@ pub(super) fn widgets() -> Vec<Widget> {
         wide_panel(
             WIDGET_ID_RESERVED_INSTANCE_COST,
             "Reserved Instance Cost",
-            "Monthly amortized cost of the Reserved Instances you hold, by service.",
+            "Monthly unblended cost of the Reserved Instances you hold, by service.",
             PANEL_WIDTH_WIDE,
             monthly_cost(
-                METRIC_AMORTIZED_COST,
+                METRIC_UNBLENDED_COST,
                 &[DIMENSION_SERVICE],
                 Some(reserved()),
             ),
-            graph_display(METRIC_AMORTIZED_COST, VISUAL_TYPE_STACK),
+            graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
         ),
         wide_panel(
             WIDGET_ID_EC2_COST_PER_REGION,
@@ -97,7 +98,7 @@ pub(super) fn widgets() -> Vec<Widget> {
             "Monthly unblended EC2 cost by Region.",
             PANEL_WIDTH_WIDE,
             monthly_cost(METRIC_UNBLENDED_COST, &[DIMENSION_REGION], Some(ec2())),
-            graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
+            graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_BAR),
         ),
         wide_panel(
             WIDGET_ID_EC2_COST_PER_PLATFORM,
@@ -124,13 +125,16 @@ pub(super) fn widgets() -> Vec<Widget> {
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_BAR),
         ),
         // The coverage readings: how much of the eligible usage the reservations cover,
-        // overall and broken down, each a `reservationCoverage` query drawn as a table.
+        // overall and broken down, each a `reservationCoverage` query drawn as a table. A
+        // coverage reading is only defined over usage a reservation is sold for, so each is
+        // narrowed to that charge rather than run over the whole bill.
         wide_panel(
             WIDGET_ID_COVERAGE_TREND,
             "Reservation Coverage Trend",
-            "Shows percentage of eligible usage covered by Reserved Instances each month.",
+            "Shows percentage of eligible EC2 usage covered by Reserved Instances each \
+             month.",
             PANEL_WIDTH_WIDE,
-            reservation_coverage(trailing_year(), &[], None),
+            reservation_coverage(trailing_year(), &[], Some(ec2_instances())),
             table_display(),
         ),
         wide_panel(
@@ -149,16 +153,21 @@ pub(super) fn widgets() -> Vec<Widget> {
         wide_panel(
             WIDGET_ID_COVERAGE_PER_ACCOUNT,
             "Reservation Coverage By Account",
-            "Shows percentage of eligible usage covered by Reserved Instances, by account.",
+            "Shows percentage of eligible EC2 usage covered by Reserved Instances, by \
+             account.",
             PANEL_WIDTH_WIDE,
-            reservation_coverage(trailing_year(), &[DIMENSION_LINKED_ACCOUNT], None),
+            reservation_coverage(
+                trailing_year(),
+                &[DIMENSION_LINKED_ACCOUNT],
+                Some(ec2_instances()),
+            ),
             table_display(),
         ),
         // The reservation panels this entry shares with the dashboards of the spend the
         // reservations cover.
         ec2_reservation_utilization(),
         ec2_reservation_coverage(),
-        database_reservation_coverage(),
         rds_reservation_coverage(),
+        elasticache_reservation_coverage(),
     ]
 }

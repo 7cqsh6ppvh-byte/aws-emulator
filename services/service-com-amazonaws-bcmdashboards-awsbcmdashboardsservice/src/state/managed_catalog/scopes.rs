@@ -62,6 +62,11 @@ pub(super) const EC2_COMPUTE_SERVICE: [&str; 1] = ["Amazon Elastic Compute Cloud
 /// cost-by-instance-type panel of the reservation entry lists it.
 pub(super) const RDS_SERVICE: [&str; 1] = ["Amazon Relational Database Service"];
 
+/// The in-memory-cache charge the second database reservation panel of the catalog narrows
+/// to, named as a bill spells it: a reservation (a reserved node) is sold for this charge as
+/// well, so the catalog reports its coverage and utilization beside the relational one.
+pub(super) const ELASTICACHE_SERVICE: [&str; 1] = ["Amazon ElastiCache"];
+
 /// The machine-learning service whose own Savings Plans the catalog reports beside the
 /// compute ones, named as a bill spells it.
 pub(super) const SAGEMAKER_SERVICE: [&str; 1] = ["Amazon SageMaker"];
@@ -78,3 +83,15 @@ pub(super) const PURCHASE_TYPE_ON_DEMAND: [&str; 1] = ["On Demand Instances"];
 pub(super) const PURCHASE_TYPE_RESERVED_INSTANCES: [&str; 1] = ["Reserved Instances"];
 pub(super) const PURCHASE_TYPE_SAVINGS_PLANS: [&str; 1] = ["Savings Plans"];
 pub(super) const PURCHASE_TYPE_COMMITTED: [&str; 2] = ["Reserved Instances", "Savings Plans"];
+
+/// The `SAVINGS_PLANS_TYPE` dimension value each kind of Savings Plan is filed under, as the
+/// recorded utilization panels of the compute and database commitments carry it.
+///
+/// A utilization panel reports how far ONE commitment is used, so it is narrowed to the kind
+/// of plan it reports rather than to the services that plan happens to cover: a plan of this
+/// kind is the thing being used up, and the usage it applies to is the coverage reading's
+/// subject instead.
+pub(super) const SAVINGS_PLANS_TYPE_COMPUTE: [&str; 1] = ["ComputeSavingsPlans"];
+pub(super) const SAVINGS_PLANS_TYPE_EC2_INSTANCE: [&str; 1] = ["EC2InstanceSavingsPlans"];
+pub(super) const SAVINGS_PLANS_TYPE_SAGEMAKER: [&str; 1] = ["SageMakerSavingsPlans"];
+pub(super) const SAVINGS_PLANS_TYPE_DATABASE: [&str; 1] = ["DatabaseSavingsPlans"];

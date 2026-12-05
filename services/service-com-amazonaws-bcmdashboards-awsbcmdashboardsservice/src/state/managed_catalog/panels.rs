@@ -47,7 +47,6 @@ const GROUP_DEFINITION_TYPE_DIMENSION: &str = "DIMENSION";
 pub(super) const METRIC_UNBLENDED_COST: &str = "UnblendedCost";
 pub(super) const METRIC_AMORTIZED_COST: &str = "AmortizedCost";
 pub(super) const METRIC_USAGE_QUANTITY: &str = "UsageQuantity";
-pub(super) const METRIC_SPEND_COVERED_BY_SAVINGS_PLANS: &str = "SpendCoveredBySavingsPlans";
 pub(super) const METRIC_COST: &str = "Cost";
 pub(super) const METRIC_HOUR: &str = "Hour";
 
@@ -74,6 +73,8 @@ pub(super) const DIMENSION_USAGE_TYPE: &str = "USAGE_TYPE";
 pub(super) const DIMENSION_USAGE_TYPE_GROUP: &str = "USAGE_TYPE_GROUP";
 pub(super) const DIMENSION_PLATFORM: &str = "PLATFORM";
 pub(super) const DIMENSION_TENANCY: &str = "TENANCY";
+pub(super) const DIMENSION_DATABASE_ENGINE: &str = "DATABASE_ENGINE";
+pub(super) const DIMENSION_SAVINGS_PLANS_TYPE: &str = "SAVINGS_PLANS_TYPE";
 
 /// The year of bills a trend panel covers, as the relative bounds the catalog publishes:
 /// the twelve months up to the current one.
@@ -206,16 +207,22 @@ pub(super) fn cost_efficiency(range: DateTimeRange, group_by: &[&str]) -> QueryP
 }
 
 /// A monthly `savingsPlansCoverage` query over `range`, narrowed to `filter`.
+///
+/// A coverage panel reports the share of the eligible usage a commitment covers, which is
+/// the one reading the query answers: the catalog's coverage panels carry no `metrics` and
+/// group by nothing, so this builder takes no metric and no grouping — the panel is
+/// distinguished by the usage its `filter` narrows to. As everywhere else in the catalog, a
+/// query that groups by nothing carries the EMPTY `groupBy` list rather than no member at
+/// all, which is how the recorded ungrouped panels read back.
 pub(super) fn savings_plans_coverage(
     range: DateTimeRange,
-    group_by: &[&str],
     filter: Option<Expression>,
 ) -> QueryParameters {
     QueryParameters::savingsPlansCoverage(SavingsPlansCoverageQuery {
         time_range: range,
-        metrics: Some(vec![METRIC_SPEND_COVERED_BY_SAVINGS_PLANS.to_string()]),
+        metrics: None,
         granularity: Some(GRANULARITY_MONTHLY.to_string()),
-        group_by: Some(group_by_dimensions(group_by)),
+        group_by: Some(group_by_dimensions(&[])),
         filter,
     })
 }
