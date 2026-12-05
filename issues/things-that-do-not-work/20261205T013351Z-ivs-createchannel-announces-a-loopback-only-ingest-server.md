@@ -1,0 +1,66 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: ivs-channel-lifecycle
+Issue-Step: task#1
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: ivs-channel-lifecycle ivs-viewer-session-revocation
+Issue-Shape-Id: com.amazonaws.ivs#AmazonInteractiveVideoService
+Issue-Key: ivs|CreateChannel|2xx->2xx|$.channel.ingestEndpoint
+Issue-Key: ivs|CreateChannel|2xx->2xx|$.channel.playbackUrl
+Issue-Related: 20261128T133221Z-ivs-createchannel-announces-channel-addresses-no-out-of.md
+Issue-Commit: 3675a0a757d4a545de88d0860566b7884b6a12d6
+
+# ivs CreateChannel announces a loopback-only ingest server and a loopback playback URL for a channel's three address members
+
+> _Note: this issue was identified against the code base at commit `3675a0a757d4a545de88d0860566b7884b6a12d6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateChannel
+
+## Description
+Replaying the wire corpus simparity-wire-aws-v1 against this checkout leaves exactly ONE net-new divergence cluster for the IVS emulator (service token `ivs`, crate services/service-com-amazonaws-ivs-amazoninteractivevideoservice): the CreateChannel cluster, reported with owned_by [] and stub_path "". This issue has ONE cause, and the fixer must close it and re-replay its step (and the cluster's other member) before submitting.
+
+Cause 1 of 1: CreateChannel's 200 fills all three of a channel's announced address members -- `$.channel.ingestEndpoint`, `$.channel.srt.endpoint` and `$.channel.playbackUrl` -- with addresses whose host is the reserved LOOPBACK name, so the announced ingest server and the announced playlist URL are addresses only a client running on the emulator's own machine can reach, and the ingest address drops the port the plane is actually bound on while announcing no port at all. Fixture ivs-channel-lifecycle, step task#1; the same cluster also covers ivs-viewer-session-revocation#setup#1.
+
+AWS: recorded behavior only for the FORM -- the model fixes none. Smithy (services/service-com-amazonaws-ivs-amazoninteractivevideoservice/smithy-model/com-amazonaws-ivs-amazoninteractivevideoservice.json, com.amazonaws.ivs, restJson1): smithy_query query="operation" operation="CreateChannel" gives POST /CreateChannel -> 200 {channel: Channel, streamKey: StreamKey}, errors AccessDeniedException 403 / PendingVerification 403 / ResourceNotFoundException 404 / ServiceQuotaExceededException 402 / ValidationException 400. smithy_query query="shape" shape="Channel,Srt,IngestEndpoint,PlaybackURL,SrtEndpoint" shows `Channel$ingestEndpoint` -> IngestEndpoint, `Channel$playbackUrl` -> PlaybackURL and `Srt$endpoint` -> SrtEndpoint are plain strings with NO @length and NO @pattern; their docs are "Channel ingest endpoint, part of the definition of an ingest server, used when you set up streaming software", "Channel playback URL" and "The endpoint to be used when streaming with IVS using the SRT protocol". Because no pattern is modelled, the recording is the authority, and the corpus does not pin these values literally -- it reports them `<shaped-not-asserted>`, since label, Region, account and channel id are per-run -- it pins their CLASS: (a) `ingestEndpoint`, and the `srt.endpoint` beside it, is an ingest SERVER address -- a host name carrying NO port, which the client completes with its protocol's own port (`rtmps://<ingestEndpoint>:443/app/<streamKey>`, `rtmp://<ingestEndpoint>:1935/...`, `srt://<srt.endpoint>:<port>`) and which must RESOLVE, for a client of the service that is not inside the serving process, to the interface the contribute plane answers on, at the port that recipe composes; (b) `playbackUrl` is an absolute `https://` URL laid out `/api/video/v1/<region>.<account>.channel.<channel-id>.m3u8` that a player FETCHES exactly as it stands, so its authority must be one a client of the service can resolve and fetch that path from. No status and no error code diverges here: the response is a correct 200 with every member present.
+
+Emulator: the replay reports verdict mismatch on an otherwise correct 200 (expected_status 200, actual_status 200) with three divergent keys -- `$.channel.ingestEndpoint` value_mismatch (expected '<shaped-not-asserted>', got the bare reserved loopback name, no port), `$.channel.srt.endpoint` value_mismatch (the same loopback name), and `$.channel.playbackUrl` value_mismatch (expected '<shaped-not-asserted>', got `https://<loopback-name>:<emulator-port>/api/video/v1/<region>.<account>.channel.<id>.m3u8`). The path layout and the scheme are right; the HOST CLASS is not. src/state/channel_endpoints.rs reduces the contribute plane's `host:port` authority to a host name only (`announced_ingest_endpoint` -> `announced_host_name` -> ::service_common::data_plane_addressing::announced_zone_of_authority), and that reading answers the reserved loopback name whenever the authority is an address literal -- so the port the plane really bound is dropped and nothing of it survives into the announced value, while the playback URL is composed on the request's reached authority with its host put through the same loopback reading (`announced_authority`/`named_authority`).
+
+Why: a client does not treat either member as an opaque string. Streaming software and the documented publish recipe compose `rtmps://<ingestEndpoint>:443/app/<stream key>`; handed the reserved loopback name, that address names port 443 of the MACHINE THE CLIENT RUNS ON -- not the ephemeral socket this deployment bound its contribute plane on -- so an out-of-process publisher either connects to nothing or, from any other machine, dials itself, and no stream ever goes LIVE even though the plane behind that socket would have answered. The same value is handed back as the SRT endpoint, so the SRT path fails identically. On the playback side a player GETs the URL verbatim; a loopback authority is fetchable only from inside the emulator's own host, so any client elsewhere gets a connection to itself where AWS serves the HLS master playlist. Both halves of the IVS data plane are unusable while the control-plane response reports success.
+
+Fix: the announced-address projection in services/service-com-amazonaws-ivs-amazoninteractivevideoservice/src/state/channel_endpoints.rs -- `announced_ingest_endpoint` and the `announced_host_name` reading it delegates to, which discard the contribute plane's port and substitute the loopback name, plus `announced_playback_url`/`announced_authority`/`named_authority` for the playback member -- together with the planes they name (`super::ensure_ingest_plane`/`super::contribute_authority` for the contribute address and `super::playback_plane` for the fetched path). All three members must announce an address an OUT-OF-PROCESS client of this emulator can resolve to the plane that answers it, with the ingest members carrying no port yet composing, with the protocol's own port, an address this deployment actually serves. Not the CreateChannel serializer and not the store: src/ops/.../create_channel.rs persists none of the three members and delegates all of them to this projection.
+
+Traces: ivs-channel-lifecycle#task#1 (representative) and ivs-viewer-session-revocation#setup#1 -- the same cluster, affected_count 2.
+
+Related open issues, none of which owns this cluster (the replay reports owned_by [] and stub_path "" for it, so it is net-new): 20261128T133221Z-ivs-createchannel-announces-channel-addresses-no-out-of.md describes an EARLIER emulator state in which the two ingest members were a bare IP literal WITH a port and the playback host a minted `*.playback.ivs.<zone>` name -- the ingest members have since changed class to a portless loopback NAME and the playback host to the reached loopback authority, which that issue does not describe; 20261126T045531Z-ivs-native-rtmps-live-path-still-never-goes.md covers the behavioural consequence (an out-of-process publish to the announced ingestEndpoint never turns GetStream into a LIVE stream) rather than the wire value CreateChannel announces. Both are named for context, not as coverage.
+
+## Evidence
+Replay summary: trace_set_id simparity-wire-aws-v1, status ok, bootstrap_signal false, emulator_up true ("/__admin/health answered 200 and the :36513 data listener accepts"), fixtures_replayed 15, steps_total 84, steps_passed 72, steps_mismatched 7, steps_blocked 5, steps_errored 0, not_implemented 5, score_pct 85.7, divergence_count 1. That single cluster is the one below; it carries owned_by [] and stub_path "", so it is net-new.
+
+Cause 1 cluster:
+  divergence_key: service=ivs|CreateChannel|status=200->200|keys=$.channel.ingestEndpoint,$.channel.playbackUrl,$.channel.srt.endpoint
+  verdict: mismatch; expected_status 200, actual_status 200 (the status is CORRECT and no error code is involved)
+  fixture_id ivs-channel-lifecycle, step_key task#1; affected_count 2, other member ivs-viewer-session-revocation#setup#1
+  detail:
+    $.channel.ingestEndpoint: value_mismatch (expected '<shaped-not-asserted>', got 'localhost')
+    $.channel.playbackUrl: value_mismatch (expected '<shaped-not-asserted>', got 'https://localhost:32913/api/video/v1/us-west-2.000000000000.channel.ec7cd75f2950.m3u8')
+    $.channel.srt.endpoint: value_mismatch (expected '<shaped-not-asserted>', got 'localhost')
+
+Per-run values vs the requirement: the port '32913', the account '000000000000', the Region 'us-west-2' and the channel id 'ec7cd75f2950' are ONE run's values and change every run -- they are NOT the finding, and no literal host or port is being demanded. What diverges is the CLASS of each member: an ingest-server host name that an out-of-process client resolves to the interface the contribute plane answers on, and whose protocol-composed address (`:443`/`:1935`/the SRT port) that deployment actually serves; and an https playback URL whose authority such a client can fetch the `/api/video/v1/<region>.<account>.channel.<id>.m3u8` path from. The emulator serves the reserved LOOPBACK name for all three -- reachable only from inside its own host, and for the ingest pair with the plane's real port discarded rather than served at the composed one.
+
+Smithy used: CreateChannel POST /CreateChannel -> 200 {channel: Channel, streamKey: StreamKey}; errors AccessDeniedException 403, PendingVerification 403, ResourceNotFoundException 404, ServiceQuotaExceededException 402, ValidationException 400. Channel$ingestEndpoint -> IngestEndpoint, Channel$playbackUrl -> PlaybackURL, Srt$endpoint -> SrtEndpoint: all three plain strings, no @length, no @pattern -- hence "recorded behavior only" for the form.
+
+Source read for the fix location: services/service-com-amazonaws-ivs-amazoninteractivevideoservice/src/state/channel_endpoints.rs -- `announced_channel` (lines 117-137) fills `ingest_endpoint` from `announced_ingest_endpoint(contribute)` and copies it into the `srt` block; `announced_ingest_endpoint` (lines 149-151) returns `announced_host_name(contribute)`, i.e. the authority with its PORT DROPPED; `announced_host_name` (lines 236-238) delegates to ::service_common::data_plane_addressing::announced_zone_of_authority, documented at lines 225-235 as answering "the reserved loopback name for an address literal"; `announced_playback_url` (lines 180-190) composes `https://` + `announced_authority(ctx)` + `playback_path(...)`, and `announced_authority`/`named_authority` (lines 202-223) put the reached authority's host through that same loopback reading while keeping its port.
+
+## Steps to Reproduce
+Boot the emulator from this checkout and replay the wire corpus (replay_wire_corpus), or exercise the cause by hand against the data listener in region us-west-2:
+
+1. POST /CreateChannel with a body naming only `name` (fixture ivs-channel-lifecycle, step task#1; ivs-viewer-session-revocation#setup#1 issues the same call in its setup phase). The response is 200.
+2. Read `$.channel.ingestEndpoint`, `$.channel.srt.endpoint` and `$.channel.playbackUrl` from the response body.
+3. Observe both ingest members are the reserved loopback host name with no port, and that the port the contribute plane is actually bound on appears nowhere in the response.
+4. Compose the publish address the way a client does -- `ffmpeg ... -f flv "rtmps://<ingestEndpoint>:443/app/<streamKey.value>"`, and likewise `srt://<srt.endpoint>:<port>` -- and run it from OUTSIDE the emulator process, ideally from another machine. The address resolves to the client's own host, not to the interface the plane answers on, so the publish never reaches the contribute plane and no stream goes LIVE.
+5. From OUTSIDE the emulator process, fetch `$.channel.playbackUrl` exactly as it stands (`curl "<playbackUrl>"`). Its authority is the loopback name plus the port the emulator was reached on, so the fetch only ever lands on the caller's own machine; AWS serves the HLS master playlist at that URL.
+6. Re-run: the port, account, Region and channel id all change while the divergence persists -- the per-run values are not the finding, the host class is.
+
+After a fix, re-replay ivs-channel-lifecycle#task#1 and its cluster member ivs-viewer-session-revocation#setup#1.
