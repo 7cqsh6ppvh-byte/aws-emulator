@@ -36,11 +36,19 @@
 //!    creation and for the listing alike — and changes nothing.
 //! 7. The listing walks every step of a plan exactly once, in step order, whatever page
 //!    size the caller asks for, and changes nothing a later caller sees.
+//!
+//! A SERVER step recovers the source servers it names, so every row here composes its
+//! steps out of source servers the account HOLDS (see [`composed`]); the rule about a
+//! step naming servers it does not hold is
+//! `crate::recovery_plan_step_server_resolution`.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state::recovery_plan_steps::STEPS_PER_PLAN;
+use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state::ComAmazonawsDrsElasticdisasterrecoveryserviceState as DrsState;
+use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state::SourceServerRecord;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::recovery_plan_create_conflicts::TOKEN_REUSED_MESSAGE;
@@ -60,6 +68,38 @@ const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 /// The whole message AWS refuses a WAIT step in the first position of a recovery plan
 /// with: fixed text for that error class, naming nothing of the request.
 const WAIT_CANNOT_BE_FIRST_MESSAGE: &str = "A WAIT step cannot be the first step in a recovery plan.";
+
+/// How many source servers the store of a row holds: every index the `server_config`
+/// rows of this suite name.
+const SERVERS_HELD: usize = 10;
+
+/// The router of this suite, over a store already holding the source servers its SERVER
+/// steps recover.
+///
+/// A source server is registered by the replication agent, which this emulator does not
+/// model, so the one way to hold one is to write the store directly — and a SERVER step
+/// names the servers it recovers by their ARNs, so the servers a row names have to be
+/// servers the account holds.
+fn composed() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (router, engine) = drs_with_engine();
+    {
+        let state = engine.state::<DrsState>();
+        let mut store = state.lock();
+        for index in 0..SERVERS_HELD {
+            let arn = source_server_arn(index);
+            let id = format!("s-{index:0>17}");
+            store.source_servers.insert(
+                id.clone(),
+                SourceServerRecord {
+                    source_server_id: id,
+                    arn,
+                    ..SourceServerRecord::default()
+                },
+            );
+        }
+    }
+    (router, engine)
+}
 
 /// Create a plan and answer the ARN it minted.
 async fn create_plan(router: &MultiServiceRouter, name: &str) -> String {
@@ -270,7 +310,7 @@ async fn a_created_step_is_stored_at_the_order_asked_for_and_listed_back() {
         ),
     ];
 
-    let (router, engine) = drs_with_engine();
+    let (router, engine) = composed();
     for (index, (case, step_name, configuration, step_order, expected_order)) in
         cases.iter().enumerate()
     {
@@ -428,7 +468,7 @@ async fn a_wait_step_in_the_first_position_is_refused_and_stores_nothing() {
         ("a plan holding three steps, stepOrder 1", 3, Some(1), 15),
     ];
 
-    let (router, _engine) = drs_with_engine();
+    let (router, _engine) = composed();
     for (index, (case, held, step_order, minutes)) in refused.iter().enumerate() {
         let plan_name = format!("Ordered {index}");
         let plan_arn = create_plan(&router, &plan_name).await;
@@ -512,7 +552,7 @@ async fn a_wait_step_after_another_step_is_served() {
         ("three steps held, no stepOrder", 3, None, 4),
     ];
 
-    let (router, _engine) = drs_with_engine();
+    let (router, _engine) = composed();
     for (index, (case, held, step_order, expected_order)) in served.iter().enumerate() {
         let plan_arn = create_plan(&router, &format!("Paused {index}")).await;
         for index in 0..*held {
@@ -574,7 +614,7 @@ async fn a_repeated_client_token_reports_the_step_it_already_added() {
         ),
     ];
 
-    let (router, _engine) = drs_with_engine();
+    let (router, _engine) = composed();
     let plan_arn = create_plan(&router, "Idempotent").await;
     let mut distinct: BTreeSet<String> = BTreeSet::new();
     distinct.insert(anchor_step(&router, &plan_arn, "Recover the first tier").await);
@@ -695,7 +735,7 @@ async fn a_step_token_spent_on_other_parameters_is_refused_as_a_conflict() {
     ];
 
     for (index, (case, spent_on, reuse)) in cases.iter().enumerate() {
-        let (router, _engine) = drs_with_engine();
+        let (router, _engine) = composed();
         let plan_arn = create_plan(&router, &format!("Token spent {index}")).await;
         // The plan holds SERVER steps first, so no row's WAIT step would be the plan's
         // first step: what each row is about is the token, not the composition rule.
@@ -766,7 +806,7 @@ async fn a_step_token_spent_on_other_parameters_is_refused_as_a_conflict() {
 /// step the plan holds listed.
 #[tokio::test]
 async fn a_plans_steps_are_bounded_by_the_modelled_order_range() {
-    let (router, _engine) = drs_with_engine();
+    let (router, _engine) = composed();
     let plan_arn = create_plan(&router, "Full").await;
     for index in 0..STEPS_PER_PLAN {
         anchor_step(&router, &plan_arn, &format!("Recover tier {index}")).await;
@@ -831,7 +871,7 @@ async fn a_plans_steps_are_bounded_by_the_modelled_order_range() {
 /// type.
 #[tokio::test]
 async fn an_arn_no_plan_answers_to_is_not_found_for_both_step_operations() {
-    let (router, _engine) = drs_with_engine();
+    let (router, _engine) = composed();
     let present = create_plan(&router, "Present").await;
     anchor_step(&router, &present, "Recover the first tier").await;
     let id = present
@@ -932,7 +972,7 @@ async fn every_step_of_a_plan_is_reported_exactly_once_at_any_page_size() {
     let page_sizes: [Option<i64>; 5] = [None, Some(1), Some(2), Some(7), Some(1000)];
 
     for held in [0_usize, 1, 2, 5] {
-        let (router, _engine) = drs_with_engine();
+        let (router, _engine) = composed();
         let plan_arn = create_plan(&router, "Walked").await;
         let mut created = Vec::new();
         for index in 0..held {

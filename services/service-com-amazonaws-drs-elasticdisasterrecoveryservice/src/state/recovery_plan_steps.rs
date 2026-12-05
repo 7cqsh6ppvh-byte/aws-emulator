@@ -22,9 +22,13 @@
 //!   of step ARNs") addresses them by;
 //! * what a WAIT step may not be ([`is_wait`] and [`WAIT_CANNOT_BE_FIRST_MESSAGE`]):
 //!   a WAIT step is a "timed pause between steps", so it is meaningless in the first
-//!   position of a plan and a creation that would put it there is refused.
+//!   position of a plan and a creation that would put it there is refused;
+//! * which servers a SERVER step may recover ([`unresolved_servers`]): a SERVER step
+//!   names the source servers it recovers, so the step can only be composed out of
+//!   source servers this account holds (`crate::state::source_servers`).
 
 use super::recovery_plans::RecoveryPlanRecord;
+use super::ComAmazonawsDrsElasticdisasterrecoveryserviceState;
 use crate::ops::types::{RecoveryPlanStep, RecoveryPlanStepConfiguration};
 
 /// The prefix of every Recovery Plan Step id. The model declares no id shape for a
@@ -118,6 +122,31 @@ pub fn is_wait(configuration: &RecoveryPlanStepConfiguration) -> bool {
         configuration,
         RecoveryPlanStepConfiguration::waitStepConfiguration(_)
     )
+}
+
+/// The source servers `configuration` names that this account holds none of, each as
+/// the `sourceServerID` its ARN carries (see
+/// [`ComAmazonawsDrsElasticdisasterrecoveryserviceState::unresolved_source_servers`]).
+///
+/// A SERVER step recovers the source servers its `servers` member names, so a step can
+/// only be composed out of servers this account holds: this is the reading a step
+/// creation or change performs over the configuration it was handed, before anything is
+/// written. A WAIT step is a timed pause and names no server, so there is nothing to
+/// resolve for it and it is never refused on this.
+pub fn unresolved_servers(
+    store: &ComAmazonawsDrsElasticdisasterrecoveryserviceState,
+    configuration: &RecoveryPlanStepConfiguration,
+) -> Vec<String> {
+    match configuration {
+        RecoveryPlanStepConfiguration::serverStepConfiguration(server_step) => store
+            .unresolved_source_servers(
+                server_step
+                    .servers
+                    .iter()
+                    .map(|server| server.server_arn.as_str()),
+            ),
+        RecoveryPlanStepConfiguration::waitStepConfiguration(_) => Vec::new(),
+    }
 }
 
 /// The `stepOrder` of the step at 0-based `position`: the 1-based position itself.

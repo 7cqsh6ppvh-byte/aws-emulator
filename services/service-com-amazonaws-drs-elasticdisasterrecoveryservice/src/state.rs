@@ -10,6 +10,7 @@ pub mod launch_configuration_templates;
 pub mod recovery_plan_executions;
 pub mod recovery_plan_steps;
 pub mod recovery_plans;
+pub mod source_servers;
 pub mod tags;
 
 use crate::ops::types::{

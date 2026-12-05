@@ -17,6 +17,10 @@
 //!   plan — a create whose `configuration` carries `waitStepConfiguration` and whose
 //!   position is the first is the modelled `ValidationException` (400), carrying
 //!   `crate::state::recovery_plan_steps::WAIT_CANNOT_BE_FIRST_MESSAGE`;
+//! * a SERVER step recovers the source servers it names, so a create whose
+//!   `serverStepConfiguration` names a `serverArn` this account holds no source server
+//!   for is the modelled `ValidationException` (400) too, reporting every id it could
+//!   not resolve (`crate::state::source_servers::not_found_message`);
 //! * a plan holds at most `crate::state::recovery_plan_steps::STEPS_PER_PLAN` steps
 //!   — the bound `stepOrder`'s own modelled range states — so a create past it is the
 //!   modelled `ServiceQuotaExceededException` (402);
@@ -243,8 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Where this step would land, and therefore whether it would be the plan's
-        // FIRST step: both refusals below are decided from the plan as it stands, with
-        // nothing written yet, so a refused create leaves the plan's steps untouched.
+        // FIRST step: every refusal below is decided from the plan and the store as
+        // they stand, with nothing written yet, so a refused create leaves the plan's
+        // steps untouched.
         let position = plan.step_position(input.step_order);
         let held = plan.steps.len();
         let plan_arn = plan.arn.clone();
@@ -256,6 +261,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateRecoveryPlanStepErrorModeled::ValidationException(
                 crate::state::field_validation_failed(
                     crate::state::recovery_plan_steps::WAIT_CANNOT_BE_FIRST_MESSAGE.to_string(),
+                ),
+            )
+            .into());
+        }
+
+        // A SERVER step recovers the source servers it names, so the step can only be
+        // composed out of source servers this account holds: every `serverArn` is
+        // resolved against the stored servers (`crate::state::source_servers`) and a
+        // step naming one or more that do not resolve is refused IN WHOLE as the
+        // modelled client-input error, reporting the ids it could not resolve, with
+        // nothing written.
+        let unresolved =
+            crate::state::recovery_plan_steps::unresolved_servers(&store, &input.configuration);
+        if !unresolved.is_empty() {
+            return Err(CreateRecoveryPlanStepErrorModeled::ValidationException(
+                crate::state::field_validation_failed(
+                    crate::state::source_servers::not_found_message(&unresolved),
                 ),
             )
             .into());
