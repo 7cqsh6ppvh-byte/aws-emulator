@@ -18,6 +18,11 @@
 //! a well-formed `instanceId` naming no instance of this account is `AccessDeniedException`
 //! (403) with the gateway's sentence, whatever else the request breaks.
 //!
+//! And the same one-sentence-per-refusal rule for the one request value no modelled
+//! constraint can judge: a `nextToken` is refused by the listing that would have issued it,
+//! so every paginated listing of this service answers a token it did not issue with ONE
+//! `ValidationException` (400) sentence, identical whichever listing was asked.
+//!
 //! The rows below span the constraint classes this service's own model declares — a
 //! `@range` bound, a `@length` bound on a string and on a payload, a `@pattern`, an
 //! enumerated value set, and an absent `@required` member — across more than one operation,
@@ -1017,4 +1022,219 @@ async fn every_instance_scoped_route_authorizes_an_instance_this_account_holds()
              authorization sentence, got {message:?}"
         );
     }
+}
+
+/// The sentence EVERY paginated listing of this service refuses a `nextToken` it did not
+/// issue with: fixed, carrying nothing of the request, and naming neither the listing that
+/// was asked nor the resource it pages over.
+///
+/// Written out HERE rather than read from the crate: the wording is the requirement, so a
+/// drift in the constant the handlers answer from fails this suite instead of travelling
+/// with it.
+const UNISSUED_TOKEN_SENTENCE: &str = "nextToken is not a pagination token this service issued";
+
+/// EVERY paginated listing of this service, addressed at `instance_id` and carrying `token`
+/// in the `nextToken` `@httpQuery` each of them binds: the operation, and its URI as the
+/// model's `http` trait spells it.
+///
+/// SOURCE of the list: the operations the model marks `paginated` with `inputToken:
+/// nextToken`
+/// (`smithy_query(query="operation", operation="ListInstances,ListDataLakeNamespaces,ListDataLakeDatasets,ListDataIntegrationFlows,ListDataIntegrationFlowExecutions,ListDataIntegrationEvents", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
+/// `ListTagsForResource` is NOT among them: it models no `nextToken` and pages over nothing.
+fn paginated_listings(instance_id: &str, token: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("ListInstances", format!("/api/instance?nextToken={token}")),
+        (
+            "ListDataLakeNamespaces",
+            format!("/api/datalake/instance/{instance_id}/namespaces?nextToken={token}"),
+        ),
+        (
+            "ListDataLakeDatasets",
+            format!(
+                "/api/datalake/instance/{instance_id}/namespaces/{NAMESPACE_NAME}/datasets\
+                 ?nextToken={token}"
+            ),
+        ),
+        (
+            "ListDataIntegrationFlows",
+            format!("{}?nextToken={token}", list_flows_path(instance_id)),
+        ),
+        (
+            "ListDataIntegrationFlowExecutions",
+            format!(
+                "/api-data/data-integration/instance/{instance_id}/data-integration-flows\
+                 /{FLOW_NAME}/executions?nextToken={token}"
+            ),
+        ),
+        (
+            "ListDataIntegrationEvents",
+            format!("{}?nextToken={token}", send_event_path(instance_id)),
+        ),
+    ]
+}
+
+/// The ways a value a caller sends fails to be a `nextToken` any of these listings issued,
+/// each one a form a client could actually put in the query string: a value that is not the
+/// hex encoding the listings issue, hex over bytes that are no text at all, hex over text
+/// carrying no boundary stamp, hex over a stamp no listing of this service writes, hex over
+/// an earlier format version of one that does, and hex over a stamp with a field too many
+/// behind it.
+///
+/// Every row is foreign to ALL six listings, so one table drives every one of them.
+fn unissued_token_forms() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "not the hex encoding a listing issues",
+            "zz-not-hex".to_string(),
+        ),
+        ("hex over bytes that are no text", "deadbeef".to_string()),
+        (
+            "hex over text carrying no stamp",
+            ::hex::encode("the next page of orders, please"),
+        ),
+        (
+            "hex over a stamp no listing writes",
+            ::hex::encode("scn:1:supply-plan:3"),
+        ),
+        (
+            "hex over an earlier format version of a stamp",
+            ::hex::encode("scn:1:instance:3"),
+        ),
+        (
+            "hex over a stamp with a field too many behind it",
+            ::hex::encode("scn:1:namespace:3:4:5:6"),
+        ),
+    ]
+}
+
+/// An instance of this account every paginated listing can be asked about: it holds the
+/// data-lake namespace `ListDataLakeDatasets` pages the datasets of and the flow
+/// `ListDataIntegrationFlowExecutions` pages the runs of, because each of those two reports
+/// its own not-found for a resource the instance does not hold before it ever reads a
+/// `nextToken`.
+async fn given_pageable_instance(emulator: &Emulator) -> String {
+    let instance_id = emulator.given_instance().await;
+    let flow = format!(
+        "/api/data-integration/instance/{instance_id}/data-integration-flows/{FLOW_NAME}"
+    );
+    let (status, body) = emulator
+        .send("PUT", &flow, Some(minimal_flow_body()))
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateDataIntegrationFlow expected 200, got {status} with {body}"
+    );
+    let (status, body) = emulator
+        .send(
+            "PUT",
+            &namespace_path(&instance_id, NAMESPACE_NAME),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateDataLakeNamespace expected 200, got {status} with {body}"
+    );
+    instance_id
+}
+
+/// Assert one listing refused `path` with the one unissued-token refusal.
+async fn assert_unissued_token_refusal(emulator: &Emulator, case: &str, path: &str) {
+    let (status, error_type, body) = emulator.send_detailed("GET", path, None).await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+    );
+    // The header a restJson1 client resolves the error SHAPE from must name it too.
+    assert!(
+        error_type.contains("ValidationException"),
+        "case {case:?}: expected an x-amzn-errortype naming ValidationException, got \
+         {error_type:?}"
+    );
+    let message = error_message(&body);
+    assert_eq!(
+        message, UNISSUED_TOKEN_SENTENCE,
+        "case {case:?}: expected the one unissued-page-token sentence, got {message:?}"
+    );
+}
+
+/// RULE: a `nextToken` a listing did not issue is refused `ValidationException` (HTTP 400)
+/// carrying the ONE sentence this service states for that refusal — the same status, the
+/// same error shape and the same sentence on every paginated listing, because the refusal
+/// belongs to the pagination contract the listings share rather than to any one of them.
+///
+/// The rows span EVERY paginated listing of this service ([`paginated_listings`]) — one
+/// unscoped listing and five scoped to an instance, a namespace or a flow, over three URI
+/// prefixes — crossed with every way a value fails to be a token one of them issued
+/// ([`unissued_token_forms`]), which is what the rule generalises over.
+#[tokio::test]
+async fn every_paginated_listing_refuses_an_unissued_page_token_with_one_sentence() {
+    let emulator = Emulator::new();
+    let instance_id = given_pageable_instance(&emulator).await;
+
+    for (form, token) in unissued_token_forms() {
+        for (listing, path) in paginated_listings(&instance_id, &token) {
+            let case = format!("{listing} asked with {form}");
+            assert_unissued_token_refusal(&emulator, &case, &path).await;
+        }
+    }
+}
+
+/// RULE, the sharpest case of the one above: a token is a boundary of ONE listing's own
+/// query, so a token this service really issued is still not one ANOTHER listing issued, and
+/// is refused with the same single sentence — while the listing that issued it resumes on it
+/// with a page.
+#[tokio::test]
+async fn a_token_one_listing_issued_is_unissued_to_every_other_listing() {
+    let emulator = Emulator::new();
+    let instance_id = given_pageable_instance(&emulator).await;
+    // A second instance, so the smallest page `ListInstances` serves leaves a record behind
+    // and the listing issues a token for it.
+    let _second = emulator.given_instance().await;
+
+    let (status, body) = emulator
+        .send(
+            "GET",
+            &format!("/api/instance?maxResults={PUBLISHED_MIN_MAX_RESULTS}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the first page of ListInstances expected 200, got {status} with {body}"
+    );
+    let issued = body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the first page of ListInstances carried no nextToken: {body}"))
+        .to_string();
+
+    for (listing, path) in paginated_listings(&instance_id, &issued) {
+        // The listing that issued the token is the one listing it IS a boundary of.
+        if listing == "ListInstances" {
+            continue;
+        }
+        let case = format!("{listing} asked with a token ListInstances issued");
+        assert_unissued_token_refusal(&emulator, &case, &path).await;
+    }
+
+    // The control: the listing that issued the token resumes on it rather than refusing it,
+    // so the rule above is about the token's origin and not a blanket refusal.
+    let (status, body) = emulator
+        .send(
+            "GET",
+            &format!("/api/instance?maxResults={PUBLISHED_MIN_MAX_RESULTS}&nextToken={issued}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case the issued token: resuming ListInstances expected 200, got {status} with {body}"
+    );
+    assert_eq!(
+        body["instances"].as_array().map(Vec::len),
+        Some(1),
+        "case the issued token: resuming must report the one instance the first page left \
+         behind, got {body}"
+    );
 }

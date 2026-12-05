@@ -245,9 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ListDataLakeDatasetsError::from(
                         ListDataLakeDatasetsErrorModeled::ValidationException(ValidationException {
                             message: Some(
-                                "nextToken is not a pagination token this service issued for this \
-                                 query"
-                                    .to_string(),
+                                crate::state::UNISSUED_PAGE_TOKEN_MESSAGE.to_string(),
                             ),
                         }),
                     )

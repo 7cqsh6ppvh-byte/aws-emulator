@@ -369,9 +369,12 @@ pub fn namespace_not_empty_message(name: &str) -> String {
 /// document a refusal for such a value, never a page, and the modelled
 /// `ValidationException` (HTTP 400) is the channel every paginated operation here has for
 /// it. Stated once, here, so the listings cannot drift into several sentences for one
-/// refusal. No recording pins this sentence, so it is the emulator's own wording and
-/// carries nothing from the request.
-pub const UNISSUED_PAGE_TOKEN_MESSAGE: &str = "nextToken is not a pagination token this service issued";
+/// refusal: every paginated operation of this service answers a token it did not issue from
+/// THIS constant, and none adds a clause of its own naming the query or the resource it
+/// pages over — one refusal class, one sentence. No recording pins this sentence, so it is
+/// the emulator's own wording and carries nothing from the request.
+pub const UNISSUED_PAGE_TOKEN_MESSAGE: &str =
+    "nextToken is not a pagination token this service issued";
 
 /// The namespace-name prefixes AWS Supply Chain keeps for itself.
 ///
