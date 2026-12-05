@@ -348,11 +348,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // hosted versions this service holds for a `hosted` profile, and the named source's
         // own store for a profile pointing at one
         // (`crate::state::configuration_sources`). Read here, so the answer below comes out
-        // of the store the profile actually uses.
+        // of the store the profile actually uses. The profile's own projection of a
+        // version's bytes travels with the location, because what those bytes MEAN is the
+        // profile's `Type` whichever store holds them, and the source is read once this
+        // store's guard is released.
         let external = match crate::state::configuration_sources::source_of(&profile.location_uri)
         {
             crate::state::configuration_sources::ConfigurationSource::Hosted => None,
-            _ => Some(profile.location_uri.clone()),
+            _ => Some((profile.location_uri.clone(), profile.content_projection())),
         };
         // The deployment records the version it deployed as the caller spelled it — a
         // hosted version number or that version's label — so it is resolved through the
@@ -391,12 +394,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 hosted
             }
             // A profile pointing at another store is served the content THAT store holds
-            // for the version the deployment named, with the media type describing it; the
-            // deployed version stays pinned, because a later write at the source mints a
-            // new version and leaves the deployed one where it was. A source holding no such
-            // version has nothing in force to report, which is the same deployment-level
-            // refusal.
-            Some(location_uri) => {
+            // for the version the deployment named, with the media type describing it, and
+            // through the profile's own projection of those bytes — the same projection the
+            // hosted branch serves, because a profile's `Type` decides what its content
+            // means wherever that content lives. The deployed version stays pinned, because
+            // a later write at the source mints a new version and leaves the deployed one
+            // where it was. A source holding no such version has nothing in force to report,
+            // which is the same deployment-level refusal.
+            Some((location_uri, projection)) => {
                 let Ok(source) = crate::state::configuration_sources::source_configuration(
                     &*self.engine,
                     &region,
@@ -409,7 +414,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &input.configuration,
                     ));
                 };
-                (deployed_version.clone(), source.content_type, source.content)
+                (
+                    deployed_version.clone(),
+                    source.content_type,
+                    projection.served_content(&source.content),
+                )
             }
         };
 

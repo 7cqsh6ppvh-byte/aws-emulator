@@ -59,6 +59,7 @@ use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
+use ::service_com_amazonaws_appconfig_amazonappconfig::state::content_projection::ContentProjection;
 use ::service_com_amazonaws_appconfig_amazonappconfig::state::{
     configuration_sources, configuration_version_not_hosted, no_deployed_configuration,
     ComAmazonawsAppconfigAmazonappconfigState as AppConfigState, RolloutBucket,
@@ -1115,10 +1116,13 @@ enum PendingConfiguration {
     /// The hosted version in force, already resolved out of AppConfig's own store.
     Hosted(ServedConfiguration),
     /// The configuration lives at an external source: the location the profile points at,
-    /// and the SOURCE version the in-force deployment named.
+    /// the SOURCE version the in-force deployment named, and the profile's own projection
+    /// of a version's bytes, read off the profile while the control plane's guard was still
+    /// held so the content that source answers with is served through it.
     Source {
         location_uri: String,
         configuration_version: String,
+        projection: ContentProjection,
     },
 }
 
@@ -1132,6 +1136,11 @@ enum PendingConfiguration {
 /// was. A source that holds no such version has nothing for this read to serve, which is
 /// the same `Configuration` refusal a hosted version the store does not hold answers with.
 ///
+/// What those bytes MEAN is still the configuration profile's `Type`, which is a property of
+/// the PROFILE and not of the store its bytes live in, so the source's content is served
+/// through the profile's own projection of it ([`PendingConfiguration::Source`]) exactly as
+/// a hosted version's content is.
+///
 /// Called with NO guard of the AppConfig store held: the source's own store is read
 /// one-directionally, exactly as the control plane is.
 fn source_content<Eng: Send + Sync + 'static>(
@@ -1140,12 +1149,13 @@ fn source_content<Eng: Send + Sync + 'static>(
     configuration_profile_identifier: &str,
     pending: PendingConfiguration,
 ) -> Result<ServedConfiguration, UnresolvedResource> {
-    let (location_uri, configuration_version) = match pending {
+    let (location_uri, configuration_version, projection) = match pending {
         PendingConfiguration::Hosted(served) => return Ok(served),
         PendingConfiguration::Source {
             location_uri,
             configuration_version,
-        } => (location_uri, configuration_version),
+            projection,
+        } => (location_uri, configuration_version, projection),
     };
     match configuration_sources::source_configuration(
         engine,
@@ -1154,7 +1164,10 @@ fn source_content<Eng: Send + Sync + 'static>(
         &configuration_version,
     ) {
         Ok(source) => Ok(ServedConfiguration {
-            content: source.content,
+            // What the profile's `Type` makes of the bytes that source holds: the control
+            // plane owns that rule, so the data plane asks the profile here too rather than
+            // serving a store's bytes as the configuration.
+            content: projection.served_content(&source.content),
             content_type: source.content_type,
             // `VersionLabel` is "the user-defined label for the AppConfig hosted
             // configuration version" (`smithy_query(query="shape",
@@ -1231,6 +1244,11 @@ fn served_in(
         return Some(Ok(PendingConfiguration::Source {
             location_uri: profile.location_uri.clone(),
             configuration_version: deployment.configuration_version.clone(),
+            // What the profile's `Type` makes of a version's bytes, read off the profile
+            // while this guard is held: the source's content is read once it is released,
+            // and it is served through this projection just as a hosted version's content
+            // is below.
+            projection: profile.content_projection(),
         }));
     }
     let Some(version) = profile.resolve_hosted_version(&deployment.configuration_version) else {

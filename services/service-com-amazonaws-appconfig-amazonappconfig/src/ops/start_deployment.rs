@@ -286,6 +286,12 @@ struct Prepared {
     /// content that store holds for the version being deployed, read with no guard of this
     /// service's store held ([`crate::state::configuration_sources`]).
     external_location: Option<String>,
+    /// What the configuration profile's `Type` makes of a version's bytes, read off the
+    /// profile with everything else this call resolves: the candidate configuration a
+    /// validator judges and an action point is handed is the content a consumer of the
+    /// profile would be served, which is that projection of the stored bytes whichever
+    /// store holds them ([`crate::state::content_projection`]).
+    projection: crate::state::content_projection::ContentProjection,
     applied_extensions: Vec<AppliedExtension>,
     targets: Vec<crate::state::extension_actions::ActionTarget>,
 }
@@ -493,6 +499,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the instant the deployment was asked for, so a validator added later does not
         // decide this call.
         let validators = profile.validators.clone();
+        // The projection the profile's `Type` defines over a version's bytes, for the
+        // candidate read out of an external store below.
+        let projection = profile.content_projection();
 
         let Some(strategy) = store.resolve_strategy(&input.deployment_strategy_id) else {
             return Err(not_found(
@@ -613,6 +622,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 validators,
                 hosted_candidate,
                 external_location,
+                projection,
                 applied_extensions,
                 targets,
             },
@@ -654,7 +664,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.configuration_version,
             )
             .ok()
-            .map(|source| (source.content_type, source.content)),
+            // What those bytes MEAN is the profile's `Type` wherever they live, so the
+            // candidate is the profile's own projection of the source's content — the same
+            // projection the hosted candidate above is read through.
+            .map(|source| {
+                (
+                    source.content_type,
+                    prepared.projection.served_content(&source.content),
+                )
+            }),
         };
 
         // The candidate configuration the `PRE_START_DEPLOYMENT` action point is handed is

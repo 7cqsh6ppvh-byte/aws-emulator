@@ -173,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // block and the validators run after it. Nothing is written either way: this
         // operation reports a verdict about a configuration version, it does not change
         // one.
-        let (application_id, configuration_profile_id, validators, location_uri, hosted) = {
+        let (application_id, configuration_profile_id, validators, location_uri, hosted, projection) = {
             let store = state.lock();
 
             // Each level of the path is addressed by the resource's id or by its name, the
@@ -210,6 +210,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 profile.validators.clone(),
                 profile.location_uri.clone(),
                 hosted,
+                // What the profile's `Type` makes of a version's bytes, which is what the
+                // document checked below is whichever store holds that version: read off the
+                // profile here, and applied to an external source's content once this guard
+                // is released.
+                profile.content_projection(),
             )
         };
 
@@ -229,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &location_uri,
                 &input.configuration_version,
             ) {
-                Ok(source) => source.content,
+                Ok(source) => projection.served_content(&source.content),
                 Err(unavailable) => {
                     return Err(not_found(
                         unavailable.refusal_message(
