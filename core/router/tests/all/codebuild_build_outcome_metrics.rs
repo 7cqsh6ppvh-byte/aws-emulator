@@ -60,13 +60,18 @@ const SUCCEEDED_BUILDS_METRIC: &str = "SucceededBuilds";
 /// See [`BUILDS_METRIC`].
 const FAILED_BUILDS_METRIC: &str = "FailedBuilds";
 /// See [`BUILDS_METRIC`].
-const DURATION_METRIC: &str = "Duration";
+///
+/// `pub(crate)` here and below: the suites of this test crate whose subject is a build's own
+/// `AWS/CodeBuild` series drive it through this harness rather than each growing a copy, so
+/// they cannot drift apart on the wire details (the target prefixes, the content types, the
+/// order the two services are mounted in, and the window and period a client reads at).
+pub(crate) const DURATION_METRIC: &str = "Duration";
 
 /// The units those metrics carry: a count of builds is a plain tally, and a duration is a
 /// span of time.
 const COUNT_UNIT: &str = "Count";
 /// See [`COUNT_UNIT`].
-const SECONDS_UNIT: &str = "Seconds";
+pub(crate) const SECONDS_UNIT: &str = "Seconds";
 
 /// The two build outcomes the rows drive, as `StatusType` spells them.
 const SUCCEEDED: &str = "SUCCEEDED";
@@ -90,14 +95,14 @@ const WINDOW_FORWARD_SECS: f64 = 300.0;
 /// Generous on purpose: what is waited for is the CONDITION (the build reporting itself
 /// complete), never an elapsed time, and the deadline is only here so a build that never
 /// completes fails the row instead of hanging it.
-const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 /// See [`SETTLE_DEADLINE`].
-const POLL_PAUSE: Duration = Duration::from_millis(20);
+pub(crate) const POLL_PAUSE: Duration = Duration::from_millis(20);
 
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them, with request authentication off so each call carries
 /// a credential scope (naming the Region and the service) without a computed signature.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -161,7 +166,12 @@ async fn rpc(
 }
 
 /// One CodeBuild call, over its awsJson1_1 wire, required to succeed.
-async fn codebuild(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn codebuild(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let (status, parsed) = rpc(
         router,
         CODEBUILD_SIGNING_NAME,
@@ -179,7 +189,7 @@ async fn codebuild(router: &MultiServiceRouter, case: &str, operation: &str, bod
 }
 
 /// One CloudWatch call, over its awsJson wire, required to succeed.
-async fn cloudwatch(
+pub(crate) async fn cloudwatch(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
@@ -250,7 +260,12 @@ impl Shape {
 
 /// Create a `NO_SOURCE` / `NO_ARTIFACTS` project whose own source carries `spec` — which a
 /// build of it can override with its own.
-async fn create_project(router: &MultiServiceRouter, case: &str, name: &str, spec: &str) {
+pub(crate) async fn create_project(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    spec: &str,
+) {
     let created = codebuild(
         router,
         case,
@@ -318,7 +333,7 @@ async fn run_one_build(
 
 /// The datapoints CloudWatch holds for one series of `project`, read the way a client reads
 /// them: the metric of [`NAMESPACE`] dimensioned on that project alone.
-async fn datapoints(
+pub(crate) async fn datapoints(
     router: &MultiServiceRouter,
     case: &str,
     project: &str,
