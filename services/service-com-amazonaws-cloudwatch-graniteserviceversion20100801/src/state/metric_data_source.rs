@@ -16,6 +16,10 @@
 //! * `MetricDataResults` — the series, reported under the query that called it;
 //! * an `Error` whose `Code` is [`VALIDATION_ERROR_CODE`] — the connector REFUSING the request,
 //!   which refuses the whole call in the connector's own words;
+//! * any other `Error` — a failure of this one result, whose `Code` is TRANSLATED into the
+//!   modelled status it names ([`TRANSLATED_STATUSES`]), else into `InternalError`, and reported
+//!   with no values, the connector's own pair relayed and this service's own note about the
+//!   status it translated that error into ([`translation_note`]);
 //! * anything else, including a handler that raised — a failure of this one result, reported as
 //!   the modelled `InternalError` status with no values.
 //!
@@ -52,6 +56,24 @@ const INTERNAL_ERROR_STATUS: &str = "InternalError";
 
 /// The status a connector's own result states when everything it asked for was returned.
 const COMPLETE_STATUS: &str = "Complete";
+
+/// The modelled status a result carries when only part of the requested range came back:
+/// "PartialData means that an incomplete set of data points were returned"
+/// (`MetricDataResult$StatusCode`).
+const PARTIAL_DATA_STATUS: &str = "PartialData";
+
+/// The statuses a connector's own error `Code` is TRANSLATED into when it names one of them:
+/// the modelled `StatusCode` values [Complete, InternalError, PartialData, Forbidden] less
+/// `Complete`, which no error is — an error reports that something the query asked for did not
+/// come back. A code naming none of them is the connector's own fault code rather than a status,
+/// and the result reports it as [`INTERNAL_ERROR_STATUS`].
+const TRANSLATED_STATUSES: [&str; 3] =
+    [INTERNAL_ERROR_STATUS, PARTIAL_DATA_STATUS, FORBIDDEN_STATUS];
+
+/// The `Code` of the note this service adds beside a connector's relayed error: the entry that
+/// attributes the status to the data-source FUNCTION rather than to CloudWatch, which is what a
+/// client reading `Messages` to tell WHY a series came back empty distinguishes the two by.
+const TRANSLATION_NOTE_CODE: &str = "Lambda";
 
 /// How many series ONE data source's answer contributes at most: the same 500 series an
 /// expression's value may hold ("can retrieve as many as 500 different metrics in a single
@@ -209,20 +231,47 @@ fn read(document: &Value) -> DataSourceOutcome {
         ));
     }
     // Any other error code is the connector FAILING rather than refusing: what it answered is
-    // reported as it stands, under the status such a failure is, and what it SAID about the
-    // failure travels with it — an `Error` and a result's message are both the `(Code, Value)`
-    // pair `MessageData` carries, so the data source's own account is reported in its own words
-    // rather than replaced by one this service made up.
+    // reported as it stands, under the status that error TRANSLATES to, and what it SAID about
+    // the failure travels with it — an `Error` and a result's message are both the
+    // `(Code, Value)` pair `MessageData` carries, so the data source's own account is reported in
+    // its own words rather than replaced by one this service made up — BESIDE this service's own
+    // note naming the status it translated that error into, which is the entry attributing the
+    // status to the connector rather than to CloudWatch.
     if let Some((code, value)) = error {
-        status = Some(INTERNAL_ERROR_STATUS.to_string());
+        let translated = translated_status(&code);
+        status = Some(translated.to_string());
+        // Both the relayed pair and the note are reported whatever else the answer said, so the
+        // bound on one answer's account is kept by leaving room for them rather than by dropping
+        // them.
+        messages.truncate(MAX_SOURCE_MESSAGES.saturating_sub(2));
         messages.push((code, value));
-        messages.truncate(MAX_SOURCE_MESSAGES);
+        messages.push(translation_note(translated));
     }
     DataSourceOutcome::Answered(DataSourceAnswer {
         series,
         status,
         messages,
     })
+}
+
+/// The modelled `StatusCode` a connector's error `Code` is reported as: the status it names,
+/// spelled the way the enum spells it, else `InternalError` for a fault code of the connector's
+/// own ([`TRANSLATED_STATUSES`]).
+fn translated_status(code: &str) -> &'static str {
+    TRANSLATED_STATUSES
+        .into_iter()
+        .find(|status| status.eq_ignore_ascii_case(code))
+        .unwrap_or(INTERNAL_ERROR_STATUS)
+}
+
+/// This service's own note about a connector error it translated: the `(Code, Value)` pair that
+/// states which status the data-source function's answer was reported as, whose only variable
+/// part is that status.
+fn translation_note(status: &str) -> (String, String) {
+    (
+        TRANSLATION_NOTE_CODE.to_string(),
+        format!("The Lambda function returned StatusCode '{status}'"),
+    )
 }
 
 /// The `(Code, Value)` pairs one of the connector's results reports beside its data.
@@ -423,8 +472,9 @@ mod tests {
     use super::*;
 
     /// What a connector's answer is read as: results become series, a `Validation` error refuses
-    /// the request, and every other error is this result's own failure, reported in the words the
-    /// connector used.
+    /// the request, and every other error is this result's own failure, reported under the status
+    /// its code translates to, in the words the connector used beside this service's own note
+    /// naming that status.
     #[test]
     fn a_connectors_answer_is_read_as_what_it_says() {
         for (case, document, expected) in [
@@ -481,7 +531,66 @@ mod tests {
                 Ok((
                     Vec::new(),
                     Some(INTERNAL_ERROR_STATUS.to_string()),
-                    vec![("Internal".to_string(), "the backend is down".to_string())],
+                    vec![
+                        ("Internal".to_string(), "the backend is down".to_string()),
+                        (
+                            "Lambda".to_string(),
+                            "The Lambda function returned StatusCode 'InternalError'".to_string(),
+                        ),
+                    ],
+                )),
+            ),
+            (
+                // A code that NAMES one of the modelled statuses is reported as that status,
+                // whatever case the connector spelled it in, and the note names the status the
+                // error was translated into.
+                "a connector reporting a refusal of its own source",
+                json!({"Error": {"Code": "forbidden", "Value": "the store said no"}}),
+                Ok((
+                    Vec::new(),
+                    Some(FORBIDDEN_STATUS.to_string()),
+                    vec![
+                        ("forbidden".to_string(), "the store said no".to_string()),
+                        (
+                            "Lambda".to_string(),
+                            "The Lambda function returned StatusCode 'Forbidden'".to_string(),
+                        ),
+                    ],
+                )),
+            ),
+            (
+                "a connector reporting that part of the range came back",
+                json!({"Error": {"Code": "PartialData", "Value": "only one window is held"}}),
+                Ok((
+                    Vec::new(),
+                    Some(PARTIAL_DATA_STATUS.to_string()),
+                    vec![
+                        (
+                            "PartialData".to_string(),
+                            "only one window is held".to_string(),
+                        ),
+                        (
+                            "Lambda".to_string(),
+                            "The Lambda function returned StatusCode 'PartialData'".to_string(),
+                        ),
+                    ],
+                )),
+            ),
+            (
+                // `Complete` is no account of a failure, so an error carrying it is the
+                // connector's own fault code like any other.
+                "an error whose code is the complete status",
+                json!({"Error": {"Code": "Complete", "Value": "nothing came back"}}),
+                Ok((
+                    Vec::new(),
+                    Some(INTERNAL_ERROR_STATUS.to_string()),
+                    vec![
+                        ("Complete".to_string(), "nothing came back".to_string()),
+                        (
+                            "Lambda".to_string(),
+                            "The Lambda function returned StatusCode 'InternalError'".to_string(),
+                        ),
+                    ],
                 )),
             ),
             (

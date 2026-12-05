@@ -11,9 +11,9 @@
 //! granularity the query asks over and the arguments the call passes, and reports what it
 //! answered — its `MetricDataResults` as the query's series; an `Error` whose `Code` is
 //! `Validation` as a refusal of the whole call, in the connector's own message under the query
-//! that called it; any other `Error` as that result's own `InternalError` status; and a
-//! connector whose resource-based policy does not admit the invocation as the `Forbidden`
-//! status, with no values either way.
+//! that called it; any other `Error` as that result's own status, translated from the error's
+//! code; and a connector whose resource-based policy does not admit the invocation as the
+//! `Forbidden` status, with no values either way.
 //!
 //! The rows differ along what the rule generalises over: what the connector answers, whether
 //! the call stands alone or inside another expression, and whether the connector's policy
@@ -45,6 +45,9 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
 
 /// The connector this suite deploys: it answers the event it is handed according to the first
 /// argument the call passed it, so one function serves every row.
+///
+/// The `error` mode answers with the documented `Error` object under the CODE the call passed
+/// after it, which is how a caller picks the fault a connector reports.
 const CONNECTOR_SOURCE: &str = r#"
 def lambda_handler(event, context):
     request = event.get("GetMetricDataRequest") or {}
@@ -56,6 +59,10 @@ def lambda_handler(event, context):
         return {"Error": {"Code": "Validation", "Value": "the dataset test-set is unknown"}}
     if mode == "fail":
         return {"Error": {"Code": "Internal", "Value": "the data store is unreachable"}}
+    if mode == "error":
+        code = arguments[1] if len(arguments) > 1 else "Internal"
+        token = arguments[2] if len(arguments) > 2 else ""
+        return {"Error": {"Code": code, "Value": "store " + str(token) + " did not answer"}}
     if mode == "raise":
         raise Exception("the connector crashed")
     return {"MetricDataResults": [{
@@ -85,7 +92,7 @@ fn package() -> String {
 }
 
 /// Create the connector and answer the ARN Lambda assigned it.
-async fn create_connector(
+pub(crate) async fn create_connector(
     emulator: &crate::harness::Emulator,
     case: &str,
     name: &str,
@@ -117,7 +124,7 @@ async fn create_connector(
 /// Grant the data-source principal the invocation of `function`, which is how a client admits
 /// a CloudWatch data source onto its connector — scoped by `source_account` when the row writes
 /// the grant the way AWS has a client scope a service principal's.
-async fn grant_data_source(
+pub(crate) async fn grant_data_source(
     emulator: &crate::harness::Emulator,
     case: &str,
     function: &str,
@@ -145,7 +152,7 @@ async fn grant_data_source(
 }
 
 /// One CloudWatch `GetMetricData` over `queries`, answering its status and body.
-async fn read(
+pub(crate) async fn read(
     emulator: &crate::harness::Emulator,
     base: f64,
     queries: Value,
@@ -185,7 +192,7 @@ async fn read(
 
 /// A minute-aligned instant ten minutes in the past, where the documented `StartTime` rounding
 /// leaves it as the request wrote it.
-fn base_time() -> f64 {
+pub(crate) fn base_time() -> f64 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is after the epoch")
@@ -194,7 +201,7 @@ fn base_time() -> f64 {
 }
 
 /// What one result of the answer carries: its label, its status and its values.
-fn result_of(body: &Value, id: &str) -> (String, String, Vec<f64>) {
+pub(crate) fn result_of(body: &Value, id: &str) -> (String, String, Vec<f64>) {
     let results = body
         .get("MetricDataResults")
         .and_then(Value::as_array)
@@ -223,8 +230,23 @@ fn result_of(body: &Value, id: &str) -> (String, String, Vec<f64>) {
     )
 }
 
+/// The time stamps one result of the answer carries, in the order the response listed them.
+pub(crate) fn timestamps_of(body: &Value, id: &str) -> Vec<Value> {
+    body.get("MetricDataResults")
+        .and_then(Value::as_array)
+        .and_then(|results| {
+            results
+                .iter()
+                .find(|result| result.get("Id").and_then(Value::as_str) == Some(id))
+        })
+        .and_then(|result| result.get("Timestamps"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The messages one result of the answer carries, in the order the response listed them.
-fn messages_of(body: &Value, id: &str) -> Vec<Value> {
+pub(crate) fn messages_of(body: &Value, id: &str) -> Vec<Value> {
     body.get("MetricDataResults")
         .and_then(Value::as_array)
         .and_then(|results| {
@@ -344,12 +366,19 @@ async fn a_connectors_refusal_refuses_the_call_and_its_failure_is_one_result() {
 
     // A connector reporting a failure of its OWN, or raising, produces no data: the result
     // carries the modelled InternalError status with no values, and the request is answered.
-    // What the connector SAID about a failure it reported travels with that result.
+    // What the connector SAID about a failure it reported travels with that result, beside
+    // CloudWatch's own note naming the status it translated that error into.
     for (case, mode, expected_messages) in [
         (
             "a connector reporting a failure of its own",
             "fail",
-            vec![json!({"Code": "Internal", "Value": "the data store is unreachable"})],
+            vec![
+                json!({"Code": "Internal", "Value": "the data store is unreachable"}),
+                json!({
+                    "Code": "Lambda",
+                    "Value": "The Lambda function returned StatusCode 'InternalError'",
+                }),
+            ],
         ),
         ("a connector that raised", "raise", Vec::new()),
     ] {
