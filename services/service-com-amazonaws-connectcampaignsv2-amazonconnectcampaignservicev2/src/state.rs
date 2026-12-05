@@ -1394,9 +1394,9 @@ pub struct StoredCampaign {
 /// An outbound request a campaign has taken, as stored.
 #[derive(Debug, Clone)]
 pub struct StoredOutboundRequest {
-    /// The `DialRequestId` this request was given. Minted from the campaign's own
-    /// counter, never from anything in the request, and within `DialRequestId`'s
-    /// pattern `^[-_.a-zA-Z0-9]+$` and its 1..256 length bound.
+    /// The `DialRequestId` this request was given. Minted from the store's own counter,
+    /// never from anything in the request, and within `DialRequestId`'s pattern
+    /// `^[-_.a-zA-Z0-9]+$` and its 1..256 length bound.
     pub id: String,
     /// The `channelSubtypeParameters` the request carried, whole: who this request is
     /// to reach and with what — a telephony request's `destinationPhoneNumber`,
