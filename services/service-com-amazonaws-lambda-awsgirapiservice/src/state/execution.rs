@@ -874,6 +874,14 @@ pub struct Invocation {
     /// ([`MAX_STREAMED_RESPONSE_BYTES`]) and a streamed answer is not bounded by what one
     /// buffered response carries.
     pub streamed: bool,
+    /// Where each write of a RESPONSE-STREAMING handler is handed over AS IT HAPPENS
+    /// ([`super::live_answer`]), for a caller DELIVERING those bytes while the run is still
+    /// going — "your function streams payload results as they become available" (`InvokeMode`).
+    ///
+    /// `None` for every caller that reads the run's whole answer once it has ended, which is
+    /// what [`Invoked::chunks`] carries: the handover delivers the same bytes earlier and
+    /// decides nothing about them.
+    pub live: Option<Arc<dyn super::live_answer::WrittenLive>>,
     /// The FILE SYSTEMS this invocation's execution environment MOUNTS: each Amazon EFS access
     /// point the function's `FileSystemConfigs` name, resolved to the access point's own root
     /// directory, the identity requests through it are made as, and the files behind it
@@ -1289,6 +1297,10 @@ pub async fn run_invocation(
                     cognito_identity: invocation.cognito_identity.clone(),
                     budget,
                     aws: invocation.aws.clone(),
+                    // Where each write of a response-streaming handler is handed over as it
+                    // happens, for a caller delivering the answer live
+                    // ([`super::live_answer`]).
+                    live: invocation.live.clone(),
                     durable,
                     file_systems,
                 },
@@ -2824,6 +2836,7 @@ mod tests {
             metrics: None,
             restored_from_a_snapshot: false,
             streamed: false,
+            live: None,
         }
     }
 

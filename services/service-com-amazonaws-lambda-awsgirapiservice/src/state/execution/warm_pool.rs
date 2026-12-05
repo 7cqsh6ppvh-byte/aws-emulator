@@ -207,6 +207,10 @@ pub struct Served {
     pub budget: Budget,
     /// How its handler reaches the rest of this emulator.
     pub aws: Option<AwsAccess>,
+    /// Where each write of a RESPONSE-STREAMING handler is handed over AS IT HAPPENS
+    /// ([`crate::state::live_answer`]), and `None` for an invocation whose answer is read whole
+    /// once the run has ended.
+    pub live: Option<Arc<dyn crate::state::live_answer::WrittenLive>>,
     /// Where it reports the STEPS of the durable execution it is the run of
     /// ([`super::super::durable_steps`]), and `None` for an invocation that is no durable
     /// execution's run.
@@ -261,6 +265,7 @@ impl Served {
             budget: self.budget,
             heap_bytes: super::run_heap_bytes(key.memory_size),
             aws: self.aws.as_ref(),
+            live: self.live.as_ref(),
         }
     }
 }

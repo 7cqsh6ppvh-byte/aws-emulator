@@ -62,13 +62,21 @@
 //! origin, and a URL configured with no CORS settings admits none, which is the core's own
 //! default.
 //!
-//! # How an answer is framed
+//! # How an answer is framed, and when its bytes go out
 //!
 //! The FRAMING of an answer is this listener's to decide, because the connection the answer is
 //! written to is: it is the function URL's own `InvokeMode` ([`Framing`]), read off the same
 //! records the plane serves the request from. A URL that streams its answer has no length to
 //! announce when the headers go out, so its body is written in chunks and carries no
 //! `Content-Length`; a buffered URL announces the length of the whole body.
+//!
+//! So is WHEN those bytes go out. "RESPONSE_STREAM – Your function streams payload results as
+//! they become available" (`InvokeMode`), so the answer of such a URL is written to the client
+//! as the handler writes it rather than once the run has ended: this address OFFERS to deliver
+//! the answer live and names that offer on the leg it hands over, and the bytes arrive beside
+//! that leg ([`super::live_answer`]) — they cannot ride it, because the in-process transport
+//! carries one whole response and a body still being written is not one. A request that began
+//! no live answer is served the plane's own whole response, exactly as before.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -110,13 +118,19 @@ use super::in_process_http_plane::serve;
 /// CLIENT rather than about the connection: the value under it is this module's reading of the
 /// request's `Origin`, so a header of that name the client sent itself is dropped rather than
 /// carried — otherwise a caller would choose the origin the plane answers CORS for.
-const HEADERS_NOT_FORWARDED: [&str; 6] = [
+///
+/// The name this address names its own OFFER to deliver an answer live under
+/// ([`super::live_answer::LIVE_ANSWER_HEADER`]) is here for that same reason: the offer is this
+/// address's, made per request, so a header of that name a client sent is dropped rather than
+/// carried and no caller can name an offer it did not make.
+const HEADERS_NOT_FORWARDED: [&str; 7] = [
     "transfer-encoding",
     "origin",
     "sec-fetch-site",
     "sec-fetch-mode",
     "sec-fetch-dest",
     CLIENT_ORIGIN_HEADER,
+    super::live_answer::LIVE_ANSWER_HEADER,
 ];
 
 /// The reserved name the client's `Origin` is forwarded under, read by the plane that answers
@@ -306,34 +320,116 @@ async fn answer(
     // `InvokeMode` ([`framing_of`]): read before the invocation, off the same records the plane
     // serves the request from.
     let framing = framing_of(&state, &url_id);
-    let Some(forwarded) = forwarded(parts, body) else {
+    let Some(mut forwarded) = forwarded(parts, body) else {
         return generated(BAD_REQUEST, UNREADABLE_REQUEST);
     };
-    match callback.http_connector().call(forwarded).await {
-        Ok(response) => {
-            let status = response.status().as_u16();
-            let mut answer = ::http::Response::builder().status(status);
-            for (name, value) in response.headers().iter() {
-                if !carried_to_the_client(name, framing) {
-                    continue;
-                }
-                answer = answer.header(name, value);
-            }
-            let body = Bytes::from(
-                response
-                    .into_body()
-                    .bytes()
-                    .map(<[u8]>::to_vec)
-                    .unwrap_or_default(),
-            );
-            answer
-                .body(AnswerBody::framed(body.clone(), framing))
-                .unwrap_or_else(|_| ::http::Response::new(AnswerBody::framed(body, framing)))
-        }
-        // The plane is this same process, so this is no answer about a function URL; it
-        // is reported as the request this address could not have served.
-        Err(_) => generated(BAD_GATEWAY, NO_PLANE),
+    // A URL whose answer is written in chunks is one whose bytes "become available" as the
+    // handler writes them, so this address OFFERS to deliver that answer live and names the
+    // offer on the leg it hands over ([`super::live_answer`]). The in-process transport the
+    // leg travels on carries one whole response, so the bytes travel beside it: nothing of a
+    // live answer can ride a hop whose body is already complete when its answer is framed.
+    let offered = (framing == Framing::InChunks).then(super::live_answer::offered);
+    if let Some(offered) = &offered {
+        forwarded
+            .headers_mut()
+            .insert(super::live_answer::LIVE_ANSWER_HEADER, offered.id().to_string());
     }
+    // Served HERE and not on a task of its own, so everything the plane reads about the
+    // CONNECTION this request arrived on — the address it came from
+    // (`::service_common::dialable_data_planes::connected_from`), which the event attributes
+    // the call to — is read inside the task serving that connection, exactly as it was when
+    // this address awaited the whole answer.
+    let mut serving = Box::pin(callback.http_connector().call(forwarded));
+    let Some(mut offered) = offered else {
+        return from_the_plane(serving.await, framing);
+    };
+    let begun = ::tokio::select! {
+        begun = offered.head() => begun,
+        // The plane answered before any byte was written: a refusal, a buffered answer, or a
+        // run that wrote nothing at all.
+        served = serving.as_mut() => return from_the_plane(served, framing),
+    };
+    match begun {
+        Some((status, headers)) => {
+            // The answer's head goes out now and its body is written as the run writes it, so
+            // what is left of the leg — the rest of the run, and the bookkeeping of the
+            // invocation it is — is driven to its end on a task of its own. That task is the
+            // rest of THIS request's own answer and ends when the plane answers it, which is
+            // bounded however long the handler runs (`crate::state::run_invocation` gives up
+            // on a run past its own ceiling). The answer it reaches is the one every other
+            // caller of the plane reads; this client has already been told what the handler
+            // wrote.
+            ::tokio::spawn(async move {
+                drop(serving.await);
+            });
+            written_as_it_happens(status, &headers, offered, framing)
+        }
+        // Nothing was handed over: this request's answer is the plane's own, whole.
+        None => from_the_plane(serving.await, framing),
+    }
+}
+
+/// The plane's own WHOLE answer, as this address writes it to the client: the status and every
+/// header the framing carries on ([`carried_to_the_client`]), and the body the leg answered
+/// with.
+///
+/// `served` is what the leg handed over answered: a leg the transport refused is answered as
+/// the request this address could not have served — the plane is this same process, so that is
+/// no answer about a function URL.
+fn from_the_plane(
+    served: Result<::aws_smithy_runtime_api::http::Response<SdkBody>, impl ::std::error::Error>,
+    framing: Framing,
+) -> ::http::Response<AnswerBody> {
+    let Ok(response) = served else {
+        return generated(BAD_GATEWAY, NO_PLANE);
+    };
+    let status = response.status().as_u16();
+    let mut answer = ::http::Response::builder().status(status);
+    for (name, value) in response.headers().iter() {
+        if !carried_to_the_client(name, framing) {
+            continue;
+        }
+        answer = answer.header(name, value);
+    }
+    let body = Bytes::from(
+        response
+            .into_body()
+            .bytes()
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default(),
+    );
+    answer
+        .body(AnswerBody::framed(body.clone(), framing))
+        .unwrap_or_else(|_| ::http::Response::new(AnswerBody::framed(body, framing)))
+}
+
+/// The answer a run is still WRITING, as this address writes it to the client: the head the
+/// handler's answer began with, and a body written from the handover as each write arrives
+/// ([`AnswerBody::as_it_is_written`]).
+///
+/// The headers are the ones the head named, under the same reading every other answer of this
+/// address carries ([`carried_to_the_client`]) — so a live answer announces no length either,
+/// which it cannot: the bytes still to come have not been written yet.
+fn written_as_it_happens(
+    status: u16,
+    headers: &[(String, String)],
+    offered: super::live_answer::Awaited,
+    framing: Framing,
+) -> ::http::Response<AnswerBody> {
+    let mut answer = ::http::Response::builder().status(status);
+    for (name, value) in headers {
+        if !carried_to_the_client(name, framing) {
+            continue;
+        }
+        answer = answer.header(name, value);
+    }
+    let body = AnswerBody::as_it_is_written(offered);
+    answer.body(body).unwrap_or_else(|_| {
+        // A header the handler announced that no response can carry: the plane answers such a
+        // run as the unusable response it is, so this address says the same rather than
+        // writing a head it could not build.
+        generated(BAD_GATEWAY, NO_PLANE)
+    })
 }
 
 /// How the body of one answer is FRAMED on the wire, which is what a client tells a streaming
@@ -389,20 +485,37 @@ const CONTENT_LENGTH: &str = "content-length";
 /// A body whose length is announced reports it as its exact size, which is what the HTTP stack
 /// writes `Content-Length` from; one framed in chunks reports no size at all, so that stack
 /// writes it in chunks and announces no length.
-struct AnswerBody {
-    /// The bytes still to be written, taken when the one frame of this body is yielded.
-    remaining: Option<Bytes>,
-    /// How this body is framed.
-    framing: Framing,
+///
+/// A body being WRITTEN is the second kind and the reason the first cannot serve every answer:
+/// its bytes arrive from the run that is writing them ([`super::live_answer`]), so each one is
+/// written to the connection as it arrives and the body ends when the run does.
+enum AnswerBody {
+    /// A body this process holds WHOLE: the bytes still to be written, taken when the one
+    /// frame of this body is yielded, and how the body is framed.
+    Held {
+        /// The bytes still to be written.
+        remaining: Option<Bytes>,
+        /// How this body is framed.
+        framing: Framing,
+    },
+    /// A body still being WRITTEN by the run that answers this request: each write is one
+    /// frame, written as it arrives.
+    AsItIsWritten(super::live_answer::Awaited),
 }
 
 impl AnswerBody {
     /// The body `framing` says, carrying `bytes`.
     fn framed(bytes: Bytes, framing: Framing) -> Self {
-        Self {
+        Self::Held {
             remaining: Some(bytes),
             framing,
         }
+    }
+
+    /// The body whose bytes the run answering this request is still writing, arriving over
+    /// `offered`.
+    fn as_it_is_written(offered: super::live_answer::Awaited) -> Self {
+        Self::AsItIsWritten(offered)
     }
 }
 
@@ -418,35 +531,50 @@ impl From<Bytes> for AnswerBody {
 
 impl ::hyper::body::Body for AnswerBody {
     type Data = Bytes;
-    /// Nothing can fail while writing a body this process already holds whole.
+    /// Nothing can fail while writing a body this process already holds whole, and a body
+    /// still being written ends where the run writing it ended.
     type Error = ::std::convert::Infallible;
 
     fn poll_frame(
         self: Pin<&mut Self>,
-        _cx: &mut ::std::task::Context<'_>,
+        cx: &mut ::std::task::Context<'_>,
     ) -> ::std::task::Poll<Option<Result<::hyper::body::Frame<Bytes>, Self::Error>>> {
-        // One frame, which is the whole body; a body of no bytes yields none at all, so
-        // nothing writes an empty chunk.
-        ::std::task::Poll::Ready(
-            self.get_mut()
-                .remaining
-                .take()
-                .filter(|bytes| !bytes.is_empty())
-                .map(|bytes| Ok(::hyper::body::Frame::data(bytes))),
-        )
+        match self.get_mut() {
+            // One frame, which is the whole body; a body of no bytes yields none at all, so
+            // nothing writes an empty chunk.
+            Self::Held { remaining, .. } => ::std::task::Poll::Ready(
+                remaining
+                    .take()
+                    .filter(|bytes| !bytes.is_empty())
+                    .map(|bytes| Ok(::hyper::body::Frame::data(bytes))),
+            ),
+            // One frame per write of the handler, as it arrives: the stack writes each as a
+            // chunk of its own, so the client reads the handler's writes as they happen.
+            Self::AsItIsWritten(offered) => offered
+                .poll_wrote(cx)
+                .map(|written| written.map(|bytes| Ok(::hyper::body::Frame::data(bytes)))),
+        }
     }
 
     fn is_end_stream(&self) -> bool {
-        self.remaining.is_none()
+        match self {
+            Self::Held { remaining, .. } => remaining.is_none(),
+            // Only the run that is writing it can say, and it has not.
+            Self::AsItIsWritten(_) => false,
+        }
     }
 
     fn size_hint(&self) -> ::hyper::body::SizeHint {
-        match self.framing {
-            Framing::Announced => ::hyper::body::SizeHint::with_exact(
-                u64::try_from(self.remaining.as_ref().map_or(0, Bytes::len)).unwrap_or(u64::MAX),
+        match self {
+            Self::Held {
+                remaining,
+                framing: Framing::Announced,
+            } => ::hyper::body::SizeHint::with_exact(
+                u64::try_from(remaining.as_ref().map_or(0, Bytes::len)).unwrap_or(u64::MAX),
             ),
-            // No size: the length of a streamed answer is not known when its headers go out.
-            Framing::InChunks => ::hyper::body::SizeHint::default(),
+            // No size: the length of a streamed answer is not known when its headers go out,
+            // and for one still being written it cannot be.
+            Self::Held { .. } | Self::AsItIsWritten(_) => ::hyper::body::SizeHint::default(),
         }
     }
 }

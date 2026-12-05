@@ -842,6 +842,7 @@ mod tests {
             metrics: None,
             restored_from_a_snapshot: false,
             streamed: false,
+            live: None,
         }
     }
 

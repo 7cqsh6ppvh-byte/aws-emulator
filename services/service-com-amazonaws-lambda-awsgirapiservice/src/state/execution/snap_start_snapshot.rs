@@ -293,6 +293,9 @@ fn initializing_invocation(run: &SnapshotRun, handler: &str, request_id: &str) -
         aws: None,
         logs: None,
         streamed: false,
+        // Nothing of this run's answer is handed over as it is written: no caller is reading
+        // one (`crate::state::live_answer`).
+        live: None,
         file_systems: Ok(Vec::new()),
         // The environment being initialized IS the one the snapshot is taken from, so it is
         // not itself restored from one.

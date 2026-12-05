@@ -60,11 +60,15 @@
 //! invoked, and the answer to every other request carries that permission for an origin the
 //! configuration admits. A request whose origin it does not admit is served exactly as one
 //! carrying no origin is — the headers are what a browser enforces with, so nothing of the
-//! function's answer is withheld for them. `InvokeMode` decides WHAT the run's answer is read
-//! as: a `BUFFERED` URL answers the response the value the handler returned describes, while a
-//! `RESPONSE_STREAM` URL answers the bytes the handler WROTE — "your function streams payload
-//! results as they become available" — shaped by the metadata it announced ahead of them when
-//! it announced any ([`event::mapped_stream`]).
+//! function's answer is withheld for them. `InvokeMode` decides how the run's answer is
+//! DELIVERED rather than what it is: a `RESPONSE_STREAM` URL's answer is written to the client
+//! as the handler writes it — "your function streams payload results as they become available"
+//! ([`crate::state::live_answer`]) — and a `BUFFERED` URL's is withheld until it is complete,
+//! because "invocation results are available when the payload is complete". WHAT the answer is
+//! comes from how the HANDLER answered: a handler that WROTE answers the bytes it wrote, shaped
+//! by the metadata it announced ahead of them when it announced any ([`event::mapped_stream`]),
+//! and one that RETURNED a value answers the response that value describes
+//! ([`event::mapped_result`]).
 //!
 //! A preflight carries an `Origin`, and the emulator's front door refuses a request whose
 //! browser-set headers say a browser sent it from another site before any operation of this
@@ -364,18 +368,25 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
             .cors
             .as_ref()
             .map_or_else(Vec::new, |configured| cors::decoration(configured, req));
-        let mut response = self.invoked(&target, req, ctx).await;
+        let mut response = self.invoked(&target, req, ctx, &permitted).await;
         cors::decorate(&mut response, &permitted);
         response
     }
 
     /// The answer the INVOCATION of the function `target`'s URL is attached to produces —
     /// every answer of this plane except the preflight the endpoint answers itself.
+    ///
+    /// `permitted` is the CORS permission the endpoint's own settings grant this request,
+    /// which every answer carries ([`cors::decorate`]) — handed in because an answer this
+    /// plane delivers LIVE carries it on the head that goes out before the run has ended
+    /// ([`crate::state::live_answer`]), rather than on a whole response the caller decorates
+    /// afterwards.
     async fn invoked(
         &self,
         target: &crate::state::FunctionUrlTarget,
         req: &RtRequest,
         ctx: &OperationContext<'_>,
+        permitted: &[(&'static str, String)],
     ) -> RtResponse {
         let request_id = crate::state::mint_request_id();
         // WHO is admitted is decided first, at the endpoint's own front door: before the
@@ -422,6 +433,33 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
             Ok(prepared) => prepared,
             Err(response) => return *response,
         };
+        // Where this run's writes are handed over AS THEY HAPPEN, for a request an address of
+        // this emulator offered to deliver live: a `RESPONSE_STREAM` URL answers the bytes
+        // the handler writes, and "your function streams payload results as they become
+        // available" (`InvokeMode`) means the client is written to while the handler is still
+        // running. The head such an answer goes out under is read off the handler's own
+        // announcement, and carries the headers of the REQUEST beside it — the id of the
+        // request and the endpoint's CORS permission, which every answer of this plane carries
+        // ([`served`] and [`cors::decorate`]) whatever the handler wrote.
+        //
+        // Nothing is handed over for a buffered URL, nor for a caller that reads one whole
+        // answer: such a caller is answered exactly as before, by the response below.
+        let live = served_as_a_stream(target)
+            .then(|| {
+                crate::state::live_answer::claimed(
+                    req.headers().get(crate::state::live_answer::LIVE_ANSWER_HEADER),
+                )
+            })
+            .flatten()
+            .map(|delivered| {
+                Arc::new(crate::state::LiveAnswer::new(
+                    delivered,
+                    also_carried(&request_id, permitted),
+                ))
+            });
+        prepared.invocation.live = live
+            .as_ref()
+            .map(|live| Arc::clone(live) as Arc<dyn crate::state::WrittenLive>);
         // A function whose environment variables are encrypted with a customer managed key
         // is only invoked while that key can decrypt them, exactly as on `Invoke`: the
         // invocation begins with that decrypt, and a key that cannot be used means nothing
@@ -501,7 +539,14 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
         crate::state::publish_invocation(&*self.engine, &prepared.metered);
         // A function URL request starts no durable execution: the endpoint invokes the
         // function, so the run it makes is no execution's run and reports no step onto one.
-        let invoked = match crate::state::run_invocation(prepared.invocation, None).await {
+        let run = crate::state::run_invocation(prepared.invocation, None).await;
+        // The run has ended, so the answer it was writing has: a client reading it live is
+        // told the body is over here, however the run ended — including a run this emulator
+        // gave up on, whose own thread may outlive this request.
+        if let Some(live) = &live {
+            live.ended();
+        }
+        let invoked = match run {
             // No run slot of the substrate came free inside this request's whole wait: the
             // capacity that was full is the one a function with no reservation draws on, so
             // the request is answered as the throttle it is rather than as a gateway failure
@@ -546,7 +591,15 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
             );
             return bad_gateway(&request_id);
         }
-        let mapped = if streamed {
+        // WHAT the answer IS comes from how the HANDLER answered, and not from the mode the
+        // URL serves in: a handler that WROTE answers the bytes it wrote, shaped by the
+        // announcement it made ahead of them, and one that RETURNED a value answers the
+        // response that value describes. `InvokeMode` decides how that answer is DELIVERED —
+        // written in chunks as it becomes available, or buffered whole with its length
+        // announced — which is the listener writing it to the client's connection
+        // (`crate::state::function_url_endpoint`). So a response-streaming handler on a
+        // `BUFFERED` URL answers the same bytes, withheld until they are complete.
+        let mapped = if began {
             mapped_stream(&invoked.payload)
         } else {
             mapped_result(&invoked.payload)
@@ -740,6 +793,11 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
             // ([`served_as_a_stream`]), under the response-streaming quota rather than the
             // buffered one.
             streamed: served_as_a_stream(target),
+            // Where the run's writes are handed over as they happen, set by the caller once
+            // the store's guard is released: whether this request's answer is DELIVERED LIVE
+            // is the address serving it that decides ([`FunctionUrlPlane::invoked`]), and
+            // nothing of it is read out of the store.
+            live: None,
         };
         Ok(Prepared {
             metered,
@@ -779,6 +837,13 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
         let headers: Vec<(String, String)> = req
             .headers()
             .iter()
+            // The name an address of this emulator OFFERS to deliver the answer live under is
+            // this emulator's own handover and no part of the request a client sent, so it is
+            // not among the headers the handler is told about
+            // ([`crate::state::live_answer`]).
+            .filter(|(name, _value)| {
+                !name.eq_ignore_ascii_case(crate::state::live_answer::LIVE_ANSWER_HEADER)
+            })
             .map(|(name, value)| {
                 if name.eq_ignore_ascii_case(HOST_HEADER) {
                     return (name.to_string(), addressed_authority.clone());
@@ -891,6 +956,22 @@ pub(crate) const INVOKE_MODE_RESPONSE_STREAM: &str = "RESPONSE_STREAM";
 /// (`crate::state::FunctionUrlConfigRecord::served_invoke_mode`).
 fn served_as_a_stream(target: &crate::state::FunctionUrlTarget) -> bool {
     target.invoke_mode == INVOKE_MODE_RESPONSE_STREAM
+}
+
+/// The headers an answer carries beside the ones the handler's own announcement names: the id
+/// of the request it answers, and the CORS permission the endpoint's settings grant it.
+///
+/// They are the REQUEST's rather than the handler's, and every answer of this plane carries
+/// them — a whole response through [`served`] and [`cors::decorate`], and one DELIVERED LIVE
+/// on the head that goes out before the run has ended, which is what this states them for.
+fn also_carried(request_id: &str, permitted: &[(&'static str, String)]) -> Vec<(String, String)> {
+    let mut carried = vec![(REQUEST_ID_HEADER.to_string(), request_id.to_string())];
+    carried.extend(
+        permitted
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), value.clone())),
+    );
+    carried
 }
 
 /// The status a request the function's concurrency pool had no room for is answered with:

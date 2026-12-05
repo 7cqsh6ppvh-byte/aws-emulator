@@ -233,6 +233,10 @@ pub struct Run<'a> {
     /// supplies it ([`super::aws_api`]), or `None` where there is no seam to dispatch a
     /// call on.
     pub aws: Option<&'a AwsAccess>,
+    /// Where each write of a RESPONSE-STREAMING handler is handed over AS IT HAPPENS
+    /// ([`crate::state::live_answer`]), and `None` for a run whose answer is read whole once it
+    /// has ended.
+    pub live: Option<&'a Arc<dyn crate::state::live_answer::WrittenLive>>,
 }
 
 /// Run `request`'s handler to completion.
@@ -333,7 +337,7 @@ impl Standing {
             u64::try_from(request.heap_bytes).unwrap_or(u64::MAX),
         ));
         let session = Arc::new(Session::default());
-        session.bind(&capture, &bounds, request.aws);
+        session.bind(&capture, &bounds, request);
         // From here until the engine stands with this emulator's own runtime on it, what is in
         // flight is this process's work and none of the function's, so it is bounded by the span
         // that work is allowed rather than by either of the run's own spans.
@@ -437,7 +441,7 @@ impl Standing {
                 )
             }
         };
-        self.session.bind(&capture, &bounds, request.aws);
+        self.session.bind(&capture, &bounds, request);
         // The DEADLINE and the STEP ceiling are checked by the engine's own interrupt handler,
         // which is installed per invocation: the bounds it spends are the ones of the run in
         // flight, and no guest call can read, replace or clear it.
@@ -510,6 +514,10 @@ struct Session {
     /// How that invocation reaches the rest of this emulator ([`super::aws_api`]), and `None`
     /// for an environment standing idle or an invocation given no seam at all.
     access: Mutex<Option<AwsAccess>>,
+    /// Where each write of a RESPONSE-STREAMING handler is handed over AS IT HAPPENS
+    /// ([`crate::state::live_answer`]), and `None` for an environment standing idle or an
+    /// invocation whose answer is read whole once the run has ended.
+    live: Mutex<Option<Arc<dyn crate::state::live_answer::WrittenLive>>>,
     /// How many calls the invocation in flight has made into this emulator, which is the bound
     /// on the RUN's calls ([`MAX_CALLS_PER_RUN`]): it is reset when an invocation is bound, so
     /// each invocation gets its own allowance however many the environment has served.
@@ -523,20 +531,35 @@ struct Session {
 
 impl Session {
     /// Bind what one invocation brings, and give it its own call allowance.
-    fn bind(&self, capture: &Arc<Mutex<Capture>>, bounds: &Arc<Bounds>, aws: Option<&AwsAccess>) {
+    fn bind(&self, capture: &Arc<Mutex<Capture>>, bounds: &Arc<Bounds>, request: &Run<'_>) {
         *self
             .spending
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some((Arc::clone(capture), Arc::clone(bounds)));
-        *self.access.lock().unwrap_or_else(PoisonError::into_inner) = aws.cloned();
+        *self.access.lock().unwrap_or_else(PoisonError::into_inner) = request.aws.cloned();
+        *self.live.lock().unwrap_or_else(PoisonError::into_inner) = request.live.cloned();
         self.calls.store(0, Ordering::Relaxed);
         self.children.store(0, Ordering::Relaxed);
     }
 
-    /// Release the seam the invocation just served reached this emulator through; see
-    /// [`Standing::serve`].
+    /// Release the seam the invocation just served reached this emulator through, and the
+    /// handover its answer was delivered over; see [`Standing::serve`].
+    ///
+    /// The handover is released with it, so an environment standing idle holds no caller's
+    /// connection: a client reading a live answer is told it has ended when the run that wrote
+    /// it ended, and never at the next invocation this environment serves.
     fn release(&self) {
         *self.access.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.live.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Where the invocation in flight hands each write of its answer over, for one delivered
+    /// live.
+    fn live(&self) -> Option<Arc<dyn crate::state::live_answer::WrittenLive>> {
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The log the invocation in flight writes.
@@ -801,6 +824,23 @@ fn install_host(
             }),
         )
         .map_err(|error| format!("the invocation log could not be installed: {error}"))?;
+    // Where each write of a RESPONSE-STREAMING handler is handed over AS IT HAPPENS: the
+    // answer of such a run is the bytes it writes, and "your function streams payload results
+    // as they become available" (`InvokeMode`) means they become available to the caller when
+    // the handler writes them rather than when the run ends. The run reports the write and
+    // knows nothing of where it goes ([`crate::state::live_answer`]); an invocation no caller
+    // is delivering live hands nothing over, and its answer is read whole when the run ends.
+    let streaming = Arc::clone(session);
+    globals
+        .set(
+            "__hostStreamWrite",
+            Func::from(move |text: String| {
+                if let Some(live) = streaming.live() {
+                    live.wrote(&text);
+                }
+            }),
+        )
+        .map_err(|error| format!("the response stream could not be installed: {error}"))?;
     let held = Arc::clone(sources);
     globals
         .set(
@@ -2326,6 +2366,8 @@ mod tests {
                         budget,
                         heap_bytes: usize::try_from(ENGINE_HEAP_BYTES).unwrap_or(usize::MAX),
                         aws: None,
+                        // Nothing reads these answers while they are being written.
+                        live: None,
                     },
                     &clock,
                 );

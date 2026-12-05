@@ -569,6 +569,9 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             // that delivery's own quota rather than the buffered one
             // (`crate::state::execution::MAX_STREAMED_RESPONSE_BYTES`).
             streamed: true,
+            // This operation reads the run's writes off its answer once the run has ended,
+            // so nothing is handed over as it is written (`crate::state::live_answer`).
+            live: None,
         };
         let kms_key_arn = resolved_config.kms_key_arn.clone();
             (

@@ -50,6 +50,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // here on the only way to reach one is through this closure.
     var hostLog = globalThis.__hostLog;
     var hostRecord = globalThis.__hostRecord;
+    var hostStreamWrite = globalThis.__hostStreamWrite;
     var hostModuleSource = globalThis.__hostModuleSource;
     var hostModulePaths = globalThis.__hostModulePaths;
     var hostCoreSource = globalThis.__hostCoreSource;
@@ -84,6 +85,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostBeginInvocation = globalThis.__hostBeginInvocation;
     delete globalThis.__hostLog;
     delete globalThis.__hostRecord;
+    delete globalThis.__hostStreamWrite;
     delete globalThis.__hostModuleSource;
     delete globalThis.__hostModulePaths;
     delete globalThis.__hostCoreSource;
@@ -2641,7 +2643,9 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     }
 
     // The stream a response-streaming handler writes its answer to: a writable sink whose
-    // every write is kept, in order, as one chunk of the response.
+    // every write is kept, in order, as one chunk of the response — and HANDED OVER as it
+    // happens, so a caller delivering the answer live is written to while the handler is still
+    // running ("your function streams payload results as they become available").
     function responseStream(chunks) {
         var Writable = requireId(CORE_PREFIX + 'stream').Writable;
         var stream = new Writable({
@@ -2649,6 +2653,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 var text = writtenText(chunk, encoding);
                 if (text !== '') {
                     chunks.push(text);
+                    hostStreamWrite(text);
                 }
                 done();
             }

@@ -482,6 +482,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // An event delivery is the BUFFERED delivery: nothing streams a queued
                 // event's answer anywhere, so the run answers under that quota.
                 streamed: false,
+                // Its answer is read whole once the run has ended, so nothing of it is
+                // handed over as it is written (`crate::state::live_answer`).
+                live: None,
             };
             record.queue_async_invocation(&version, &request_id, input.invoke_args, now);
             Some(invocation)

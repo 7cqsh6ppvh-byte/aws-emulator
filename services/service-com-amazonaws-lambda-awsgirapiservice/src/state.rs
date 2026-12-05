@@ -617,6 +617,13 @@ pub use function_url_endpoint::{open_function_url_endpoint, FunctionUrlEndpoint}
 /// serves).
 pub mod in_process_http_plane;
 
+/// The answer of a RESPONSE-STREAMING run, handed over while the run is still going: how each
+/// write of such a handler reaches the address writing the answer to a client's connection,
+/// which is what "your function streams payload results as they become available"
+/// (`InvokeMode`) is. See the module's own header.
+pub mod live_answer;
+pub use live_answer::{Delivered, LiveAnswer, WrittenLive, LIVE_ANSWER_HEADER};
+
 /// The workspace's one reading of an authenticated pagination token, which this store's
 /// paginated reads mint their `NextMarker` with ([`page_marker`]): the secret lives on the
 /// store ([`ComAmazonawsLambdaAwsgirapiserviceState::page_token_key`]), so a token one

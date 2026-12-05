@@ -310,6 +310,9 @@ fn run_in_process(
         cognito_identity: None,
         budget,
         aws: None,
+        // Nothing reads this process's answer while it is being written: the request an
+        // application process serves is answered whole.
+        live: None,
         durable: None,
         // An application process mounts no Amazon EFS file system: the files it reaches are
         // the deployment's own, which this service holds.

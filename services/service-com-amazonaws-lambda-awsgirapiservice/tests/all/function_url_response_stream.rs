@@ -12,6 +12,10 @@
 //! those bytes, cut short where it stopped, while a stream that was never begun is no response
 //! at all and is the gateway failure every unusable response is.
 //!
+//! Those bytes are the answer of a handler that WROTE whichever mode the URL serves in: what
+//! `InvokeMode` decides is how the answer is DELIVERED, which is the connection's
+//! (`function_url_live_stream`), not what it is.
+//!
 //! The rows differ along what the rule generalises over: whether the handler announced the
 //! response, what it announced, how many writes it made, and where in the stream it failed.
 
@@ -204,24 +208,31 @@ async fn a_response_stream_url_answers_the_bytes_its_handler_wrote() {
     );
 }
 
-/// RULE: the mode is the URL's own. The SAME handler on a `BUFFERED` URL answers what a
-/// buffered result describes, so a stream's bytes are not read as one.
+/// RULE: the bytes a handler WROTE are its answer whichever mode the URL serves in — the mode
+/// decides how that answer is DELIVERED, not what it is. The SAME handler on a `BUFFERED` URL
+/// therefore answers the same bytes, which that URL withholds until they are complete.
 #[tokio::test]
-async fn the_invoke_mode_the_url_serves_in_decides_how_a_result_is_read() {
+async fn the_bytes_a_handler_wrote_are_its_answer_in_either_mode() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     given_streaming_function(&router, "url-buffered").await;
     let endpoint =
         given_configured_url(&router, "url-buffered", None, "AWS_IAM", &Value::Null).await;
 
-    // A `BUFFERED` URL (the documented default) reads the run's answer as a result document.
-    // The handler above writes bytes that are no result document at all, so the response is
-    // the gateway failure every unusable response is.
+    // A `BUFFERED` URL (the documented default) withholds the answer until it is complete; what
+    // the answer IS is still what the handler wrote, so the bytes are served whole.
     let answer = send(&router, "GET", &endpoint.host, "/plain", &[], &[]).await;
     assert_eq!(
         answer.status,
-        502,
-        "case \"a stream's bytes on a BUFFERED url\": expected HTTP 502, got {}",
+        200,
+        "case \"a stream's bytes on a BUFFERED url\": expected HTTP 200, got {}",
         answer.summary()
+    );
+    assert_eq!(
+        answer.text(),
+        "part-0;part-1;done",
+        "case \"a stream's bytes on a BUFFERED url\": expected the bytes the handler wrote, got \
+         {:?}",
+        answer.text()
     );
 }
