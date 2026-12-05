@@ -52,7 +52,7 @@
 use ::std::sync::OnceLock;
 
 use ::service_common::instance_metadata_service::{
-    metadata_client, PublishedInstanceMetadata, METADATA_PREFIX,
+    lines_of, metadata_client, PublishedInstanceMetadata, METADATA_PREFIX,
 };
 use ::service_common::jws_signing::{SigningKey, RS256};
 use ::service_common::posix_shell_session::EnvironmentPrograms;
@@ -78,6 +78,16 @@ pub const IAM_SECURITY_CREDENTIALS_PATH: &str = "/latest/meta-data/iam/security-
 /// `Code` of the `iam/info` document for an instance whose profile the metadata service
 /// resolved: the word AWS's own document carries.
 const IAM_INFO_SUCCESS: &str = "Success";
+
+/// The path the instance's own USER DATA is published at: "the user data to make available to
+/// the instance" (`RunInstancesRequest$UserData`) is served to the guest at `/latest/user-data`,
+/// which is where the init system fetches the program it runs from and where any other agent
+/// inside the machine reads the bootstrap input the launch carried.
+///
+/// It sits outside the `meta-data` tree, so it is published on its own rather than as one of the
+/// categories under it; an instance launched with no user data publishes nothing at it, which is
+/// the `404` such an instance's metadata service answers.
+pub const USER_DATA_PATH: &str = "/latest/user-data";
 
 /// The path the signed identity document of the instance is published at
 /// (`RegisterContainerInstanceRequest$instanceIdentityDocument`).
@@ -178,6 +188,10 @@ impl PublishedInstanceMetadata for GuestPrograms {
                     .collect(),
             ),
             "/latest/meta-data/ami-id" => machine.image_id.clone().map(|id| vec![id]),
+            // What the LAUNCH handed the machine, served outside the `meta-data` tree: the bytes
+            // the init system fetches the program it runs from ([`USER_DATA_PATH`]). An instance
+            // launched with none publishes nothing here.
+            USER_DATA_PATH => machine.user_data.as_deref().map(lines_of),
             "/latest/meta-data/instance-id" => one(machine.instance_id.clone()),
             "/latest/meta-data/instance-type" => one(machine.instance_type.clone()),
             "/latest/meta-data/local-ipv4" => one(machine.private_ip.clone()),

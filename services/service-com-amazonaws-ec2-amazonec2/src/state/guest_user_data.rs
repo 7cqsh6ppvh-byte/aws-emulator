@@ -314,6 +314,26 @@ fn text_program(text: &str, nesting: usize) -> GuestProgram {
     GuestProgram::default()
 }
 
+/// The user data the instance's own metadata service DELIVERS to its guest, as the text the
+/// machine receives — and `None` for an instance launched with none at all.
+///
+/// "The user data to make available to the instance" travels base64-encoded on the API
+/// (`RunInstancesRequest$UserData`), and what the metadata service publishes at
+/// `/latest/user-data` is the document INSIDE that encoding: the bytes the client handed the
+/// launch. That is what cloud-init reads the machine's program out of ([`guest_program`], which
+/// decodes the same way) and what it keeps on the machine's own storage at
+/// [`super::guest_console::GUEST_USER_DATA_PATH`], so a program inside the guest reads back
+/// exactly the bytes the launch carried rather than anything derived from them.
+///
+/// User data that is not TEXT — a compressed or otherwise binary payload — is delivered as
+/// nothing here rather than as something else: the machine's storage holds text, and the program
+/// such a document carries is read from the bytes themselves ([`document_program`]).
+#[must_use]
+pub fn delivered_user_data(user_data: Option<&str>) -> Option<String> {
+    let bytes = user_data.and_then(base64_document)?;
+    String::from_utf8(bytes).ok()
+}
+
 /// The document the base64 text `text` stands for, or `None` when it is not base64 text at
 /// all.
 ///

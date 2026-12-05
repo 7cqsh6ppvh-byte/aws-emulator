@@ -80,6 +80,17 @@ pub const GUEST_UPTIME_PATH: &str = "/proc/uptime";
 /// The path cloud-init publishes the instance's own id to its guest at.
 pub const GUEST_INSTANCE_ID_PATH: &str = "/var/lib/cloud/data/instance-id";
 
+/// The path cloud-init KEEPS the instance's own user data at: "the user data to make available
+/// to the instance" (`RunInstancesRequest$UserData`) is what the init system fetched from the
+/// machine's metadata service and ran, and it leaves those bytes on the machine's storage under
+/// the instance's own cloud-init directory.
+///
+/// It is where a program inside the guest reads back WHAT the machine was launched with — the
+/// read every script that verifies its own bootstrap input makes — so the file holds exactly the
+/// bytes the launch carried ([`super::guest_user_data::delivered_user_data`]) and nothing
+/// derived from them.
+pub const GUEST_USER_DATA_PATH: &str = "/var/lib/cloud/instance/user-data.txt";
+
 /// The path the init system CAPTURES the output of each boot's own program at: the
 /// `cloud-init-output.log` file, which "captures the output of each stage of cloud-init" —
 /// including what the instance's user-data program wrote to its two streams.
@@ -236,6 +247,12 @@ pub struct GuestMachine {
     /// so what a read publishes is what is still active when the read is made; empty for a
     /// machine nothing was pushed a key at.
     pub managed_ssh_keys: Vec<super::guest_managed_ssh_keys::ManagedSshKey>,
+    /// The USER DATA this machine was launched with, as its guest receives it
+    /// ([`super::guest_user_data::delivered_user_data`]): published by the machine's metadata
+    /// service at `/latest/user-data` and kept by its init system at [`GUEST_USER_DATA_PATH`],
+    /// which is how a program inside the guest reads back what the launch carried. `None` for an
+    /// instance launched with none, and for a payload that is no text.
+    pub user_data: Option<String>,
 }
 
 /// The IAM instance profile one machine runs as, as its guest's metadata service publishes
@@ -348,6 +365,10 @@ impl ComAmazonawsEc2Amazonec2State {
             // service: carried whole, because whether one is still usable is decided when the
             // guest READS it rather than when this machine was built.
             managed_ssh_keys: instance.managed_ssh_keys.clone(),
+            // What the launch handed this machine, as its guest receives it: the document inside
+            // the encoding the API carries it in, read the way the machine's own program is read
+            // off it ([`super::guest_user_data::delivered_user_data`]).
+            user_data: super::guest_user_data::delivered_user_data(instance.user_data.as_deref()),
             // The profile the instance runs as is this store's own record of it; the role it
             // carries is IAM's, and the credentials of that role are the token service's —
             // both filled in by the caller that has those stores in reach.
@@ -1210,6 +1231,12 @@ fn guest_published_files(
             format!("{}\n", machine.instance_id),
         ),
     ];
+    // What the init system kept of the user data it ran: the bytes the launch carried, on the
+    // machine's own storage ([`GUEST_USER_DATA_PATH`]). A machine launched with none holds no
+    // such file, exactly as one whose initialisation found no user data to run does.
+    if let Some(user_data) = machine.user_data.clone() {
+        published.push((GUEST_USER_DATA_PATH.to_string(), user_data));
+    }
     if let Some(cpu) = machine.cpu {
         published.extend(super::guest_cpu::published_cpu_files(cpu));
     }
@@ -1305,6 +1332,8 @@ mod tests {
             }],
             // Nothing has pushed a key at this machine.
             managed_ssh_keys: Vec::new(),
+            // A machine launched with no user data, which is what the rows below report on.
+            user_data: None,
         }
     }
 

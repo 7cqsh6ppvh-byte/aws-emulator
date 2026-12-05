@@ -127,6 +127,17 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 # workspace's one construction of that client and its one reading of that command line
 # (`service_common::s3_client`, `service_common::aws_s3_cli`).
 aws-sdk-s3 = { version = "1", default-features = false }
+# The AWS SDK for the token service, over the same callback: the AWS CLI a command's script
+# invokes in a node's guest reports WHICH identity the node runs as with it
+# (`state::guest_aws_cli`), through this workspace's one construction of that client and its one
+# reading of that command line (`service_common::sts_client`, `service_common::aws_sts_cli`).
+aws-sdk-sts = { version = "1", default-features = false }
+# The AWS SDK for Systems Manager itself, over the same callback: the AWS CLI a command's script
+# invokes in a node's guest reads the account's own parameters with it (`state::guest_aws_cli`),
+# through this workspace's one construction of that client and its one reading of that command
+# line (`service_common::ssm_client`, `service_common::aws_ssm_cli`) — the same front door a
+# client's own read of a parameter goes through.
+aws-sdk-ssm = { version = "1", default-features = false }
 # The payload "the parameters for a LAMBDA task type" states for a maintenance window task
 # (`MaintenanceWindowLambdaParameters$Payload`) is a blob, and a `restJson1` call carries a
 # blob member as the base64 of its bytes, so the dispatch that invokes the function encodes it

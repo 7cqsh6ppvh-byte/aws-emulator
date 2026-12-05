@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The AWS CLI in the guest of a managed node: the `aws s3` transfers and the `aws s3api`
-//! object calls a command's script asks for, really performed against this emulator's own
-//! Amazon S3 as the role the instance runs as.
+//! The AWS CLI in the guest of a managed node: the `aws s3` transfers, the `aws s3api` object
+//! calls, the `aws ssm` parameter reads and the `aws sts` identity report a command's script asks
+//! for, really performed against this emulator's own services as the role the instance runs as.
 //!
 //! # Why the guest has one
 //!
@@ -19,6 +19,24 @@
 //! invocation instead of its script's output and its effects — and the WRITE the script was sent
 //! to make never happens, which is the one observation point a control on the machine's network
 //! can be seen through at all.
+//!
+//! The same holds of the line that READS what the machine is configured with:
+//! `aws ssm get-parameter` "gets information about a single parameter" and `aws ssm
+//! get-parameters` "gets information about one or more parameters", which is how a script takes
+//! the settings a client put in Parameter Store — the universal shape of a bootstrap script that
+//! is given its input through the control plane rather than through its own text. The read is the
+//! read that service's own front door performs, signed as the node's role, so a parameter a
+//! client wrote is the value the script computes with and a role that may not read it is refused
+//! by the service rather than answered a value.
+//!
+//! The same holds of the line that asks WHICH IDENTITY the node is running as:
+//! `aws sts get-caller-identity` "returns details about the IAM user or role whose credentials are
+//! used to call the operation" (`GetCallerIdentity`), so a script is answered the session this
+//! guest signs its calls with — the session of the role the instance profile carries — which is
+//! what makes the role a node got observable from inside it, and what every bootstrap script that
+//! branches on "did I get the role I expect" reads. "No permissions are required to perform this
+//! operation", so no statement on the role decides that answer: a node holding no credential at
+//! all locates none and makes no call.
 //!
 //! # What this module adds, and what it reuses
 //!
@@ -55,10 +73,13 @@ use ::std::sync::Arc;
 use ::std::time::Duration;
 
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2_store;
+use ::service_common::aws_cli_options as cli_options;
 use ::service_common::aws_s3_cli::{
     self as cli, ApiOperation, Location, ObjectAddress, Requested, API_COMMAND_ERROR,
     API_SERVICE_ERROR, CLI_PROGRAM, NO_CREDENTIAL_LOCATED, TRANSFER_FAILED, TRANSFER_SUCCEEDED,
 };
+use ::service_common::aws_ssm_cli as ssm_cli;
+use ::service_common::aws_sts_cli as sts_cli;
 use ::service_common::posix_shell_session::{
     EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome, ProgramStreams,
 };
@@ -90,6 +111,18 @@ const GUEST_CREDENTIAL_SOURCE: &str = "aws-ec2-instance-profile";
 /// machine's network decides them under.
 const S3_SERVICE: &str = "s3";
 
+/// The same for the token service, whose identity report this program also performs
+/// ([`Self::performed_identity_report`]).
+const STS_SERVICE: &str = "sts";
+
+/// The same for Systems Manager, whose parameter reads this program also performs
+/// ([`Self::performed_parameter_read`]).
+const SSM_SERVICE: &str = "ssm";
+
+/// What the identity report's call SAYS, as the decision on the machine's network reads a
+/// request: the operation "models no input members", so the request addresses no member at all.
+const NO_REQUEST_MEMBERS: &str = "{}";
+
 /// The AWS CLI one managed node's guest provides.
 ///
 /// Built once per delivery ([`super::guest_execution::delivery_in_guest`]) and shared with the
@@ -104,9 +137,11 @@ pub struct GuestAwsCli {
     /// The Region a command line naming none makes its calls in, which is the Region the command
     /// was sent to.
     region: String,
-    /// What every call PRESENTS: the session of the role the instance profile carries. `None` for
-    /// a machine this emulator minted none for, whose CLI then locates no credential.
-    credentials: Option<::aws_sdk_s3::config::Credentials>,
+    /// What every call PRESENTS: the three values of the session the service that owns instances
+    /// minted for this machine, which the client of each hop below is built to sign as. `None` for
+    /// a machine this emulator minted none for, whose CLI then locates no credential. Held by host
+    /// code: they reach the request's own signature and nothing the script can read.
+    credentials: Option<(String, String, String)>,
     /// What decides whether a call of this program leaves the machine's network at all
     /// ([`::service_common::vpc_endpoint_calls`]). `None` for a machine with no such control in
     /// force on it.
@@ -143,15 +178,7 @@ pub fn aws_cli_programs(
         callback,
         runtime,
         region: region.to_string(),
-        credentials: credentials.map(|(access_key_id, secret_access_key, session_token)| {
-            ::aws_sdk_s3::config::Credentials::new(
-                access_key_id,
-                secret_access_key,
-                Some(session_token),
-                None,
-                GUEST_CREDENTIAL_SOURCE,
-            )
-        }),
+        credentials,
         egress,
     }))
 }
@@ -197,6 +224,19 @@ impl EnvironmentPrograms for GuestAwsCli {
         // The Region the calls go to is the one the command line names, and the Region the
         // command was sent to for a line naming none — the CLI's own reading of that option.
         let region = cli::requested_region(invocation.arguments).unwrap_or_else(|| self.region.clone());
+        // The IDENTITY this guest's calls are made as, which is the one command of the token
+        // service's group this program performs.
+        if let Some(call) = sts_cli::requested_get_caller_identity(invocation.arguments) {
+            return Some(self.performed_identity_report(&call, &region));
+        }
+        // ... and the PARAMETERS the machine is configured with, which the same credential reads
+        // out of this very service.
+        if let Some(call) = ssm_cli::requested_get_parameter(invocation.arguments) {
+            return Some(self.performed_parameter_read(&call, &region));
+        }
+        if let Some(call) = ssm_cli::requested_get_parameters(invocation.arguments) {
+            return Some(self.performed_parameters_read(&call, &region));
+        }
         if let Some(call) = cli::requested_api(invocation.arguments) {
             return Some(self.performed_api(&call.operation, &region, files));
         }
@@ -209,6 +249,107 @@ impl EnvironmentPrograms for GuestAwsCli {
 }
 
 impl GuestAwsCli {
+    /// Perform one REPORT of the identity this guest's calls are made as
+    /// (`aws sts get-caller-identity`) and answer what the CLI reports for it: the response
+    /// document on standard output, in the format the line asked for, or the service's own
+    /// refusal on standard error with the status a refusal gives the command.
+    ///
+    /// The call is signed as the session of the role the instance profile carries, exactly as
+    /// this module's object calls are, so the identity reported is the one the emulator's own
+    /// token service resolves for that credential — the assumed-role session named for the
+    /// instance — rather than anything decided here. A machine holding no credential at all makes
+    /// no call and reports that ([`NO_CREDENTIAL_LOCATED`]), which is the CLI's own failure.
+    ///
+    /// `default_region` is the Region the command was sent to, which a line naming none is
+    /// addressed to.
+    fn performed_identity_report(
+        &self,
+        call: &sts_cli::GetCallerIdentityCall,
+        default_region: &str,
+    ) -> ProgramStreams {
+        let region = call.region.as_deref().unwrap_or(default_region);
+        // What the machine's own network carries, decided before the call is made — the same
+        // control this module's object calls are held to ([`Self::admits_call`]).
+        if let Err(detail) = self.admits_call(
+            STS_SERVICE,
+            sts_cli::GET_CALLER_IDENTITY_OPERATION,
+            region,
+            NO_REQUEST_MEMBERS,
+        ) {
+            return failed(cli_options::COMMAND_SERVICE_ERROR, &detail);
+        }
+        let client = match self.identity_client(region) {
+            Ok(client) => client,
+            Err(detail) => return failed(cli_options::COMMAND_ERROR, &detail),
+        };
+        reported(self.made(sts_cli::read_caller_identity(&client, call)))
+    }
+
+    /// Perform one READ of a parameter (`aws ssm get-parameter …`) and answer what the CLI
+    /// reports for it: the response document on standard output, in the format the line asked
+    /// for, or the service's own refusal on standard error with the status a refusal gives the
+    /// command.
+    ///
+    /// The read goes through that service's own front door, signed as the session of the role the
+    /// instance profile carries — so a parameter a client wrote is what the script computes with,
+    /// a `SecureString` is decrypted only where the line asked and the role may, and a role that
+    /// may not read it is refused by the service rather than answered a value.
+    fn performed_parameter_read(
+        &self,
+        call: &ssm_cli::GetParameterCall,
+        default_region: &str,
+    ) -> ProgramStreams {
+        let region = call.region.as_deref().unwrap_or(default_region);
+        let body = ::serde_json::json!({ "Name": call.name }).to_string();
+        let client = match self.parameter_client_for(
+            ssm_cli::GET_PARAMETER_OPERATION,
+            region,
+            &body,
+        ) {
+            Ok(client) => client,
+            Err(answered) => return answered,
+        };
+        reported(self.made(ssm_cli::read_parameter(&client, call)))
+    }
+
+    /// Perform one BATCH read of parameters (`aws ssm get-parameters …`) and answer what the CLI
+    /// reports for it — the same rule as the single read's, since it is the same group's command
+    /// signed with the same credential.
+    fn performed_parameters_read(
+        &self,
+        call: &ssm_cli::GetParametersCall,
+        default_region: &str,
+    ) -> ProgramStreams {
+        let region = call.region.as_deref().unwrap_or(default_region);
+        let body = ::serde_json::json!({ "Names": call.names }).to_string();
+        let client = match self.parameter_client_for(
+            ssm_cli::GET_PARAMETERS_OPERATION,
+            region,
+            &body,
+        ) {
+            Ok(client) => client,
+            Err(answered) => return answered,
+        };
+        reported(self.made(ssm_cli::read_parameters(&client, call)))
+    }
+
+    /// The client ONE parameter read is made with — after the two questions every call of this
+    /// module answers first: whether the machine's own network carries a call of `operation` as
+    /// the request `body` states it ([`Self::admits_call`]), and whether this machine holds a
+    /// credential to sign it with at all. `Err` is what the CLI reports instead of making it.
+    fn parameter_client_for(
+        &self,
+        operation: &str,
+        region: &str,
+        body: &str,
+    ) -> Result<::aws_sdk_ssm::Client, ProgramStreams> {
+        if let Err(detail) = self.admits_call(SSM_SERVICE, operation, region, body) {
+            return Err(failed(cli_options::COMMAND_SERVICE_ERROR, &detail));
+        }
+        self.parameter_client(region)
+            .map_err(|detail| failed(cli_options::COMMAND_ERROR, &detail))
+    }
+
     /// Perform one LOW-LEVEL call (`aws s3api …`) and answer what the CLI reports for it: the
     /// response document on standard output, or the refusal on standard error with the status a
     /// refusal gives the command ([`API_SERVICE_ERROR`]).
@@ -496,8 +637,20 @@ impl GuestAwsCli {
     {
         self.admits(operation, address, region)?;
         let client = self.client(region)?;
+        self.made(call(client))
+    }
+
+    /// DRIVE one call of this program and answer what it came to, inside [`CALL_BUDGET`].
+    ///
+    /// The ONE place a call of this guest's command line is driven, whichever service it
+    /// addresses: on the async runtime, by blocking this thread on it — which is the thread the
+    /// script runs on and never a worker of that runtime.
+    fn made<T, F>(&self, call: F) -> Result<T, String>
+    where
+        F: ::std::future::Future<Output = Result<T, String>>,
+    {
         self.runtime.block_on(async move {
-            match ::tokio::time::timeout(CALL_BUDGET, call(client)).await {
+            match ::tokio::time::timeout(CALL_BUDGET, call).await {
                 Ok(answered) => answered,
                 Err(_elapsed) => Err(format!(
                     "The command was stopped because its calls ran past the {CALL_BUDGET:?} this \
@@ -517,17 +670,35 @@ impl GuestAwsCli {
         address: &ObjectAddress,
         region: &str,
     ) -> Result<(), String> {
-        let Some(egress) = self.egress.as_ref() else {
-            return Ok(());
-        };
         // What the request SAYS, as the decision reads a request: the members that name the
         // resource it addresses.
         let body = ::serde_json::json!({ "Bucket": address.bucket, "Key": address.key }).to_string();
-        let Some(refused) = egress.refusal(S3_SERVICE, operation.api_name(), region, &body) else {
+        self.admits_call(S3_SERVICE, operation.api_name(), region, &body)
+    }
+
+    /// The SAME question for a call of any service this program addresses: whether the machine's
+    /// own network carries a call of `operation` on `service`, as the request `body` states it —
+    /// and the sentence the CLI reports where it does not, which is the refusal's own code and
+    /// message in the words the CLI reports a service's refusal in
+    /// ([`::service_common::aws_s3_cli::service_answered`]).
+    ///
+    /// The ONE reading of that control in this module, so a call of the token service is held to
+    /// the terms a call of the object store is.
+    fn admits_call(
+        &self,
+        service: &str,
+        operation: &str,
+        region: &str,
+        body: &str,
+    ) -> Result<(), String> {
+        let Some(egress) = self.egress.as_ref() else {
+            return Ok(());
+        };
+        let Some(refused) = egress.refusal(service, operation, region, body) else {
             return Ok(());
         };
         Err(cli::service_answered(
-            operation.api_name(),
+            operation,
             &refused.code,
             &refused.message,
         ))
@@ -539,23 +710,90 @@ impl GuestAwsCli {
     /// `Err` where the machine holds no credential at all: the CLI makes no call it has none for
     /// and reports [`NO_CREDENTIAL_LOCATED`], which is the failure of the call.
     fn client(&self, region: &str) -> Result<::aws_sdk_s3::Client, String> {
-        let credentials = self
-            .credentials
-            .clone()
-            .ok_or_else(|| NO_CREDENTIAL_LOCATED.to_string())?;
+        let (access_key_id, secret_access_key, session_token) = self.signing_as()?;
         Ok(::service_common::s3_client::s3_client_signed_as(
             &self.callback,
             region,
-            credentials,
+            ::aws_sdk_s3::config::Credentials::new(
+                access_key_id,
+                secret_access_key,
+                Some(session_token),
+                None,
+                GUEST_CREDENTIAL_SOURCE,
+            ),
         ))
+    }
+
+    /// The token-service client this command's report is made with, addressed to `region`: the
+    /// same in-process transport and the same credential as this module's object calls
+    /// ([`Self::client`]), through this workspace's one construction of that hop
+    /// ([`::service_common::sts_client`]).
+    fn identity_client(&self, region: &str) -> Result<::aws_sdk_sts::Client, String> {
+        let (access_key_id, secret_access_key, session_token) = self.signing_as()?;
+        Ok(::service_common::sts_client::sts_client_signed_as(
+            &self.callback,
+            region,
+            ::aws_sdk_sts::config::Credentials::new(
+                access_key_id,
+                secret_access_key,
+                Some(session_token),
+                None,
+                GUEST_CREDENTIAL_SOURCE,
+            ),
+        ))
+    }
+
+    /// The Systems Manager client this command's read is made with, addressed to `region`: the
+    /// same in-process transport and the same credential as this module's object calls
+    /// ([`Self::client`]), through this workspace's one construction of that hop
+    /// ([`::service_common::ssm_client`]).
+    fn parameter_client(&self, region: &str) -> Result<::aws_sdk_ssm::Client, String> {
+        let (access_key_id, secret_access_key, session_token) = self.signing_as()?;
+        Ok(::service_common::ssm_client::ssm_client_signed_as(
+            &self.callback,
+            region,
+            ::aws_sdk_ssm::config::Credentials::new(
+                access_key_id,
+                secret_access_key,
+                Some(session_token),
+                None,
+                GUEST_CREDENTIAL_SOURCE,
+            ),
+        ))
+    }
+
+    /// The three values every client above signs with, and `Err` where the machine holds no
+    /// credential at all: the CLI makes no call it has none for and reports
+    /// [`NO_CREDENTIAL_LOCATED`], which is the failure of the call.
+    fn signing_as(&self) -> Result<(String, String, String), String> {
+        self.credentials
+            .clone()
+            .ok_or_else(|| NO_CREDENTIAL_LOCATED.to_string())
+    }
+}
+
+/// What the CLI reports for ONE call of the groups whose answer is a DOCUMENT (the identity report
+/// and the parameter reads): the document the call answered on standard output and the status of a
+/// call that was made, or what the service answered about a call it refused on standard error with
+/// the status a service error gives the command.
+///
+/// The ONE place those groups' answers are turned into what the program wrote, so two of them
+/// cannot report one call differently.
+fn reported(answered: Result<String, String>) -> ProgramStreams {
+    match answered {
+        Ok(document) => ProgramStreams {
+            status: cli_options::COMMAND_SUCCEEDED,
+            output: lines(&document),
+            errors: Vec::new(),
+        },
+        Err(detail) => failed(cli_options::COMMAND_SERVICE_ERROR, &detail),
     }
 }
 
 /// What the command reports for a call it could not make: the sentence on standard error and the
 /// status the CLI exits with, and nothing on standard output — no output is written for work
 /// nothing performed.
-fn failed(status: i32, detail: &str) -> ProgramStreams {
-    ProgramStreams {
+fn failed(status: i32, detail: &str) -> ProgramStreams {    ProgramStreams {
         status,
         output: Vec::new(),
         errors: lines(detail),

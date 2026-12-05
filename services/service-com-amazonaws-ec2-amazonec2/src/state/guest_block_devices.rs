@@ -946,6 +946,7 @@ mod tests {
             instance_profile: None,
             block_devices,
             managed_ssh_keys: Vec::new(),
+            user_data: None,
         }
     }
 }
