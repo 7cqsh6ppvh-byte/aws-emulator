@@ -282,16 +282,13 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// The sentence a refusal must read, which is the RULE with the two ids filled in: the stack
-/// the request resolved to, and the stack at the top of its hierarchy.
+/// The sentence a refusal must read, which is the RULE with the substack's own id filled in.
 ///
 /// Spelled out here rather than imported from the crate, because the sentence IS the
-/// requirement: a reworded message must fail this suite.
-fn expected_refusal(stack_id: &str, root_id: &str) -> String {
-    format!(
-        "Cannot change termination protection directly on the nested stack [{stack_id}]. For \
-         nested stacks, termination protection is set on the root stack [{root_id}]."
-    )
+/// requirement: a reworded message must fail this suite. It names ONE stack — the substack the
+/// request addressed — and no other stack of the hierarchy.
+fn expected_refusal(stack_id: &str) -> String {
+    format!("Termination protection cannot be updated due to stack [{stack_id}] being a substack")
 }
 
 /// Stage one template in Amazon S3.
@@ -486,7 +483,7 @@ async fn termination_protection_is_the_root_stacks_and_an_unprotected_root_casca
                 .next()
                 .unwrap_or_default(),
         );
-        let expected = expected_refusal(&stack_id, &root_id);
+        let expected = expected_refusal(&stack_id);
         assert_eq!(
             answered,
             (VALIDATION_ERROR.to_string(), expected.clone()),

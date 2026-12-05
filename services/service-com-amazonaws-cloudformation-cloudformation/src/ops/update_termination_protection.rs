@@ -101,18 +101,12 @@ impl From<UpdateTerminationProtectionErrorModeled> for UpdateTerminationProtecti
 /// The sentence `UpdateTerminationProtection` refuses a request that asks to change the flag
 /// on a stack NESTED in another with.
 ///
-/// AWS publishes no wording for this refusal, so the sentence is the one the MODEL states for
-/// the flag — `Stack$EnableTerminationProtection` and this operation's own documentation: "for
-/// nested stacks, termination protection is set on the root stack and can't be changed
-/// directly on the nested stack". It therefore says both what cannot be done here and which
-/// stack it is done on instead, which is what a caller has to act on. The two variable parts
-/// are read from this store: the id of the stack the request resolved to, and the id of the
-/// stack at the top of its hierarchy ([`crate::state::Nesting::root_id_of`]).
-fn protection_is_the_root_stacks(stack_id: &str, root_id: &str) -> String {
-    format!(
-        "Cannot change termination protection directly on the nested stack [{stack_id}]. For \
-         nested stacks, termination protection is set on the root stack [{root_id}]."
-    )
+/// Everything outside the brackets is FIXED text, and the refusal names exactly ONE stack: the
+/// substack the request addressed, by the id CloudFormation gave it — the stack whose flag
+/// cannot be changed. Which stack carries the flag instead is not part of the sentence, so no
+/// other stack of the hierarchy is named in it.
+fn protection_cannot_be_updated_on_a_substack(stack_id: &str) -> String {
+    format!("Termination protection cannot be updated due to stack [{stack_id}] being a substack")
 }
 
 /// The `UpdateTerminationProtection` operation.
@@ -181,13 +175,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .ok_or_else(not_found)?;
             nesting
                 .root_id_of(stack)
-                .map(|root_id| protection_is_the_root_stacks(&stack.stack_id, &root_id))
+                .is_some()
+                .then(|| protection_cannot_be_updated_on_a_substack(&stack.stack_id))
         };
         // "For nested stacks, termination protection is set on the root stack and can't be
         // changed directly on the nested stack": a stack some other stack's
         // `AWS::CloudFormation::Stack` resource created does not carry the flag, so the
         // request is refused and nothing is written — the model declares no error for it, so
-        // it is the service-common refusal ([`protection_is_the_root_stacks`]).
+        // it is the service-common refusal ([`protection_cannot_be_updated_on_a_substack`]).
         if let Some(message) = nested_in {
             return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }
