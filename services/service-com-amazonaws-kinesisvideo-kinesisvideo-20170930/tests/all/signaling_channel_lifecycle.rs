@@ -25,6 +25,11 @@
 //! the sentence a `WEBRTC` endpoint request on a channel with no media-storage
 //! configuration carries, and the sentence an endpoint request missing the configuration,
 //! its protocols or its role carries.
+//!
+//! The suites after those assert the page bound an UNBOUNDED listing applies: the default
+//! documented on the operation's own `MaxResults` member, read here on the channel listing
+//! and on the sibling stream listing that shares the member's range shape while
+//! documenting a different default.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -3119,4 +3124,276 @@ async fn a_media_storage_update_is_served_only_while_the_channel_is_active() {
             );
         }
     }
+}
+
+/// The page a `ListSignalingChannels` request naming no `MaxResults` is bounded by: "The
+/// maximum number of channels to return in the response. The default is 500"
+/// (`ListSignalingChannelsInput$MaxResults`, read with
+/// `smithy_query(query="doc", shape="ListSignalingChannelsInput", member="MaxResults")`).
+const CHANNEL_PAGE_DEFAULT: usize = 500;
+
+/// The same bound for the SIBLING listing, which targets the very same
+/// `ListStreamsInputLimit` range shape and documents a different default: "The maximum
+/// number of streams to return in the response. The default is 10,000"
+/// (`ListStreamsInput$MaxResults`). Two listings sharing one `@range` shape default
+/// differently, which is why the shape's maximum cannot be the source of either.
+const STREAM_PAGE_DEFAULT: usize = 10_000;
+
+/// The name of the resource at `index` of a generated index, zero padded so the names
+/// sort in the order they were generated. Both `ChannelName` and `StreamName` model the
+/// pattern `^[a-zA-Z0-9_.-]+$`, which admits it, so the boundary validator passes the
+/// create through to the rule under test.
+fn generated_resource_name(index: usize) -> String {
+    format!("page-probe-{index:05}")
+}
+
+/// The `ChannelName` of every entry of a `ChannelInfoList`, in the order the listing
+/// returned them.
+fn listed_channel_names(answer: &Answer) -> Vec<String> {
+    listed_member(answer, "ChannelInfoList", "ChannelName")
+}
+
+/// The `StreamName` of every entry of a `StreamInfoList`, in the order the listing
+/// returned them.
+fn listed_stream_names(answer: &Answer) -> Vec<String> {
+    listed_member(answer, "StreamInfoList", "StreamName")
+}
+
+/// One string `member` of every entry of the `list` member of a listing's body.
+fn listed_member(answer: &Answer, list: &str, member: &str) -> Vec<String> {
+    answer
+        .body
+        .get(list)
+        .and_then(serde_json::Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    entry
+                        .get(member)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The resume token of a listing answer, `None` on a last page — which reaches the wire
+/// as JSON `null` rather than as a missing key.
+fn resume_token(answer: &Answer) -> Option<String> {
+    answer
+        .body
+        .get("NextToken")
+        .and_then(serde_json::Value::as_str)
+        .map(ToString::to_string)
+}
+
+/// RULE: a listing bounds a request that names no `MaxResults` by the default documented
+/// on THAT operation's own `MaxResults` member — not by the maximum of the `@range` shape
+/// the member targets — and mints a resume token whenever that bound truncates the stored
+/// index.
+///
+/// The rows differ along the page bound the request carries: none at all, the modeled
+/// start-of-chain empty token, a bound below the documented default, one exactly at it,
+/// and one above it (where the caller's bound is what applies).
+#[tokio::test]
+async fn an_unbounded_channel_listing_pages_at_the_default_its_member_documents() {
+    let router = harness();
+    // One channel past the documented default, so the default has something to truncate.
+    let held = CHANNEL_PAGE_DEFAULT + 1;
+    for index in 0..held {
+        create_channel(&router, &generated_resource_name(index)).await;
+    }
+
+    // (case, request body, how many entries the page must hold, whether a token follows)
+    let rows: Vec<(&str, serde_json::Value, usize, bool)> = vec![
+        (
+            "no MaxResults at all",
+            serde_json::json!({}),
+            CHANNEL_PAGE_DEFAULT,
+            true,
+        ),
+        (
+            "an empty NextToken, the modeled start of the chain",
+            serde_json::json!({ "NextToken": "" }),
+            CHANNEL_PAGE_DEFAULT,
+            true,
+        ),
+        (
+            "a MaxResults below the documented default",
+            serde_json::json!({ "MaxResults": 7 }),
+            7,
+            true,
+        ),
+        (
+            "a MaxResults exactly at the documented default",
+            serde_json::json!({ "MaxResults": CHANNEL_PAGE_DEFAULT }),
+            CHANNEL_PAGE_DEFAULT,
+            true,
+        ),
+        (
+            "a MaxResults above the documented default, which the caller's bound wins",
+            serde_json::json!({ "MaxResults": held }),
+            held,
+            false,
+        ),
+    ];
+
+    for (case, body, expected_len, expects_token) in rows {
+        let answer = call(&router, "/listSignalingChannels", body).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let names = listed_channel_names(&answer);
+        let expected: Vec<String> = (0..expected_len).map(generated_resource_name).collect();
+        assert_eq!(
+            names, expected,
+            "case {case:?}: expected the first {expected_len} channels of {held} in name \
+             order, got {} entries: {names:?}",
+            names.len()
+        );
+        let token = resume_token(&answer);
+        assert_eq!(
+            token.is_some(),
+            expects_token,
+            "case {case:?}: expected a NextToken? {expects_token}, got {token:?}"
+        );
+    }
+
+    // The default's token resumes where its page stopped, so the chain still covers the
+    // whole index exactly once.
+    let first = call(&router, "/listSignalingChannels", serde_json::json!({})).await;
+    let token = resume_token(&first).unwrap_or_else(|| {
+        panic!(
+            "case \"the default's token chain\": the truncated page must carry a NextToken, \
+             got {:?}",
+            first.body
+        )
+    });
+    let second = call(
+        &router,
+        "/listSignalingChannels",
+        serde_json::json!({ "NextToken": token }),
+    )
+    .await;
+    let mut walked = listed_channel_names(&first);
+    walked.extend(listed_channel_names(&second));
+    let whole: Vec<String> = (0..held).map(generated_resource_name).collect();
+    assert_eq!(
+        walked, whole,
+        "case \"the default's token chain\": the pages must concatenate to the whole index \
+         of {held}, got {} entries",
+        walked.len()
+    );
+    let tail = resume_token(&second);
+    assert_eq!(
+        tail, None,
+        "case \"the default's token chain\": the page that exhausts the index carries no \
+         NextToken, got {tail:?}"
+    );
+}
+
+/// RULE (the boundary of the same rule): an index exactly at the documented default is
+/// one COMPLETE page, so nothing is truncated and no resume token is minted.
+#[tokio::test]
+async fn a_channel_index_exactly_at_the_documented_default_is_one_complete_page() {
+    let router = harness();
+    for index in 0..CHANNEL_PAGE_DEFAULT {
+        create_channel(&router, &generated_resource_name(index)).await;
+    }
+
+    let answer = call(&router, "/listSignalingChannels", serde_json::json!({})).await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"an index exactly at the default\": expected HTTP 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let names = listed_channel_names(&answer);
+    let whole: Vec<String> = (0..CHANNEL_PAGE_DEFAULT)
+        .map(generated_resource_name)
+        .collect();
+    assert_eq!(
+        names, whole,
+        "case \"an index exactly at the default\": expected all {CHANNEL_PAGE_DEFAULT} \
+         channels in name order, got {} entries",
+        names.len()
+    );
+    let token = resume_token(&answer);
+    assert_eq!(
+        token, None,
+        "case \"an index exactly at the default\": a complete page carries no NextToken, \
+         got {token:?}"
+    );
+}
+
+/// RULE, read on the SIBLING listing that shares the `ListStreamsInputLimit` range shape
+/// and documents a LARGER default: an index the channel listing's default would truncate
+/// comes back whole here, and only a `MaxResults` the caller names truncates it.
+#[tokio::test]
+async fn an_unbounded_stream_listing_pages_at_its_own_documented_default() {
+    let router = harness();
+    // One past the SIBLING listing's documented default and far below this listing's, so
+    // the index distinguishes the two defaults.
+    let held = CHANNEL_PAGE_DEFAULT + 1;
+    assert!(
+        held < STREAM_PAGE_DEFAULT,
+        "case \"the probe index\": {held} streams must sit below this listing's documented \
+         default of {STREAM_PAGE_DEFAULT}"
+    );
+    for index in 0..held {
+        create_stream(&router, &generated_resource_name(index), 0).await;
+    }
+
+    let answer = call(&router, "/listStreams", serde_json::json!({})).await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"no MaxResults at all\": expected HTTP 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let names = listed_stream_names(&answer);
+    let whole: Vec<String> = (0..held).map(generated_resource_name).collect();
+    assert_eq!(
+        names, whole,
+        "case \"no MaxResults at all\": expected all {held} streams in name order, got {} \
+         entries",
+        names.len()
+    );
+    let token = resume_token(&answer);
+    assert_eq!(
+        token, None,
+        "case \"no MaxResults at all\": an index below the documented default is one \
+         complete page, got {token:?}"
+    );
+
+    // The bound the caller names still truncates, so the larger default is the default
+    // and not an absence of paging.
+    let bounded = call(
+        &router,
+        "/listStreams",
+        serde_json::json!({ "MaxResults": CHANNEL_PAGE_DEFAULT }),
+    )
+    .await;
+    assert_eq!(
+        bounded.status, 200,
+        "case \"an explicit MaxResults\": expected HTTP 200, got {} with {:?}",
+        bounded.status, bounded.body
+    );
+    let bounded_names = listed_stream_names(&bounded);
+    assert_eq!(
+        bounded_names.len(),
+        CHANNEL_PAGE_DEFAULT,
+        "case \"an explicit MaxResults\": expected {CHANNEL_PAGE_DEFAULT} streams, got {} \
+         entries",
+        bounded_names.len()
+    );
+    let bounded_token = resume_token(&bounded);
+    assert!(
+        bounded_token.is_some(),
+        "case \"an explicit MaxResults\": a truncated page must carry a NextToken, got {:?}",
+        bounded.body
+    );
 }

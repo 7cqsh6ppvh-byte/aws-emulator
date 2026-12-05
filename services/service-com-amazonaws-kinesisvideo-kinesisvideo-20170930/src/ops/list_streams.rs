@@ -155,9 +155,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `MaxResults` is the page bound; absent, the whole (filtered) index is one
-        // page, which `ListStreamsInputLimit`'s modeled maximum expresses.
-        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+        // `MaxResults` is the page bound; absent, the documented default applies.
+        let page_size = usize::try_from(input.max_results.unwrap_or(DEFAULT_PAGE_SIZE))
             .unwrap_or(1)
             .max(1);
 
@@ -235,11 +234,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// `ListStreamsInputLimit`'s modeled maximum, from
-/// `smithy_query(query="operation", operation="ListStreams")`. Used as the page
-/// bound when the caller names none, so an unbounded request still paginates by the
-/// same rule.
-const MAX_PAGE_SIZE: i32 = 10_000;
+/// The page bound a request that names no `MaxResults` gets: "The maximum number of
+/// streams to return in the response. The default is 10,000"
+/// (`ListStreamsInput$MaxResults` docs), so the value is AWS's rather than one chosen
+/// here. It coincides with `ListStreamsInputLimit`'s modeled maximum, but it is the
+/// MEMBER's documented default that is the source: another listing targeting that same
+/// shape documents a different one.
+const DEFAULT_PAGE_SIZE: i32 = 10_000;
 
 /// The marker every `NextToken` this listing mints carries, before the resume key.
 /// It is what makes a token verifiable: a string that merely happens to be base64 is

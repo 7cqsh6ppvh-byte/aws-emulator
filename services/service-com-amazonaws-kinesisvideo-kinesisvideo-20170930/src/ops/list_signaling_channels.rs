@@ -163,9 +163,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // `MaxResults` is the page bound; absent, the whole (filtered) index is one
-        // page, which `ListStreamsInputLimit`'s modeled maximum expresses.
-        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+        // `MaxResults` is the page bound; absent, the documented default applies.
+        let page_size = usize::try_from(input.max_results.unwrap_or(DEFAULT_PAGE_SIZE))
             .unwrap_or(1)
             .max(1);
 
@@ -249,11 +248,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// `ListStreamsInputLimit`'s modeled maximum — the shape `MaxResults` targets here, from
-/// `smithy_query(query="operation", operation="ListSignalingChannels")`. Used as the page
-/// bound when the caller names none, so an unbounded request still paginates by the same
-/// rule.
-const MAX_PAGE_SIZE: i32 = 10_000;
+/// The page bound a request that names no `MaxResults` gets: "The maximum number of
+/// channels to return in the response. The default is 500"
+/// (`ListSignalingChannelsInput$MaxResults` docs), so the value is AWS's rather than one
+/// chosen here. It sits inside `ListStreamsInputLimit`'s modeled range 1..10000, whose
+/// MAXIMUM is not this operation's default: the default is documented on the MEMBER, and
+/// the two listings that share this shape document different ones.
+const DEFAULT_PAGE_SIZE: i32 = 500;
 
 /// The marker every `NextToken` this listing mints carries, before the resume key.
 /// It is what makes a token verifiable: a string that merely happens to be base64 is
