@@ -8,9 +8,14 @@
 //! handler REFUSED are both events of the account — each carrying the operation's own
 //! `readOnly`, the Region the call was signed for, the account it was served for, the
 //! `requestParameters` it was dispatched with, the `responseElements` a mutating call
-//! answered, and the error code and message the caller was answered with on a refusal (with
-//! no `responseElements` at all). A call on the CONTENTS of a resource is no control-plane
-//! call, so event history holds none.
+//! answered, and — on a refusal — the classification this control plane hands CloudTrail for
+//! it (with no `responseElements` at all). A call on the CONTENTS of a resource is no
+//! control-plane call, so event history holds none.
+//!
+//! WHICH code and sentence a refusal is classified under is this API's own fact, pinned by
+//! `tests/all/refused_call_audit_classification.rs`; what the rows here state is that a
+//! refused call is recorded and carries a classification at all, and a served one carries
+//! none.
 //!
 //! The rows span what the rule generalises over: which operation was called (a create, a
 //! read of what it created, a tag write, a tag read, a delete), both outcomes a served call
@@ -44,6 +49,13 @@ const BUS: &str = "audited-event-bus";
 /// The tag pair the create and the tag write carry, so a record can be read for it.
 const TAG_KEY: &str = "sim2real";
 const TAG_VALUE: &str = "dup";
+
+/// The `errorCode` a record of a call this control plane REFUSED carries: its own
+/// classification of every failure, which is not the modelled exception the caller read.
+///
+/// Spelled here independently of the crate under test; the rule it belongs to is pinned by
+/// `tests/all/refused_call_audit_classification.rs`.
+const AUDITED_REFUSAL_CODE: &str = "UnknownError";
 
 /// The emulator: one router carrying only this service over one shared engine, so the log
 /// read back below is the one the service wrote to.
@@ -129,6 +141,10 @@ struct Audited {
     /// The event's `readOnly`: the operation's own property, whatever the call answered.
     read_only: bool,
     /// The `errorCode` the record must carry, and `None` for a call that was served.
+    ///
+    /// A refused call's is the ONE code this control plane hands CloudTrail for every
+    /// refusal it answers, not the modelled exception its caller read
+    /// (`tests/all/refused_call_audit_classification.rs`).
     error_code: Option<&'static str>,
     /// `(JSON pointer, value)` pairs the record's `requestParameters` must hold.
     parameters: Vec<(&'static str, Value)>,
@@ -161,7 +177,7 @@ fn rows(bus_arn: &str) -> Vec<Audited> {
             body: json!({"Name": BUS}),
             status: 400,
             read_only: false,
-            error_code: Some("ResourceAlreadyExistsException"),
+            error_code: Some(AUDITED_REFUSAL_CODE),
             parameters: vec![("/name", json!(BUS))],
             answers_elements: false,
         },
@@ -304,14 +320,14 @@ async fn every_control_plane_call_is_recorded_as_a_management_event_of_this_serv
                 row.case
             );
         }
-        // A refusal records the code AND the sentence the caller was answered with, and a
-        // served call records neither.
+        // A refusal records the code AND the sentence this control plane classified it under,
+        // and a served call records neither.
         match row.error_code {
             Some(code) => {
                 assert_eq!(
                     document.get("errorCode"),
                     Some(&json!(code)),
-                    "case {:?}: expected the refusal's own code, got {document}",
+                    "case {:?}: expected the refusal's audited code, got {document}",
                     row.case
                 );
                 assert!(

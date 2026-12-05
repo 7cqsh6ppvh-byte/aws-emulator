@@ -29,8 +29,10 @@
 //!   parameters, from inside the typed call ([`report_additional_event_data`]) — nothing
 //!   for a service that reports none, which is most of them;
 //! * `errorCode` / `errorMessage` come from the error channel the caller was answered
-//!   through ([`crate::management_events::recorded_failure`]), so a failed call records
-//!   the fault SHAPE's name;
+//!   through ([`crate::management_events::recorded_failure`]), classified by the serving
+//!   control plane ([`AuditedService::recorded_refusal`]), so a failed call records the
+//!   fault SHAPE's name wherever that control plane hands CloudTrail the exception it
+//!   answered — which is almost everywhere;
 //! * `userIdentity` is the credential the request was signed with, and — for a call made
 //!   with a session the account's session directory holds — the session's own principal,
 //!   the role that issued it and the source identity it carries
@@ -295,6 +297,14 @@ pub fn hold_refused<S: AuditedService + ?Sized>(
     ctx: &OperationContext<'_>,
     refused: RefusedCall<'_>,
 ) {
+    // How the SERVING control plane classifies that refusal for CloudTrail, which is the
+    // same question for a refusal decided ahead of the handler as for one the handler
+    // answered ([`AuditedService::recorded_refusal`]).
+    let (error_code, error_message) = recorder.recorded_refusal(AuditedRefusal {
+        operation: refused.operation,
+        error_code: refused.error_code,
+        error_message: refused.error_message,
+    });
     let caller = recorded_caller(ctx.parts());
     let session = caller
         .access_key_id
@@ -335,8 +345,8 @@ pub fn hold_refused<S: AuditedService + ?Sized>(
         request_parameters: refused.request_parameters,
         response_elements: refused.response_elements,
         additional_event_data: None,
-        error_code: Some(refused.error_code.to_string()),
-        error_message: Some(refused.error_message.to_string()),
+        error_code: Some(error_code),
+        error_message: Some(error_message),
     });
 }
 
@@ -553,6 +563,29 @@ pub trait AuditedService: Send + Sync + 'static {
         false
     }
 
+    /// How this service's CONTROL PLANE classifies a refusal for CloudTrail: the
+    /// `errorCode` and `errorMessage` a record of the refused call carries.
+    ///
+    /// The code a record carries is the one the SERVING control plane hands CloudTrail, and
+    /// that is not something the error channel can answer: a record's `errorCode` is not
+    /// modelled anywhere, so whether a control plane propagates the exception its caller was
+    /// answered with is a fact about that API. The default is to propagate — the fault
+    /// shape's own name and the caller's own sentence, which is what almost every service's
+    /// records carry — and a control plane that hands CloudTrail a classification of its own
+    /// instead answers this with that classification, so a client keying on `errorCode`
+    /// reads the same buckets the real API produces.
+    ///
+    /// Asked for every refusal this service records, whichever layer worded it: one the
+    /// handler answered ([`AuditedOperation`]) and one refused ahead of dispatch
+    /// ([`hold_refused`]) are classified the same way, so one API cannot report two
+    /// classifications for one refusal.
+    fn recorded_refusal(&self, refusal: AuditedRefusal<'_>) -> (String, String) {
+        (
+            refusal.error_code.to_string(),
+            refusal.error_message.to_string(),
+        )
+    }
+
     /// The members this service's records leave OUT entirely: no key for them at all,
     /// rather than a key carrying the redaction literal.
     ///
@@ -623,6 +656,19 @@ pub trait AuditedService: Send + Sync + 'static {
     fn names_the_request(&self, resp: RtResponse) -> (RtResponse, String) {
         named_request(resp)
     }
+}
+
+/// The failure a refused call was answered with, handed to the serving control plane so it
+/// can say how its own records CLASSIFY it ([`AuditedService::recorded_refusal`]).
+pub struct AuditedRefusal<'a> {
+    /// The modelled name of the operation the refused call was made to, because which
+    /// classification an API hands CloudTrail can be the operation's fact and not only the
+    /// error's.
+    pub operation: &'a str,
+    /// The fault shape's own name — the code the caller's error channel carried.
+    pub error_code: &'a str,
+    /// The text that went with it.
+    pub error_message: &'a str,
 }
 
 /// What one served call ANSWERED, as the serving service reports it
@@ -832,7 +878,10 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             self.service
                 .additional_event_data(O::NAME, request_parameters, &region)
         });
-        let (error_code, error_message) = recorded_failure(outcome);
+        // The code and the sentence the CALLER was answered with, which is what the
+        // service's own answer reports ([`AuditedService::recorded_answer`]) — the record's
+        // own classification of them is taken below.
+        let (answered_code, answered_message) = recorded_failure(outcome);
         // What the fault shape carries beside its text, for the services whose records
         // report it — rendered only if one asks ([`RecordedFailure::detail`]).
         let withheld = self.withheld();
@@ -860,11 +909,25 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
                     _ => None,
                 },
                 refused_with: refused.map(|_| RecordedFailure {
-                    error_code: error_code.as_deref().unwrap_or_default(),
-                    error_message: error_message.as_deref().unwrap_or_default(),
+                    error_code: answered_code.as_deref().unwrap_or_default(),
+                    error_message: answered_message.as_deref().unwrap_or_default(),
                     detail: &detail,
                 }),
             }),
+        };
+        // How the SERVING control plane classifies the refusal for CloudTrail, which is not
+        // always the exception the caller read ([`AuditedService::recorded_refusal`]).
+        let (error_code, error_message) = match (&answered_code, &answered_message) {
+            (Some(code), Some(message)) => {
+                let (code, message) = self.service.recorded_refusal(AuditedRefusal {
+                    operation: O::NAME,
+                    error_code: code,
+                    error_message: message,
+                });
+                (Some(code), Some(message))
+            }
+            // A call that was SERVED carries neither key.
+            _ => (None, None),
         };
         // WHERE the refusal was decided, which the serving service answers: a call its
         // permission check stopped reached no operation, so there is nothing it was

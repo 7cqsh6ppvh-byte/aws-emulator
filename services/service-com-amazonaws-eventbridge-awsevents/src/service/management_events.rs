@@ -16,7 +16,10 @@
 //! * its `eventSource` ([`EVENT_SOURCE`]);
 //! * the Region the call was signed for and the account it was served for;
 //! * the request and response members whose values its records WITHHOLD
-//!   ([`masked_members`]); and
+//!   ([`masked_members`]);
+//! * how a record of a REFUSED call classifies that refusal ([`OPAQUE_ERROR_CODE`]) — this
+//!   control plane hands CloudTrail one opaque code for every failure instead of the
+//!   modelled exception its caller was answered with; and
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read
 //!   off a request, so it is stated per operation in [`audited_table`].
 //!
@@ -48,7 +51,9 @@
 
 use std::sync::Arc;
 
-use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
+use service_common::audited_operation::{
+    AuditedRefusal, AuditedService, AuditedTable, CallKind,
+};
 use service_common::management_events::{
     ManagementEventLog, RecordedSession, ServedApiCall, WithheldFromRecord,
 };
@@ -103,6 +108,27 @@ fn masked_members(operation: &str) -> &'static [&'static str] {
         _ => SENSITIVE_MEMBERS,
     }
 }
+
+/// The `errorCode` event history carries for a call this control plane REFUSED.
+///
+/// This API hands CloudTrail an opaque classification of its failures rather than the
+/// modelled exception its caller was answered with: the caller reads the exception the model
+/// declares for the operation, while the record of that very call reports this one code for
+/// it. So a client keying a detective control on `errorCode` buckets every refusal of this
+/// endpoint together here, and tells a refusal apart from an accepted call — which records no
+/// `errorCode` at all — rather than by the exception's name.
+///
+/// A record's `errorCode` is modelled nowhere (no Smithy trait states it), so this is a fact
+/// about the serving API and is stated here, for this event source alone: the v2 bus API is a
+/// second event source whose records propagate the modelled exception, which is the shared
+/// recorder's own default.
+const OPAQUE_ERROR_CODE: &str = "UnknownError";
+
+/// The `errorMessage` that goes with [`OPAQUE_ERROR_CODE`]: the one sentence the
+/// classification carries, fixed text in which nothing of the refused request appears — the
+/// caller's own sentence, which does name what it asked for, stays on the wire where the
+/// caller read it.
+const OPAQUE_ERROR_MESSAGE: &str = "An unknown error occurred";
 
 /// What this service contributes to the record of each call it serves.
 ///
@@ -189,6 +215,17 @@ impl<Eng: Send + Sync + 'static> AuditedService for EventBridgeAudit<Eng> {
             omitted: &[],
             redacted_as: None,
         }
+    }
+
+    fn recorded_refusal(&self, refusal: AuditedRefusal<'_>) -> (String, String) {
+        // Every refusal this endpoint records, whatever operation answered it and whatever
+        // exception the caller read: this control plane propagates none of them into event
+        // history ([`OPAQUE_ERROR_CODE`]).
+        let _ = refusal;
+        (
+            OPAQUE_ERROR_CODE.to_string(),
+            OPAQUE_ERROR_MESSAGE.to_string(),
+        )
     }
 
     fn recorded_session(&self, access_key_id: &str) -> Option<RecordedSession> {

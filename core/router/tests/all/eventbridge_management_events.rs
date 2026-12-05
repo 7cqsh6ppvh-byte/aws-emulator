@@ -6,11 +6,16 @@
 //! RULE: a service that serves a control-plane API call records it as a management event of
 //! THAT service's own event source, whatever the call answered, so `cloudtrail:LookupEvents`
 //! reports the call under its own `eventName` with the `requestParameters` it was dispatched
-//! with — and, for a call the service refused, the error code and message the caller was
-//! answered with and no `responseElements` at all. The two EventBridge APIs are two event
+//! with — and, for a call the service refused, the classification that service's control plane
+//! hands CloudTrail and no `responseElements` at all. The two EventBridge APIs are two event
 //! sources: the classic bus API records as `events.amazonaws.com` and the v2 bus API as
 //! `eventsv2.amazonaws.com`, which is what lets a client tell apart which endpoint served a
-//! call even though the two share one SigV4 signing name.
+//! call even though the two share one SigV4 signing name — and the two classify a refusal
+//! differently, which is what a client keying on `errorCode` reads: the classic API hands
+//! CloudTrail one opaque code for every refusal it answers ([`CLASSIC_REFUSAL_CODE`]), while
+//! the v2 API propagates the modelled exception its caller was answered with
+//! ([`MODELLED_REFUSAL_CODE`]). So ONE logical refusal — a bus name already taken — is two
+//! audit buckets.
 //!
 //! Only a cross-service suite can pin this: the record is written by the service that SERVES
 //! the call (EventBridge, `awsJson1_1`, and the v2 endpoint, `rpcv2Cbor`) and read back
@@ -53,6 +58,18 @@ const CLASSIC_EVENT_SOURCE: &str = "events.amazonaws.com";
 /// `cloudTrailEventSource`, and its `awsService.endpointPrefix` is `eventsv2`, which
 /// CloudTrail stamps in its `<endpointPrefix>.amazonaws.com` form.
 const V2_EVENT_SOURCE: &str = "eventsv2.amazonaws.com";
+
+/// The `errorCode` a record of a refused call of the CLASSIC bus API carries: that control
+/// plane's own classification of every failure it answers, which is not the modelled exception
+/// its caller read — the callers of both refused creates below read
+/// [`MODELLED_REFUSAL_CODE`].
+const CLASSIC_REFUSAL_CODE: &str = "UnknownError";
+
+/// The modelled exception a create of a name already taken is answered with on EITHER
+/// endpoint, and the `errorCode` the V2 record carries: that API propagates the exception its
+/// caller read (`smithy_query(query="operation", operation="CreateEventBus")` declares
+/// `ResourceAlreadyExistsException` on both models).
+const MODELLED_REFUSAL_CODE: &str = "ResourceAlreadyExistsException";
 
 /// The bus name both endpoints create, so each record can be found by the name its call
 /// carried.
@@ -369,6 +386,15 @@ fn both_eventbridge_endpoints_record_their_calls_in_cloudtrail_event_history() {
                 "a classic create of a name already taken must be refused, got {:?}",
                 refused.text()
             );
+            // The CALLER of the classic endpoint reads the modelled exception, whatever the
+            // record of that same call is classified under: the two sides of the rule.
+            assert!(
+                refused.json()["__type"]
+                    .as_str()
+                    .is_some_and(|wire| wire.ends_with(MODELLED_REFUSAL_CODE)),
+                "the classic refusal must answer the modelled {MODELLED_REFUSAL_CODE}, got {:?}",
+                refused.text()
+            );
 
             // The v2 endpoint, whose buses live in a namespace of their own: the same two
             // calls, each under a client token of its own so idempotency answers neither.
@@ -435,16 +461,16 @@ fn both_eventbridge_endpoints_record_their_calls_in_cloudtrail_event_history() {
                     (CLASSIC_EVENT_SOURCE.to_string(), None),
                     (
                         CLASSIC_EVENT_SOURCE.to_string(),
-                        Some("ResourceAlreadyExistsException".to_string()),
+                        Some(CLASSIC_REFUSAL_CODE.to_string()),
                     ),
                     (V2_EVENT_SOURCE.to_string(), None),
                     (
                         V2_EVENT_SOURCE.to_string(),
-                        Some("ResourceAlreadyExistsException".to_string()),
+                        Some(MODELLED_REFUSAL_CODE.to_string()),
                     ),
                 ],
                 "expected one record per create, keyed by the source that served it and the \
-                 error it answered, got {creates:?}"
+                 classification that source audits its refusal under, got {creates:?}"
             );
             for (case, document) in creates.iter().map(|(_, document)| {
                 (
