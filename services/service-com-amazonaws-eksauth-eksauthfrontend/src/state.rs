@@ -255,9 +255,10 @@ impl ComAmazonawsEksauthEksauthfrontendState {
     /// [`Self::role_ids`], so one role carries one id wherever it is associated.
     ///
     /// Refused with the reason the EKS control plane refuses on: an unregistered cluster,
-    /// a `roleArn` that is not an IAM role ARN, or a namespace or service account name
-    /// Kubernetes would not accept. Nothing is recorded for a refused registration — not
-    /// even the role's id.
+    /// or an entry [`association_refusal`] — the one eligibility rule this seam shares with
+    /// [`Self::program_pod_identity_associations`] — names, which is a `roleArn` that is not
+    /// an IAM role ARN, or a namespace or service account name Kubernetes would not accept.
+    /// Nothing is recorded for a refused registration — not even the role's id.
     pub fn associate_pod_identity(
         &mut self,
         cluster_name: &str,
@@ -268,14 +269,8 @@ impl ComAmazonawsEksauthEksauthfrontendState {
         if !self.clusters.contains_key(cluster_name) {
             return Err(AssociationRefusal::UnknownCluster);
         }
-        if !is_role_arn(role_arn) {
-            return Err(AssociationRefusal::RoleArn);
-        }
-        if !is_dns_label(namespace) {
-            return Err(AssociationRefusal::Namespace);
-        }
-        if !is_dns_subdomain(service_account) {
-            return Err(AssociationRefusal::ServiceAccount);
+        if let Some(refusal) = association_refusal(namespace, service_account, role_arn) {
+            return Err(refusal);
         }
         // The role's id is state the whole service shares, so it is resolved — and minted
         // if this is the first association of the role — only once the registration is
@@ -302,7 +297,8 @@ impl ComAmazonawsEksauthEksauthfrontendState {
     /// the control plane created appears, one it re-pointed at another role is re-pointed
     /// here, and one it deleted is gone — which is what makes an exchange against a
     /// deleted association resolve to nothing. An entry naming something no Kubernetes
-    /// identity or IAM role could be is skipped, on the same rules as the other seam.
+    /// identity or IAM role could be is skipped, on the one eligibility rule both seams
+    /// admit an entry on ([`association_refusal`]).
     ///
     /// The two invariants the other seam states hold here too, because they are the state
     /// `AssumeRoleForPodIdentity` resolves an exchange against:
@@ -323,9 +319,12 @@ impl ComAmazonawsEksauthEksauthfrontendState {
     ) -> usize {
         let mut eligible: Vec<&ProgrammedAssociation> = Vec::new();
         for association in programmed.iter().filter(|association| {
-            is_role_arn(&association.role_arn)
-                && is_dns_label(&association.namespace)
-                && is_dns_subdomain(&association.service_account)
+            association_refusal(
+                &association.namespace,
+                &association.service_account,
+                &association.role_arn,
+            )
+            .is_none()
         }) {
             // The pair this entry names, where the set already states one: the entry
             // supersedes it in place, so the cluster holds one association per pair and
@@ -811,6 +810,34 @@ pub enum AssociationRefusal {
     Namespace,
     /// The service account name is not a Kubernetes DNS subdomain.
     ServiceAccount,
+}
+
+/// Whether an association binding `namespace`/`service_account` to `role_arn` may be
+/// recorded at all, and when it may not, the reason the EKS control plane refuses it on:
+/// a `roleArn` that is an IAM role ARN, a namespace that is a Kubernetes DNS label and a
+/// service account that is a Kubernetes DNS subdomain.
+///
+/// This is the eligibility rule BOTH registration seams admit an entry on —
+/// [`ComAmazonawsEksauthEksauthfrontendState::associate_pod_identity`] returns it as its
+/// `Err` and [`ComAmazonawsEksauthEksauthfrontendState::program_pod_identity_associations`]
+/// skips the entries it names — so the two cannot come to admit different entries. It says
+/// nothing about the CLUSTER an entry is recorded against, which each seam resolves its own
+/// way: one refuses a name nothing is registered under, the other registers it.
+fn association_refusal(
+    namespace: &str,
+    service_account: &str,
+    role_arn: &str,
+) -> Option<AssociationRefusal> {
+    if !is_role_arn(role_arn) {
+        return Some(AssociationRefusal::RoleArn);
+    }
+    if !is_dns_label(namespace) {
+        return Some(AssociationRefusal::Namespace);
+    }
+    if !is_dns_subdomain(service_account) {
+        return Some(AssociationRefusal::ServiceAccount);
+    }
+    None
 }
 
 /// Whether `name` is a cluster name a request to this service could carry: the modelled
