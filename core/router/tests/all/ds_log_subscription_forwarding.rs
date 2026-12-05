@@ -17,15 +17,17 @@
 //! `DeleteLogSubscription`, produces none. The rows differ along the WRITE (a user created
 //! and deleted, a group created, a membership added and removed — each a different audited
 //! act) and along WHEN it happens relative to the subscription.
+//!
+//! The destination's own grant is part of the setup every row shares: the forwarding writes as
+//! the Directory Service service principal, so the log group carries the resource policy that
+//! lets it open a stream there and put events into it. The ds crate's own
+//! `log_subscription_forwarding` suite varies that policy; here it is simply in place.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_directoryservice_directoryservice_20150416::state::{
-    DIRECTORY_BUILD_SPAN, TRANSITION_SPAN,
-};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every request here is signed for.
@@ -42,15 +44,23 @@ const LOGS: &str = "logs";
 const DS_TARGET_PREFIX: &str = "DirectoryService_20150416";
 const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
 
-/// Past the span a directory's create-owed transitions take to fall due, so the directory
-/// is in service with its domain controllers up — the state a security log is forwarded
-/// from.
-const PAST_ONE_SPAN: Duration = TRANSITION_SPAN
-    .saturating_add(DIRECTORY_BUILD_SPAN)
-    .saturating_add(Duration::from_millis(400));
+/// How long a poll for a state the clock owes keeps looking before it gives up.
+///
+/// Generous on purpose: the spans polled through are a few seconds of the emulator's own
+/// clock, and nothing here asserts on elapsed time, so the deadline only has to outlast a
+/// loaded host.
+const POLL_DEADLINE: Duration = Duration::from_secs(120);
+
+/// How long one pass of a poll waits before looking again. Short, so a wait settles as soon as
+/// the state it waits for does.
+const POLL_PAUSE: Duration = Duration::from_millis(50);
 
 /// The log group the account creates for its directory's security logs.
 const LOG_GROUP: &str = "/aws/directoryservice/sim2real";
+
+/// The service principal domain controller log forwarding writes as, which is the principal
+/// the destination log group's resource policy names.
+const FORWARDING_PRINCIPAL: &str = "ds.amazonaws.com";
 
 /// The three services over ONE shared engine, as `router/src/lib.rs` mounts them.
 struct Emulator {
@@ -183,6 +193,37 @@ impl Emulator {
             })
             .collect()
     }
+
+    /// Poll a value the clock owes until it is `wanted`, which is how a client gets past the
+    /// states a call answers before they settle: look again, rather than wait a fixed span.
+    ///
+    /// `read` names the member of the answer to `operation` the state is reported in.
+    async fn settled(
+        &self,
+        operation: &str,
+        body: Value,
+        read: fn(&Value) -> Option<&str>,
+        wanted: &str,
+        case: &str,
+    ) {
+        let started = Instant::now();
+        let mut seen: Vec<String> = Vec::new();
+        loop {
+            let answer = self.ds(operation, body.clone(), case).await;
+            let value = read(&answer).unwrap_or_default().to_string();
+            if seen.last() != Some(&value) {
+                seen.push(value.clone());
+            }
+            if value == wanted {
+                return;
+            }
+            assert!(
+                started.elapsed() < POLL_DEADLINE,
+                "case {case:?}: expected {operation} to settle on {wanted:?}, saw {seen:?}"
+            );
+            tokio::time::sleep(POLL_PAUSE).await;
+        }
+    }
 }
 
 /// One audited data-plane write: the route, the body, and what the record it produces must
@@ -205,9 +246,43 @@ struct WriteCase {
 async fn directory_writes_reach_the_subscribed_log_group_while_the_subscription_exists() {
     let emulator = Emulator::new();
 
-    // The account's own log group, created through CloudWatch Logs the way a client does.
+    // The account's own log group, created through CloudWatch Logs the way a client does,
+    // with the resource policy that lets `ds.amazonaws.com` open a stream in it and write to
+    // it: the forwarding is Directory Service's own write into a group of this account, so
+    // that grant is the setup AWS documents before any log can be forwarded anywhere.
     emulator
         .logs("CreateLogGroup", json!({ "logGroupName": LOG_GROUP }), "setup")
+        .await;
+    let described = emulator
+        .logs(
+            "DescribeLogGroups",
+            json!({ "logGroupNamePrefix": LOG_GROUP }),
+            "setup",
+        )
+        .await;
+    let group_arn = described["logGroups"][0]["arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("DescribeLogGroups must report the group's ARN, got {described}"))
+        .to_string();
+    emulator
+        .logs(
+            "PutResourcePolicy",
+            json!({
+                "policyName": "ds-forwarding",
+                "policyDocument": json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Sid": "DirectoryServiceLogForwarding",
+                        "Effect": "Allow",
+                        "Principal": { "Service": FORWARDING_PRINCIPAL },
+                        "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                        "Resource": format!("{}:*", group_arn.trim_end_matches(":*")),
+                    }],
+                })
+                .to_string(),
+            }),
+            "setup",
+        )
         .await;
 
     let created = emulator
@@ -229,11 +304,22 @@ async fn directory_writes_reach_the_subscribed_log_group_while_the_subscription_
         .as_str()
         .unwrap_or_else(|| panic!("CreateMicrosoftAD must report a DirectoryId, got {created}"))
         .to_string();
-    tokio::time::sleep(PAST_ONE_SPAN).await;
+    // The directory answers its create while it is still being built, so a client waits for
+    // the stage its servers come up in by LOOKING AGAIN: a security log is forwarded from the
+    // domain controllers the create places, which are in service when the directory is.
+    emulator
+        .settled(
+            "DescribeDirectories",
+            json!({ "DirectoryIds": [&directory_id] }),
+            |answer| answer["DirectoryDescriptions"][0]["Stage"].as_str(),
+            "Active",
+            "setup",
+        )
+        .await;
 
     // The data plane answers for a directory only while the control plane's DS Data feature
-    // is on for it, and a create leaves it off: the enable goes through the control plane,
-    // and the transition it owes has to fall due before the writes below are served.
+    // is on for it, and a create leaves it off: the enable goes through the control plane, and
+    // the status it reports is polled the same way before the writes below are served.
     emulator
         .ds(
             "EnableDirectoryDataAccess",
@@ -241,7 +327,15 @@ async fn directory_writes_reach_the_subscribed_log_group_while_the_subscription_
             "setup",
         )
         .await;
-    tokio::time::sleep(PAST_ONE_SPAN).await;
+    emulator
+        .settled(
+            "DescribeDirectoryDataAccess",
+            json!({ "DirectoryId": &directory_id }),
+            |answer| answer["DataAccessStatus"].as_str(),
+            "Enabled",
+            "setup",
+        )
+        .await;
 
     // A write performed while NO subscription exists is never forwarded.
     emulator

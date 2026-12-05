@@ -20,6 +20,11 @@
 //! model admits, WHEN the act happens relative to the subscription (before, during,
 //! after), and HOW MANY directories and groups are in play, so one directory's records
 //! cannot pass by being the only ones.
+//!
+//! The forwarding is a write this service makes as its OWN service principal into a log group
+//! of the customer's account, so what the DESTINATION grants decides whether it lands at all:
+//! the trailing cases here drive that half of the rule over the resource policies a log group
+//! can carry.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -46,6 +51,48 @@ const GOOD_PASSWORD: &str = "Sim2Real-Fwd-Pw1!";
 /// `CreateMicrosoftADRequest$Password`'s documentation: "the default administrative user
 /// named `Admin`".
 const ADMINISTRATOR: &str = "Admin";
+
+/// The service principal Directory Service forwards a domain controller security log as,
+/// which is the principal a destination log group's resource policy has to allow.
+const FORWARDING_PRINCIPAL: &str = "ds.amazonaws.com";
+
+/// Another AWS service's principal, for the row whose grant names a service that is not the
+/// one forwarding: CloudWatch Logs' own, which a policy on a log group plausibly names.
+const OTHER_PRINCIPAL: &str = "logs.amazonaws.com";
+
+/// The resource policy a log group carries so Directory Service may forward into it: the two
+/// calls one forwarded record makes — `logs:CreateLogStream` for the controller's stream and
+/// `logs:PutLogEvents` for the record itself — granted to the forwarding principal on the
+/// group `group_arn` names, which is the document AWS documents for enabling log forwarding.
+fn forwarding_policy(group_arn: &str) -> Value {
+    granting(
+        json!({ "Service": FORWARDING_PRINCIPAL }),
+        json!(["logs:CreateLogStream", "logs:PutLogEvents"]),
+        json!(streams_of(group_arn)),
+    )
+}
+
+/// A one-statement policy granting `actions` to `principal` on `resource`, which is the shape
+/// every destination policy below has — so the rows differ only in the elements the rule is
+/// about.
+fn granting(principal: Value, actions: Value, resource: Value) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "DirectoryServiceLogForwarding",
+            "Effect": "Allow",
+            "Principal": principal,
+            "Action": actions,
+            "Resource": resource,
+        }],
+    })
+}
+
+/// The group's ARN with the trailing `:*` that covers the streams under it, which is the form
+/// a grant for a log group is written against.
+fn streams_of(group_arn: &str) -> String {
+    format!("{}:*", group_arn.trim_end_matches(":*"))
+}
 
 /// Both services over ONE shared engine.
 struct Forwarding {
@@ -129,11 +176,71 @@ impl Forwarding {
         parsed
     }
 
-    /// Create the log group `name` through CloudWatch Logs' own API: the subscription names
-    /// a group the ACCOUNT owns, so every row creates it the way a client does.
+    /// Create the log group `name` through CloudWatch Logs' own API, with the resource policy
+    /// that lets Directory Service open a stream in it and write to it: the subscription names
+    /// a group the ACCOUNT owns and the forwarding writes as this service's own principal, so
+    /// every row sets the destination up the way AWS documents it before a directory's logs
+    /// can be forwarded anywhere.
     async fn create_log_group(&self, name: &str, case: &str) {
+        self.bare_log_group(name, case).await;
+        let arn = self.group_arn(name, case).await;
+        self.put_policy(name, &arn, Scope::Group, &forwarding_policy(&arn), case)
+            .await;
+    }
+
+    /// Create the log group `name` and nothing else, so what it grants is the row's own
+    /// business.
+    async fn bare_log_group(&self, name: &str, case: &str) {
         self.logs("CreateLogGroup", json!({ "logGroupName": name }), case)
             .await;
+    }
+
+    /// The ARN CloudWatch Logs reports for the log group `name` — the `arn` member, which
+    /// carries the trailing `:*` that covers the group's streams.
+    async fn group_arn(&self, name: &str, case: &str) -> String {
+        let described = self
+            .logs(
+                "DescribeLogGroups",
+                json!({ "logGroupNamePrefix": name }),
+                case,
+            )
+            .await;
+        described["logGroups"]
+            .as_array()
+            .and_then(|groups| {
+                groups
+                    .iter()
+                    .find(|group| group["logGroupName"] == json!(name))
+                    .and_then(|group| group["arn"].as_str())
+            })
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the ARN of {name:?}, got {described}")
+            })
+            .to_string()
+    }
+
+    /// Put `document` on the group `name`, under the scope it is to be stored in, and answer
+    /// what `PutResourcePolicy` reported — including the `revisionId` a resource-scoped put
+    /// mints, which is what a later delete of that policy has to present.
+    async fn put_policy(
+        &self,
+        name: &str,
+        group_arn: &str,
+        scope: Scope,
+        document: &Value,
+        case: &str,
+    ) -> Value {
+        let body = match scope {
+            Scope::Group => json!({
+                "resourceArn": group_arn.trim_end_matches(":*"),
+                "policyDocument": document.to_string(),
+            }),
+            Scope::Account => json!({
+                "policyName": format!("ds-forwarding{}", name.replace('/', "-")),
+                "policyDocument": document.to_string(),
+            }),
+        };
+        self.logs("PutResourcePolicy", body, case).await
     }
 
     /// Every event the log group `name` holds, as `logs:FilterLogEvents` reports them.
@@ -530,5 +637,357 @@ async fn a_subscription_naming_a_group_that_is_not_there_forwards_nothing() {
         reported.is_empty(),
         "case \"absent\": expected no log group to be created for an unheld destination, got \
          {reported:?}"
+    );
+}
+
+/// Where `PutResourcePolicy` stores the policy a row puts: the two scopes it offers.
+#[derive(Clone, Copy)]
+enum Scope {
+    /// Attached to the destination log group itself (`resourceArn` names the group), of which
+    /// AWS allows "one per LogGroup resourceARN".
+    Group,
+    /// Account-scoped (`PutResourcePolicy` with no `resourceArn`), which is the scope the
+    /// documented setup for a forwarding grant uses: the document's own `Resource` element is
+    /// what names the group.
+    Account,
+}
+
+/// How a row's destination policy is written: from the group's own ARN, since a grant for a
+/// log group names the group it is for.
+type PolicyDocument = fn(&str) -> Value;
+
+/// One row of the destination-grant table: the policy in force on the subscribed log group,
+/// and whether a record then reaches it.
+struct GrantCase {
+    case: &'static str,
+    /// The document to put, built from the destination group's own ARN, and the scope to put
+    /// it under. `None` leaves the group carrying no policy at all.
+    policy: Option<(Scope, PolicyDocument)>,
+    /// Whether the audited act that follows must be forwarded into the group.
+    delivered: bool,
+}
+
+/// Whether any record in `events` names `account` as the object acted on.
+fn names_account(events: &[Value], account: &str) -> bool {
+    events.iter().any(|event| {
+        event["message"]
+            .as_str()
+            .and_then(|message| serde_json::from_str::<Value>(message).ok())
+            .is_some_and(|parsed| parsed["TargetAccountName"] == json!(account))
+    })
+}
+
+/// RULE: a domain controller security record reaches the subscribed log group only where a
+/// resource policy in force on that group lets the Directory Service forwarding principal
+/// make the calls the delivery makes — `logs:PutLogEvents` for the record, and
+/// `logs:CreateLogStream` for the controller's stream while that stream is not open yet;
+/// where none does, the audited call is still served, the group gains no event and no stream
+/// is opened in it.
+///
+/// The rows differ along what the rule generalises over: which of the two calls the grant
+/// covers, the scope the policy is stored under, the principal spelling it names, the
+/// resources its `Resource` element covers, whether the actions are named exactly or by
+/// wildcard, and whether an explicit `Deny` stands beside the grant.
+#[tokio::test]
+async fn a_record_reaches_the_subscribed_group_only_where_its_policy_admits_the_forwarder() {
+    let emulator = Forwarding::new();
+
+    // ONE directory for every row, subscribed in turn to each row's own log group: the rows
+    // share the directory whose log is forwarded and differ only in what the destination
+    // grants.
+    let setup = "the destination's grant";
+    let directory_id = emulator.directory("grants.example.com", setup).await;
+    let controllers = emulator.domain_controllers(&directory_id, setup).await;
+    let serving = controllers
+        .first()
+        .unwrap_or_else(|| {
+            panic!("expected a domain controller in service, got {controllers:?}")
+        })
+        .clone();
+
+    let cases: Vec<GrantCase> = vec![
+        GrantCase {
+            case: "no resource policy at all",
+            policy: None,
+            delivered: false,
+        },
+        GrantCase {
+            case: "both calls granted on the group, attached to it",
+            policy: Some((Scope::Group, forwarding_policy)),
+            delivered: true,
+        },
+        GrantCase {
+            case: "both calls granted on the group, account-scoped",
+            policy: Some((Scope::Account, forwarding_policy)),
+            delivered: true,
+        },
+        GrantCase {
+            case: "the actions named by wildcard",
+            policy: Some((Scope::Group, |arn| {
+                granting(
+                    json!({ "Service": FORWARDING_PRINCIPAL }),
+                    json!("logs:*"),
+                    json!(streams_of(arn)),
+                )
+            })),
+            delivered: true,
+        },
+        GrantCase {
+            case: "every log group of the account covered by wildcard",
+            policy: Some((Scope::Group, |_| {
+                granting(
+                    json!({ "Service": FORWARDING_PRINCIPAL }),
+                    json!(["logs:CreateLogStream", "logs:PutLogEvents"]),
+                    json!("arn:aws:logs:*:*:log-group:*"),
+                )
+            })),
+            delivered: true,
+        },
+        GrantCase {
+            case: "the principal named in its Regional spelling",
+            policy: Some((Scope::Group, |arn| {
+                granting(
+                    json!({ "Service": format!("ds.{REGION}.amazonaws.com") }),
+                    json!(["logs:CreateLogStream", "logs:PutLogEvents"]),
+                    json!(streams_of(arn)),
+                )
+            })),
+            delivered: true,
+        },
+        GrantCase {
+            case: "granted to every principal",
+            policy: Some((Scope::Group, |arn| {
+                granting(
+                    json!("*"),
+                    json!(["logs:CreateLogStream", "logs:PutLogEvents"]),
+                    json!(streams_of(arn)),
+                )
+            })),
+            delivered: true,
+        },
+        GrantCase {
+            case: "only the put granted, with no stream open yet",
+            policy: Some((Scope::Group, |arn| {
+                granting(
+                    json!({ "Service": FORWARDING_PRINCIPAL }),
+                    json!("logs:PutLogEvents"),
+                    json!(streams_of(arn)),
+                )
+            })),
+            delivered: false,
+        },
+        GrantCase {
+            case: "only the stream creation granted, so no record may be put",
+            policy: Some((Scope::Group, |arn| {
+                granting(
+                    json!({ "Service": FORWARDING_PRINCIPAL }),
+                    json!("logs:CreateLogStream"),
+                    json!(streams_of(arn)),
+                )
+            })),
+            delivered: false,
+        },
+        GrantCase {
+            case: "both calls granted to another service's principal",
+            policy: Some((Scope::Group, |arn| {
+                granting(
+                    json!({ "Service": OTHER_PRINCIPAL }),
+                    json!(["logs:CreateLogStream", "logs:PutLogEvents"]),
+                    json!(streams_of(arn)),
+                )
+            })),
+            delivered: false,
+        },
+        GrantCase {
+            case: "both calls granted on another log group",
+            policy: Some((Scope::Group, |arn| {
+                granting(
+                    json!({ "Service": FORWARDING_PRINCIPAL }),
+                    json!(["logs:CreateLogStream", "logs:PutLogEvents"]),
+                    json!(format!("{}-elsewhere:*", arn.trim_end_matches(":*"))),
+                )
+            })),
+            delivered: false,
+        },
+        GrantCase {
+            case: "the put granted and explicitly denied",
+            policy: Some((Scope::Group, |arn| {
+                json!({
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Effect": "Allow",
+                            "Principal": { "Service": FORWARDING_PRINCIPAL },
+                            "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                            "Resource": streams_of(arn),
+                        },
+                        {
+                            "Effect": "Deny",
+                            "Principal": { "Service": FORWARDING_PRINCIPAL },
+                            "Action": "logs:PutLogEvents",
+                            "Resource": streams_of(arn),
+                        },
+                    ],
+                })
+            })),
+            delivered: false,
+        },
+    ];
+
+    for (row, grant) in cases.iter().enumerate() {
+        let case = grant.case;
+        let group = format!("/aws/directoryservice/grant-{row}");
+        emulator.bare_log_group(&group, case).await;
+        let group_arn = emulator.group_arn(&group, case).await;
+        if let Some((scope, document)) = grant.policy {
+            emulator
+                .put_policy(&group, &group_arn, scope, &document(&group_arn), case)
+                .await;
+        }
+
+        emulator.subscribe(&directory_id, &group, case).await;
+        let target = Act::CreateComputer
+            .perform(&emulator, &directory_id, &format!("grant{row}"), case)
+            .await;
+        emulator.unsubscribe(&directory_id, case).await;
+
+        let events = emulator.forwarded(&group, case).await;
+        let opened = emulator.streams(&group, case).await;
+        if grant.delivered {
+            assert!(
+                names_account(&events, &target),
+                "case {case:?}: expected the record for {target:?} in {group:?}, got {events:?}"
+            );
+            assert_eq!(
+                opened,
+                vec![serving.clone()],
+                "case {case:?}: expected the record in the stream of the serving domain \
+                 controller {serving:?}, got {opened:?}"
+            );
+        } else {
+            assert!(
+                events.is_empty(),
+                "case {case:?}: expected a destination whose policy does not admit the \
+                 forwarding to hold no event, got {events:?}"
+            );
+            assert!(
+                opened.is_empty(),
+                "case {case:?}: expected no stream to be opened in a destination whose policy \
+                 does not admit the forwarding, got {opened:?}"
+            );
+        }
+    }
+}
+
+/// RULE, over the grant's own lifecycle: the destination's policy decides each delivery as it
+/// happens, so putting the grant admits only what is forwarded after it, a grant narrowed to
+/// the put alone still admits a record into a stream that is already open, and revoking the
+/// grant stops the forwarding again.
+#[tokio::test]
+async fn the_destinations_grant_decides_each_delivery_as_it_happens() {
+    let emulator = Forwarding::new();
+    let case = "the grant's lifecycle";
+    let group = "/aws/directoryservice/grant-lifecycle";
+    let directory_id = emulator.directory("lifecycle.example.com", case).await;
+
+    emulator.bare_log_group(group, case).await;
+    let group_arn = emulator.group_arn(group, case).await;
+    emulator.subscribe(&directory_id, group, case).await;
+
+    // An act performed while the destination grants nothing is lost there, and is not carried
+    // in later when the grant arrives.
+    let ungranted = Act::CreateComputer
+        .perform(&emulator, &directory_id, "ungranted", case)
+        .await;
+    assert!(
+        emulator.forwarded(group, case).await.is_empty(),
+        "case {case:?}: expected nothing forwarded into a destination that grants nothing"
+    );
+
+    let put = emulator
+        .put_policy(
+            group,
+            &group_arn,
+            Scope::Group,
+            &forwarding_policy(&group_arn),
+            case,
+        )
+        .await;
+    // The revision the put minted, which the delete below has to present: "Required when
+    // resourceArn is provided to prevent concurrent modifications."
+    let revision = put["revisionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected the policy's revisionId, got {put}"))
+        .to_string();
+    let granted = Act::CreateComputer
+        .perform(&emulator, &directory_id, "granted", case)
+        .await;
+    let delivered = emulator.forwarded(group, case).await;
+    assert!(
+        names_account(&delivered, &granted),
+        "case {case:?}: expected the record for {granted:?} once the destination grants the \
+         forwarding, got {delivered:?}"
+    );
+    assert!(
+        !names_account(&delivered, &ungranted),
+        "case {case:?}: expected the act performed while nothing was granted to stay \
+         unforwarded, got {delivered:?}"
+    );
+
+    // Narrowed to the PUT alone, once the controller's stream is open: that is the only call
+    // a further record makes there, so delivery continues — the decision follows the calls the
+    // delivery really makes rather than the pair a first record needs.
+    let narrowed = emulator
+        .logs(
+            "PutResourcePolicy",
+            json!({
+                "resourceArn": group_arn.trim_end_matches(":*"),
+                "policyDocument": granting(
+                    json!({ "Service": FORWARDING_PRINCIPAL }),
+                    json!("logs:PutLogEvents"),
+                    json!(streams_of(&group_arn)),
+                )
+                .to_string(),
+                "expectedRevisionId": &revision,
+            }),
+            case,
+        )
+        .await;
+    let revision = narrowed["revisionId"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the narrowed policy's revisionId, got {narrowed}")
+        })
+        .to_string();
+    let put_only = Act::CreateComputer
+        .perform(&emulator, &directory_id, "put-only", case)
+        .await;
+    let delivered = emulator.forwarded(group, case).await;
+    assert!(
+        names_account(&delivered, &put_only),
+        "case {case:?}: expected the record for {put_only:?} to reach the open stream under a \
+         grant of the put alone, got {delivered:?}"
+    );
+
+    // Revoking the grant stops the forwarding again: the act is still served and the group
+    // keeps exactly what it had.
+    emulator
+        .logs(
+            "DeleteResourcePolicy",
+            json!({
+                "resourceArn": group_arn.trim_end_matches(":*"),
+                "expectedRevisionId": &revision,
+            }),
+            case,
+        )
+        .await;
+    let revoked = Act::CreateComputer
+        .perform(&emulator, &directory_id, "revoked", case)
+        .await;
+    let after = emulator.forwarded(group, case).await;
+    assert_eq!(
+        after, delivered,
+        "case {case:?}: expected the group to gain nothing for {revoked:?} once the grant was \
+         revoked, got {after:?}"
     );
 }

@@ -359,6 +359,10 @@ pub mod identity_authorization;
 /// role that driver acts as.
 pub mod log_stream_creation;
 
+/// Whether a log group ADMITS the records another AWS service forwards into it as its own
+/// service principal, which only that group's own resource policy can allow.
+pub mod forwarded_ingestion;
+
 /// The HTTP INGESTION endpoints: what a client addresses them at, what a request's body
 /// carries, and what one answers. The seam that serves them is
 /// `crate::service::http_ingestion`.

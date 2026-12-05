@@ -44,9 +44,12 @@
 //!
 //! Delivery is BEST EFFORT, as forwarding to a customer-owned destination is: a group
 //! CloudWatch Logs does not hold receives nothing — nothing creates a group here, since the
-//! subscription names a group the account already owns — and a group with no room for
-//! another stream takes no further record. Either way the directory call that produced the
-//! record still answers its caller, which asked for none of this; the loss is traced.
+//! subscription names a group the account already owns — a group whose own resource policy
+//! does not let this service open a stream in it and put events into it receives nothing
+//! either ([`FORWARDING_PRINCIPAL`], the setup AWS documents before a directory's logs can be
+//! forwarded anywhere), and a group with no room for another stream takes no further record.
+//! Either way the directory call that produced the record still answers its caller, which
+//! asked for none of this; the loss is traced.
 //!
 //! The destination is IN-PROCESS and nothing else: the subscribed group is a record in this
 //! emulator's own CloudWatch Logs store, so no client is configured, no address is resolved
@@ -66,6 +69,29 @@ use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
 /// The Windows event log channel these records come from: the Security log, which is the
 /// one domain controller log `CreateLogSubscription` forwards.
 pub const SECURITY_CHANNEL: &str = "Security";
+
+/// The service principal Directory Service forwards a directory's domain controller security
+/// log AS, which is the principal the destination log group's resource policy has to allow:
+/// the forwarding is this service's own write into a group of the customer's account, not the
+/// customer's own call, so no identity-based document of any caller is in force on it.
+pub const FORWARDING_PRINCIPAL: &str = "ds.amazonaws.com";
+
+/// The same principal in the Regional spelling (`ds.<region>.amazonaws.com`), which a policy
+/// written for one Region's resources names. A document naming either names this service, so
+/// both are offered to the evaluation.
+#[must_use]
+pub fn regional_forwarding_principal(region: &str) -> String {
+    format!("ds.{region}.amazonaws.com")
+}
+
+/// Both spellings the destination group's policy may grant the forwarding to
+/// ([`FORWARDING_PRINCIPAL`]).
+fn forwarding_principals(region: &str) -> [String; 2] {
+    [
+        FORWARDING_PRINCIPAL.to_string(),
+        regional_forwarding_principal(region),
+    ]
+}
 
 /// The `DomainControllerStatus` a controller must be in for its Security log to be
 /// forwarded: a controller still being placed is not yet auditing anything.
@@ -359,6 +385,24 @@ fn forward<Eng: Send + Sync + 'static>(engine: &Eng, event: &ForwardedEvent) {
             log_group = %event.log_group_name,
             "the subscribed log group is not held by CloudWatch Logs, so a directory's \
              forwarded security event was not delivered"
+        );
+        return;
+    }
+    // The forwarding writes as this service's own principal, so the destination group's
+    // resource policy is the only document that can let it open the controller's stream and
+    // put the record into it. A group whose policy does not is a group this service may not
+    // write to, so the record is lost there exactly as it is at a group that is not there.
+    if !logs::forwarded_ingestion::admits_forwarded_record(
+        &store,
+        &event.log_group_name,
+        &event.log_stream_name,
+        &forwarding_principals(&event.region),
+    ) {
+        ::tracing::warn!(
+            log_group = %event.log_group_name,
+            log_stream = %event.log_stream_name,
+            "no resource policy of the subscribed log group lets Directory Service write to \
+             it, so a directory's forwarded security event was not delivered"
         );
         return;
     }
