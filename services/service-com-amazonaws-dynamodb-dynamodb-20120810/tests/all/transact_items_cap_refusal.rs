@@ -5,17 +5,16 @@
 //!
 //! RULE under test: a list member carrying more elements than the `@length` maximum the
 //! model declares for it is refused 400 `ValidationException` whose message is the
-//! framework's constraint envelope over ONE clause that states the member path as the
-//! request validator names it (`transactItems`), the bound that was broken, and the
-//! REJECTED LIST, quoted as the object rendering this service states a refused structure
-//! value in and built from the request itself. Both transaction operations declare that
-//! bound on the same
+//! framework's constraint envelope over ONE clause that states the member as the API spells
+//! it (`TransactItems`), the bound that was broken, and NOTHING of the rejected list — for a
+//! collection member AWS omits the value, so no action a caller sent and no value of an item
+//! it carried is echoed back. Both transaction operations declare that bound on the same
 //! member (`smithy_query(query="operation",
 //! operation="TransactGetItems,TransactWriteItems")`: `TransactItems` is `@required`, and
 //! `smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactGetItemList")` and
 //! `TransactWriteItemList` are both `@length{min:1,max:100}`), so both state the same member
 //! and the same bound, and neither writes anything. The EMPTY case is the other end of that
-//! bound and states the member and the bound alone
+//! bound and states the member and the bound the same way
 //! (`tests/all/collection_cap_constraint_reports.rs` pins both ends).
 //!
 //! The rows differ along what the rule generalises over: the operation (the transactional
@@ -47,19 +46,13 @@ const KEY: &str = "pk";
 /// The cap both transactional lists declare.
 const CAP: usize = 100;
 
-/// The envelope and the clause TAIL a `TransactItems` list past that cap earns, on either
-/// transaction operation: the member the request validator names and the bound it broke,
-/// with the rejected list quoted between them.
-fn expected_opening() -> String {
-    "1 validation error detected: Value '[".to_string()
-}
-
-/// The tail of that same clause. The rendering between them is bounded, so a list far past
-/// the cap is quoted as far as that bound goes and the tail is what closes the clause.
-fn expected_tail() -> String {
+/// The WHOLE message a `TransactItems` list past that cap earns, on either transaction
+/// operation: the envelope over one clause naming the member as the API spells it and the
+/// bound it broke, with no value echoed.
+fn expected_message() -> String {
     format!(
-        "' at 'transactItems' failed to satisfy constraint: Member must have length less \
-         than or equal to {CAP}"
+        "1 validation error detected: Value at 'TransactItems' failed to satisfy constraint: \
+         Member must have length less than or equal to {CAP}"
     )
 }
 
@@ -168,7 +161,7 @@ fn rows() -> Vec<(String, Action, usize)> {
 }
 
 #[tokio::test]
-async fn a_transaction_past_the_action_cap_is_refused_with_the_member_the_bound_and_the_list() {
+async fn a_transaction_past_the_action_cap_is_refused_with_the_member_and_the_bound_alone() {
     let router = emulator();
     for table in [TABLE, OTHER] {
         create_active_table(&router, table, &[(KEY, "HASH", "S")]).await;
@@ -189,23 +182,26 @@ async fn a_transaction_past_the_action_cap_is_refused_with_the_member_the_bound_
              {answered}"
         );
         let stated = message(&answered);
-        let (opening, tail) = (expected_opening(), expected_tail());
-        assert!(
-            stated.starts_with(&opening) && stated.ends_with(&tail),
-            "case {case:?} ({operation}): expected the message to open {opening:?} and end \
-             {tail:?}, got {stated:?}"
+        let expected = expected_message();
+        assert_eq!(
+            stated, expected,
+            "case {case:?} ({operation}): expected the message {expected:?}, got {stated:?}"
         );
-        // The list is quoted as the object rendering of the actions the request sent: one
-        // frame per element, over the attribute-value frame every value in it is written in.
-        let element = match action {
-            Action::Get => "TransactGetItem(get=Get(key={",
-            _ => "TransactWriteItem(conditionCheck=",
-        };
-        assert!(
-            stated.contains(element) && stated.contains("AttributeValue(s=k0, n=null"),
-            "case {case:?} ({operation}): expected the rendered actions in the clause, got \
-             {stated:?}"
-        );
+        // Nothing of the rejected list: neither an action's own frame, nor the tables its
+        // actions named, nor a value of any item they carried.
+        for leaked in [
+            "TransactGetItem(",
+            "TransactWriteItem(",
+            "AttributeValue(",
+            TABLE,
+            OTHER,
+            "note 0",
+        ] {
+            assert!(
+                !stated.contains(leaked),
+                "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"
+            );
+        }
     }
 }
 

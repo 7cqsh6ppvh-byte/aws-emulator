@@ -1335,18 +1335,15 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
     create_active_table(&router, AGGREGATED, &[("pk", "HASH", "S")]).await;
 
     let absent_key = constraint_clause(None, "key", "Member must not be null");
-    // The table-naming member is held to the FORM a table name takes rather than to the
-    // wider bound the ARN-accepting member declares, so an empty name breaks it twice: it is
-    // shorter than the form's minimum and satisfies no expression that admits a character.
-    let name_too_short = constraint_clause(
+    // The table-naming member admits a table's ARN as well as its name, and the operations
+    // that RESOLVE a table report a value below the FLOOR that member declares by that floor
+    // (`smithy_query(query="operation", operation="UpdateItem")` gives `TableName` target
+    // `TableArn`, `@length` 1..1024), so the empty name is ONE clause and not the
+    // table-name form's two.
+    let name_below_the_floor = constraint_clause(
         Some(""),
         "tableName",
-        "Member must have length greater than or equal to 3",
-    );
-    let name_outside_the_pattern = constraint_clause(
-        Some(""),
-        "tableName",
-        "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+",
+        "Member must have length greater than or equal to 1",
     );
     let capacity = constraint_clause(
         Some("BOGUS"),
@@ -1382,20 +1379,18 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS"}),
             envelope(&[
                 capacity.clone(),
-                name_too_short.clone(),
-                name_outside_the_pattern.clone(),
+                name_below_the_floor.clone(),
                 absent_key.clone(),
             ]),
         ),
         (
-            "five violations at once",
+            "four violations at once",
             "UpdateItem",
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS",
                    "ReturnValues": "BOGUS2"}),
             envelope(&[
                 capacity.clone(),
-                name_too_short.clone(),
-                name_outside_the_pattern.clone(),
+                name_below_the_floor.clone(),
                 return_values.clone(),
                 absent_key.clone(),
             ]),

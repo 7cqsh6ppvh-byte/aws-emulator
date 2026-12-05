@@ -16,11 +16,11 @@
 //! [ … ]` sentence, stated at the map member.
 //! It states nothing the emulator computed
 //! about the request: not the element count, not a byte total, not the operation
-//! that refused it. What it DOES state of the collection follows the member: a list of
-//! STRUCTURES past its maximum is quoted back as the object rendering this service states a
-//! refused structure value in, built from the request itself — the two transactional action
-//! lists — while the batched read's key list and every EMPTY collection state the member and
-//! the bound alone. The batched WRITE's own request map is quoted the same way.
+//! that refused it. What it DOES state of the collection follows the member: the batched
+//! WRITE's own request map is quoted back as the object rendering this service states a
+//! refused structure value in, built from the request itself, while the batched read's key
+//! list, the two transactional action lists and every EMPTY collection state the member and
+//! the bound alone.
 //! At the bound the request is
 //! not refused as a constraint violation at all.
 //!
@@ -147,62 +147,10 @@ fn key(index: usize) -> Value {
     json!({"Artist": {"S": format!("a{index}")}})
 }
 
-/// The sixteen fields of the service's own attribute-value object, in the order it states
-/// them: the one the request filled carries its value and every other is unset. The six
-/// fields that belong to no member this model declares are part of the frame all the same,
-/// because the frame is what the refusal states.
-fn attribute_value(field: &str, value: &str) -> String {
-    let fields = [
-        "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
-        "dOUBLESET", "m", "l", "nULL", "bOOL",
-    ];
-    let stated: Vec<String> = fields
-        .iter()
-        .map(|declared| {
-            if *declared == field {
-                format!("{declared}={value}")
-            } else {
-                format!("{declared}=null")
-            }
-        })
-        .collect();
-    format!("AttributeValue({})", stated.join(", "))
-}
-
-/// One `TransactGetItem` of the list above, as the refusal quotes it: the model's members in
-/// the order it declares them, and the workload-profile field the service's own request
-/// object carries unset.
-fn rendered_get(index: usize) -> String {
-    format!(
-        "TransactGetItem(get=Get(key={{Artist={}}}, tableName={TABLE}, \
-         projectionExpression=null, expressionAttributeNames=null, workloadProfileName=null))",
-        attribute_value("s", &format!("a{index}"))
-    )
-}
-
-/// One `TransactWriteItem` of the same list, with the three actions it does not state unset.
-fn rendered_put(index: usize) -> String {
-    format!(
-        "TransactWriteItem(conditionCheck=null, put=Put(item={{Artist={}}}, \
-         tableName={TABLE}, conditionExpression=null, expressionAttributeNames=null, \
-         expressionAttributeValues=null, returnValuesOnConditionCheckFailure=null, \
-         workloadProfileName=null), delete=null, update=null)",
-        attribute_value("s", &format!("a{index}"))
-    )
-}
-
-/// `count` of those renderings as the quoted list.
-fn rendered_list(count: usize, element: fn(usize) -> String) -> String {
-    format!(
-        "[{}]",
-        (0..count).map(element).collect::<Vec<String>>().join(", ")
-    )
-}
-
 /// Nothing the emulator computed about the request may reach a caller through a
-/// constraint clause: an element or entry count, a byte total, or the name of
-/// the operation that refused it.
-const INTERNAL_DETAIL: [&str; 8] = [
+/// constraint clause: an element or entry count, a byte total, the name of
+/// the operation that refused it, or the service's own frame for an action it decoded.
+const INTERNAL_DETAIL: [&str; 10] = [
     "101 items",
     "150 items",
     "26 items",
@@ -211,6 +159,8 @@ const INTERNAL_DETAIL: [&str; 8] = [
     "emulator",
     "TransactGetItems",
     "BatchWriteItem",
+    "TransactGetItem(",
+    "TransactWriteItem(",
 ];
 
 #[tokio::test]
@@ -225,21 +175,13 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             "a transactional read one past the 100-action cap",
             "TransactGetItems",
             json!({"TransactItems": transact_gets(101)}),
-            quoting_report(
-                "transactItems",
-                &rendered_list(101, rendered_get),
-                &at_most(100),
-            ),
+            report("TransactItems", &at_most(100)),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": transact_puts(101)}),
-            quoting_report(
-                "transactItems",
-                &rendered_list(101, rendered_put),
-                &at_most(100),
-            ),
+            report("TransactItems", &at_most(100)),
         ),
         (
             "an empty transactional read, one below the same member's minimum",

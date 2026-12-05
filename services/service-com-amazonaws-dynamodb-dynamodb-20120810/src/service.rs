@@ -831,16 +831,24 @@ fn holds_table_name_to_its_form(operation: &str) -> bool {
 /// EVERY rule of the name form the value broke, at the lowerCamel path with the value quoted
 /// and counted in the envelope beside any other member's clause
 /// ([`request_constraints::table_name_form_violations`]): `CreateBackup` answers an empty name
-/// with the form's floor AND the name pattern, both over `tableName`, which is also what every
-/// operation answers for a name the validator reaches with any other member of the same
-/// request unread.
+/// with the form's floor AND the name pattern, both over `tableName`.
+///
+/// It is also which BOUND each group reports such a value against when the refusal counts
+/// other members' clauses too, because one operation reports one value against one bound: an
+/// operation of this group states the minimum its member declares there as well — the walk's
+/// own clause about that member, with the value quoted and the validator's path — while an
+/// operation outside it states the form's own rules. A value the member's declared minimum
+/// ADMITS is held to the form on EVERY operation, this group included: that is the check the
+/// handler of a request which reaches it makes of the same value.
 ///
 /// Nothing about the model distinguishes the two groups — the same member, the same target
 /// shape, the same `@length` 1..1024 — so this list is the only place the difference is
 /// recorded, and an operation later observed to state the selector check needs its own entry
 /// here. `tests/all/empty_table_name_names_no_table.rs` and
-/// `tests/all/absent_table_name_refusal_wording.rs` pin the operations that state it, and
-/// `tests/all/create_backup_table_name_form_refusal.rs` the form the rest state.
+/// `tests/all/absent_table_name_refusal_wording.rs` pin the operations that state it,
+/// `tests/all/create_backup_table_name_form_refusal.rs` the form the rest state, and
+/// `tests/all/refused_value_echoes_and_declared_bounds.rs` which bound each group reports a
+/// value below that minimum against.
 ///
 /// Sorted, which [`states_unusable_table_name_clause`] relies on for `binary_search` and
 /// `unusable_table_name_clause_operations_are_sorted` pins.
@@ -1836,7 +1844,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                                         SERVED_MEMBER_ORDER.scope(
                                         operation_member_order(operation),
                                         SERVED_TABLE_NAME_FORM_VIOLATIONS.scope(
-                                        request_constraints::table_name_form_violations(req),
+                                        request_constraints::table_name_form_violations(
+                                            operation, req,
+                                        ),
                                         SERVED_SERVICE_CHECKED_CLAUSES.scope(
                                             request_constraints::service_checked_clauses(
                                                 operation, req,
@@ -1960,7 +1970,7 @@ fn body_violation_refusal(
                         || {
                             SERVED_MEMBER_ORDER.sync_scope(operation_member_order(operation), || {
                             SERVED_TABLE_NAME_FORM_VIOLATIONS.sync_scope(
-                                request_constraints::table_name_form_violations(req),
+                                request_constraints::table_name_form_violations(operation, req),
                                 || {
                             SERVED_SERVICE_CHECKED_CLAUSES.sync_scope(
                                 request_constraints::service_checked_clauses(operation, req),
@@ -2594,7 +2604,8 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
 }
 
 /// `reported` with every clause about the member that NAMES the table restated as the form a
-/// table NAME must take ([`request_constraints::table_name_form_violations`]).
+/// table NAME must take ([`request_constraints::table_name_form_violations`]), where that form
+/// is what the served operation states for the submitted value.
 ///
 /// The member admits a table's ARN as well as its name, so the FLOOR the model declares on it
 /// (`@length` min 1 on `TableArn`) is lower than the one a name takes — 3 characters of
@@ -2611,6 +2622,12 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
 /// per-element table-naming members of the transactional surfaces do
 /// (`tests/all/transaction_slot_member_paths.rs`), and the 255 characters a NAME may carry is
 /// diagnosed by the handler that resolved one.
+///
+/// The member's declared MINIMUM is the other half the form has nothing to say about on the
+/// operations that answer an unusable selector themselves: the one value below it is the name
+/// of no characters, which those operations report by that minimum
+/// ([`UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS`]) — the reader is what leaves such a value out,
+/// so what reaches here is already the form the served operation states.
 ///
 /// A member the request carries NO value for keeps the reading its absence is given: there is
 /// no name to hold to a form. So does a value spelled as an ARN, which is read by its own

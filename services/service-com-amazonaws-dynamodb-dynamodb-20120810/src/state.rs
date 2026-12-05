@@ -4009,15 +4009,13 @@ const NOT_NUMERIC_MESSAGE: &str = "The parameter cannot be converted to a numeri
 pub fn number_rejection(text: &str, fault: NumberFault) -> RequestError {
     match fault {
         NumberFault::NotNumeric => {
-            // The sentence names the text it could not convert, and a text of NO characters
-            // leaves nothing to name, so the sentence is stated alone — with none of the
-            // separator that would introduce a value.
-            let named = clipped(text);
-            refused(if named.is_empty() {
-                NOT_NUMERIC_MESSAGE.to_string()
-            } else {
-                format!("{NOT_NUMERIC_MESSAGE}: {named}")
-            })
+            // The sentence names the text it could not convert, INTERPOLATED after the one
+            // separator the template carries: the variable half of this sentence is the text
+            // the request sent, whatever that text is, so a request that sent no characters
+            // at all is named by the empty text it sent rather than by a sentence stating one
+            // separator fewer. A surface that states its clauses with no dangling separator
+            // takes it back off its own clause (`expressions::check_statement_value`).
+            refused(format!("{NOT_NUMERIC_MESSAGE}: {}", clipped(text)))
         }
         NumberFault::Precision => refused(format!(
             "Attempting to store more than {MAX_SIGNIFICANT_DIGITS} significant digits in a Number"

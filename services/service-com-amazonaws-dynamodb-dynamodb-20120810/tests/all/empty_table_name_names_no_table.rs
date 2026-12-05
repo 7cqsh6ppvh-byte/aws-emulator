@@ -22,8 +22,9 @@
 //! Two boundaries of the same rule are read back here. A request the READER could not build —
 //! one that states no value for a member its input requires — is a different refusal: that
 //! reading reports every bound the body broke, the absent member among them, in the envelope
-//! that counts them. And a name INSIDE the bound is no constraint violation at all, whether
-//! or not a table answers to it.
+//! that counts them, and the name is reported there by the FLOOR its own member declares
+//! rather than by the 3..255 form a table NAME takes. And a name INSIDE the bound is no
+//! constraint violation at all, whether or not a table answers to it.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! doors use, from `crate::emulator`.
@@ -155,13 +156,12 @@ async fn a_request_the_reader_could_not_build_reports_every_bound_it_broke() {
 
     // The first boundary: a member the input REQUIRES and the body does not carry stops the
     // reading of the request, and what is reported is that reading's own account of every
-    // bound the body broke — the table name among them, held to the FORM a table name takes
-    // (3..255 characters of `[a-zA-Z0-9_.-]`, which an empty name breaks twice) rather than
-    // to the wider bound the ARN-accepting member declares, and the absent member beside it.
-    let too_short = "Value '' at 'tableName' failed to satisfy constraint: Member must have \
-                     length greater than or equal to 3";
-    let outside_the_pattern = "Value '' at 'tableName' failed to satisfy constraint: Member \
-                               must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+    // bound the body broke — the table name among them, held to the FLOOR the ARN-accepting
+    // member declares (`@length` min 1 on `TableArn`, the one bound a value of no characters
+    // can break) rather than to the 3..255 form a table NAME takes, and the absent member
+    // beside it.
+    let below_the_floor = "Value '' at 'tableName' failed to satisfy constraint: Member must \
+                           have length greater than or equal to 1";
     let capacity = "Value 'BOGUS_RCC' at 'returnConsumedCapacity' failed to satisfy constraint: \
                     Member must satisfy enum value set: [INDEXES, TOTAL, NONE]";
     let rows: Vec<(&str, &str, Value, String)> = vec![
@@ -171,8 +171,7 @@ async fn a_request_the_reader_could_not_build_reports_every_bound_it_broke() {
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS_RCC"}),
             validation_envelope(&[
                 capacity.to_string(),
-                too_short.to_string(),
-                outside_the_pattern.to_string(),
+                below_the_floor.to_string(),
                 absent_clause("key"),
             ]),
         ),
@@ -183,8 +182,7 @@ async fn a_request_the_reader_could_not_build_reports_every_bound_it_broke() {
             "GetItem",
             json!({"TableName": "", "ReturnConsumedCapacity": "BOGUS_RCC"}),
             validation_envelope(&[
-                too_short.to_string(),
-                outside_the_pattern.to_string(),
+                below_the_floor.to_string(),
                 absent_clause("key"),
                 capacity.to_string(),
             ]),

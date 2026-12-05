@@ -140,25 +140,24 @@ fn transact_items_clauses(document: &Value) -> Vec<String> {
 // in (`super`'s "Which form a constraint clause takes") — which is what the batched read's
 // key list past its own cap states.
 //
-// A list of REQUEST OBJECTS is quoted back in full. The recorded refusal of the PartiQL
+// ONE list of REQUEST OBJECTS is quoted back in full: the recorded refusal of the PartiQL
 // transaction's statement list states `Value '[ParameterizedStatement(statement=…, …)]' at
-// 'transactStatements' …`, and the recorded refusal of either transaction's `TransactItems`
-// list past its 100-action cap states `Value '[TransactGetItem(get=Get(key={…}, …))]' at
-// 'transactItems' …` / `Value '[TransactWriteItem(conditionCheck=null, put=Put(item={…},
-// …), delete=null, update=null)]' at 'transactItems' …` — the same object rendering a
-// refused `BatchWriteItem` request map is quoted in, under the path the request validator
-// reports, with the rejected list echoed. The walk hands
-// [`super::EmulatedService::override_refusal`] its own summary of the collection (`<n>
-// items`) rather than the collection, so there is nothing there to render from.
+// 'transactStatements' …` — the same object rendering a refused `BatchWriteItem` request map
+// is quoted in, under the path the request validator reports, with the rejected list echoed.
+// The walk hands [`super::EmulatedService::override_refusal`] its own summary of the
+// collection (`<n> items`) rather than the collection, so there is nothing there to render
+// from. Every OTHER capped list — the two transactional `TransactItems` lists among them —
+// states the member and the bound with NOTHING echoed, in the form the served operation
+// states its clauses in, so no action a caller sent and no value of an item it carried is
+// quoted back inside a refusal.
 //
-// That list is therefore read HERE, where the request still is: decoded by the framework's
-// OWN deserializer for the served operation's input — the same protocol, the same input
-// schema and the same generated reader the dispatch that follows uses, so this layer
-// cannot disagree with it — and rendered by the renderers this crate states that form with
-// (`crate::state::rendered_parameterized_statements`,
-// `crate::state::rendered_transact_get_items`,
-// `crate::state::rendered_transact_write_items`). The BOUND is read off the same generated
-// input schema the walk reads it off, never off a second transcription of the model.
+// That one list is therefore read HERE, where the request still is: decoded by the
+// framework's OWN deserializer for the served operation's input — the same protocol, the
+// same input schema and the same generated reader the dispatch that follows uses, so this
+// layer cannot disagree with it — and rendered by the renderer this crate states that form
+// with (`crate::state::rendered_parameterized_statements`). The BOUND is read off the same
+// generated input schema the walk reads it off, never off a second transcription of the
+// model.
 //
 // Only a list past the MAXIMUM is stated this way, which is the class those recorded
 // refusals carry. A list below the member's minimum is the empty list, whose recorded
@@ -168,9 +167,6 @@ fn transact_items_clauses(document: &Value) -> Vec<String> {
 
 /// The PartiQL transaction, whose own statement list is quoted back that way.
 const EXECUTE_TRANSACTION: &str = "ExecuteTransaction";
-
-/// The transactional READ, whose action list is quoted back the same way.
-const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
 
 /// The list member of `ExecuteTransaction`, as the model spells it on the wire.
 const TRANSACT_STATEMENTS_MEMBER: &str = "TransactStatements";
@@ -210,28 +206,6 @@ pub fn capped_list_clause(
             (
                 crate::state::TRANSACT_STATEMENTS_MEMBER_PATH,
                 crate::state::rendered_parameterized_statements(&input.transact_statements),
-                requirement,
-            )
-        }
-        TRANSACT_GET_ITEMS => {
-            let schema = crate::ops::types::TRANSACT_GET_ITEMS_INPUT_SCHEMA;
-            let input: crate::ops::types::TransactGetItemsInput = decoded(protocol, req, schema)?;
-            let requirement =
-                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
-            (
-                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
-                crate::state::rendered_transact_get_items(&input.transact_items),
-                requirement,
-            )
-        }
-        TRANSACT_WRITE_ITEMS => {
-            let schema = crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA;
-            let input: crate::ops::types::TransactWriteItemsInput = decoded(protocol, req, schema)?;
-            let requirement =
-                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
-            (
-                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
-                crate::state::rendered_transact_write_items(&input.transact_items),
                 requirement,
             )
         }
@@ -426,10 +400,20 @@ fn broken_bounds(member: &::aws_smithy_schema::Schema, document: &Value) -> Vec<
 /// would have used, rather than by the wider modelled bound — and a value that takes the
 /// form earns no violation here at all, exactly as it earns none from that handler.
 ///
+/// A value the member's OWN declared MINIMUM turns down is the one exception, and it is read
+/// off the operation: that minimum is `@length` 1 (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#TableArn")`), so the one value below it is the name of no
+/// characters, and the operations that answer such a value with this service's own reading of
+/// that selector report it by that minimum here too
+/// (`super::states_unusable_table_name_clause`) — one value, one bound, whether that clause is
+/// the whole refusal or stands beside the clauses of the other members the same request broke.
+/// Every other operation states the form for it, as it does for every value the minimum
+/// admits.
+///
 /// The violations are the walk's own shape, so they are worded by the one renderer that
 /// words the walk's clauses and ordered among the other members' by the one order the
 /// refusal states them in (`super::validation_envelope`).
-pub fn table_name_form_violations(req: &RtRequest) -> Vec<Violation> {
+pub fn table_name_form_violations(operation: &str, req: &RtRequest) -> Vec<Violation> {
     let Some(body) = req.body().bytes() else {
         return Vec::new();
     };
@@ -441,6 +425,9 @@ pub fn table_name_form_violations(req: &RtRequest) -> Vec<Violation> {
         // different refusal.
         return Vec::new();
     };
+    if submitted.is_empty() && super::states_unusable_table_name_clause(operation) {
+        return Vec::new();
+    }
     let echoed = crate::state::echoed_table_name(submitted);
     crate::state::submitted_table_name_rules(submitted)
         .into_iter()

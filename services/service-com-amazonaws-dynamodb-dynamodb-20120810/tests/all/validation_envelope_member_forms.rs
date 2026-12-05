@@ -14,12 +14,13 @@
 //!    — 3..=255 characters of `[a-zA-Z0-9_.-]`, one clause per rule the submitted name
 //!    breaks — rather than the wider bound the member that also admits a table's ARN
 //!    declares (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableArn")` gives
-//!    `@length` 1..1024), wherever that clause stands beside other members' clauses;
+//!    `@length` 1..1024), wherever that clause stands beside other members' clauses — except
+//!    for the ONE value that bound turns down, the name of no characters, which the
+//!    operations that answer an unusable selector themselves report by that bound;
 //! 3. a transactional action list past the `@length` maximum the model declares for it
 //!    (`TransactGetItemList` and `TransactWriteItemList`, both `@length{min:1,max:100}`) is
-//!    refused with the member path the request validator reports and the REJECTED LIST
-//!    quoted as the service's own object rendering of it, while the same member's EMPTY case
-//!    states the member and the bound alone;
+//!    refused with the member named as the API spells it and NOTHING of the rejected list
+//!    echoed, which is also what the same member's EMPTY case states;
 //! 4. the collection a duplicate-set-member refusal names is rendered by the SURFACE that
 //!    carried the set — the members plain where the set is an attribute of an item a request
 //!    WRITES, and each member quoted where the request only reads or compares with it — over
@@ -161,7 +162,8 @@ async fn an_empty_projected_name_list_is_named_by_its_api_cased_member_alone() {
 
 /// RULE 2: wherever a clause about the table-naming member stands beside another member's,
 /// it states the form a table NAME takes — one clause per rule the submitted name breaks,
-/// with the name echoed — and not the wider bound the member declares.
+/// with the name echoed — and not the wider bound the member declares, for every name that
+/// bound admits.
 #[tokio::test]
 async fn a_table_name_beside_another_member_is_held_to_the_name_form() {
     let router = seeded().await;
@@ -186,14 +188,6 @@ async fn a_table_name_beside_another_member_is_held_to_the_name_form() {
     // (case, operation, request, the clauses the refusal must state, in order).
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
-            // An empty name breaks BOTH rules: it is shorter than the minimum and no
-            // expression admitting a character is satisfied by it.
-            "a keyed read with no key, beside an empty name",
-            "GetItem",
-            json!({"TableName": ""}),
-            vec![too_short(""), outside_the_pattern(""), absent("key")],
-        ),
-        (
             "a single-item write with no item, beside a name outside the pattern",
             "PutItem",
             json!({"TableName": "bad name!"}),
@@ -206,12 +200,28 @@ async fn a_table_name_beside_another_member_is_held_to_the_name_form() {
             vec![too_short("ab"), absent("item")],
         ),
         (
+            // An empty name breaks BOTH rules on an operation whose refusal of that member is
+            // the validator's own: it is shorter than the form's minimum and no expression
+            // admitting a character is satisfied by it.
             "a control-plane update with no capacity figures, beside an empty name",
             "UpdateTable",
             json!({"TableName": "", "ProvisionedThroughput": {}}),
             vec![
                 too_short(""),
                 outside_the_pattern(""),
+                absent("provisionedThroughput.writeCapacityUnits"),
+                absent("provisionedThroughput.readCapacityUnits"),
+            ],
+        ),
+        (
+            // A one-character name is INSIDE the bound the member declares (`@length` min 1)
+            // and below the form's own minimum, so the form answers for it and the pattern it
+            // satisfies states nothing.
+            "a control-plane update with no capacity figures, beside a one-character name",
+            "UpdateTable",
+            json!({"TableName": "a", "ProvisionedThroughput": {}}),
+            vec![
+                too_short("a"),
                 absent("provisionedThroughput.writeCapacityUnits"),
                 absent("provisionedThroughput.readCapacityUnits"),
             ],
@@ -261,10 +271,8 @@ async fn a_table_name_beside_another_member_is_held_to_the_name_form() {
 async fn two_operations_state_the_same_three_members_in_their_own_orders() {
     let router = seeded().await;
 
-    let too_short = "Value '' at 'tableName' failed to satisfy constraint: Member must have \
-                     length greater than or equal to 3";
-    let outside_the_pattern = "Value '' at 'tableName' failed to satisfy constraint: Member \
-                               must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+    let below_the_floor = "Value '' at 'tableName' failed to satisfy constraint: Member must \
+                           have length greater than or equal to 1";
     let absent_key =
         "Value null at 'key' failed to satisfy constraint: Member must not be null".to_string();
     let capacity = "Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: \
@@ -277,8 +285,7 @@ async fn two_operations_state_the_same_three_members_in_their_own_orders() {
             "a keyed read",
             "GetItem",
             vec![
-                too_short.to_string(),
-                outside_the_pattern.to_string(),
+                below_the_floor.to_string(),
                 absent_key.clone(),
                 capacity.to_string(),
             ],
@@ -288,8 +295,7 @@ async fn two_operations_state_the_same_three_members_in_their_own_orders() {
             "UpdateItem",
             vec![
                 capacity.to_string(),
-                too_short.to_string(),
-                outside_the_pattern.to_string(),
+                below_the_floor.to_string(),
                 absent_key.clone(),
             ],
         ),
@@ -311,24 +317,20 @@ async fn two_operations_state_the_same_three_members_in_their_own_orders() {
     }
 }
 
-/// RULE 3: a transactional action list past its cap is refused with the validator's own
-/// member path and the rejected list quoted, while the same member's empty case states the
-/// member and the bound alone.
+/// RULE 3: a transactional action list past its cap is refused with the member named as the
+/// API spells it and nothing of the rejected list echoed, which is what the same member's
+/// empty case states too.
 #[tokio::test]
-async fn a_transactional_action_list_past_its_cap_quotes_what_was_rejected() {
+async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_it() {
     let router = seeded().await;
 
-    let get = |index: usize| json!({"Get": {"TableName": TABLE, "Key": {KEY: {"S": format!("k{index}")}}}});
-    let put = |index: usize| json!({"Put": {"TableName": TABLE, "Item": {KEY: {"S": format!("k{index}")}}}});
-
-    // (case, operation, how many actions, the element the row builds, the object it renders
-    // as). One row of the table below.
+    // (case, operation, how many actions, the element the row builds). One row of the table
+    // below.
     struct Row {
         case: &'static str,
         operation: &'static str,
         count: usize,
         element: fn(usize) -> Value,
-        rendered: &'static str,
     }
 
     let rows: Vec<Row> = vec![
@@ -339,7 +341,6 @@ async fn a_transactional_action_list_past_its_cap_quotes_what_was_rejected() {
             element: |index| {
                 json!({"Get": {"TableName": TABLE, "Key": {KEY: {"S": format!("k{index}")}}}})
             },
-            rendered: "TransactGetItem(get=Get(key={",
         },
         Row {
             case: "a transactional read half again past the cap",
@@ -348,7 +349,6 @@ async fn a_transactional_action_list_past_its_cap_quotes_what_was_rejected() {
             element: |index| {
                 json!({"Get": {"TableName": TABLE, "Key": {KEY: {"S": format!("k{index}")}}}})
             },
-            rendered: "TransactGetItem(get=Get(key={",
         },
         Row {
             case: "a transactional write one past the cap",
@@ -357,7 +357,6 @@ async fn a_transactional_action_list_past_its_cap_quotes_what_was_rejected() {
             element: |index| {
                 json!({"Put": {"TableName": TABLE, "Item": {KEY: {"S": format!("k{index}")}}}})
             },
-            rendered: "TransactWriteItem(conditionCheck=null, put=Put(item={",
         },
     ];
 
@@ -366,32 +365,36 @@ async fn a_transactional_action_list_past_its_cap_quotes_what_was_rejected() {
         operation,
         count,
         element,
-        rendered,
     } in rows
     {
         let actions: Vec<Value> = (0..count).map(element).collect();
         let stated = refusal(&router, case, operation, json!({"TransactItems": actions})).await;
-        let opening = "1 validation error detected: Value '[";
-        let tail = format!(
-            "' at 'transactItems' failed to satisfy constraint: Member must have length less \
-             than or equal to {CAP}"
+        let expected = validation_envelope(&[format!(
+            "Value at 'TransactItems' failed to satisfy constraint: Member must have length \
+             less than or equal to {CAP}"
+        )]);
+        assert_eq!(
+            stated, expected,
+            "case {case:?} ({operation}): expected the member and the bound alone, got {stated:?}"
         );
-        assert!(
-            stated.starts_with(opening) && stated.ends_with(&tail),
-            "case {case:?} ({operation}): expected the message to open {opening:?} and end \
-             {tail:?}, got {stated:?}"
-        );
-        assert!(
-            stated.contains(rendered)
-                && stated.contains(&format!("tableName={TABLE}"))
-                && stated.contains("workloadProfileName=null"),
-            "case {case:?} ({operation}): expected the rejected actions rendered in the \
-             clause, got {stated:?}"
-        );
+        // Nothing of the rejected list: neither an action's frame, nor the table its actions
+        // named, nor a value of any item they carried.
+        for leaked in [
+            "TransactGetItem(",
+            "TransactWriteItem(",
+            "AttributeValue(",
+            TABLE,
+            "k0",
+        ] {
+            assert!(
+                !stated.contains(leaked),
+                "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"
+            );
+        }
     }
 
     // The EMPTY list is the other end of the same bound, and states the member and the bound
-    // alone — nothing of the list, because there was none.
+    // the same way.
     for (case, operation) in [
         ("an empty transactional read", "TransactGetItems"),
         ("an empty transactional write", "TransactWriteItems"),
@@ -410,16 +413,22 @@ async fn a_transactional_action_list_past_its_cap_quotes_what_was_rejected() {
 
     // And AT the cap the transaction is served, which is what makes the rows above about the
     // bound and not an off-by-one.
+    let at_the_cap = |index: usize| {
+        json!({"Put": {"TableName": TABLE, "Item": {KEY: {"S": format!("k{index}")}}}})
+    };
     ok(
         &router,
         "TransactWriteItems",
-        json!({"TransactItems": (0..CAP).map(put).collect::<Vec<Value>>()}),
+        json!({"TransactItems": (0..CAP).map(at_the_cap).collect::<Vec<Value>>()}),
     )
     .await;
+    let read_at_the_cap = |index: usize| {
+        json!({"Get": {"TableName": TABLE, "Key": {KEY: {"S": format!("k{index}")}}}})
+    };
     ok(
         &router,
         "TransactGetItems",
-        json!({"TransactItems": (0..CAP).map(get).collect::<Vec<Value>>()}),
+        json!({"TransactItems": (0..CAP).map(read_at_the_cap).collect::<Vec<Value>>()}),
     )
     .await;
 }
