@@ -977,8 +977,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(environment) = environment {
             // An update that STATES the member replaces the variables the function holds
             // with the ones it names: one naming no variable empties the set, leaving the
-            // function with no environment variable, which every read then reports as no
-            // `Environment` member at all.
+            // function configured with an environment of no variable, which every read then
+            // reports as an `Environment` member whose `Variables` is empty.
             config.environment = Some(environment);
         }
         if let Some(layers) = layers {

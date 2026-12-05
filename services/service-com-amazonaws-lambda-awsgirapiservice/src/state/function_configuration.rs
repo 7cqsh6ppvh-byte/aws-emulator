@@ -44,8 +44,8 @@ pub struct FunctionConfig {
     ///
     /// `None` for a function no call ever stated an `Environment` for, and `Some` for one
     /// that did — holding an EMPTY map when the call named no variable. A read reports the
-    /// variables a function HOLDS, so an empty map and no member at all are reported the
-    /// same way: with no `Environment` member, there being no variable to report.
+    /// environment a function was CONFIGURED with, so `Some` of an empty map is reported as
+    /// an `Environment` member whose `Variables` is empty, and `None` as no member at all.
     pub environment: Option<BTreeMap<String, String>>,
     /// The layer versions this configuration holds, in the order the caller named
     /// them, each resolved against the layer the store holds.

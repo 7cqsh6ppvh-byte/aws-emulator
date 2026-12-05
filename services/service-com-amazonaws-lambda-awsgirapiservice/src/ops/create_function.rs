@@ -951,8 +951,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The configuration carries an environment exactly when the request STATED the
         // member, holding the variables it named — an empty set where it named none, which is
-        // a function holding no environment variable, so every read of it reports the member
-        // the way it reports one for a create that stated no environment at all: not at all.
+        // still a configured environment, so every read of it reports the member with an
+        // empty `Variables`, while a create that stated no environment at all is read back
+        // with no member.
         let environment = requested_environment.map_err(invalid_parameter)?;
         let environment = input.environment.as_ref().map(|_| environment);
 

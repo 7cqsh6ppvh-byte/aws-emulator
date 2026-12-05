@@ -4,17 +4,19 @@
 //! end to end over HTTP.
 //!
 //! RULE: `FunctionConfiguration$Environment` reports "the function's environment variables":
-//! the member carries the variables the function HOLDS, so it is part of every answer about a
-//! function holding at least one of them and part of no answer about a function holding none —
-//! whether because no call ever stated the member, or because a call stated it with no
-//! variable in it, which leaves the function with nothing to report.
+//! the member is the environment a call CONFIGURED, so it is part of every answer about a
+//! function some call stated it for — carrying the variables that function holds, of which
+//! there may be none — and part of no answer about a function no call ever stated it for.
+//! Neither the structure nor its `Variables` map is modelled with a default, so an
+//! environment configured with no variable is reported as an `Environment` whose `Variables`
+//! is empty rather than erased, which is what tells it apart from no environment at all.
 //!
 //! The rows differ along what the rule generalises over: how the create states the member
 //! (absent, present with no member of its own, present with an empty map, present with
 //! variables), which READ answers it (`CreateFunction`'s own answer,
 //! `GetFunctionConfiguration`, `GetFunction`, `ListFunctions`), and — in the second test —
-//! how an update moves the function between the variables it holds and an environment of
-//! none.
+//! how an update moves the function between the sets of variables it holds, the empty set
+//! among them.
 //!
 //! Every row builds its function through the real `CreateFunction` over HTTP and reads it
 //! back through the real reads, so a hardcoded answer fails. The clock-driven
@@ -162,19 +164,24 @@ async fn reported(
 }
 
 #[tokio::test]
-async fn the_environment_a_function_carries_is_reported_and_an_absent_one_is_not() {
+async fn a_configured_environment_is_reported_and_an_unconfigured_one_is_not() {
     // Each row: how the create states the member, and what every read must report for it —
-    // `None` meaning the member is part of no answer. The member reports the variables the
-    // function holds, so a create naming variables is answered with them and one that names
-    // none — whether by stating no member, an empty object or an empty map — is answered with
-    // no member at all.
+    // `None` meaning the member is part of no answer. A create that states the member
+    // configures an environment whatever it names inside it, and the structure's only member
+    // is the map, so stating no member and stating an empty map are one configuration — an
+    // environment of no variable, reported with an empty `Variables`. Only a create that
+    // states no member at all leaves the function with no environment to report.
     let rows: [(&str, Option<Value>, Option<Value>); 4] = [
         ("no Environment member at all", None, None),
-        ("an Environment stating no variables", Some(json!({})), None),
+        (
+            "an Environment stating no variables",
+            Some(json!({})),
+            Some(json!({ VARIABLES: {} })),
+        ),
         (
             "an Environment stating an empty set of variables",
             Some(json!({ VARIABLES: {} })),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
         (
             "an Environment stating variables",
@@ -218,9 +225,9 @@ async fn the_environment_a_function_carries_is_reported_and_an_absent_one_is_not
 #[tokio::test]
 async fn an_update_moves_the_environment_between_the_sets_of_variables_it_holds() {
     // The member reports the variables the function holds NOW: an update that states the
-    // member replaces them with the ones it names — leaving the function with none, and so
-    // nothing to report, where it names none — and one that leaves the member out changes
-    // nothing about them.
+    // member replaces them with the ones it names — leaving the function configured with an
+    // environment of no variable, reported with an empty `Variables`, where it names none —
+    // and one that leaves the member out changes nothing about them.
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let name = "environment-updated";
@@ -235,7 +242,7 @@ async fn an_update_moves_the_environment_between_the_sets_of_variables_it_holds(
         (
             "an update stating an environment with no variables",
             json!({ ENVIRONMENT: { VARIABLES: {} } }),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
         (
             "an update stating variables",
@@ -250,7 +257,7 @@ async fn an_update_moves_the_environment_between_the_sets_of_variables_it_holds(
         (
             "an update emptying the variables again",
             json!({ ENVIRONMENT: { VARIABLES: {} } }),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
         (
             "an update naming variables after the set was emptied",

@@ -1007,15 +1007,17 @@ impl FunctionRecord {
                     .unwrap_or_else(|| version.to_string()),
             ),
             // `FunctionConfiguration$Environment` reports "the function's environment
-            // variables": the member carries the variables the function holds, so it is part
-            // of an answer about a function holding at least one of them and part of no
-            // answer about a function holding none — whether because no call ever stated the
-            // member or because a call stated it with no variable in it, which leaves the
-            // function with an environment of nothing to report.
+            // variables": the member is the ENVIRONMENT the function was configured with, and
+            // the model gives neither that structure nor its `Variables` map a default — so a
+            // function a call configured an environment for carries the member whatever the
+            // map holds, with `Variables` the map itself, empty where the call named no
+            // variable, and a function no call ever configured one for carries no member at
+            // all. That keeps an environment configured with no variable distinguishable from
+            // no environment, which is the difference a client reading a function's current
+            // state to write it back decides on.
             environment: config
                 .environment
                 .as_ref()
-                .filter(|variables| !variables.is_empty())
                 .map(|variables| EnvironmentResponse {
                     variables: Some(
                         variables
