@@ -255,8 +255,11 @@ pub const RESUME_REQUIRES_PAUSED_CLUSTER: &str = "You can only resume a PAUSED C
 /// of the sentence; the cluster the request named and the state it is actually in
 /// are the variable parts a caller needs to decide whether to wait. One function
 /// for every operation whose precondition is just that, so two of them cannot
-/// word it differently; an operation whose recorded refusal says more than this
-/// (the restart, which names the action) keeps its own sentence.
+/// word it differently; an operation whose recorded refusal is worded otherwise
+/// keeps its own sentence — the restart, which names the action
+/// ([`reboot_requires_available_cluster_message`]), and the two audit-logging
+/// configuration changes, which name the change and carry no variable part at
+/// all ([`super::LOGGING_CANNOT_BE_ENABLED_NOW`]).
 pub fn invalid_cluster_state_message(cluster_identifier: &str, status: &str) -> String {
     format!("Cluster {cluster_identifier} is in state {status}; it must be {STATUS_AVAILABLE}.")
 }

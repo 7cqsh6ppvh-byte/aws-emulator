@@ -223,10 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if status != st::STATUS_AVAILABLE {
             return Err(DisableLoggingErrorModeled::InvalidClusterStateFault(
                 InvalidClusterStateFault {
-                    message: Some(st::invalid_cluster_state_message(
-                        &input.cluster_identifier,
-                        &status,
-                    )),
+                    message: Some(st::LOGGING_CANNOT_BE_DISABLED_NOW.to_string()),
                 },
             )
             .into());

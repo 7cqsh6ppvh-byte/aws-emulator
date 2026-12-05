@@ -370,7 +370,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `available`.
 ///
 /// ONE rule, asked twice — before the hop to Amazon S3 and again under the guard
-/// the write takes — so the two passes cannot judge the cluster differently.
+/// the write takes — so the two passes cannot judge the cluster differently. The
+/// state refusal carries this operation's own sentence
+/// ([`crate::state::LOGGING_CANNOT_BE_ENABLED_NOW`]), which names the
+/// configuration change rather than the cluster or the state it is in.
 fn configurable_cluster(
     store: &crate::state::ComAmazonawsRedshiftRedshiftserviceversion20121201State,
     cluster_identifier: &str,
@@ -388,10 +391,7 @@ fn configurable_cluster(
     if status != st::STATUS_AVAILABLE {
         return Err(EnableLoggingErrorModeled::InvalidClusterStateFault(
             InvalidClusterStateFault {
-                message: Some(st::invalid_cluster_state_message(
-                    cluster_identifier,
-                    &status,
-                )),
+                message: Some(st::LOGGING_CANNOT_BE_ENABLED_NOW.to_string()),
             },
         )
         .into());

@@ -36,6 +36,35 @@ pub const LOG_DESTINATION_CLOUDWATCH: &str = "cloudwatch";
 /// [`LOG_DESTINATION_S3`].
 pub const LOG_DESTINATION_S3_TABLE: &str = "s3table";
 
+/// Why audit logging cannot be TURNED ON on a cluster that is not `available`.
+///
+/// Recorded Amazon Redshift wording for `EnableLogging`'s
+/// `InvalidClusterStateFault` (awsQuery code `InvalidClusterState`): fixed text
+/// with no variable part — the refusal names neither the cluster nor the state it
+/// is in, only that the configuration change cannot be made yet and that the
+/// caller should come back for it. Like
+/// [`super::PAUSE_REQUIRES_ACTIVE_CLUSTER`] it covers every state the change
+/// cannot be made from — a cluster still being provisioned, one the service is
+/// already working on, one whose compute is suspended — so a client matching the
+/// text recognises the refusal as the transient one it is whichever of them the
+/// cluster is in, which is exactly what it has to decide in order to retry.
+pub const LOGGING_CANNOT_BE_ENABLED_NOW: &str =
+    "Logging cannot be enabled at this time. Please try again later.";
+
+/// Why audit logging cannot be TURNED OFF on a cluster that is not `available`.
+///
+/// The mirror of [`LOGGING_CANNOT_BE_ENABLED_NOW`], worded the way Amazon
+/// Redshift words that one — the way [`super::RESUME_REQUIRES_PAUSED_CLUSTER`]
+/// mirrors the pause's own sentence: fixed text with no variable part, naming the
+/// configuration change that cannot be made rather than the cluster or the state
+/// it is in. `DisableLogging` "stops logging information, such as queries and
+/// connection attempts, for the specified Amazon Redshift cluster"
+/// (`smithy_query(query="doc", operation="DisableLogging")`), so it is the same
+/// configuration change on the same resource, gated by the same precondition, and
+/// one rule decides how both report it.
+pub const LOGGING_CANNOT_BE_DISABLED_NOW: &str =
+    "Logging cannot be disabled at this time. Please try again later.";
+
 /// What a cluster's audit logging is configured as: exactly the members a
 /// `LoggingStatus` reports, held as this service's own record.
 ///
