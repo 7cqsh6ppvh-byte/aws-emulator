@@ -168,7 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The configuration set a send names is one of the region the request was signed for,
+        // so that region is where its event destinations are resolved, and it is also the
+        // region a destination whose ARN names none is reached in
+        // (`crate::state::request_region`).
+        let region = crate::state::request_region(ctx.parts());
 
         // Every parameter of this request this handler's own validation can reject is read
         // BEFORE anything is refused, and a finding is recorded for each in the order the
@@ -263,50 +267,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-        let mut store = state.lock();
+        // Everything the store decides, with the guard held and nothing awaited: the
+        // publication below reaches other services of this emulator, so it is made once this
+        // store is released.
+        let (message_id, events, destinations, configuration_set_name) = {
+            let mut store = state.lock();
 
-        // AUTHORIZATION: placing a voice call is a resource-scoped action of this API, so
-        // it is decided by the one rule in `types::authorization` — before any id is
-        // minted and before anything is recorded, so an unentitled account cannot place a
-        // call and gets the same refusal whatever numbers or content the request carried.
-        if let Some(denied) = super::types::authorization::resource_scope_denial(&store) {
-            return Err(denied);
-        }
+            // AUTHORIZATION: placing a voice call is a resource-scoped action of this API, so
+            // it is decided by the one rule in `types::authorization` — before any id is
+            // minted and before anything is recorded, so an unentitled account cannot place a
+            // call and gets the same refusal whatever numbers or content the request carried.
+            if let Some(denied) = super::types::authorization::resource_scope_denial(&store) {
+                return Err(denied);
+            }
 
-        // The id is drawn from the system's randomness, so no two accepted messages are
-        // handed the same `MessageId` and no accepted message is handed one that reports
-        // anything about this store (see `mint_message_id`).
-        let message_id = mint_message_id();
+            // The id is drawn from the system's randomness, so no two accepted messages are
+            // handed the same `MessageId` and no accepted message is handed one that reports
+            // anything about this store (see `mint_message_id`).
+            let message_id = mint_message_id();
 
-        // CAP (`MAX_RECORDED_VOICE_MESSAGES`): evict oldest-first BEFORE pushing, so
-        // the log never holds more than the bound. Sending is never refused for it —
-        // AWS caps no account's message count — only the emulator's record is trimmed.
-        let over = (store.sent_messages.len() + 1).saturating_sub(MAX_RECORDED_VOICE_MESSAGES);
-        if over > 0 {
-            store.sent_messages.drain(..over);
-        }
+            // CAP (`MAX_RECORDED_VOICE_MESSAGES`): evict oldest-first BEFORE pushing, so
+            // the log never holds more than the bound. Sending is never refused for it —
+            // AWS caps no account's message count — only the emulator's record is trimmed.
+            let over =
+                (store.sent_messages.len() + 1).saturating_sub(MAX_RECORDED_VOICE_MESSAGES);
+            if over > 0 {
+                store.sent_messages.drain(..over);
+            }
 
-        store.sent_messages.push(crate::state::SentVoiceMessage {
-            message_id: message_id.clone(),
-            configuration_set_name: input.configuration_set_name,
-            caller_id: input.caller_id,
-            destination_phone_number: Some(destination),
-            origination_phone_number: input.origination_phone_number,
-            // The body is recorded member for member — by the one mapping per body shape
-            // in `types::voice_content_records`, which the two shapes carrying the same
-            // three members share — and WHICH of the three bodies the request carried is
-            // recorded here, by that body's own presence: every member of
-            // `CallInstructionsMessageType`, `PlainTextMessageType` and `SSMLMessageType`
-            // is optional, so a body is never collapsed into one of its members: that
-            // would make the body the one-body check above accepted read back as the
-            // no-body request the same check refuses.
-            content: crate::state::VoiceContentRecord {
-                call_instructions: content.call_instructions_message.map(Into::into),
-                plain_text: content.plain_text_message.map(Into::into),
-                ssml: content.ssml_message.map(Into::into),
-            },
-            sent_at: std::time::SystemTime::now(),
-        });
+            let message = crate::state::SentVoiceMessage {
+                message_id: message_id.clone(),
+                configuration_set_name: input.configuration_set_name.clone(),
+                caller_id: input.caller_id,
+                destination_phone_number: Some(destination),
+                origination_phone_number: input.origination_phone_number,
+                // The body is recorded member for member — by the one mapping per body shape
+                // in `types::voice_content_records`, which the two shapes carrying the same
+                // three members share — and WHICH of the three bodies the request carried is
+                // recorded here, by that body's own presence: every member of
+                // `CallInstructionsMessageType`, `PlainTextMessageType` and `SSMLMessageType`
+                // is optional, so a body is never collapsed into one of its members: that
+                // would make the body the one-body check above accepted read back as the
+                // no-body request the same check refuses.
+                content: crate::state::VoiceContentRecord {
+                    call_instructions: content.call_instructions_message.map(Into::into),
+                    plain_text: content.plain_text_message.map(Into::into),
+                    ssml: content.ssml_message.map(Into::into),
+                },
+                sent_at: std::time::SystemTime::now(),
+            };
+
+            // The events the accepted call produces, computed from the send itself
+            // (`crate::state::voice_events`), and the event destinations that are to report
+            // them: the ones the configuration set this send NAMED holds, in the region the
+            // request was signed for. A send naming no set, or one this region holds no set
+            // under, has no subscription to report on and so publishes nothing.
+            let events = crate::state::voice_events::call_events(&message);
+            let destinations: Vec<crate::state::EventDestinationRecord> = input
+                .configuration_set_name
+                .as_deref()
+                .and_then(|name| store.region(&region).configuration_sets.get(name))
+                .map(|set| set.event_destinations.values().cloned().collect())
+                .unwrap_or_default();
+
+            store.sent_messages.push(message);
+            (
+                message_id,
+                events,
+                destinations,
+                input.configuration_set_name.unwrap_or_default(),
+            )
+        };
+
+        // What the call DID is reported on the configuration set's event destinations, which
+        // is this API's only channel for it: each destination the set holds takes the events
+        // its own definition says it reports, at the target its own kind names
+        // (`crate::state::voice_events::publish`). Delivery is best effort and never fails the
+        // send — the call was accepted before any destination was reached.
+        crate::state::voice_events::publish(
+            ctx,
+            &region,
+            &configuration_set_name,
+            &destinations,
+            &events,
+        )
+        .await;
 
         Ok(SendVoiceMessageOutput {
             message_id: Some(message_id),

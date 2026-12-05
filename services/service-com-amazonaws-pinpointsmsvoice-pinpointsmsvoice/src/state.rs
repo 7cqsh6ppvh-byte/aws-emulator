@@ -44,6 +44,11 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+/// What an accepted voice message PUBLISHES about itself: the call events a send reports on
+/// the event destinations of the configuration set it named, and the hand-over each
+/// destination kind takes them through.
+pub mod voice_events;
+
 /// The workspace's one way of telling a continuation token a store ISSUED from one a
 /// caller assembled; re-exported so the listing that mints and verifies tokens names
 /// this module's key rather than reaching across the crate boundary itself.
@@ -199,6 +204,10 @@ impl ConfigurationSet {
 
 /// A stored event destination: the `EventDestinationDefinition` the caller sent, plus
 /// the name it was filed under.
+///
+/// It is a live SUBSCRIPTION, not only a record: `Enabled` and `MatchingEventTypes` decide
+/// which of an accepted call's events this destination is published the records of, and the
+/// three nested destinations name where those records go ([`voice_events`]).
 #[derive(Debug, Clone, Default)]
 pub struct EventDestinationRecord {
     /// The `EventDestinationName` used at create time, reported back as

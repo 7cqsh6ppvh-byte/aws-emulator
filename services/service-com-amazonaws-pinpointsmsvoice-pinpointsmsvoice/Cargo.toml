@@ -29,6 +29,10 @@ uuid = { version = "1", features = ["v4"] }
 # emulated service (here Pinpoint SMS Voice V2), and the workspace's page-token key,
 # which is what tells a `NextToken` this store issued from one a caller assembled.
 service-common = { path = "../common" }
+# The data record an event destination's Amazon Data Firehose delivery stream takes one
+# published voice event as (`state::voice_events`); the client itself is
+# `service_common::firehose_client`.
+aws-sdk-firehose = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
