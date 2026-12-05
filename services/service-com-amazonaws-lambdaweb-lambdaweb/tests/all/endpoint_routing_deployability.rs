@@ -15,7 +15,11 @@
 //! Where an endpoint's `autoDeploymentMode` decides its routing instead, the weights a
 //! request names are not what the endpoint is left serving — the mode routes it onto the
 //! newest revision that BUILT — so there is nothing for the rule to refuse there, which
-//! the create table below pins as well.
+//! the create table below pins as well. What a create asks for through the mode is the
+//! function's LATEST revision, though, since that is the revision the mode promises to
+//! serve: a create that asks for the mode, and a create that names no weights at all and
+//! is given that revision by this service, are both refused the same way while that
+//! revision's build has failed.
 //!
 //! Every request goes over the same router the emulator boots, with Amazon S3 mounted
 //! beside this service on one engine: the revisions whose builds fail here are revisions
@@ -226,6 +230,17 @@ fn not_deployable(revision_id: &str) -> String {
     format!(
         "The revision {revision_id} is in Failed state and cannot be deployed. Only revisions \
          in Active state can be deployed. Create a new revision."
+    )
+}
+
+/// The same refusal, for the revision the SERVICE picked rather than one a weight named:
+/// the function's latest revision, which is how a caller that named no revision at all is
+/// told which one cannot be deployed — the sentence the mode switch on the update path is
+/// refused with.
+fn latest_not_deployable(revision_id: &str) -> String {
+    format!(
+        "The latest revision {revision_id} is in Failed state and cannot be deployed. Only \
+         revisions in Active state can be deployed. Create a new revision."
     )
 }
 
@@ -628,4 +643,279 @@ async fn a_weight_naming_a_revision_that_is_still_building_is_accepted() {
         "the update must store the weights it was given, got {:?}",
         updated.body
     );
+}
+
+/// One row of the latest-revision table: what the create asks for, and the refusal it has
+/// to be answered with — `None` for a row the service accepts, whose endpoint then serves
+/// `serves`.
+struct LatestRow {
+    case: &'static str,
+    /// The `autoDeploymentMode` the request carries, or `None` when it names none — the
+    /// documented default is `Disabled`.
+    mode: Option<&'static str>,
+    /// The `revisionWeights` the request carries, or `None` when it names none, which is
+    /// when this service supplies the function's latest revision for it.
+    weights: Option<Value>,
+    refused: Option<String>,
+    /// The routing an accepted row's endpoint has to serve.
+    serves: Value,
+}
+
+/// RULE: the same rule holds of the routing this SERVICE picks for a create as of the
+/// weights a create names — a create may not leave an endpoint deploying a revision whose
+/// build FAILED. The service picks that routing two ways: a create that names no
+/// `revisionWeights` is given the function's latest revision, and a create that asks for
+/// `autoDeploymentMode: LatestRevision` asks for the revision that mode promises to serve,
+/// which is the latest one too. While the latest revision's build has failed, either is
+/// refused `409 ConflictException` with the sentence naming that revision as the latest
+/// one, nothing is stored, and a create whose own weights name only revisions that built
+/// is still accepted.
+#[tokio::test]
+async fn a_create_is_refused_while_the_latest_revision_it_would_deploy_failed_to_build() {
+    let emulator = Emulator::with_object_store();
+    create_bucket(&emulator).await;
+    stage_object(&emulator, SERVING_PACKAGE, serving_application()).await;
+    stage_object(&emulator, BROKEN_PACKAGE, b"not a zip archive".to_vec()).await;
+
+    let name = "create-latest-routing";
+    let built = create_function(&emulator, name).await;
+    assert_eq!(
+        poll_until_settled(&emulator, name, &built).await,
+        "Active",
+        "{name}/{built}: the initial revision has to build"
+    );
+    // The function's LATEST revision is one whose build failed, while an older revision
+    // has built: nothing moves a revision out of `Failed` again, so the routing the
+    // service itself would pick for a new endpoint is one that endpoint could never serve.
+    let failed = settled_revision(&emulator, name, BROKEN_PACKAGE, "Failed").await;
+
+    // The rows differ along what the rule generalises over: how the create reaches that
+    // revision (through the mode, through the default this service supplies, or through a
+    // weight of its own), whether the mode is named at all, and which revisions the
+    // weights name.
+    let rows: Vec<LatestRow> = vec![
+        LatestRow {
+            case: "the mode asked for, no weights named",
+            mode: Some("LatestRevision"),
+            weights: None,
+            refused: Some(latest_not_deployable(&failed)),
+            serves: Value::Null,
+        },
+        LatestRow {
+            case: "the mode asked for, the weights naming only the revision that built",
+            mode: Some("LatestRevision"),
+            weights: Some(weights(&[(&built, 100)])),
+            refused: Some(latest_not_deployable(&failed)),
+            serves: Value::Null,
+        },
+        LatestRow {
+            case: "the mode asked for, the weights naming the failed revision too",
+            mode: Some("LatestRevision"),
+            weights: Some(weights(&[(&built, 60), (&failed, 40)])),
+            refused: Some(latest_not_deployable(&failed)),
+            serves: Value::Null,
+        },
+        LatestRow {
+            case: "no mode named, no weights named",
+            mode: None,
+            weights: None,
+            refused: Some(latest_not_deployable(&failed)),
+            serves: Value::Null,
+        },
+        LatestRow {
+            case: "the mode off, no weights named",
+            mode: Some("Disabled"),
+            weights: None,
+            refused: Some(latest_not_deployable(&failed)),
+            serves: Value::Null,
+        },
+        LatestRow {
+            // The noun follows how the request reached the revision: a weight names it
+            // directly, so the refusal names it as a revision rather than as the latest.
+            case: "the mode off, the weights naming the failed revision",
+            mode: Some("Disabled"),
+            weights: Some(weights(&[(&failed, 100)])),
+            refused: Some(not_deployable(&failed)),
+            serves: Value::Null,
+        },
+        LatestRow {
+            case: "the mode off, the weights naming only the revision that built",
+            mode: Some("Disabled"),
+            weights: Some(weights(&[(&built, 100)])),
+            refused: None,
+            serves: weights(&[(&built, 100)]),
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let endpoint_name = format!("latest-{index}");
+        let mut body = json!({
+            "endpointName": endpoint_name,
+            "endpointType": "HomeRegion",
+            "authType": "ApplicationManaged",
+        });
+        if let Some(mode) = row.mode {
+            body["autoDeploymentMode"] = json!(mode);
+        }
+        if let Some(weights) = &row.weights {
+            body["revisionWeights"] = weights.clone();
+        }
+        let reply = create_endpoint(&emulator, name, body).await;
+        let Some(message) = &row.refused else {
+            assert_eq!(
+                reply.status, 202,
+                "case {case:?}: expected 202, got {} with {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                weights_of(&reply.body),
+                row.serves,
+                "case {case:?}: expected the create to report {:?}, got {:?}",
+                row.serves,
+                reply.body
+            );
+            let read = read_endpoint(&emulator, name, &endpoint_name).await;
+            assert_eq!(
+                weights_of(&read.body),
+                row.serves,
+                "case {case:?}: expected the stored endpoint to serve {:?}, got {:?}",
+                row.serves,
+                read.body
+            );
+            continue;
+        };
+        assert_eq!(
+            reply.status, 409,
+            "case {case:?}: expected 409, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error(),
+            "ConflictException",
+            "case {case:?}: expected ConflictException, got {:?}",
+            reply.body
+        );
+        assert_eq!(
+            reply.string("message").as_ref(),
+            Some(message),
+            "case {case:?}: expected the message {message:?}, got {:?}",
+            reply.body
+        );
+        // A refused create stores nothing: there is no endpoint under the name it asked
+        // for.
+        let read = read_endpoint(&emulator, name, &endpoint_name).await;
+        assert_eq!(
+            read.status, 404,
+            "case {case:?}: a refused create must store no endpoint, got {} with {:?}",
+            read.status, read.body
+        );
+    }
+
+    // The remedy the refusal states — "Create a new revision." — taken: once a newer
+    // revision has BUILT it is the function's latest revision, and the very create that
+    // was refused is accepted and serves it.
+    let newer = settled_revision(&emulator, name, SERVING_PACKAGE, "Active").await;
+    for (case, mode) in [
+        ("the mode asked for", Some("LatestRevision")),
+        ("no mode named", None),
+    ] {
+        let endpoint_name = format!("remedied-{}", mode.unwrap_or("default"));
+        let mut body = json!({
+            "endpointName": endpoint_name,
+            "endpointType": "HomeRegion",
+            "authType": "ApplicationManaged",
+        });
+        if let Some(mode) = mode {
+            body["autoDeploymentMode"] = json!(mode);
+        }
+        let accepted = create_endpoint(&emulator, name, body).await;
+        assert_eq!(
+            accepted.status, 202,
+            "case {case:?}: expected 202 once a newer revision built, got {} with {:?}",
+            accepted.status, accepted.body
+        );
+        let expected = weights(&[(&newer, 100)]);
+        assert_eq!(
+            weights_of(&accepted.body),
+            expected,
+            "case {case:?}: expected the create to report {expected:?}, got {:?}",
+            accepted.body
+        );
+        let read = read_endpoint(&emulator, name, &endpoint_name).await;
+        assert_eq!(
+            weights_of(&read.body),
+            expected,
+            "case {case:?}: expected the stored endpoint to serve {expected:?}, got {:?}",
+            read.body
+        );
+    }
+}
+
+/// RULE, for the state the clock still moves: `Pending` is not terminal, so a create the
+/// service picks the latest revision for is accepted while that revision is still
+/// BUILDING — the endpoint is published serving the newest revision that has built so far,
+/// and the auto-deployment mode moves it onto the building one once that revision is ready.
+#[tokio::test]
+async fn a_create_in_the_auto_deployment_mode_is_accepted_while_the_latest_revision_builds() {
+    let emulator = Emulator::with_object_store();
+    create_bucket(&emulator).await;
+    stage_object(&emulator, SERVING_PACKAGE, serving_application()).await;
+
+    let name = "create-latest-building";
+    let built = create_function(&emulator, name).await;
+    assert_eq!(
+        poll_until_settled(&emulator, name, &built).await,
+        "Active",
+        "{name}/{built}: the initial revision has to build"
+    );
+    // Deliberately NOT settled: the function's latest revision is one the clock is still
+    // working on, which is no conflict — it is becoming ready.
+    let building = create_revision(&emulator, name, SERVING_PACKAGE).await;
+
+    let endpoint_name = "building-latest";
+    let created = create_endpoint(
+        &emulator,
+        name,
+        json!({
+            "endpointName": endpoint_name,
+            "endpointType": "HomeRegion",
+            "authType": "ApplicationManaged",
+            "autoDeploymentMode": "LatestRevision",
+        }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 202,
+        "a create in the mode while the latest revision builds expected 202, got {} with {:?}",
+        created.status, created.body
+    );
+    // Whichever side of that build's end the create landed on, it serves a revision that
+    // HAS built: the older one while the newest is still building, the newest once it is.
+    let serving_built = weights(&[(&built, 100)]);
+    let serving_newest = weights(&[(&building, 100)]);
+    let reported = weights_of(&created.body);
+    assert!(
+        reported == serving_built || reported == serving_newest,
+        "the create must serve a revision that built, expected {serving_built:?} or \
+         {serving_newest:?}, got {reported:?}"
+    );
+
+    // And the switch the mode owes: the endpoint ends up serving the revision that was
+    // still building when it was created. Waiting for the CONDITION, with a deadline far
+    // longer than the service's own span.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let read = read_endpoint(&emulator, name, endpoint_name).await;
+        if weights_of(&read.body) == serving_newest {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the endpoint never moved onto the revision that was building, expected \
+             {serving_newest:?}, last read {:?}",
+            read.body
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }

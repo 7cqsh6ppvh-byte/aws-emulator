@@ -1660,10 +1660,12 @@ async fn a_create_stores_the_routing_its_auto_deployment_mode_serves() {
     }
 }
 
-/// RULE, where the newest revision is not one an endpoint can serve: only a revision the
-/// service reports `Active` is "ready to serve traffic", so a create in the
+/// RULE, where a revision of the function is not one an endpoint can serve: only a
+/// revision the service reports `Active` is "ready to serve traffic", so a create in the
 /// `LatestRevision` mode stores the newest revision that BUILT — never one whose build
-/// failed, even when the create's own weights named it.
+/// failed, even when the create's own weights named it. (Where it is the function's LATEST
+/// revision whose build failed, the create itself is refused: the mode has nothing it may
+/// deploy, which `endpoint_routing_deployability` pins.)
 #[tokio::test]
 async fn a_create_in_the_auto_deployment_mode_never_routes_onto_a_failed_revision() {
     let emulator = Emulator::with_object_store();
@@ -1677,17 +1679,22 @@ async fn a_create_in_the_auto_deployment_mode_never_routes_onto_a_failed_revisio
     stage_object(&emulator, BROKEN_PACKAGE, b"not a zip archive".to_vec()).await;
 
     let name = "create-auto-deployment-mode-failed";
-    // The newest revision's build fails, so the newest revision that BUILT is the older
-    // one — the only revision an endpoint of this function can serve.
-    let revisions =
-        function_with_settled_revisions(&emulator, name, &[(BROKEN_PACKAGE, "Failed")]).await;
+    // Three revisions: one that built, one whose build FAILED behind it, and a newest one
+    // that built — the newest revision that BUILT, and the only routing an endpoint of
+    // this function in the mode is left serving.
+    let revisions = function_with_settled_revisions(
+        &emulator,
+        name,
+        &[(BROKEN_PACKAGE, "Failed"), (BUILT_PACKAGE, "Active")],
+    )
+    .await;
 
     // (case, the weights the create names, the routing the endpoint has to serve)
     let rows: [(&str, Value, Value); 3] = [
         (
             "the weights name the revision whose build failed",
             json!([{ "revisionId": revisions[1], "weight": 100 }]),
-            json!([{ "revisionId": revisions[0], "weight": 100 }]),
+            json!([{ "revisionId": revisions[2], "weight": 100 }]),
         ),
         (
             "the weights split across the built and the failed revision",
@@ -1695,12 +1702,12 @@ async fn a_create_in_the_auto_deployment_mode_never_routes_onto_a_failed_revisio
                 { "revisionId": revisions[0], "weight": 80 },
                 { "revisionId": revisions[1], "weight": 20 },
             ]),
-            json!([{ "revisionId": revisions[0], "weight": 100 }]),
+            json!([{ "revisionId": revisions[2], "weight": 100 }]),
         ),
         (
             "the weights name only the revision that built",
             json!([{ "revisionId": revisions[0], "weight": 100 }]),
-            json!([{ "revisionId": revisions[0], "weight": 100 }]),
+            json!([{ "revisionId": revisions[2], "weight": 100 }]),
         ),
     ];
 

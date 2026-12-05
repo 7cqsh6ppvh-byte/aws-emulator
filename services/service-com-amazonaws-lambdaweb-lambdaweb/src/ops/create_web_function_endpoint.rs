@@ -16,10 +16,13 @@
 //! built, and that routing is settled where the endpoint is WRITTEN
 //! ([`crate::state::ComAmazonawsLambdawebLambdawebState::add_endpoint`]) rather than at
 //! whatever call comes next — so the `revisionWeights` this create reports are the ones
-//! every later reader of the same endpoint reports. Where the weights the request names
-//! are the routing the endpoint is left serving, they have to be ones it can serve: a
-//! weight naming a revision whose build failed is refused
-//! ([`crate::state::undeployable_weight_conflict`]).
+//! every later reader of the same endpoint reports. Whatever the create leaves the
+//! endpoint deploying has to be something it can serve, so a create is refused where that
+//! is a revision whose build FAILED: a weight the request names
+//! ([`crate::state::undeployable_weight_conflict`]), the function's latest revision where
+//! the request names no weights, or that same latest revision where the request asks for
+//! the auto-deployment mode, whose promise is to serve it
+//! ([`crate::state::undeployable_latest_revision_conflict`]).
 //!
 //! ## Shape of an operation
 //!
@@ -302,10 +305,13 @@ fn refuse_if_at_the_quota(
 /// `revisionWeights` is optional on the request and `@required` with at least one
 /// entry on every endpoint this service reports, so an endpoint created without one
 /// serves the function's newest revision with all of the traffic — the same revision
-/// `CreateWebFunction`'s initial endpoint is pointed at, and the one an
-/// `autoDeploymentMode` of `LatestRevision` would move it onto anyway. A function
-/// with no revisions at all has nothing for an endpoint to route to, so the request
-/// has to name the weights and cannot.
+/// `CreateWebFunction`'s initial endpoint is pointed at. That default is the revision
+/// `latestRevisionId` names WHATEVER state its build is in, which is not the revision an
+/// `autoDeploymentMode` of `LatestRevision` follows (that is the newest one that BUILT),
+/// so the routing it leaves the endpoint serving is held to the same deployability rule a
+/// weight the request names is held to — see [`decide`], which refuses a default naming a
+/// revision whose build failed. A function with no revisions at all has nothing for an
+/// endpoint to route to, so the request has to name the weights and cannot.
 ///
 /// A named revision has to be one of the function's own: an endpoint "maps a
 /// revision to a weight", so a weight naming no stored revision names nothing. The
@@ -381,19 +387,33 @@ fn decide(
     refuse_if_at_the_quota(function)?;
     let revision_weights = revision_weights_for(function, input.revision_weights.as_deref())?;
     // The routing the new endpoint is left serving has to be one it can serve: only a
-    // revision the service reports `Active` is ready to serve traffic, so a weight naming
-    // a revision whose build FAILED is refused with the same conflict a switch onto such a
-    // revision is. Where the endpoint's auto-deployment mode decides the routing instead,
-    // the weights the request named are not what the endpoint is left serving, so there is
-    // nothing for the rule to refuse.
+    // revision the service reports `Active` is ready to serve traffic and a FAILED build is
+    // terminal, so a create that would leave the endpoint deploying such a revision is
+    // refused with the same conflict whichever way the request reaches it.
     let mode = input
         .auto_deployment_mode
         .as_deref()
         .unwrap_or(crate::state::DEFAULT_AUTO_DEPLOYMENT_MODE);
+    // Creating the endpoint IN the auto-deployment mode deploys the function's LATEST
+    // revision — the revision that mode promises to serve — so the create is refused while
+    // that revision's build has failed, exactly as the switch into the mode is on the
+    // update path ([`crate::state::undeployable_latest_revision_conflict`]).
+    if mode == crate::state::AUTO_DEPLOYMENT_MODE_LATEST_REVISION {
+        if let Some(message) = crate::state::undeployable_latest_revision_conflict(function) {
+            return Err(conflict(message));
+        }
+    }
+    // Where the endpoint's auto-deployment mode decides the routing instead, the weights
+    // the request named are not what the endpoint is left serving, so there is nothing
+    // further for the rule to refuse. Otherwise they are — and where the request named
+    // none, the routing is the latest revision this service supplied for it, which the
+    // refusal names as the revision the service picked rather than one a weight named.
     if !crate::state::routing_follows_the_mode(function, mode) {
-        if let Some(message) =
-            crate::state::undeployable_weight_conflict(function, &revision_weights)
-        {
+        let problem = match input.revision_weights.as_deref() {
+            Some(requested) => crate::state::undeployable_weight_conflict(function, requested),
+            None => crate::state::undeployable_latest_revision_conflict(function),
+        };
+        if let Some(message) = problem {
             return Err(conflict(message));
         }
     }

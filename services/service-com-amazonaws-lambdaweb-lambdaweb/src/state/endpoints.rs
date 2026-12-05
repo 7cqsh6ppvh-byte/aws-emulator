@@ -606,6 +606,32 @@ pub fn undeployable_weight_conflict(
     })
 }
 
+/// Why `function`'s LATEST revision is not one a write may leave an endpoint deploying,
+/// or `None` when it is. The caller answers `Some` with the modelled `ConflictException`,
+/// exactly as it answers [`undeployable_weight_conflict`].
+///
+/// Two things a write asks for deploy that revision without any `revisionWeights` list
+/// naming it: a write that names no weights at all, for which this service supplies the
+/// function's newest revision, and a write that asks for
+/// [`AUTO_DEPLOYMENT_MODE_LATEST_REVISION`], whose endpoint the mode promises to serve the
+/// newest revision on. Neither can be honoured while that revision's build has FAILED —
+/// nothing moves a revision out of `Failed` again, so the endpoint would be left deploying
+/// a revision that can never take traffic.
+///
+/// A revision that is still BUILDING is not refused here, for the reason
+/// [`undeployable_weight_conflict`] states: the clock moves that revision on by itself, so
+/// the endpoint is routed onto it once it is ready.
+///
+/// The refusal names the revision the way the request reached it — the "latest revision",
+/// the one the SERVICE picked rather than one a weight named — through the wording every
+/// path that refuses a deployment of a revision that cannot take traffic shares
+/// ([`not_deployable_message`]).
+pub fn undeployable_latest_revision_conflict(function: &WebFunction) -> Option<String> {
+    let newest = function.latest_revision()?;
+    (newest.state == RevisionState::Failed)
+        .then(|| not_deployable_message("latest revision", newest))
+}
+
 /// Whether an endpoint of `function` stored in `auto_deployment_mode` has its routing
 /// decided by that MODE rather than by the `revisionWeights` a write names.
 ///
