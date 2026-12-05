@@ -60,8 +60,14 @@ const SETTLED_READS: usize = 64;
 
 /// The principal EventBridge invokes a resource-policy-governed target as, and the action
 /// such an invocation performs.
-const EVENTS_PRINCIPAL: &str = "events.amazonaws.com";
-const INVOKE_ACTION: &str = "lambda:InvokeFunction";
+///
+/// `pub(crate)` with the harness below: the sibling suite
+/// [`super::event_bridge_withheld_lambda_target_deliveries`] reads the other half of this
+/// pipeline — the deliveries a target's own document or a rule's pattern WITHHOLDS — and
+/// drives this harness rather than a second copy of it, so the two cannot drift on what they
+/// set up.
+pub(crate) const EVENTS_PRINCIPAL: &str = "events.amazonaws.com";
+pub(crate) const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 
 /// The module and attribute the deployment package carries its handler as.
 const HANDLER: &str = "lambda_function.lambda_handler";
@@ -150,13 +156,13 @@ const ROWS: &[Row] = &[
 
 /// The emulator under test: the six services this pipeline needs on ONE engine, the shape
 /// `core/router/src/lib.rs` mounts every service in.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
     engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These cases exercise handler behaviour, not SigV4: the credential scope is all the
@@ -231,18 +237,24 @@ impl Emulator {
         parsed
     }
 
-    async fn events(&self, case: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn events(&self, case: &str, operation: &str, body: &Value) -> Value {
         self.rpc(case, "events", "AWSEvents", "1.1", operation, body)
             .await
     }
 
-    async fn sqs(&self, case: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn sqs(&self, case: &str, operation: &str, body: &Value) -> Value {
         self.rpc(case, "sqs", "AmazonSQS", "1.0", operation, body)
             .await
     }
 
     /// One call on this service's restJson1 surface that must be served.
-    async fn ses(&self, case: &str, method: &str, path: &str, body: Option<Value>) -> Value {
+    pub(crate) async fn ses(
+        &self,
+        case: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Value {
         let payload = match &body {
             Some(value) => bytes::Bytes::from(value.to_string()),
             None => bytes::Bytes::new(),
@@ -264,7 +276,7 @@ impl Emulator {
     }
 
     /// One Lambda restJson1 call, as its status and parsed body.
-    async fn lambda(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn lambda(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
         let payload = if body.is_null() {
             bytes::Bytes::new()
         } else {
@@ -282,7 +294,7 @@ impl Emulator {
     }
 
     /// One awsQuery call to IAM that must be served.
-    async fn iam(&self, case: &str, action: &str, params: &[(&str, String)]) {
+    pub(crate) async fn iam(&self, case: &str, action: &str, params: &[(&str, String)]) {
         let mut body = format!("Action={action}&Version=2010-05-08");
         for (name, value) in params {
             body.push('&');
@@ -308,7 +320,7 @@ impl Emulator {
     }
 
     /// The account with a verified sending domain, so every send below is authorised.
-    async fn given_verified_sender(&self, case: &str) {
+    pub(crate) async fn given_verified_sender(&self, case: &str) {
         self.ses(
             case,
             "POST",
@@ -331,7 +343,7 @@ impl Emulator {
 
     /// A configuration set whose one event destination publishes the events of this send onto
     /// the account's default bus, for the event types `matching` names.
-    async fn given_destination(&self, case: &str, set: &str, matching: &[&str]) {
+    pub(crate) async fn given_destination(&self, case: &str, set: &str, matching: &[&str]) {
         self.ses(
             case,
             "POST",
@@ -357,7 +369,7 @@ impl Emulator {
 
     /// The relay queue the handler sends what it was invoked with onto; answers its url and
     /// ARN.
-    async fn given_relay_queue(&self, case: &str, name: &str) -> (String, String) {
+    pub(crate) async fn given_relay_queue(&self, case: &str, name: &str) -> (String, String) {
         let created = self.sqs(case, "CreateQueue", &json!({"QueueName": name})).await;
         let url = created["QueueUrl"]
             .as_str()
@@ -381,7 +393,12 @@ impl Emulator {
 
     /// The execution role the function runs as: trusted by Lambda, and carrying the one grant
     /// the handler's own call needs. Answers the role's ARN.
-    async fn given_execution_role(&self, case: &str, name: &str, queue_arn: &str) -> String {
+    pub(crate) async fn given_execution_role(
+        &self,
+        case: &str,
+        name: &str,
+        queue_arn: &str,
+    ) -> String {
         let trust = json!({
             "Version": "2012-10-17",
             "Statement": [{
@@ -422,13 +439,15 @@ impl Emulator {
         format!("arn:aws:iam::{}:role/{name}", account())
     }
 
-    /// The function the rule targets, past the transition its creation armed; answers its ARN.
-    async fn given_function(
+    /// The function the rule targets, running the handler `source`, past the transition its
+    /// creation armed; answers its ARN.
+    pub(crate) async fn given_function(
         &self,
         case: &str,
         name: &str,
         role_arn: &str,
         relay_url: &str,
+        source: &str,
     ) -> String {
         let (status, created) = self
             .lambda(
@@ -441,7 +460,7 @@ impl Emulator {
                     "Handler": HANDLER,
                     "Timeout": FUNCTION_TIMEOUT,
                     "Environment": {"Variables": {"RELAY_QUEUE_URL": relay_url}},
-                    "Code": {"ZipFile": package()},
+                    "Code": {"ZipFile": package(source)},
                 }),
             )
             .await;
@@ -495,18 +514,30 @@ impl Emulator {
     }
 
     /// A rule of the default bus whose `EventPattern` is `pattern`, with `function_arn` as its
-    /// one target.
-    async fn given_rule(&self, case: &str, name: &str, pattern: &Value, function_arn: &str) {
-        self.events(
-            case,
-            "PutRule",
-            &json!({
-                "Name": name,
-                "EventPattern": pattern.to_string(),
-                "State": "ENABLED",
-            }),
-        )
-        .await;
+    /// one target; answers the ARN the rule was created under, which is the resource a grant
+    /// on its target is scoped to.
+    pub(crate) async fn given_rule(
+        &self,
+        case: &str,
+        name: &str,
+        pattern: &Value,
+        function_arn: &str,
+    ) -> String {
+        let created = self
+            .events(
+                case,
+                "PutRule",
+                &json!({
+                    "Name": name,
+                    "EventPattern": pattern.to_string(),
+                    "State": "ENABLED",
+                }),
+            )
+            .await;
+        let rule_arn = created["RuleArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: PutRule reported no RuleArn: {created}"))
+            .to_string();
         let answered = self
             .events(
                 case,
@@ -519,10 +550,11 @@ impl Emulator {
             json!(0),
             "case {case:?}: PutTargets reported a failed entry: {answered}"
         );
+        rule_arn
     }
 
     /// `SendEmail` through `set` to `recipient`, answering the `MessageId` it minted.
-    async fn send(&self, case: &str, set: &str, recipient: &str) -> String {
+    pub(crate) async fn send(&self, case: &str, set: &str, recipient: &str) -> String {
         let answered = self
             .ses(
                 case,
@@ -555,7 +587,7 @@ impl Emulator {
     /// A message a client has read and acted on is deleted — otherwise the queue hands it back
     /// once its visibility timeout runs out, and a later read of the same queue cannot tell a
     /// redelivery of what was already observed from a fresh invocation of the function.
-    async fn relayed(&self, case: &str, url: &str) -> Vec<Value> {
+    pub(crate) async fn relayed(&self, case: &str, url: &str) -> Vec<Value> {
         let answered = self
             .sqs(
                 case,
@@ -618,10 +650,9 @@ fn form_encode(value: &str) -> String {
     encoded
 }
 
-/// A .zip deployment package holding the handler above as `lambda_function.py`, written in
-/// memory the way a caller uploads one and base64-encoded as `FunctionCode$ZipFile` carries
-/// it.
-fn package() -> String {
+/// A .zip deployment package holding `source` as `lambda_function.py`, written in memory the
+/// way a caller uploads one and base64-encoded as `FunctionCode$ZipFile` carries it.
+pub(crate) fn package(source: &str) -> String {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
@@ -630,7 +661,7 @@ fn package() -> String {
             .start_file("lambda_function.py", options)
             .expect("the entry starts");
         writer
-            .write_all(RELAY_SOURCE.as_bytes())
+            .write_all(source.as_bytes())
             .expect("the entry's bytes");
         writer.finish().expect("a finished archive");
     }
@@ -799,7 +830,13 @@ async fn given_relay(case: &str, emulator: &Emulator, rules: &[(&str, Value)]) -
         .given_execution_role(case, "ses-event-relay-role", &relay_arn)
         .await;
     let function_arn = emulator
-        .given_function(case, "ses-event-relay-fn", &role_arn, &relay_url)
+        .given_function(
+            case,
+            "ses-event-relay-fn",
+            &role_arn,
+            &relay_url,
+            RELAY_SOURCE,
+        )
         .await;
     emulator.given_invoke_grant(case, "ses-event-relay-fn").await;
     for (name, pattern) in rules {
@@ -812,7 +849,7 @@ async fn given_relay(case: &str, emulator: &Emulator, rules: &[(&str, Value)]) -
 
 /// The `EventPattern` of a rule over ONE email event: this service's source and that event's
 /// own documented `detail-type`.
-fn one_email_event(detail_type: &str) -> Value {
+pub(crate) fn one_email_event(detail_type: &str) -> Value {
     json!({"source": [SES_EVENT_SOURCE], "detail-type": [detail_type]})
 }
 
