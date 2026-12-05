@@ -7,11 +7,11 @@
 //!
 //! Every rate within the account's range for the limit — at least the rate the
 //! category includes at no additional cost, at most the account's maximum — is
-//! stored and echoed back, except the rate the limit is ALREADY ENFORCED at:
-//! asking for that one adjusts nothing and is refused as a bad parameter,
-//! whether an earlier adjustment put the limit there or the category includes
-//! that rate. A refused request stores nothing, so the limit a
-//! later read reports is the one that was already in force.
+//! stored and echoed back, including the rate the limit is already enforced at:
+//! asking for that one leaves the limit at that rate, so re-applying the rate a
+//! read just reported is an accepted write. Only a rate outside the range is
+//! refused, and a refused request stores nothing, so the limit a later read
+//! reports is the one that was already in force.
 //!
 //! ## Shape of an operation
 //!
@@ -213,13 +213,11 @@ fn invalid_definition(failure: crate::state::LimitLookupFailure) -> UpdateProvis
 /// request exceeded your account's service quota. To increase your limit, use
 /// or submit a Service Quotas increase request" (this service's model).
 ///
-/// The other two are malformed PARAMETERS — `InvalidParameterException`,
+/// The other is a malformed PARAMETER — `InvalidParameterException`,
 /// "thrown when the Amazon Cognito service encounters an invalid parameter"
 /// (this service's model) — and nothing about the account: a rate below the
 /// rate the limit includes is under the bottom of the range this operation
-/// accepts, and a rate equal to the one the limit is already enforced at asks
-/// this operation to set the provisioned limit to the rate it is already set
-/// to, which adjusts nothing.
+/// accepts.
 fn refused(refusal: crate::state::RateRefusal) -> UpdateProvisionedLimitError {
     use crate::state::RateRefusal;
     let message = Some(refusal.message());
@@ -229,7 +227,7 @@ fn refused(refusal: crate::state::RateRefusal) -> UpdateProvisionedLimitError {
                 ServiceQuotaExceededException { message },
             )
         }
-        RateRefusal::AlreadyInForce | RateRefusal::BelowFreeRate { .. } => {
+        RateRefusal::BelowFreeRate { .. } => {
             UpdateProvisionedLimitErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message,

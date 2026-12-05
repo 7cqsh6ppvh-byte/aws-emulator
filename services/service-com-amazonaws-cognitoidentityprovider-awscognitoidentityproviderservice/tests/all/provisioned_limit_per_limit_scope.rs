@@ -13,10 +13,9 @@
 //! THAT limit: the rate the account has provisioned, the Service Quotas ceiling
 //! the rate is measured against, and the rate the limit reports in force. A rate
 //! inside the range of the limit the request identifies is stored there, whatever
-//! the account has provisioned for its other limits; the one rate the operation
-//! refuses as adjusting nothing is the rate THAT limit is enforced at, so
-//! provisioning one limit neither blocks nor opens a write of another; and a
-//! refusal stores nothing anywhere.
+//! the account has provisioned for its other limits — the rate THAT limit is
+//! already enforced at included, so provisioning one limit neither blocks nor
+//! opens a write of another; and a refusal stores nothing anywhere.
 //!
 //! That scope is what the suites beside this one do not measure: each of them
 //! drives ONE limit per account, so none of them says whether writing one limit
@@ -26,9 +25,9 @@
 //!
 //! The rows span what the rule generalises over: the limit (every API category
 //! this account holds, whose included rates differ), how many OTHER limits of the
-//! same account were provisioned before it, which refusal is drawn (the rate the
-//! limit already holds, a rate past its ceiling, a rate below the rate it
-//! includes), and which limit a granted Service Quotas increase was granted for.
+//! same account were provisioned before it, which refusal is drawn (a rate past
+//! its ceiling, a rate below the rate it includes), and which limit a granted
+//! Service Quotas increase was granted for.
 //! Every row reads EVERY limit of the account back, so a write or a refusal that
 //! reached the wrong limit is named by the case it broke.
 //!
@@ -43,12 +42,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_stored, granted_increase, provision, rate_in_force, read_back, rendered,
-    router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    assert_reapplied, assert_stored, granted_increase, provision, rate_in_force, read_back,
+    rendered, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
-use super::provisioned_limits::{
-    above_ceiling_message, already_in_force_message, below_included_message,
-};
+use super::provisioned_limits::{above_ceiling_message, below_included_message};
 
 /// The rates this account has provisioned, limit by limit: a limit absent from
 /// the list has been provisioned nothing, so it stands at the rate it includes.
@@ -78,9 +75,9 @@ async fn assert_account(router: &MultiServiceRouter, case: &str, provisioned: &[
 #[tokio::test]
 async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() {
     // The apply a client reconciling the whole account runs: for each limit in
-    // turn, read it and write back exactly the rate the read reported. The rate
-    // this operation refuses is the one the limit the request identifies is
-    // enforced at, so each limit answers for its own rate however many other
+    // turn, read it and write back exactly the rate the read reported. The write
+    // lands on the limit the request identifies, so each limit answers for its
+    // own rate however many other
     // limits of this one account already hold one — the rows differ along how
     // many other limits have already been written when the write goes in.
     let (router, engine) = router_and_engine();
@@ -118,23 +115,13 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
         );
 
         // The write the read's own answer asks for. It is the rate THIS limit is
-        // enforced at, so it adjusts nothing — and the refusal belongs to this
-        // limit alone, storing nothing anywhere, however many other limits
-        // already hold a rate.
-        let (status, payload) = provision(&router, category.name, observed).await;
-        assert_eq!(
-            (
-                status,
-                error_code(&payload),
-                error_message(&payload).to_string()
-            ),
-            (400, "InvalidParameterException", already_in_force_message()),
-            "case {case:?}: writing back the rate this limit is enforced at adjusts nothing, got \
-             {status} with {payload}"
-        );
+        // enforced at, so it leaves this limit exactly where it stood — and it
+        // reaches this limit alone, moving no other limit's rate, however many
+        // others already hold one.
+        assert_reapplied(&router, &case, category, observed, &reported).await;
         assert_account(
             &router,
-            &format!("{case} (after the write-back was refused)"),
+            &format!("{case} (after the write-back was accepted)"),
             &provisioned,
         )
         .await;
@@ -165,11 +152,12 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
 
 #[tokio::test]
 async fn a_refusal_on_one_limit_leaves_every_limit_of_the_account_where_it_stood() {
-    // One account holding every one of its limits, so each refusal below is
-    // measured against a state every other limit also has a rate in. The rows are
-    // every refusal this operation makes — the rate the limit already holds, a
-    // rate past its ceiling and a rate below the rate it includes — crossed with
-    // every limit, and each one is followed by a read of the whole account.
+    // One account holding every one of its limits, so each call below is
+    // measured against a state every other limit also has a rate in. Each limit
+    // is first asked for the rate it already holds, which is accepted, and then
+    // for every refusal this operation makes — a rate past a limit's ceiling and
+    // a rate below the rate it includes — and each call is followed by a read of
+    // the whole account.
     let (router, engine) = router_and_engine();
     // Each limit is left holding a rate of its own, above the rate it includes
     // and different from every other limit's, so a refusal that reached the wrong
@@ -191,13 +179,26 @@ async fn a_refusal_on_one_limit_leaves_every_limit_of_the_account_where_it_stood
     for (category, held) in &provisioned {
         let ceiling = category.free_rate + GRANTED_INCREASE;
         let below = category.free_rate - 1;
+
+        // The rate THIS limit already holds is inside its own range, so writing
+        // it back is accepted and every limit of the account \u2014 this one
+        // included \u2014 still reports the rate its own history put in force.
+        assert_reapplied(
+            &router,
+            &format!("{} asked for the rate it already holds", category.name),
+            category,
+            *held,
+            &rendered(category, *held),
+        )
+        .await;
+        assert_account(
+            &router,
+            &format!("{} after the rate it holds was written back", category.name),
+            &provisioned,
+        )
+        .await;
+
         let rows = [
-            (
-                "the rate this limit already holds",
-                *held,
-                "InvalidParameterException",
-                already_in_force_message(),
-            ),
             (
                 "a rate far past this limit's ceiling",
                 FAR_PAST_ANY_CEILING,

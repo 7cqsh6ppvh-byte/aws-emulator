@@ -7,19 +7,18 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so a
-//! rate inside the account's range for the limit is an accepted write — and the
-//! one rate that is not is the rate the limit is ALREADY ENFORCED at, the
-//! current provisioned limit a read of it reports: writing that same rate back
-//! adjusts nothing and is refused `InvalidParameterException` with the limit
-//! left exactly where the read found it. That holds in both states a rate in
+//! rate inside the account's range for the limit is an accepted write — the rate
+//! the limit is ALREADY ENFORCED at included, the current provisioned rate a
+//! read of it reports: writing that same rate back is accepted and leaves the
+//! limit exactly where the read found it, with the answer carrying the `Limit`
+//! structure at that rate. That holds in both states a rate in
 //! force can come from — a rate a provisioning stored, and the rate the category
 //! includes, which Amazon Cognito enforces until the account provisions more —
-//! so a reconciliation loop that writes back what it just read never moves the
-//! limit. The rate beside it IS an adjustment, and the answer carries the
-//! `Limit` structure with the requested rate as its `ProvisionedLimitValue`. The
-//! other refusal that remains is a rate past
-//! the account's Service Quotas ceiling, a quota excess; neither refusal stores
-//! anything.
+//! so a reconciliation loop that writes back what it just read converges rather
+//! than failing. The rate beside it is an adjustment and is stored as well. The
+//! refusals are the rates outside the range, among them a rate past
+//! the account's Service Quotas ceiling, a quota excess; a refusal stores
+//! nothing.
 //!
 //! The rows vary the limit (every API category this account holds, whose
 //! included rates differ) and the state the rate in force comes from (the
@@ -34,17 +33,17 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_stored, granted_increase, provision, rate_in_force, read_back, router_and_engine,
-    unprovisioned, GRANTED_INCREASE,
+    assert_reapplied, assert_stored, granted_increase, provision, rate_in_force, read_back,
+    router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
-use super::provisioned_limits::{above_ceiling_message, already_in_force_message};
+use super::provisioned_limits::above_ceiling_message;
 
 #[tokio::test]
-async fn the_rate_a_read_reports_is_never_written_back() {
+async fn the_rate_a_read_reports_is_written_back_and_accepted() {
     // The apply configuration tooling, retries and reconciliation loops
     // perform: read the limit, then write back exactly the rate the read
-    // reported. That rate is the current provisioned limit whichever state it
-    // came from, so the write adjusts nothing and is refused with the limit left
+    // reported. That rate is inside the account's range whichever state it
+    // came from, so the write is accepted and the limit stands
     // where it stood. The rows vary the limit and
     // the state the rate in force comes from, so the reported rate is the
     // category's included rate in half of them and a rate the account
@@ -92,25 +91,10 @@ async fn the_rate_a_read_reports_is_never_written_back() {
             }
 
             // The write the issue is about: the rate the read reported goes back
-            // in, and adjusts nothing.
-            let (status, payload) = provision(&router, category.name, observed).await;
-            assert_eq!(
-                (
-                    status,
-                    error_code(&payload),
-                    error_message(&payload).to_string()
-                ),
-                (400, "InvalidParameterException", already_in_force_message()),
-                "case {case:?}: writing back the rate the limit is enforced at {observed} \
-                 adjusts nothing, got {status} with {payload}"
-            );
-            let after = read_back(&router, &case, category.name).await;
-            assert_eq!(
-                after, reported,
-                "case {case:?}: a refused update must store nothing, got {after}"
-            );
+            // in, and is accepted.
+            assert_reapplied(&router, &case, category, observed, &reported).await;
 
-            // The control: the rate beside it IS an adjustment, and comes back
+            // The control: the rate beside it is an adjustment, and comes back
             // in the required `Limit` structure and out of the next read.
             assert_stored(
                 &router,
@@ -124,8 +108,8 @@ async fn the_rate_a_read_reports_is_never_written_back() {
 }
 
 #[tokio::test]
-async fn a_rate_past_the_ceiling_is_the_other_refusal_and_stores_nothing() {
-    // The second control: besides the request that adjusts nothing, the refusal
+async fn a_rate_past_the_ceiling_is_the_refusal_this_operation_makes_and_stores_nothing() {
+    // The second control: a write inside the range is accepted, and the refusal
     // this operation makes is about the account's quota. The rows run over every
     // limit, with the ceiling the account's own default (no increase granted) so
     // the rate past it is the first rate above the one in force.

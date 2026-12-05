@@ -10,12 +10,12 @@
 //! every rate from the limit's default rate — the one it reports as
 //! `FreeLimitValue`, "the rate included at no additional cost" — up to the
 //! account's Service Quotas ceiling is stored and answered as the limit's
-//! `ProvisionedLimitValue`, EXCEPT the rate the limit is already enforced at.
+//! `ProvisionedLimitValue`, the rate the limit is already enforced at included.
 //! On a limit no adjustment has moved that rate is the default rate, which the
 //! limit reports as the rate in force — "the rate that Amazon Cognito currently
-//! enforces for your account" — so the first write of it adjusts nothing and is
-//! refused with the no-op sentence, while the first write of any HIGHER rate in
-//! the range is stored. Above the account's ceiling the refusal is the quota
+//! enforces for your account" — so the first write of it is accepted and leaves
+//! the limit at that rate, as is the first write of any HIGHER rate in
+//! the range. Above the account's ceiling the refusal is the quota
 //! one, and it stores nothing.
 //!
 //! The rows span what the rule generalises over: the limit (every API category
@@ -29,20 +29,20 @@
 //! The harness — the router that holds the account's quota state, the two calls,
 //! the rendering of a limit and the granted increase — is the one
 //! `provisioned_limit_reapply.rs` already builds for these operations, and the
-//! refusal sentences are the ones `provisioned_limits.rs` words, both reached
+//! refusal sentence is the one `provisioned_limits.rs` words, both reached
 //! through the test crate root rather than copied.
 
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_refused_as_unchanged, assert_stored, granted_increase, provision, rate_in_force,
-    read_back, rendered, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    assert_reapplied, assert_stored, granted_increase, provision, rate_in_force, read_back,
+    rendered, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
-use super::provisioned_limits::{above_ceiling_message, already_in_force_message};
+use super::provisioned_limits::above_ceiling_message;
 
 #[tokio::test]
-async fn the_first_write_of_a_rate_above_the_one_in_force_is_stored_and_the_repeat_is_refused() {
+async fn the_first_write_of_every_rate_in_the_range_is_stored_and_the_repeat_is_accepted() {
     for category in cognito_idp::state::API_CATEGORIES {
         // A granted Service Quotas increase — the only thing that moves the
         // account's ceiling — opens the range, so that positions strictly inside
@@ -81,8 +81,9 @@ async fn the_first_write_of_a_rate_above_the_one_in_force_is_stored_and_the_repe
 
             if requested == category.free_rate {
                 // The floor of the range is the rate the limit is already
-                // enforced at, so even a first write of it adjusts nothing.
-                assert_refused_as_unchanged(&router, &case, category, requested, &before).await;
+                // enforced at, and a first write of it is accepted like any
+                // other rate the range holds, leaving the limit there.
+                assert_reapplied(&router, &case, category, requested, &before).await;
                 continue;
             }
 
@@ -90,9 +91,9 @@ async fn the_first_write_of_a_rate_above_the_one_in_force_is_stored_and_the_repe
             // back.
             assert_stored(&router, &case, category, requested).await;
 
-            // The repeat asks for the rate the account now holds, which adjusts
-            // nothing, and leaves the limit exactly where the write put it.
-            assert_refused_as_unchanged(
+            // The repeat asks for the rate the account now holds, which is
+            // accepted and leaves the limit exactly where the write put it.
+            assert_reapplied(
                 &router,
                 &format!("{case}, repeated"),
                 category,
@@ -105,13 +106,13 @@ async fn the_first_write_of_a_rate_above_the_one_in_force_is_stored_and_the_repe
 }
 
 #[tokio::test]
-async fn an_account_with_no_increase_can_provision_no_rate_at_all() {
+async fn an_account_with_no_increase_can_provision_only_the_rate_it_already_holds() {
     // The narrowest range there is: no increase has been granted, so the
     // account's ceiling is the limit's own default rate and that rate is the
     // only one the range holds — and it is the rate the limit already reports in
-    // force, so writing it back adjusts nothing. Every rate past the ceiling is
-    // the quota refusal. Either way nothing is stored, so the limit a later read
-    // reports is the one the account started with.
+    // force, so writing it back is accepted and leaves the limit there. Every
+    // rate past the ceiling is the quota refusal, which stores nothing, so the
+    // limit a later read reports is the one the account started with.
     for category in cognito_idp::state::API_CATEGORIES {
         let (router, _engine) = router_and_engine();
         let case = format!("{} on an account with no increase granted", category.name);
@@ -130,9 +131,9 @@ async fn an_account_with_no_increase_can_provision_no_rate_at_all() {
              includes, got {observed}"
         );
 
-        // The rate the read reported is the current provisioned limit, so
-        // writing it back is the no-op refusal and stores nothing.
-        assert_refused_as_unchanged(
+        // The rate the read reported is the one rate this account's range holds,
+        // so writing it back is accepted and the limit stands where it stood.
+        assert_reapplied(
             &router,
             &format!("{case} (the reported rate written back)"),
             category,
@@ -170,18 +171,15 @@ async fn an_account_with_no_increase_can_provision_no_rate_at_all() {
             );
         }
 
-        // And the no-op refusal is the same sentence however often it is asked
-        // for: nothing about the account moved in between.
-        let (status, payload) = provision(&router, category.name, observed).await;
-        assert_eq!(
-            (
-                status,
-                error_code(&payload),
-                error_message(&payload).to_string()
-            ),
-            (400, "InvalidParameterException", already_in_force_message()),
-            "case {case:?}: repeating the rate the limit is enforced at adjusts nothing, got \
-             {status} with {payload}"
-        );
+        // And the accepted write is the same answer however often it is made:
+        // nothing about the account moved in between.
+        assert_reapplied(
+            &router,
+            &format!("{case} (the reported rate written back again)"),
+            category,
+            observed,
+            &reported,
+        )
+        .await;
     }
 }

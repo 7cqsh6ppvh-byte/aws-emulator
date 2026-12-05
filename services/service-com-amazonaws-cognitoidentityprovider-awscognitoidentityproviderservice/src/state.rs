@@ -4004,15 +4004,13 @@ impl LimitLookupFailure {
 
 /// Why a requested rate is not one this account can provision for a limit.
 ///
-/// Either the rate is OUTSIDE the account's range for the limit, or it repeats
-/// the rate the limit is already ENFORCED at — a request that would adjust
-/// nothing.
+/// Every one of these is a rate OUTSIDE the account's range for the limit —
+/// the only reason a rate is not provisionable. A rate INSIDE the range is
+/// always provisionable, including the rate the limit is already enforced at:
+/// setting a limit to the rate it already holds is the write every
+/// reconciliation makes, and it leaves the limit at the rate it asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateRefusal {
-    /// The requested rate is the rate the limit is already enforced at — the
-    /// current provisioned limit — so the request asks for no adjustment at
-    /// all.
-    AlreadyInForce,
     /// The requested rate is below the rate the limit includes, which is the
     /// lowest rate it can hold.
     BelowFreeRate { requested: i32, free_rate: i32 },
@@ -4020,13 +4018,6 @@ pub enum RateRefusal {
     /// this limit, so provisioning it would need a quota increase first.
     AboveQuotaCeiling { requested: i32, ceiling: i32 },
 }
-
-/// What a refusal says for a rate this account has already provisioned: fixed
-/// text in full, naming neither the rate asked for nor the one it matched.
-///
-/// The request carried the rate, and a read of the limit reports the rate in
-/// force, so the sentence states the rule and quotes nothing back.
-const RATE_ALREADY_IN_FORCE: &str = "Requested value is the same as the current provisioned limit";
 
 impl RateRefusal {
     /// What a refusal tells the caller.
@@ -4039,11 +4030,6 @@ impl RateRefusal {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            // The rate that adjusts nothing states the RULE and no value: the
-            // rate it asked for is the rate the limit is already enforced at,
-            // which a read of the limit reports, so a caller holds both numbers
-            // already and neither is quoted back.
-            Self::AlreadyInForce => RATE_ALREADY_IN_FORCE.to_string(),
             // The rate missing the floor states the rate that was asked for and
             // the floor it missed: the floor is the rate the limit includes at
             // no additional cost, which the limit reports as its
@@ -4160,9 +4146,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// shape), which is the rate in force on an account that has provisioned
     /// nothing. So the reported rate is never below the limit's free value.
     ///
-    /// This is the rate [`Self::set_api_category_limit`] refuses to set again,
-    /// so the rate a read reports and the rate that refusal is made against are
-    /// one rate.
+    /// This is also the rate [`Self::set_api_category_limit`] leaves in force
+    /// when it is handed that same rate, so a caller that reads a limit and
+    /// writes the rate back reads the same rate again.
     #[must_use]
     pub fn enforced_api_rate(&self, category: &ApiCategory) -> i32 {
         self.provisioned_api_rate(category)
@@ -4232,15 +4218,14 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// reads the limit and writes back the rate it reported provisions that
     /// rate, which is what an apply of observed configuration does.
     ///
-    /// The one rate this account cannot ask for is the rate the limit is
-    /// ALREADY ENFORCED at ([`Self::enforced_api_rate`]): that rate is "the
-    /// current provisioned limit", so a request for it adjusts nothing
-    /// ([`RateRefusal::AlreadyInForce`]). It is exactly the rate
-    /// [`Self::api_category_limit`] reports, so a client that reads a limit and
-    /// writes the rate back is told that the rate was already in force, whether
-    /// an adjustment put it there or the limit includes it.
+    /// Whether the account already holds that rate takes no part: the rate the
+    /// limit is ALREADY ENFORCED at ([`Self::enforced_api_rate`]) is inside the
+    /// range like any other, so provisioning it again is accepted and leaves
+    /// the limit at that rate — which is what makes a write of the rate a read
+    /// just reported ([`Self::api_category_limit`]) convergent rather than an
+    /// error.
     ///
-    /// A rate OUTSIDE the range is refused as well ([`RateRefusal`]), and every
+    /// Only a rate OUTSIDE the range is refused ([`RateRefusal`]), and every
     /// refused call stores nothing, so the limit a later read reports is the one
     /// that was already in force.
     pub fn set_api_category_limit(
@@ -4248,11 +4233,6 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         category: &ApiCategory,
         requested: i32,
     ) -> Result<LimitType, RateRefusal> {
-        // The rate in force is compared FIRST, so a request repeating it
-        // adjusts nothing and is refused before either bound is considered.
-        if self.enforced_api_rate(category) == requested {
-            return Err(RateRefusal::AlreadyInForce);
-        }
         if requested < category.free_rate {
             return Err(RateRefusal::BelowFreeRate {
                 requested,
