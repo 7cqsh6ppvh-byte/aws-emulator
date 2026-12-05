@@ -1183,9 +1183,9 @@ async fn assert_answer(harness: &Harness, case: &str, body: &Value, expected: &A
 ///
 /// The rule: a writing operation resolves the `Catalog` its request names FIRST and
 /// applies the account-level entitlement gate only to a request whose catalog resolved,
-/// and each later check — this service's own bounds on the unconstrained members, the
-/// `ClientToken` replay, the application lookup, the application's status, the revision,
-/// then the amendments — answers only a request the step before it admitted.
+/// and each later check — the `ClientToken` replay, the application lookup, the
+/// application's status, the revision, then this service's own bound on the amendment list
+/// and the amendments themselves — answers only a request the step before it admitted.
 ///
 /// Each row carries TWO faults, one for each side of one adjacent pair, and must be
 /// answered by the EARLIER step's own refusal: status, code and — where the rule fixes the
@@ -1297,52 +1297,6 @@ async fn amend_answers_its_refusals_in_the_documented_order() {
         .await;
     }
 
-    // This operation's own bounds, ahead of the application lookup: both bounds on the
-    // amendment list, each one past, on a request naming no stored application.
-    let bounds: Vec<(&str, Value, String)> = vec![
-        (
-            "no amendment at all",
-            json!([]),
-            clause(
-                "amendments",
-                &format!(
-                    "Member must have length greater than or equal to \
-                     {MIN_AMENDMENTS_PER_REQUEST}"
-                ),
-            ),
-        ),
-        (
-            "one amendment past the most a request may carry",
-            Value::Array(
-                (0..=MAX_AMENDMENTS_PER_REQUEST)
-                    .map(|index| amendment(&format!("BenefitApplicationDetails.f{index}"), "x"))
-                    .collect(),
-            ),
-            clause(
-                "amendments",
-                &format!(
-                    "Member must have length less than or equal to {MAX_AMENDMENTS_PER_REQUEST}"
-                ),
-            ),
-        ),
-    ];
-    for (index, (name, amendments, expected)) in bounds.iter().enumerate() {
-        let case = format!("this operation's own bounds ahead of the application lookup: {name}");
-        let body = amend_body(
-            UNKNOWN_APPLICATION,
-            stale,
-            &format!("tok-order-bound-{index}"),
-            amendments.clone(),
-        );
-        assert_answer(
-            &entitled,
-            &case,
-            &body,
-            &(400, "ValidationException", Some(expected.clone())),
-        )
-        .await;
-    }
-
     // The application lookup, ahead of the status and the revision: an application the
     // catalog does not hold is the lookup's own 404, in either identifier form, and not
     // the revision conflict the same request also carries.
@@ -1419,6 +1373,95 @@ async fn amend_answers_its_refusals_in_the_documented_order() {
         ),
     )
     .await;
+
+    // Each gate above, ahead of this operation's OWN bound on the amendment list — a
+    // member the model constrains not at all, so the bound is this emulator's and no
+    // refusal the modelled service has. Each row carries a list length this service
+    // refuses at one of its two ends, and is answered about the RECORD it aims at: the
+    // lookup's 404 for an application the catalog does not hold, then the revision's 409
+    // for a stale revision of a stored one — and the same body at the CURRENT revision is
+    // the other side of the order, where the bound itself answers.
+    let bounds: Vec<(&str, Value, String)> = vec![
+        (
+            "no amendment at all",
+            json!([]),
+            clause(
+                "amendments",
+                &format!(
+                    "Member must have length greater than or equal to \
+                     {MIN_AMENDMENTS_PER_REQUEST}"
+                ),
+            ),
+        ),
+        (
+            "one amendment past the most a request may carry",
+            Value::Array(
+                (0..=MAX_AMENDMENTS_PER_REQUEST)
+                    .map(|index| amendment(&format!("BenefitApplicationDetails.f{index}"), "x"))
+                    .collect(),
+            ),
+            clause(
+                "amendments",
+                &format!(
+                    "Member must have length less than or equal to {MAX_AMENDMENTS_PER_REQUEST}"
+                ),
+            ),
+        ),
+    ];
+    for (index, (name, amendments, expected)) in bounds.iter().enumerate() {
+        let case = format!("the application lookup ahead of this operation's own bound: {name}");
+        let body = amend_body(
+            UNKNOWN_APPLICATION,
+            stale,
+            &format!("tok-order-bound-missing-{index}"),
+            amendments.clone(),
+        );
+        assert_answer(
+            &entitled,
+            &case,
+            &body,
+            &(
+                404,
+                "ResourceNotFoundException",
+                Some(not_found_message(APPLICATION_KIND, UNKNOWN_APPLICATION)),
+            ),
+        )
+        .await;
+
+        let case = format!("the revision ahead of this operation's own bound: {name}");
+        let body = amend_body(
+            &live,
+            stale,
+            &format!("tok-order-bound-stale-{index}"),
+            amendments.clone(),
+        );
+        assert_answer(
+            &entitled,
+            &case,
+            &body,
+            &(
+                409,
+                "ConflictException",
+                Some(revision_conflict_message(&live, &current, stale)),
+            ),
+        )
+        .await;
+
+        let case = format!("this operation's own bound once the gates have passed: {name}");
+        let body = amend_body(
+            &live,
+            &current,
+            &format!("tok-order-bound-{index}"),
+            amendments.clone(),
+        );
+        assert_answer(
+            &entitled,
+            &case,
+            &body,
+            &(400, "ValidationException", Some(expected.clone())),
+        )
+        .await;
+    }
 
     // The `ClientToken` replay check, ahead of the status and the revision — run last,
     // because it is the one pair here whose first call WRITES. A retry of the amendment

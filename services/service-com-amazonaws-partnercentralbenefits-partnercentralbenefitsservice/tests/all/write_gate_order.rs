@@ -41,10 +41,12 @@
 //! the amendment, which writes them through a `FieldPath`), crossed with each member the
 //! bound applies to and each of the two request-level gates, and crossed back against the
 //! SAME bodies once both gates pass — where the bound is what answers them. The gates on
-//! the stored record are spanned the same way: every modelled `BenefitApplicationStatus`
-//! an update is refused from, and several forms of a `Revision` that is not the current
-//! one, crossed with each bounded member — against the same bodies that the bound itself
-//! answers once the record is a draft at its current revision.
+//! the stored record are spanned the same way, on EACH write path that aims at one: the
+//! application lookup (both identifier forms the modelled pattern admits, neither naming a
+//! stored record), every modelled `BenefitApplicationStatus` the path is refused from, and
+//! several forms of a `Revision` that is not the current one, crossed with each bounded
+//! member — against the same bodies that the bound itself answers once the record is one
+//! the path admits at its current revision.
 //!
 //! Every assertion goes over the wire through the shared
 //! [`crate::benefit_application_lifecycle::Harness`] (`MultiServiceRouter::dispatch`,
@@ -53,8 +55,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::ops::types::BENEFIT_APPLICATION_STATUS_VALUES;
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
-    benefit_arn, IDEMPOTENT_PARAMETER_MISMATCH, MAX_AMENDMENTS_PER_REQUEST,
-    MAX_ASSOCIATED_RESOURCE_ARN_LEN, MAX_DETAILS_MEMBERS, MAX_DETAILS_VALUE_LEN, SEEDED_CATALOGS,
+    benefit_arn, APPLICATION_RESOURCE, IDEMPOTENT_PARAMETER_MISMATCH,
+    MAX_AMENDMENTS_PER_REQUEST, MAX_ASSOCIATED_RESOURCE_ARN_LEN, MAX_DETAILS_MEMBERS,
+    MAX_DETAILS_VALUE_LEN, MAX_FIELD_PATH_LEN, MIN_AMENDMENTS_PER_REQUEST, SEEDED_CATALOGS,
     STATUS_PENDING_SUBMISSION, TERMINAL_STATUSES, UPDATABLE_STATUSES, VALIDATION_REASON_BUSINESS,
     VALIDATION_REASON_FIELD,
 };
@@ -66,6 +69,7 @@ use crate::catalog_resolution_one_accessor::store_snapshot;
 use crate::details_document_guard::flat_object;
 use crate::member_refusal_one_construction::withdrawn_benefit;
 use crate::reserved_tag_keys::element_requirement;
+use crate::resource_tagging::expected_arn;
 use crate::service_error_rules::{
     assert_validation_invariants, clause, message_of, one, pattern_clause,
     APPLICATION_IDENTIFIER_PATTERN, BENEFIT_IDENTIFIER_PATTERN, UNKNOWN_APPLICATION,
@@ -995,6 +999,292 @@ async fn one_logical_request_gets_one_answer_on_either_write_path() {
             "case {seed_case:?}: neither refused write may change anything, got {after:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The same rule on the AMENDMENT path, and the lookup that fronts both paths
+// ---------------------------------------------------------------------------
+
+/// The requirement a count below a minimum this service owns fails: the other end of the
+/// one length requirement this service states, written out here rather than read from the
+/// service's own helper so the sentence itself is under test.
+fn min_length(min: usize) -> String {
+    format!("Member must have length greater than or equal to {min}")
+}
+
+/// The sentence a lookup that found no application refuses with, written out here for the
+/// same reason; its variable part is the identifier the REQUEST named the record with.
+fn application_not_found(identifier: &str) -> String {
+    format!("BenefitApplication `{identifier}` not found")
+}
+
+/// A `FieldPath` one character past the length this service bounds a path to, so a row
+/// carrying it breaks that bound and nothing the model states (`Amendment$FieldPath` is an
+/// unconstrained `String`, `smithy_query(query="shape",shape="Amendment")`).
+fn over_long_field_path() -> String {
+    let prefix = "BenefitApplicationDetails.";
+    format!(
+        "{prefix}{}",
+        "a".repeat(MAX_FIELD_PATH_LEN + 1 - prefix.chars().count())
+    )
+}
+
+/// An amendment list of `count` amendments, each writing its own position of the details
+/// document.
+fn amendments_of_count(count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| amendment(&format!("BenefitApplicationDetails.f{index}"), "x"))
+            .collect(),
+    )
+}
+
+/// The rows of the bound table that the AMENDMENT path carries, aimed at one record, plus
+/// the rest of the class that path owns: the OTHER end of the amendment-count bound (the
+/// model gives `AmendmentList` no `@length` at all, so both of its ends are this service's
+/// own), a count far past the maximum rather than one past it, and the `FieldPath` length
+/// bound this service puts on another member the model leaves unconstrained.
+fn amend_rows(identifier: &str, revision: &str) -> Vec<OwnBound> {
+    let mut rows: Vec<OwnBound> =
+        requests_breaking_a_bound_this_service_owns(UNKNOWN_BENEFIT, identifier, revision)
+            .into_iter()
+            .filter(|row| row.operation == "AmendBenefitApplication")
+            .collect();
+    rows.push(OwnBound {
+        case: "an amendment carrying no amendment at all".to_string(),
+        operation: "AmendBenefitApplication",
+        body: amend_body(identifier, revision, "own-bound-amend-none", json!([])),
+        member: "amendments",
+        requirement: min_length(MIN_AMENDMENTS_PER_REQUEST),
+    });
+    rows.push(OwnBound {
+        case: "an amendment carrying several times the most a request may carry".to_string(),
+        operation: "AmendBenefitApplication",
+        body: amend_body(
+            identifier,
+            revision,
+            "own-bound-amend-many",
+            amendments_of_count(3 * MAX_AMENDMENTS_PER_REQUEST),
+        ),
+        member: "amendments",
+        requirement: max_length(MAX_AMENDMENTS_PER_REQUEST),
+    });
+    rows.push(OwnBound {
+        case: "an amendment whose FieldPath is one character past the bound".to_string(),
+        operation: "AmendBenefitApplication",
+        body: amend_body(
+            identifier,
+            revision,
+            "own-bound-amend-path",
+            json!([amendment(&over_long_field_path(), "x")]),
+        ),
+        member: "amendments.1.member.fieldPath",
+        requirement: max_length(MAX_FIELD_PATH_LEN),
+    });
+    rows
+}
+
+/// Require the modelled `ResourceNotFoundException` the application lookup answers with:
+/// HTTP 404, the code, and the exact sentence naming the identifier the request used.
+async fn assert_application_not_found(
+    harness: &Harness,
+    case: &str,
+    operation: &str,
+    body: &Value,
+    identifier: &str,
+) {
+    let (status, out) = harness.call(operation, body).await;
+    assert_eq!(
+        status, 404,
+        "case {case:?} on {operation}: expected the lookup's 404, got {status} with {out:?}"
+    );
+    assert_eq!(
+        error_code(&out),
+        "ResourceNotFoundException",
+        "case {case:?} on {operation}: expected ResourceNotFoundException, got {out:?}"
+    );
+    let message = message_of(&out)
+        .unwrap_or_else(|| panic!("case {case:?} on {operation}: no Message: {out:?}"));
+    let expected = application_not_found(identifier);
+    assert_eq!(
+        message, expected,
+        "case {case:?} on {operation}: expected {expected:?}, got {message:?}"
+    );
+}
+
+/// The application lookup outranks every bound this service owns, on EITHER write path: a
+/// request naming an identifier the modelled pattern admits and no record of the catalog
+/// answers to is the lookup's own 404 `ResourceNotFoundException`, whatever content the
+/// request carries.
+///
+/// The rows cross both identifier forms the modelled
+/// `^(arn:.+|benappl-[0-9a-z]{14})$` admits with every bounded member of both write paths,
+/// so the answer cannot depend on how the record was named or on which bound the body
+/// breaks.
+#[tokio::test]
+async fn the_application_lookup_outranks_a_bound_this_service_owns() {
+    let harness = Harness::new();
+    let identifiers: [(&str, String); 2] = [
+        ("an id no create minted", UNKNOWN_APPLICATION.to_string()),
+        (
+            "an ARN no create minted",
+            expected_arn(CATALOG, APPLICATION_RESOURCE, UNKNOWN_APPLICATION),
+        ),
+    ];
+    let snapshot = store_snapshot(&harness);
+    for (index, (name, identifier)) in identifiers.iter().enumerate() {
+        let rows = update_rows(identifier, "1")
+            .into_iter()
+            .chain(amend_rows(identifier, "1"));
+        for (row_index, row) in rows.enumerate() {
+            let case = format!("{name}, {}", row.case);
+            let body = with_client_token(&row.body, &format!("lookup-gate-{index}-{row_index}"));
+            assert_application_not_found(&harness, &case, row.operation, &body, identifier).await;
+        }
+    }
+    assert_eq!(
+        store_snapshot(&harness),
+        snapshot,
+        "a request refused by the application lookup must change no stored record"
+    );
+}
+
+/// The application's STATUS outranks every bound this service owns on the amendment path
+/// too: an amendment aimed at a record AWS has finished with is answered with that record's
+/// 409 `ConflictException` even when the amendments it carries break a bound, and nothing is
+/// persisted.
+///
+/// The rows are every modelled `BenefitApplicationStatus`
+/// (`BENEFIT_APPLICATION_STATUS_VALUES`, so the set cannot drift from the model) crossed
+/// with each member this service bounds on this path — and the non-terminal rows are the
+/// other side of the order, where the gate passes and the bound itself is what answers.
+#[tokio::test]
+async fn the_status_gate_outranks_a_bound_this_service_owns_on_the_amendment_path() {
+    let harness = Harness::new();
+    for (index, status) in BENEFIT_APPLICATION_STATUS_VALUES.iter().enumerate() {
+        let seed_case = format!("an application in {status}");
+        let identifier = seed_bounded_application(
+            &harness,
+            &seed_case,
+            &format!("amend-status-gate-seed-{index}"),
+        )
+        .await;
+        reach(&harness, &seed_case, CATALOG, &identifier, status).await;
+
+        let before = harness.get(&seed_case, &identifier).await;
+        // The CURRENT revision, so a refusal below is the status's and not the revision
+        // check's.
+        let revision = text(&seed_case, &before, "Revision");
+        let snapshot = store_snapshot(&harness);
+        for (row_index, row) in amend_rows(&identifier, &revision).into_iter().enumerate() {
+            let case = format!("{status}, {}", row.case);
+            let body =
+                with_client_token(&row.body, &format!("amend-status-gate-{index}-{row_index}"));
+            if TERMINAL_STATUSES.contains(status) {
+                assert_state_gate_refused(
+                    &harness,
+                    &case,
+                    row.operation,
+                    &body,
+                    &status_conflict(&identifier, status, "amended"),
+                )
+                .await;
+            } else {
+                let (http, out) = harness.call(row.operation, &body).await;
+                assert_own_bound_refused(&case, http, &out, row.member, &row.requirement);
+            }
+        }
+        let after = harness.get(&seed_case, &identifier).await;
+        assert_eq!(
+            after, before,
+            "case {seed_case:?}: a refused amendment must change nothing, got {after:?}"
+        );
+        assert_eq!(
+            store_snapshot(&harness),
+            snapshot,
+            "case {seed_case:?}: a refused amendment must change no stored record"
+        );
+    }
+}
+
+/// Optimistic concurrency outranks them on the amendment path too: an amendment built on a
+/// revision that is not the record's current one is answered with the revision's 409
+/// `ConflictException` even when the amendments it carries break a bound — while the SAME
+/// bodies carrying the current revision are answered by the bound itself.
+///
+/// The rows differ along the form the stale revision takes (one behind, one ahead, and a
+/// value that is not a number at all) crossed with each bounded member of this path, on a
+/// draft whose status gate passes, so the only gate left is the revision's.
+#[tokio::test]
+async fn the_revision_gate_outranks_a_bound_this_service_owns_on_the_amendment_path() {
+    let harness = Harness::new();
+    let identifier = seed_bounded_application(
+        &harness,
+        "a draft at its current revision",
+        "amend-revision-gate-seed",
+    )
+    .await;
+    let before = harness
+        .get("a draft at its current revision", &identifier)
+        .await;
+    assert_eq!(
+        before["Status"],
+        json!(STATUS_PENDING_SUBMISSION),
+        "the subject must be a draft, so the status gate passes: got {before:?}"
+    );
+    let current = text("a draft at its current revision", &before, "Revision");
+    let number: u64 = current
+        .parse()
+        .unwrap_or_else(|error| panic!("the stored revision {current:?} is a number: {error}"));
+    let snapshot = store_snapshot(&harness);
+
+    let stale: [(&str, String); 3] = [
+        ("one revision behind", (number - 1).to_string()),
+        ("one revision ahead", (number + 1).to_string()),
+        ("a revision that is not a number", "not-a-revision".to_string()),
+    ];
+    for (index, (revision_case, named)) in stale.iter().enumerate() {
+        for (row_index, row) in amend_rows(&identifier, named).into_iter().enumerate() {
+            let case = format!("{revision_case}, {}", row.case);
+            let body = with_client_token(
+                &row.body,
+                &format!("amend-revision-gate-{index}-{row_index}"),
+            );
+            assert_state_gate_refused(
+                &harness,
+                &case,
+                row.operation,
+                &body,
+                &revision_conflict(&identifier, &current, named),
+            )
+            .await;
+        }
+    }
+
+    // The other side of that order: the same bodies at the current revision are answered
+    // by the bound this service owns.
+    for (row_index, row) in amend_rows(&identifier, &current).into_iter().enumerate() {
+        let case = format!("the current revision, {}", row.case);
+        let body = with_client_token(
+            &row.body,
+            &format!("amend-revision-gate-current-{row_index}"),
+        );
+        let (http, out) = harness.call(row.operation, &body).await;
+        assert_own_bound_refused(&case, http, &out, row.member, &row.requirement);
+    }
+
+    let after = harness
+        .get("a draft at its current revision", &identifier)
+        .await;
+    assert_eq!(
+        after, before,
+        "a refused amendment must change nothing, got {after:?}"
+    );
+    assert_eq!(
+        store_snapshot(&harness),
+        snapshot,
+        "a refused amendment must change no stored record"
+    );
 }
 
 // ---------------------------------------------------------------------------

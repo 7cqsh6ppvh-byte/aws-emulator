@@ -17,8 +17,9 @@
 //!    no active AWS partner benefit whose catalog DID resolve is refused with
 //!    `AccessDeniedException` (see [`crate::state::PARTNER_ENTITLEMENT_REQUIRED`]), so it
 //!    never learns whether the application it named exists;
-//! 3. the bounds this service puts on the members the model leaves unconstrained — how
-//!    many amendments one request carries, and the two strings the record keeps;
+//! 3. the two strings the record keeps, whose bounds the model itself states, so the
+//!    centralized walk refuses a longer one first and this is the enforcement the store
+//!    relies on;
 //! 4. the `ClientToken` replay check — a retry of an amendment already applied changes
 //!    nothing and answers success, while the same token on a request naming different
 //!    amendments, reason, revision or application is refused with `ConflictException` (see
@@ -29,8 +30,18 @@
 //!    ([`crate::state::TERMINAL_STATUSES`]), so amending one is `ConflictException`;
 //! 7. optimistic concurrency — the request's `Revision` must be the application's
 //!    current one, else `ConflictException`;
-//! 8. the amendments themselves, applied to a copy so that a request carrying one that
+//! 8. the bound this service puts on the member the model leaves unconstrained — how many
+//!    amendments one request carries. The model constrains that list not at all, so AWS
+//!    refuses such a request on nothing of its own: the bound judges the CONTENT of the
+//!    write and is answered only once every refusal the MODELLED service owns for this
+//!    request has passed, so it can never stand in for one of those — the place
+//!    `crate::ops::update_benefit_application` answers the bounds it owns, so one logical
+//!    request gets ONE answer on either write path;
+//! 9. the amendments themselves, applied to a copy so that a request carrying one that
 //!    cannot be applied leaves the stored application exactly as it was.
+//!
+//! The state of the record is therefore answered before anything about the content this
+//! amendment would store.
 //!
 //! The revision is the record's optimistic-concurrency token, so it moves only when the
 //! amendments actually CHANGED the stored record
@@ -866,14 +877,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // An amendment request has to name what it amends, and no more fields than this
-        // service applies in one request: the model requires the list but constrains no
-        // length, so both bounds live here — ahead of the store lock, so the loop that
-        // applies them runs under the lock with a cited bound.
-        if let Some(clause) = amendments_length_clause(input.amendments.len()) {
-            return Err(refused(AMENDMENTS_MEMBER, &clause));
-        }
-
         // The two caller-chosen strings this operation PERSISTS, checked at the door of
         // the store whose size accounting cites these bounds. The model constrains both
         // (`AmendmentReason` `@length(max: 1000)`, `ClientToken` `@length(min: 1, max:
@@ -981,6 +984,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // How many amendments one request may carry is a bound this service puts on a
+        // member the model constrains NOT AT ALL (`Amendments` is `@required` with no
+        // `@length`), so AWS refuses such a request on nothing of its own: the bound keeps
+        // one request from growing the stored record without limit, which judges the
+        // CONTENT of the write. It is therefore answered here, after every refusal the
+        // MODELLED service owns for this request — the walk over the modelled constraints,
+        // the catalog and entitlement answers further up, the application lookup above and
+        // the two gates the record's own state owns — so a request the modelled service
+        // would answer with one of those still gets that answer, and this service's own
+        // bound can never stand in for one of them. This is the place
+        // `crate::ops::update_benefit_application` answers the bounds it owns, so one
+        // logical request gets ONE answer on either write path. Nothing is persisted above
+        // it, so the loop below still applies amendments with a cited bound.
+        if let Some(clause) = amendments_length_clause(input.amendments.len()) {
+            return Err(refused(AMENDMENTS_MEMBER, &clause));
         }
 
         // Every amendment is applied to a copy, in request order, so two amendments of
