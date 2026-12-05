@@ -97,15 +97,28 @@ pub(crate) fn authority(name: &str) -> Authority {
 pub(crate) struct Identity {
     pub(crate) certificate_pem: String,
     pub(crate) private_key_pem: String,
-    der: Vec<u8>,
+    /// The certificate itself, which is what a handshake presents — `pub(crate)` so a
+    /// sibling suite can assert the leaf it was presented byte for byte.
+    pub(crate) der: Vec<u8>,
     key_der: Vec<u8>,
 }
 
 /// A real leaf for `name`, self-signed: what a caller imports into Certificate Manager.
 pub(crate) fn leaf(name: &str) -> Identity {
+    leaf_covering(&[name])
+}
+
+/// A real leaf covering EVERY name of `names` as a DNS subject alternative name,
+/// self-signed: what a caller imports into Certificate Manager for a certificate that
+/// fronts several custom domain names.
+///
+/// `pub(crate)` for the sibling suite that serves an `AWS_IAM` method through a base path
+/// mapping (`custom_domain_mapped_iam_method`), whose certificate covers the two names its
+/// record is reached under.
+pub(crate) fn leaf_covering(names: &[&str]) -> Identity {
     let key = rcgen::KeyPair::generate().expect("a key pair");
-    let params =
-        rcgen::CertificateParams::new(vec![name.to_string()]).expect("certificate parameters");
+    let covered: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
+    let params = rcgen::CertificateParams::new(covered).expect("certificate parameters");
     let certificate = params.self_signed(&key).expect("a self-signed leaf");
     Identity {
         certificate_pem: certificate.pem(),
@@ -369,6 +382,46 @@ pub(crate) async fn tls_exchange(
     identity: Option<&Identity>,
     path: &str,
 ) -> Exchanged {
+    tls_request(
+        case,
+        published,
+        server_name,
+        identity,
+        Sent {
+            path,
+            host: server_name,
+            headers: &[],
+        },
+    )
+    .await
+}
+
+/// The request one exchange sends, for a client that states a host OTHER than the name its
+/// handshake asked for or carries headers of its own.
+///
+/// A custom domain name is reached at several hosts — its own name and the `host:port` the
+/// record published — and what decides an `AWS_IAM` method is a header (the `Authorization`
+/// a SigV4 credential travels in), so both are a client's to choose and neither is this
+/// harness's.
+pub(crate) struct Sent<'s> {
+    /// The path (and query) asked for.
+    pub(crate) path: &'s str,
+    /// The `Host` the request states.
+    pub(crate) host: &'s str,
+    /// Every other header it carries, in order.
+    pub(crate) headers: &'s [(&'s str, &'s str)],
+}
+
+/// Dial `published`, complete a TLS handshake asking for `server_name` and presenting
+/// `identity` when there is one, send `sent` and read the answer — the general form
+/// [`tls_exchange`] is the `GET` of a path under the handshake's own name.
+pub(crate) async fn tls_request(
+    case: &str,
+    published: &str,
+    server_name: &str,
+    identity: Option<&Identity>,
+    sent: Sent<'_>,
+) -> Exchanged {
     let conn = dial(case, published).await;
     let asked_for = rustls::pki_types::ServerName::try_from(server_name.to_string())
         .unwrap_or_else(|error| panic!("case {case}: {server_name} is no server name: {error}"));
@@ -392,8 +445,15 @@ pub(crate) async fn tls_exchange(
         .1
         .peer_certificates()
         .and_then(|chain| chain.first().map(|leaf| leaf.as_ref().to_vec()));
-    let request =
-        format!("GET {path} HTTP/1.1\r\nHost: {server_name}\r\nConnection: close\r\n\r\n");
+    let mut request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        sent.path, sent.host
+    );
+    for (name, value) in sent.headers {
+        ::std::fmt::Write::write_fmt(&mut request, format_args!("{name}: {value}\r\n"))
+            .expect("writing to a String cannot fail");
+    }
+    request.push_str("\r\n");
     if stream.write_all(request.as_bytes()).await.is_err() {
         return Exchanged { leaf, answer: None };
     }

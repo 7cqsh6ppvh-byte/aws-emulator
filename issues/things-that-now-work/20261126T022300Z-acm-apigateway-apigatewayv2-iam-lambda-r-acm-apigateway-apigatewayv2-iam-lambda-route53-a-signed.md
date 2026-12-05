@@ -7,6 +7,36 @@ Issue-Commit: 3e9f9573c106578402cdbb599b1d33abce0d226b
 
 # acm__apigateway__apigatewayv2__iam__lambda__route53: a signed GET through a REGIONAL REST custom domain's base path mapping is never served, so the mapped-path data plane reaches no response at all
 
+## Resolution
+
+The mapped-path leg is served, and is now PINNED on the socket a client of a custom domain name
+actually dials:
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/tests/all/custom_domain_mapped_iam_method.rs`
+dials the address a REGIONAL record published, completes a TLS handshake asking for the custom
+name, and asserts that the mapped stage's `AWS_IAM` method answers `200` with its integration's own
+body for a request carrying a SigV4 credential and `403 {"message":"Missing Authentication Token"}`
+for the same request carrying none — under the certificate Certificate Manager holds for the
+record, at every host the record is reached at, under a named base path and under the `(none)`
+mapping.
+
+The three components that make that hold were landed by
+`issues/things-that-now-work/20261117T134237Z-acm-apigateway-apigatewayv2-iam-lambda-r-api-gateway-custom-domains-never-serve-a-mapped.md`
+and the custom-domain socket work after it: `state/custom_domain_endpoint.rs` opens a listener of
+the emulator's own and publishes the address it answers on, `service/custom_domain_socket.rs`
+terminates TLS there and relays the request as the client sent it, and
+`service/invoke/custom_domain_arrival.rs` resolves the host and path against the record's own base
+path mappings.
+
+What REMAINS for this check is NOT this cause and is covered elsewhere: the replay now stops one
+step later, in the bounded poll "the name servers of '<published address>''s zone", which open
+issue
+`20261127T110935Z-acm-apigateway-apigatewayv2-iam-lambda-r-acm-apigateway-apigatewayv2-iam-lambda-route53-a-regional.md`
+owns (the published `regionalDomainName` is an address literal rather than a DNS hostname). Beyond
+it, a certificate Certificate Manager ISSUED — rather than one a caller imported — has no private
+key in this emulator, so a handshake on a record naming one is handed to the core's TLS server
+under the emulator's own certificate; that is what the check's certificate-SAN assertion will need
+next.
+
 > _Note: this issue was identified against the code base at commit `3e9f9573c106578402cdbb599b1d33abce0d226b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
