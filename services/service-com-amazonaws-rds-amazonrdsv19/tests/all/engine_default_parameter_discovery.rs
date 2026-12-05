@@ -110,9 +110,8 @@ fn one_past_the_published_range(allowed: &str) -> Option<String> {
 /// CALLER's own a discovery client sets when it tunes the parameter, and `None` where the
 /// published text names no such value.
 ///
-/// It has to differ from the published default because a group is a delta over what its family
-/// publishes: a setting that repeats the published value sources no value of its own, so the
-/// parameter keeps reporting under its published source rather than as the caller's.
+/// It has to differ from the published default so the read-back asserts the VALUE the client
+/// set and not only the source it is reported under.
 fn a_value_of_the_callers_own(allowed: &str, published: &str) -> Option<String> {
     if allowed.contains(',') {
         return allowed
@@ -232,8 +231,7 @@ async fn every_published_family_publishes_its_instance_level_records() {
 /// naming that parameter and that domain.
 ///
 /// The value it sets is one the published domain admits that is NOT the default the report
-/// published: a setting that repeats the published value sources no value of its own, so the
-/// parameter would keep reporting under its published source.
+/// published, so the read-back asserts the value the client set and not only its source.
 #[tokio::test]
 async fn a_group_is_configured_from_the_discovered_engine_defaults() {
     let router = emulator();

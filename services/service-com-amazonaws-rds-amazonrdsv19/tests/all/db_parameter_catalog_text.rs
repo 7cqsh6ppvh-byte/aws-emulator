@@ -47,8 +47,7 @@ const FAMILY: &str = "mysql8.0";
 /// domain a caller may write.
 ///
 /// Every row's value is one of the CALLER's own: it differs from the value the family publishes
-/// as that parameter's default, which is what a group reports under `Source` `user` — a setting
-/// that merely repeats the published value sources no value of its own.
+/// as that parameter's default, so the report a write is asserted against changes visibly.
 type Row = (&'static str, &'static str, &'static str, &'static str);
 
 /// The named rows, written as LITERALS so a drift in the catalogue fails this test rather than

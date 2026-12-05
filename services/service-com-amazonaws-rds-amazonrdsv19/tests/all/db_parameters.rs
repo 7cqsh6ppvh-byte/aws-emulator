@@ -280,8 +280,9 @@ async fn a_modified_parameter_is_reported_from_persisted_state() {
         "the group's own parameters"
     );
 
-    // 4. The engine-default report is unchanged by the modify: a default belongs to the
-    //    family, not to the group.
+    // 4. And the engine-default report no longer carries it: the group now sets that
+    //    parameter, so it is reported under the caller's source and under no other — the
+    //    sources partition the group's parameters.
     assert_eq!(
         reported_value(
             &router,
@@ -291,12 +292,25 @@ async fn a_modified_parameter_is_reported_from_persisted_state() {
             spec.name,
         )
         .await,
-        Some((
-            spec.default_value.to_string(),
-            PARAMETER_SOURCE_ENGINE_DEFAULT.to_string()
-        )),
-        "case {:?}: the family's published default must be reported as the engine's",
+        None,
+        "case {:?}: a parameter the group sets is reported under the caller's source alone",
         "the engine default after a modify"
+    );
+    // The rest of the published catalog is untouched by the modify: a default belongs to the
+    // family, not to the group.
+    let defaults_after = reported_for(
+        &router,
+        "the engine defaults after a modify",
+        &group,
+        Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
+    )
+    .await;
+    assert_eq!(
+        defaults_after.len(),
+        engine_sourced.len() - 1,
+        "case {:?}: expected the engine-sourced parameters but the one just set, got \
+         {defaults_after:?}",
+        "the engine defaults after a modify"
     );
 
     // 5. With no `Source`, every parameter type is reported at once: the whole catalog, with
@@ -573,26 +587,9 @@ async fn a_parameter_value_outside_the_published_set_is_refused() {
                     group,
                     "case {case:?}: expected the group name echoed, got {answered}"
                 );
-                if value.as_str() == published_spec_for_family(family, spec).default_value {
-                    // A value that merely REPEATS the one the family publishes sources no
-                    // value of its own: the value in force is the published one either way,
-                    // so the parameter keeps reporting under its published source and the
-                    // caller-scoped report carries nothing for it.
-                    assert_eq!(
-                        reported_value(
-                            &router,
-                            &case,
-                            &group,
-                            Some(PARAMETER_SOURCE_USER),
-                            spec.name
-                        )
-                        .await,
-                        None,
-                        "case {case:?}: a value that repeats the published default is no \
-                         value of the caller's"
-                    );
-                    continue;
-                }
+                // A value the caller applied is reported under the caller's source, at the
+                // value submitted — including one that repeats the value the family publishes,
+                // since how the two compare decides nothing.
                 assert_eq!(
                     reported_value(&router, &case, &group, Some("user"), spec.name).await,
                     Some((value.clone(), PARAMETER_SOURCE_USER.to_string())),
@@ -767,9 +764,8 @@ async fn an_absent_apply_method_follows_the_parameters_apply_type() {
         let (admitted, _) = admitted_and_refused(spec);
         // A value of the CALLER's own: one the parameter admits that differs from the value
         // this FAMILY publishes for it (`published_spec_for_family`, since a record the engine
-        // moved between versions reads as that family's), since a setting that repeats the
-        // published value sources no value of its own and the caller-scoped read below would
-        // carry nothing for it.
+        // moved between versions reads as that family's), so the caller-scoped read below
+        // asserts the value the request carried and not only its source.
         let published = published_spec_for_family(family, spec);
         let value = admitted
             .iter()

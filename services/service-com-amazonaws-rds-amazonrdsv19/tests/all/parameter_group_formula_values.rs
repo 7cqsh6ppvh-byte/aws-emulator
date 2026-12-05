@@ -191,15 +191,14 @@ async fn a_formula_is_a_value_a_numeric_db_parameter_takes() {
                 "case {case:?}: expected the group to report the formula {formula:?} it was \
                  given, got {stored:?}"
             );
-            // WHOSE value it is: a group is a delta over what its family publishes, so the
-            // formula is the caller's own where it differs from the one the catalog publishes
-            // as that parameter's default, and the family's where it repeats it — in which case
-            // the caller-scoped read carries nothing for the parameter.
+            // WHOSE value it is: the group carries a setting a caller applied, so the formula
+            // is the caller's own whatever the catalog publishes as that parameter's default —
+            // a formula that repeats the published one included.
             let own = user_value(&router, &case, &group, name).await;
-            let expected = (formula != spec.default_value).then(|| formula.to_string());
             assert_eq!(
-                own, expected,
-                "case {case:?}: expected the caller-scoped read to carry {expected:?}, got \
+                own.as_deref(),
+                Some(formula),
+                "case {case:?}: expected the caller-scoped read to carry {formula:?}, got \
                  {own:?}"
             );
         }

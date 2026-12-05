@@ -54,12 +54,11 @@ fn inside_the_range(spec: &ClusterParameterSpec) -> Option<String> {
     (high - low >= 2).then(|| (low + (high - low) / 2).to_string())
 }
 
-/// The value the group reports as its OWN (`Source` `user`) for `name`, or `None` where it
-/// carries no override for it — the half of `DescribeDBClusterParameters` a modify writes.
+/// The value the group reports as its OWN (`Source` `user`) for `name`, or `None` where the
+/// group carries no setting for it — the half of `DescribeDBClusterParameters` a modify writes.
 ///
-/// A value that merely REPEATS the one the family publishes is no override, so it is reported
-/// under its published source instead; [`reported_value`] is the read that answers whichever
-/// half carries the parameter.
+/// [`reported_value`] is the read that answers whichever half carries the parameter: the
+/// caller's where the group sets it, and the published one where it does not.
 async fn user_value(router: &MultiServiceRouter, group: &str, name: &str) -> Option<String> {
     let reported = expect_ok(
         name,

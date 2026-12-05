@@ -14,6 +14,8 @@
 //! connection, so the engine plans and runs the statement like any other and nothing is
 //! answered from the statement's text:
 //!
+//! * [`array`] — the ARRAY forms: the constructor, a subscript of one, the concatenation of
+//!   one and the length of a dimension of one;
 //! * [`quantified`] — the quantified comparison, over the elements of the array its right
 //!   side names;
 //! * [`interval`] — the `interval` type: the value a literal denotes, its text form, the
@@ -42,6 +44,8 @@ use sqlparser::dialect::GenericDialect;
 
 use super::sql_engine::{EngineError, ServerView};
 
+/// The ARRAY forms: the constructor, a subscript, the concatenation and a dimension's length.
+pub mod array;
 /// `EXTRACT(<field> FROM <source>)`: one field of a timestamp or of an interval.
 pub mod extract;
 /// DATE arithmetic: `<date> + <integer>` and `<date> - <integer>`, the date shifted by that
@@ -64,7 +68,8 @@ pub mod timestamptz;
 /// ([`super::sql_engine`]'s authorizer).
 #[must_use]
 pub fn is_engine_function(function: &str) -> bool {
-    quantified::is_quantified_function(function)
+    array::is_array_function(function)
+        || quantified::is_quantified_function(function)
         || interval::is_interval_function(function)
         || extract::is_extract_function(function)
         || timestamptz::is_timestamptz_function(function)
@@ -90,10 +95,25 @@ pub fn function_result_type(function: &str) -> Option<&'static str> {
     if let Some(named) = jsonb::function_result_type(function) {
         return Some(named);
     }
+    if let Some(named) = array::function_result_type(function) {
+        return Some(named);
+    }
     if let Some(named) = date_arithmetic::function_result_type(function) {
         return Some(named);
     }
     timestamptz::function_result_type(function)
+}
+
+/// The type a computed column that is a call of one of the ARRAY-valued functions is described
+/// under, read off the value it produced; `None` for every other function.
+///
+/// An array's type is the array of its ELEMENTS' type, which no declaration of this engine
+/// carries, so it is the one computed type decided by the value rather than by the function
+/// alone — see [`array::array_column_type`], and `super::sql_engine`, which reads this where it
+/// describes a statement's columns.
+#[must_use]
+pub fn array_column_type(function: &str, written: &str) -> Option<&'static str> {
+    array::array_column_type(function, written)
 }
 
 /// Register every function this module's rewriting names on `conn`.
@@ -105,6 +125,7 @@ pub fn register_expression_functions(
     conn: &::rusqlite::Connection,
     view: &Arc<Mutex<ServerView>>,
 ) -> Result<(), EngineError> {
+    array::register_array_functions(conn)?;
     quantified::register_quantified_functions(conn)?;
     interval::register_interval_functions(conn)?;
     extract::register_extract_function(conn)?;
@@ -120,10 +141,17 @@ pub fn register_expression_functions(
 /// Only a session on the PostgreSQL wire is rewritten: the forms are that family's grammar,
 /// and a MySQL session that sends one is sending a statement its own server would not read.
 ///
-/// The pass is bounded in the statement's size and in how many nodes it replaces
-/// ([`MAX_REWRITTEN_BYTES`], [`MAX_REWRITES`]), so no statement can make it render a subtree
-/// without limit — and a statement past either bound is handed over AS IT WAS rather than
-/// rewritten in part.
+/// TWO passes over one parse, because two of the forms CONSUME an array constructor as part of
+/// their own: a comparison quantified over `ARRAY[…]` takes the constructor's elements as its
+/// own arguments ([`quantified`]), and a JSON path written as one takes them as the path's keys
+/// ([`jsonb`]). The visitor reaches an expression's operands BEFORE the expression itself, so
+/// the array forms are applied in a pass of their own AFTER every other form has had the
+/// client's own constructor to read.
+///
+/// The passes share one budget, bounded in the statement's size and in how many nodes they
+/// replace ([`MAX_REWRITTEN_BYTES`], [`MAX_REWRITES`]), so no statement can make them render a
+/// subtree without limit — and a statement past either bound is handed over AS IT WAS rather
+/// than rewritten in part.
 #[must_use]
 pub fn postgres_expressions(wire: super::EngineWire, sql: &str) -> Option<String> {
     if wire != super::EngineWire::Postgres
@@ -137,15 +165,10 @@ pub fn postgres_expressions(wire: super::EngineWire, sql: &str) -> Option<String
         return None;
     };
     let mut budget = Budget::default();
-    let _ = sqlparser::ast::visit_expressions_mut(statement, |expr| {
-        // The visitor reaches every expression of the statement, so the budget is what ends
-        // the pass: once it is spent nothing more is rendered or parsed.
-        if budget.exhausted {
-            return std::ops::ControlFlow::Break(());
-        }
-        rewrite(expr, &mut budget);
-        std::ops::ControlFlow::<()>::Continue(())
-    });
+    apply(statement, &mut budget, rewrite);
+    if !budget.exhausted {
+        apply(statement, &mut budget, array::rewritten);
+    }
     // A statement whose rewriting would cost more than this pass serves is handed to the
     // engine AS IT WAS: a statement rewritten in part is neither the client's own statement
     // nor one this server serves.
@@ -153,6 +176,27 @@ pub fn postgres_expressions(wire: super::EngineWire, sql: &str) -> Option<String
         return None;
     }
     budget.rewritten.then(|| statement.to_string())
+}
+
+/// Replace every node of `statement` that `written` answers for, out of `budget`.
+fn apply(
+    statement: &mut sqlparser::ast::Statement,
+    budget: &mut Budget,
+    written: fn(&Expr) -> Option<Expr>,
+) {
+    let _ = sqlparser::ast::visit_expressions_mut(statement, |expr| {
+        // The visitor reaches every expression of the statement, so the budget is what ends
+        // the pass: once it is spent nothing more is rendered or parsed.
+        if budget.exhausted {
+            return std::ops::ControlFlow::Break(());
+        }
+        if let Some(written) = written(expr) {
+            if budget.spend() {
+                *expr = written;
+            }
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
 }
 
 /// Whether `sql` could carry one of the forms this pass rewrites at all: a statement that
@@ -165,7 +209,7 @@ fn carries_one_of_the_forms(sql: &str) -> bool {
     let upper = sql.to_ascii_uppercase();
     [
         "ANY", "SOME", "ALL", "INTERVAL", "TIMESTAMP", "DATE", "NOW", "EXTRACT", "JSON", "->",
-        "#>", "@>", "<@",
+        "#>", "@>", "<@", "ARRAY",
     ]
     .iter()
     .any(|word| upper.contains(word))
@@ -207,11 +251,13 @@ impl Budget {
     }
 }
 
-/// Rewrite `expr` where it is one of this module's forms. The forms are independent of each
-/// other, so each node is decided on its own; the visitor above reaches every node of the
-/// statement, and `budget` is what the pass has left to spend.
-fn rewrite(expr: &mut Expr, budget: &mut Budget) {
-    let written = quantified::rewritten(expr)
+/// The form `expr` is, as the call this server computes it by, or `None` for every other
+/// expression. The forms are independent of each other, so each node is decided on its own.
+///
+/// The ARRAY forms are NOT here: they are applied in a pass of their own
+/// ([`postgres_expressions`]), after the forms that read an array constructor of their own.
+fn rewrite(expr: &Expr) -> Option<Expr> {
+    quantified::rewritten(expr)
         // The DATE operators come first among the arithmetic ones: `<date> + <integer>` is the
         // date shifted by days ([`date_arithmetic`]), while the interval arithmetic below
         // decides the `+` and `-` of an instant and a SPAN — which a whole number is not.
@@ -219,13 +265,7 @@ fn rewrite(expr: &mut Expr, budget: &mut Budget) {
         .or_else(|| interval::rewritten(expr))
         .or_else(|| extract::rewritten(expr))
         .or_else(|| timestamptz::rewritten(expr))
-        .or_else(|| jsonb::rewritten(expr));
-    let Some(written) = written else {
-        return;
-    };
-    if budget.spend() {
-        *expr = written;
-    }
+        .or_else(|| jsonb::rewritten(expr))
 }
 
 /// One call of `function` over `arguments`, built by parsing it — the same construction the

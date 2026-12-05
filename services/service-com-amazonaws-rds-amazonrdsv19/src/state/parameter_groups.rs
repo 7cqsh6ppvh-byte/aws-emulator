@@ -286,47 +286,20 @@ pub struct ParameterSetting {
     pub set_at: ::aws_smithy_types::DateTime,
 }
 
-/// Whether the value a group holds for a parameter REPEATS the value its family publishes for
-/// it, which is what makes that setting no value of the CALLER's.
+/// Whether a group SETS the parameter `name` at all, which is what makes the value in force for
+/// it the CALLER's own.
 ///
 /// `Parameter$Source` is "the source of the parameter value", and a parameter group is a DELTA
-/// over the values its family publishes: the group holds what a caller set, resetting a
-/// parameter removes that entry (`crate::ops::reset_db_parameter_group`), and the parameter then
-/// reports under the source its PUBLISHED value comes from. A setting that repeats the published
-/// value sources no value of its own — the value in force is the published one either way — so
-/// the parameter keeps reporting under its published source and a report selecting the caller's
-/// source carries it not at all.
-///
-/// Read over the record the FAMILY publishes ([`published_default_of`]), and only where that
-/// record publishes a value at all: a parameter the engine autosizes publishes none (see
-/// [`published_db_parameters`]), so every value a caller sets for one is that parameter's own
-/// source.
-fn repeats_published_value(spec: Option<ClusterParameterSpec>, value: &str) -> bool {
-    spec.is_some_and(|spec| !spec.default_value.is_empty() && spec.default_value == value)
-}
-
-/// The record a group's PUBLISHED half reports for the parameter `name`: the entry of `catalog`
-/// the family `family` carries ([`family_carries_parameter`], the rule
-/// [`family_parameters`] filters that catalog by), as that family publishes it
-/// ([`published_spec_for_family`]).
-///
-/// This is the record a group's own setting is compared against
-/// ([`repeats_published_value`]), because the two halves of a group's report PARTITION its
-/// parameters: a setting counts as no value of the caller's only where the published half
-/// reports that parameter in its place, so nothing can fall out of the report altogether.
-///
-/// Resolved by walking the published list rather than collecting it, since this is asked once
-/// per parameter a group holds.
-fn published_default_of(
-    family: &str,
-    catalog: Option<&'static [ClusterParameterSpec]>,
-    name: &str,
-) -> Option<ClusterParameterSpec> {
-    catalog
-        .unwrap_or_default()
-        .iter()
-        .find(|spec| spec.name == name && family_carries_parameter(family, spec))
-        .map(|spec| published_spec_for_family(family, spec))
+/// over the values its family publishes: the group holds what a caller APPLIED to it, and only
+/// resetting a parameter takes that entry away
+/// (`crate::ops::reset_db_parameter_group`), after which the parameter reports under the source
+/// its PUBLISHED value comes from again. So the source of a parameter is decided by WHETHER the
+/// group carries a setting for it, and never by how that setting's value compares with the
+/// published one: a caller that writes the value its family already publishes has still applied
+/// a value of its own, and a report narrowed to the caller's source carries that parameter under
+/// the value the caller submitted until a reset removes it.
+fn group_sets_parameter(parameters: &BTreeMap<String, ParameterSetting>, name: &str) -> bool {
+    parameters.contains_key(name)
 }
 
 /// A persisted cluster parameter group.
@@ -383,34 +356,19 @@ impl DbClusterParameterGroupRecord {
         change_is_pending_for(spec.as_ref(), &setting.apply_method)
     }
 
-    /// Whether the setting this group holds for `name` is the CALLER's own value: one that
-    /// overrides what its family publishes rather than repeating it
-    /// ([`repeats_published_value`]).
-    ///
-    /// Compared against the record this group's own report publishes for the parameter
-    /// ([`Self::published_defaults`]), so the caller's half and the published half partition
-    /// the group's parameters.
-    pub fn parameter_is_an_override(&self, name: &str) -> bool {
-        let Some(setting) = self.parameters.get(name) else {
-            return false;
-        };
-        !repeats_published_value(
-            published_default_of(
-                &self.family,
-                published_cluster_parameters(&self.family),
-                name,
-            ),
-            &setting.value,
-        )
+    /// Whether the value in force for `name` on this group is the CALLER's own: whether the
+    /// group carries a setting a caller applied for it at all ([`group_sets_parameter`]).
+    pub fn parameter_is_the_callers(&self, name: &str) -> bool {
+        group_sets_parameter(&self.parameters, name)
     }
 
     /// The parameters whose value is the caller's, in name order
-    /// ([`Self::parameter_is_an_override`]): what a report selecting the caller's source
+    /// ([`Self::parameter_is_the_callers`]): what a report selecting the caller's source
     /// carries, and the half of [`Self::every_parameter`] the published records do not answer.
-    pub fn overridden_parameters(&self) -> Vec<String> {
+    pub fn caller_set_parameters(&self) -> Vec<String> {
         self.parameters
             .keys()
-            .filter(|name| self.parameter_is_an_override(name))
+            .filter(|name| self.parameter_is_the_callers(name))
             .cloned()
             .collect()
     }
@@ -463,9 +421,9 @@ impl DbClusterParameterGroupRecord {
     /// Every parameter of this group at once, which is what a describe that names no
     /// `Source` reports: each parameter the group's family publishes, under the value and
     /// apply method the GROUP sets for it where that setting is the caller's own
-    /// ([`Self::parameter_is_an_override`], `Source` `user`) and under the family's published
-    /// value where it is not (`Source` `engine-default`), plus any parameter the group carries
-    /// that the family publishes nothing for.
+    /// ([`Self::parameter_is_the_callers`], `Source` `user`) and under the family's published
+    /// value where the group sets none (`Source` `engine-default`), plus any parameter the group
+    /// carries that the family publishes nothing for.
     ///
     /// A group inherits its family's whole parameter list the moment it is created — "the
     /// detailed parameter list for a particular DB cluster parameter group" is that list,
@@ -480,7 +438,7 @@ impl DbClusterParameterGroupRecord {
     /// from — the order its pagination marker walks.
     pub fn every_parameter(&self) -> BTreeMap<String, Parameter> {
         let mut reported = self.published_defaults();
-        for name in self.overridden_parameters() {
+        for name in self.caller_set_parameters() {
             let wire = self.parameter_to_wire(&name);
             reported.insert(name, wire);
         }
@@ -534,9 +492,9 @@ pub struct DbParameterGroupRecord {
     pub tags: Vec<Tag>,
     /// The parameters a caller has set on the group, by `ParameterName`, exactly as the
     /// cluster-level groups above carry theirs: `ModifyDBParameterGroup` writes them and
-    /// `DescribeDBParameters` reports them with `Source` [`PARAMETER_SOURCE_USER`] where the
-    /// value they carry is the caller's own rather than a repeat of the one the family
-    /// publishes ([`Self::parameter_is_an_override`]). A freshly created group carries NONE —
+    /// `DescribeDBParameters` reports every one of them with `Source` [`PARAMETER_SOURCE_USER`],
+    /// under the value the caller submitted, until a reset takes the entry away
+    /// ([`Self::parameter_is_the_callers`]). A freshly created group carries NONE —
     /// the engine's own defaults belong to the FAMILY, which publishes them
     /// ([`published_db_parameters`]), and are not materialised into a group.
     pub parameters: BTreeMap<String, ParameterSetting>,
@@ -559,27 +517,21 @@ impl DbParameterGroupRecord {
         }
     }
 
-    /// Whether the setting this group holds for `name` is the CALLER's own value: one that
-    /// overrides what its family publishes rather than repeating it
-    /// ([`repeats_published_value`]) — the instance-level counterpart of
-    /// [`DbClusterParameterGroupRecord::parameter_is_an_override`].
-    pub fn parameter_is_an_override(&self, name: &str) -> bool {
-        let Some(setting) = self.parameters.get(name) else {
-            return false;
-        };
-        !repeats_published_value(
-            published_default_of(&self.family, published_db_parameters(&self.family), name),
-            &setting.value,
-        )
+    /// Whether the value in force for `name` on this group is the CALLER's own — the
+    /// instance-level counterpart of
+    /// [`DbClusterParameterGroupRecord::parameter_is_the_callers`], read by the same rule
+    /// ([`group_sets_parameter`]).
+    pub fn parameter_is_the_callers(&self, name: &str) -> bool {
+        group_sets_parameter(&self.parameters, name)
     }
 
     /// The parameters whose value is the caller's, in name order
-    /// ([`Self::parameter_is_an_override`]): what a report selecting the caller's source
+    /// ([`Self::parameter_is_the_callers`]): what a report selecting the caller's source
     /// carries.
-    pub fn overridden_parameters(&self) -> Vec<String> {
+    pub fn caller_set_parameters(&self) -> Vec<String> {
         self.parameters
             .keys()
-            .filter(|name| self.parameter_is_an_override(name))
+            .filter(|name| self.parameter_is_the_callers(name))
             .cloned()
             .collect()
     }

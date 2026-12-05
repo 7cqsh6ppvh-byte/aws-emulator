@@ -2721,7 +2721,7 @@ where
 /// `pg_is_in_recovery()` as a boolean and `pg_postmaster_start_time()` as a timestamp.
 fn named_column(name: &str, declared: Option<&str>) -> ColumnInfo {
     if declared.is_none() {
-        if let Some(function) = name.strip_suffix(')').and_then(|call| call.split('(').next()) {
+        if let Some(function) = called_function(name) {
             if let Some(result) = super::pg_server::function_result_type(function) {
                 return ColumnInfo {
                     name: function.to_string(),
@@ -2734,6 +2734,15 @@ fn named_column(name: &str, declared: Option<&str>) -> ColumnInfo {
         name: name.to_string(),
         declared_type: declared.map(str::to_string),
     }
+}
+
+/// The function a computed column is a CALL of, read off the name the engine reports for it, or
+/// `None` for a column that is no call at all.
+///
+/// `pub(super)` because the wire reads it too: a column's type can depend on the function that
+/// produced it and on the value it carries at once (`super::pg_wire::type_oid`).
+pub(super) fn called_function(name: &str) -> Option<&str> {
+    name.strip_suffix(')').and_then(|call| call.split('(').next())
 }
 
 /// The columns `sql` produces, each under the type a client decodes it with; see
@@ -2777,11 +2786,25 @@ fn described_columns(
                 continue;
             }
             if let Ok(value) = row.get_ref(index) {
-                column.declared_type = value_type(value).map(str::to_string);
+                column.declared_type = computed_type(&column.name, value).map(str::to_string);
             }
         }
     }
     Ok(columns)
+}
+
+/// The type a COMPUTED column is described under, from the value the engine holds for it: the
+/// type of that value ([`value_type`]), except where the column is a call of one of the
+/// expression functions whose value is an ARRAY — an array's type is the array of its elements'
+/// type, which only the value says (`super::pg_expressions::array_column_type`).
+fn computed_type(name: &str, value: ValueRef<'_>) -> Option<&'static str> {
+    if let (Some(function), ValueRef::Text(bytes)) = (called_function(name), value) {
+        let written = String::from_utf8_lossy(bytes);
+        if let Some(named) = super::pg_expressions::array_column_type(function, &written) {
+            return Some(named);
+        }
+    }
+    value_type(value)
 }
 
 /// The type of a value the engine HOLDS, in the type names a wire maps to its own type codes

@@ -104,13 +104,12 @@ fn published(family: &str, spec: &ClusterParameterSpec) -> Catalogued {
 /// (`db_parameter_user_report_composition`) fills a group through the SAME generator rather
 /// than growing a second copy of it.
 ///
-/// The difference matters because a group is a delta over what its family publishes: a setting
-/// that merely repeats the published value sources no value of its own, so the parameter keeps
-/// reporting under its published source and a read narrowed to `Source` `user` carries it not at
-/// all. Every branch therefore steps off the published default — the first enumerated value that
-/// is not it, the published low bound of a range or its high bound where the low one IS the
-/// default, the single value a parameter publishes, and a value of no published domain's
-/// concern where the engine publishes none.
+/// The difference matters because the report a write is asserted against has to change
+/// visibly: a value that differs from the published default says the write landed by its VALUE
+/// and not only by its source. Every branch therefore steps off the published default — the
+/// first enumerated value that is not it, the published low bound of a range or its high bound
+/// where the low one IS the default, the single value a parameter publishes, and a value of no
+/// published domain's concern where the engine publishes none.
 ///
 /// This is deliberately not the bounds-and-one-past generator the value rule is driven by
 /// (`db_parameters`): what is wanted here is a value that lands, so the row it writes can be
@@ -531,9 +530,7 @@ async fn a_named_parameter_reports_its_published_record_and_bounds_a_write() {
                 &router,
                 &case,
                 &group,
-                // Read with no `Source` at all: a bound that happens to BE the value the
-                // family publishes is no value of the caller's, so a user-scoped read would
-                // carry nothing for it — while the record this row asserts is the same
+                // Read with no `Source` at all: the record this row asserts is the same
                 // whichever source carries it. The parameter-name filter narrows the page.
                 &[
                     ("Filters.Filter.1.Name", "parameter-name".to_string()),

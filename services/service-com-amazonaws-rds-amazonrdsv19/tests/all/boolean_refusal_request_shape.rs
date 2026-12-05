@@ -151,11 +151,10 @@ fn modifiable_booleans(reported: &[Reported]) -> Vec<&Reported> {
 }
 
 /// A value `parameter`'s published domain admits that is NOT the value the report carries for
-/// it: the value of the CALLER's own a group then reports under `Source` `user`.
+/// it: a value of the CALLER's own a group then reports under `Source` `user`.
 ///
-/// A group is a delta over what its family publishes, so a setting that repeats the published
-/// value sources no value of its own and keeps reporting under that published source; a row
-/// asserted as the caller's therefore has to carry a value that differs from it.
+/// A value that DIFFERS from the published one is picked so the report a write is asserted
+/// against changes visibly — the value, and not only the source, says the write landed.
 fn a_value_of_the_callers_own(parameter: &Reported) -> Option<String> {
     parameter
         .allowed_values

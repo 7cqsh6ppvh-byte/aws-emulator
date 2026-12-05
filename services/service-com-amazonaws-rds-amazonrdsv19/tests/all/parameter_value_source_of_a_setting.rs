@@ -4,13 +4,13 @@
 //! on it, on both parameter-group levels of this one `rds` front door.
 //!
 //! The rule: a parameter group is a DELTA over the values its family publishes — it holds what a
-//! caller set, and resetting a parameter removes that entry — so `Parameter$Source`, "the source
-//! of the parameter value", is the caller's (`user`) only where the group's setting DIFFERS from
-//! the value its family publishes for that parameter. A setting that merely REPEATS the
-//! published value sources no value of its own (the value in force is the published one either
-//! way), so the parameter keeps reporting under the source that published value comes from and a
-//! report narrowed to the caller's source carries it not at all. Where the family publishes no
-//! value for a parameter at all, every value a caller sets is that parameter's own source.
+//! caller APPLIED to it, and only resetting a parameter takes that entry away — so
+//! `Parameter$Source`, "the source of the parameter value", is the caller's (`user`) for every
+//! parameter the group carries a setting for, under the value the caller submitted, and the
+//! source the family's published value comes from for every parameter it carries none for. How
+//! the submitted value COMPARES with the published one decides nothing: a caller that writes the
+//! value its family already publishes has still applied a value of its own, and the parameter
+//! reports under the caller's source until a reset removes the setting.
 //!
 //! The rows span what the rule generalises over: both levels (a DB parameter group and a DB
 //! cluster parameter group), four engine vocabularies, the published-domain forms a value can
@@ -20,8 +20,8 @@
 //! published record moves with the engine version (so the default is the FAMILY's own), a
 //! parameter the family publishes no default for, and a name the family publishes no record of.
 //! Each row's published value is read from the catalogue the report itself serves, so a drift in
-//! that catalogue cannot make these rows vacuous; only the second value — the caller's own — is
-//! named here.
+//! that catalogue cannot make these rows vacuous; only the second value — one of the caller's
+//! own that differs from it — is named here.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     parameter_formula, published_cluster_parameters, published_db_parameter,
@@ -269,11 +269,11 @@ pub(crate) async fn one_row(
     rows.into_iter().next()
 }
 
-/// A value a caller sets is the CALLER's own only where it differs from the value the parameter's
-/// family publishes; one that repeats the published value leaves the parameter reported under the
-/// source that published value comes from.
+/// Every value a caller sets is the CALLER's own — including one that repeats the value the
+/// parameter's family publishes — while a parameter no caller has set reports under the source
+/// its published value comes from.
 #[tokio::test]
-async fn a_set_value_is_the_callers_only_where_it_differs_from_the_published_value() {
+async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
     let router = emulator();
 
     for (index, (case, level, family, name, own)) in ROWS.into_iter().enumerate() {
@@ -303,12 +303,10 @@ async fn a_set_value_is_the_callers_only_where_it_differs_from_the_published_val
         .await;
         let published_source = source_of_the_published_value(level, name);
 
-        // 1. The caller writes the value the family already publishes. The write is served, and
-        //    the parameter still reports under the source that published value comes from: the
-        //    caller-scoped report carries nothing for it, while the report of that published
-        //    source carries it at the published value and at the method a change to a parameter
-        //    nobody has changed would take.
-        write(&router, level, &case, &group, name, value_published).await;
+        // 1. Before any write the group carries no setting for the parameter, so it reports
+        //    under the source its published value comes from — at that value and at the method
+        //    a change to a parameter nobody has changed would take — and the caller-scoped
+        //    report carries nothing for it.
         let own_half = one_row(
             &router,
             level,
@@ -320,8 +318,8 @@ async fn a_set_value_is_the_callers_only_where_it_differs_from_the_published_val
         .await;
         assert!(
             own_half.is_none(),
-            "case {case:?}: a value repeating the published {value_published:?} is no value of \
-             the caller's, got {own_half:?}"
+            "case {case:?}: a group nobody has written on carries no value of the caller's, got \
+             {own_half:?}"
         );
         let whole = one_row(&router, level, &case, &group, name, None).await;
         assert_eq!(
@@ -348,60 +346,62 @@ async fn a_set_value_is_the_callers_only_where_it_differs_from_the_published_val
             "case {case:?}: a report narrowed to {published_source:?} must carry the parameter"
         );
 
-        // 2. The caller writes a value of its own. Now the parameter IS the caller's: the
-        //    caller-scoped report carries it at that value, and the whole report carries it once,
-        //    under the caller's source.
-        write(&router, level, &case, &group, name, own).await;
-        let own_half = one_row(
-            &router,
-            level,
-            &case,
-            &group,
-            name,
-            Some(PARAMETER_SOURCE_USER),
-        )
-        .await;
-        assert_eq!(
-            own_half
-                .as_ref()
-                .map(|row| (row.value.clone(), row.source.clone())),
-            Some((
-                Some(own.to_string()),
-                Some(PARAMETER_SOURCE_USER.to_string())
-            )),
-            "case {case:?}: a value of the caller's own is reported as the caller's, got \
-             {own_half:?}"
-        );
-        let whole = one_row(&router, level, &case, &group, name, None).await;
-        assert_eq!(
-            whole
-                .as_ref()
-                .map(|row| (row.value.clone(), row.source.clone())),
-            Some((
-                Some(own.to_string()),
-                Some(PARAMETER_SOURCE_USER.to_string())
-            )),
-            "case {case:?}: the whole report carries the caller's value under the caller's \
-             source, got {whole:?}"
-        );
-
-        // 3. Writing the published value back puts the parameter where it started: the rule is
-        //    about the value in force, not about how many writes reached the group.
-        write(&router, level, &case, &group, name, value_published).await;
-        let own_half = one_row(
-            &router,
-            level,
-            &case,
-            &group,
-            name,
-            Some(PARAMETER_SOURCE_USER),
-        )
-        .await;
-        assert!(
-            own_half.is_none(),
-            "case {case:?}: writing the published value back leaves the group with no value of \
-             its own, got {own_half:?}"
-        );
+        // 2. The caller writes the value the family already publishes. The group now carries a
+        //    setting a caller applied, so the parameter is the CALLER's: the caller-scoped
+        //    report carries it at that value, the whole report carries it once under the
+        //    caller's source, and the published half carries it no more — the sources partition
+        //    the group's parameters.
+        for (step, value) in [
+            ("the published value", value_published),
+            // 3. A value of the caller's own: the same rule, at a value that differs from the
+            //    published one.
+            ("a value of the caller's own", own),
+            // 4. And the published value again: how the submitted value compares with the
+            //    published one decides nothing, so the parameter stays the caller's.
+            ("the published value again", value_published),
+        ] {
+            let case = format!("{case}, writing {step}");
+            write(&router, level, &case, &group, name, value).await;
+            let own_half = one_row(
+                &router,
+                level,
+                &case,
+                &group,
+                name,
+                Some(PARAMETER_SOURCE_USER),
+            )
+            .await;
+            assert_eq!(
+                own_half
+                    .as_ref()
+                    .map(|row| (row.value.clone(), row.source.clone())),
+                Some((
+                    Some(value.to_string()),
+                    Some(PARAMETER_SOURCE_USER.to_string())
+                )),
+                "case {case:?}: a value the caller applied is reported as the caller's, got \
+                 {own_half:?}"
+            );
+            let whole = one_row(&router, level, &case, &group, name, None).await;
+            assert_eq!(
+                whole
+                    .as_ref()
+                    .map(|row| (row.value.clone(), row.source.clone())),
+                Some((
+                    Some(value.to_string()),
+                    Some(PARAMETER_SOURCE_USER.to_string())
+                )),
+                "case {case:?}: the whole report carries the caller's value under the caller's \
+                 source, got {whole:?}"
+            );
+            let published_half =
+                one_row(&router, level, &case, &group, name, Some(published_source)).await;
+            assert!(
+                published_half.is_none(),
+                "case {case:?}: a parameter the group sets is reported under the caller's source \
+                 and not under {published_source:?}, got {published_half:?}"
+            );
+        }
     }
 }
 

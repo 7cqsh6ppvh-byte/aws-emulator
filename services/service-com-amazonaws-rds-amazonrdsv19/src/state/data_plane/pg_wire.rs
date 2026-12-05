@@ -1367,7 +1367,18 @@ fn command_tag(answer: &wire_session::StatementAnswer) -> String {
 /// lists for each) and the OIDs of those types in `pg_type`, which is what the wire
 /// carries.
 pub(super) fn type_oid(column: &ColumnInfo, sample: Option<&Cell>) -> i32 {
-    if let Some(declared) = &column.declared_type {
+    // A column the engine reports no declaration for can still be an ARRAY: an array's type is
+    // the array of its ELEMENTS' type, which only the value says, so the type is read off the
+    // value this column carries (`super::pg_expressions::array_column_type`).
+    let declared = column.declared_type.clone().or_else(|| {
+        let (Some(function), Some(Cell::Text(written))) =
+            (super::sql_engine::called_function(&column.name), sample)
+        else {
+            return None;
+        };
+        super::pg_expressions::array_column_type(function, written).map(str::to_string)
+    });
+    if let Some(declared) = &declared {
         let lowered = declared.to_ascii_lowercase();
         let base = lowered
             .split('(')

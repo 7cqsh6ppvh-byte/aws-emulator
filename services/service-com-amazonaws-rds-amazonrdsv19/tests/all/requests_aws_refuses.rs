@@ -335,8 +335,7 @@ async fn a_cluster_group_carries_only_parameters_its_family_publishes() {
     let router = emulator();
 
     // Every value is one of the CALLER's own — it differs from the value the family publishes
-    // for that parameter — because a setting that repeats the published value sources no value
-    // of its own and is reported under that published source rather than as the caller's.
+    // for that parameter — so the read-back asserts the value the request carried.
     let rows: [VocabularyRow; 11] = [
         // The family's own cluster-level parameters, across four engine vocabularies.
         ("an Aurora PostgreSQL cluster parameter", "aurora-postgresql16", "rds.logical_replication", "1", true),

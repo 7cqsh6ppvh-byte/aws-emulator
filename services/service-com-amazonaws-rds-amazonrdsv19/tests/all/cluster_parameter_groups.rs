@@ -589,8 +589,7 @@ async fn a_parameter_the_family_publishes_carries_its_metadata() {
     // (case, family, the family's catalog publishes this parameter, parameter, value)
     //
     // Every value is one of the CALLER's own: it differs from the value the family publishes
-    // for that parameter, which is what a group reports under `Source` `user` — a setting that
-    // merely repeats the published value sources no value of its own.
+    // for that parameter, so the report a write is asserted against changes visibly.
     let rows: [(&str, &str, bool, &str, &str); 4] = [
         ("a docdb family", "docdb4.0", true, "tls", "disabled"),
         (
@@ -925,7 +924,10 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
         (
             "the engine's published defaults",
             Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
-            published,
+            // Every published parameter but the one the group SETS: that one is reported
+            // under the caller's source and under no other, so the sources partition the
+            // group's list.
+            published - 1,
             Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
         ),
         (

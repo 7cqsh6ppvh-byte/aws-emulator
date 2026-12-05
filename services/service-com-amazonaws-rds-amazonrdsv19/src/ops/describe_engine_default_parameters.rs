@@ -889,11 +889,10 @@ const MYSQL_BINLOG_CACHE_SIZES: &str = "4096-18446744073709547520";
 /// "Default Value: -1 (autosized)", computed from the permitted connection count — and
 /// `host_cache_size`) and a parameter whose value the engine's own build settles with nothing
 /// pinned over it (the transaction completion type and the MyISAM concurrent-insert mode
-/// here) therefore carry an EMPTY column, and report no `ParameterValue` at all. The column is
-/// what a group's setting is compared against, so an entry carrying a value the published list
-/// does not state would read a caller's setting of that value as no value of the caller's and
-/// drop the parameter out of the report of the caller's own settings
-/// (`crate::state::DbParameterGroupRecord::parameter_is_an_override`).
+/// here) therefore carry an EMPTY column, and report no `ParameterValue` at all. Such an entry
+/// publishes no value for a group of that family to report under the published source, so a
+/// parameter the published list carries a value for reports its own value where no caller has
+/// set one (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`).
 ///
 /// `minimum_engine_version` is the release the MANAGED SERVICE publishes the parameter as
 /// applicable from, as its own parameter list for these families states it per entry,
@@ -1282,8 +1281,9 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "0-2",
         // The published list carries NO value for this parameter: the managed service pins
         // none and the engine's own build settles the transaction completion type, so the
-        // report carries no `ParameterValue` for it and every value a caller sets for it is
-        // the caller's own (`crate::state::DbParameterGroupRecord::parameter_is_an_override`).
+        // report carries no `ParameterValue` for it and a group of this family reports it
+        // under the published source with no value at all
+        // (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`).
         "",
         true,
         "",

@@ -3,19 +3,20 @@
 //! End-to-end tests for WHICH rows a `DescribeDBParameters` report narrowed to the caller's
 //! source carries, and for the pages and the continuation `Marker` that follow from them.
 //!
-//! RULE: the report selecting `Source` `user` carries every parameter whose value in force the
-//! CALLER supplied. A group is a delta over what its family publishes, so a setting that
-//! repeats the published value sources no value of its own — but the published list states a
-//! `ParameterValue` only for the parameters the managed service pins one for, so a parameter
-//! whose value the engine's own build settles publishes NONE, has no published value to repeat,
-//! and reports ANY value a caller sets for it as the caller's own. That full set is what the
-//! report's order and its paging are over: a page carries the parameters that follow the
-//! `Marker` it resumed from, in ascending `ParameterName` order, filled to `MaxRecords` while
-//! rows remain, and the `Marker` it answers encodes the LAST parameter it served, so the next
-//! page continues at the next one and the final page carries the remaining rows and no marker.
+//! RULE: the report selecting `Source` `user` carries every parameter the GROUP carries a
+//! setting for — each under the value the caller submitted — because a parameter group is a
+//! delta over what its family publishes and the entry a caller applied is what makes the value
+//! in force the caller's. How that value compares with the one the published list states
+//! decides nothing: a value repeating the published one is as much the caller's as any other,
+//! and a parameter whose value the engine's own build settles publishes no value at all. That
+//! full set is what the report's order and its paging are over: a page carries the parameters
+//! that follow the `Marker` it resumed from, in ascending `ParameterName` order, filled to
+//! `MaxRecords` while rows remain, and the `Marker` it answers encodes the LAST parameter it
+//! served, so the next page continues at the next one and the final page carries the remaining
+//! rows and no marker.
 //!
-//! The sibling suites own the neighbouring halves: `parameter_value_source_of_a_setting` that a
-//! setting repeating the published value keeps reporting under its published source,
+//! The sibling suites own the neighbouring halves: `parameter_value_source_of_a_setting` which
+//! source a parameter is reported under before and after a caller writes on it,
 //! `db_parameter_catalog_rows` the catalogue record each row carries and the page size's own
 //! bounds, `engine_default_parameters` that a published row reports a `ParameterValue` unless it
 //! is one of the named rows the list states none for, and `pagination_marker_positions` the
@@ -112,14 +113,13 @@ fn published_writable(family: &str) -> Vec<(ClusterParameterSpec, String)> {
         .collect()
 }
 
-/// Assert that `group`'s published half states no value for `name`, and that the value a
-/// caller writes for it comes back as the caller's own.
-async fn assert_written_value_is_the_callers(
+/// Assert that `group`'s published half states no value for `name` — read before any caller has
+/// written on it, since a parameter the group SETS is reported under the caller's source alone.
+async fn assert_the_published_half_states_no_value(
     router: &MultiServiceRouter,
     case: &str,
     group: &str,
     name: &str,
-    value: &str,
 ) {
     let published = one_row(
         router,
@@ -137,7 +137,16 @@ async fn assert_written_value_is_the_callers(
          ParameterValue, got {:?}",
         published.value
     );
+}
 
+/// Assert that the value a caller writes for `name` comes back as the caller's own.
+async fn assert_written_value_is_the_callers(
+    router: &MultiServiceRouter,
+    case: &str,
+    group: &str,
+    name: &str,
+    value: &str,
+) {
     expect_ok(
         case,
         modify_in(router, REGION, group, &[(name, value, None)]).await,
@@ -158,8 +167,7 @@ async fn assert_written_value_is_the_callers(
             Some(value.to_string()),
             Some(PARAMETER_SOURCE_USER.to_string())
         )),
-        "case {case:?}: with no published value to repeat, the written value is the \
-         parameter's own source, got {own:?}"
+        "case {case:?}: the written value is reported as the caller's own, got {own:?}"
     );
 }
 
@@ -200,6 +208,7 @@ async fn a_named_parameter_with_no_published_value_reports_a_written_value_as_th
              value for it, got {published:?}"
         );
 
+        assert_the_published_half_states_no_value(&router, &case, &group, name).await;
         assert_written_value_is_the_callers(&router, &case, &group, name, value).await;
     }
 }
@@ -239,6 +248,9 @@ async fn every_parameter_with_no_published_value_reports_each_written_value_as_t
 
         let group = create_group(&router, family, &format!("unvalued-rows-{index}"), family).await;
         for spec in &unvalued {
+            // The published half is read before any value is written on this parameter: once
+            // the group sets it, it is reported under the caller's source alone.
+            assert_the_published_half_states_no_value(&router, family, &group, spec.name).await;
             let (admitted, _) = admitted_and_refused(spec);
             for value in admitted {
                 let case = format!("{family} {} = {value}", spec.name);
@@ -264,12 +276,12 @@ async fn every_parameter_with_no_published_value_reports_each_written_value_as_t
 // ---------------------------------------------------------------------------
 
 /// One setting written on the group under test: the parameter, the value written, and whether
-/// that value is the CALLER's own — which it is unless it repeats the value the family
-/// publishes.
+/// that value REPEATS the one the family publishes — which the report treats no differently,
+/// and which is here so the table is known to span both kinds.
 struct Written {
     name: &'static str,
     value: String,
-    the_callers: bool,
+    repeats_the_published_value: bool,
 }
 
 /// The settings the paged group is filled with: every parameter of its family a caller may
@@ -296,7 +308,8 @@ fn settings_of_every_kind(family: &str) -> Vec<Written> {
             Written {
                 // Classified by COMPARISON rather than by intent: a domain publishing a single
                 // admitted value can only be written with it.
-                the_callers: spec.default_value.is_empty() || value != spec.default_value,
+                repeats_the_published_value: !spec.default_value.is_empty()
+                    && value == spec.default_value,
                 name: spec.name,
                 value,
             }
@@ -304,34 +317,29 @@ fn settings_of_every_kind(family: &str) -> Vec<Written> {
         .collect()
 }
 
-/// A group carrying settings of every kind reports exactly the parameters whose value is the
-/// caller's own, in name order, paged to `MaxRecords` with a `Marker` that encodes the last
-/// parameter each page served — so the page after a marker opens at the next parameter and the
-/// last page carries the rows that remain.
+/// A group carrying settings of every kind reports EVERY parameter it was written on, in name
+/// order, paged to `MaxRecords` with a `Marker` that encodes the last parameter each page
+/// served — so the page after a marker opens at the next parameter and the last page carries
+/// the rows that remain.
 #[tokio::test]
 async fn the_user_report_pages_every_caller_set_parameter_and_marks_the_last_one_served() {
     let router = emulator();
     let settings = settings_of_every_kind(PAGED_FAMILY);
-    let mut expected: Vec<&str> = settings
-        .iter()
-        .filter(|written| written.the_callers)
-        .map(|written| written.name)
-        .collect();
+    let mut expected: Vec<&str> = settings.iter().map(|written| written.name).collect();
     expected.sort_unstable();
-    let withheld: Vec<&str> = settings
+    let repeating: Vec<&str> = settings
         .iter()
-        .filter(|written| !written.the_callers)
+        .filter(|written| written.repeats_the_published_value)
         .map(|written| written.name)
         .collect();
     let low = *MAX_RECORDS_RANGE.start() as usize;
     let high = *MAX_RECORDS_RANGE.end() as usize;
     assert!(
-        expected.len() > low && !withheld.is_empty(),
-        "case {PAGED_FAMILY:?}: the group must carry more than one minimum-sized page of the \
-         caller's own settings and at least one setting that repeats a published value, got {} \
-         and {}",
+        expected.len() > low && !repeating.is_empty(),
+        "case {PAGED_FAMILY:?}: the group must carry more than one minimum-sized page of \
+         settings and at least one setting that repeats a published value, got {} and {}",
         expected.len(),
-        withheld.len()
+        repeating.len()
     );
 
     let group = create_group(&router, PAGED_FAMILY, "user-report-pages", PAGED_FAMILY).await;
@@ -430,14 +438,14 @@ async fn the_user_report_pages_every_caller_set_parameter_and_marks_the_last_one
                 .iter()
                 .map(|name| (*name).to_string())
                 .collect::<Vec<String>>(),
-            "case {case:?}: the walk must serve every parameter whose value is the caller's \
-             own, once, in name order"
+            "case {case:?}: the walk must serve every parameter the group was written on, once, \
+             in name order"
         );
-        for name in &withheld {
+        for name in &repeating {
             assert!(
-                !served.iter().any(|served| served == name),
-                "case {case:?}: {name} was written with the value its family publishes, so the \
-                 caller's half carries it not at all, got {served:?}"
+                served.iter().any(|served| served == name),
+                "case {case:?}: {name} was written with the value its family publishes, which \
+                 the caller applied all the same, so the caller's half carries it, got {served:?}"
             );
         }
     }

@@ -160,9 +160,8 @@ fn entry_for<'a>(case: &str, listed: &'a [Reported], name: &str) -> &'a Reported
 /// value the family publishes as the default, the other end where it is, and the single
 /// admitted value otherwise.
 ///
-/// A setting that merely repeats the published value sources no value of its own — the group
-/// keeps reporting that parameter under its published source — so a row these rules assert as
-/// the caller's has to carry a value that differs from the published default.
+/// A value that DIFFERS from the published default is picked so a report these rules assert
+/// changes visibly: the value, and not only the source, says the write landed.
 fn an_admitted_value(spec: &ClusterParameterSpec) -> Option<String> {
     if spec.allowed_values.is_empty() {
         return None;

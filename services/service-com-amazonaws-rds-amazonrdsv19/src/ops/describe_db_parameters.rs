@@ -12,9 +12,9 @@
 //! default where the group sets none.
 //!
 //! A parameter has ONE source in a group's report — the source of the value in force — so the
-//! sources PARTITION the group's parameters: a setting that merely repeats the value the family
-//! publishes is no value of the caller's and keeps reporting under its published source
-//! (`crate::state::DbParameterGroupRecord::parameter_is_an_override`).
+//! sources PARTITION the group's parameters: a parameter the group carries a setting for reports
+//! under the caller's source, and every other published parameter under the source its published
+//! value comes from (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`).
 //!
 //! ## Shape of an operation
 //!
@@ -220,10 +220,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::PARAMETER_SOURCE_ENGINE_DEFAULT,
                 ),
                 // The group's own parameters: the ones whose value is the CALLER's, which
-                // are the settings that override what the family publishes rather than
-                // repeating it (`crate::state::DbParameterGroupRecord::parameter_is_an_override`).
+                // are the ones the group carries a setting for whatever that setting's value
+                // is (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`).
                 crate::state::ParameterSourceFilter::Customer => group
-                    .overridden_parameters()
+                    .caller_set_parameters()
                     .into_iter()
                     .map(|name| {
                         let wire = group.parameter_to_wire(&name);
@@ -314,13 +314,21 @@ fn published_defaults(
 /// parameters a report carries under that source and no others, since `Source` "returns only
 /// parameters for a specific source" and the source a parameter is reported under is the one
 /// its value comes from (`crate::state::published_parameter_source`).
+///
+/// A parameter the GROUP carries a setting for is reported under the caller's source instead
+/// (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`), so it is no part of this
+/// half: the sources partition the group's parameters, and a parameter reported under two of
+/// them would be reported twice.
 fn published_defaults_sourced(
     group: &crate::state::DbParameterGroupRecord,
     source: &str,
 ) -> BTreeMap<String, Parameter> {
     published_defaults(group)
         .into_iter()
-        .filter(|(name, _)| crate::state::published_parameter_source(&group.family, name) == source)
+        .filter(|(name, _)| {
+            !group.parameter_is_the_callers(name)
+                && crate::state::published_parameter_source(&group.family, name) == source
+        })
         .collect()
 }
 
@@ -339,7 +347,7 @@ fn every_parameter_type(
     group: &crate::state::DbParameterGroupRecord,
 ) -> BTreeMap<String, Parameter> {
     let mut reported = published_defaults(group);
-    for name in group.overridden_parameters() {
+    for name in group.caller_set_parameters() {
         let wire = group.parameter_to_wire(&name);
         reported.insert(name, wire);
     }

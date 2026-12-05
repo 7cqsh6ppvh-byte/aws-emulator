@@ -485,8 +485,7 @@ async fn a_value_outside_a_parameters_published_domain_is_refused_naming_that_do
     // (case, family, parameter, published domain, an admitted value, a refused value)
     //
     // Every admitted value is one of the CALLER's own — it differs from the value its family
-    // publishes as the default — because a setting that repeats the published value sources no
-    // value of its own and is reported under that published source rather than as the caller's.
+    // publishes as the default — so the report a write is asserted against changes visibly.
     let rows: [(&str, &str, &str, &str, &str, &str); 7] = [
         (
             "below the low bound of a PostgreSQL range",
