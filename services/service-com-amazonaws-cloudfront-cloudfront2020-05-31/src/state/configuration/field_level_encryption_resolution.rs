@@ -30,8 +30,9 @@ use super::*;
 ///   nothing ([`resolve_query_arg_profiles`]), so a read reports the empty list beside the
 ///   quantity rather than leaving the member out;
 ///   `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` member of
-///   the section the request states, so a stated section is stored carrying the boolean it
-///   submitted and nothing is supplied for it ([`resolve_query_arg_profile_config`]);
+///   the section the request states, so nothing is supplied for it here
+///   ([`resolve_query_arg_profile_config`]) — which boolean the RECORD is held with is read
+///   where the record is written ([`stored_field_level_encryption_config`]);
 /// * `ContentTypeProfileConfig` is the content type-profile mapping every stored
 ///   configuration carries, so a configuration created without one carries the mapping
 ///   CloudFront supplies for it ([`default_content_type_profile_config`]).
@@ -95,18 +96,67 @@ pub const FORM_URLENCODED_CONTENT_TYPE: &str = "application/x-www-form-urlencode
 /// `Items` list of the wrapper the section states ([`resolve_query_arg_profiles`]).
 ///
 /// `ForwardWhenQueryArgProfileIsUnknown` is NOT among them. It is a `@required` boolean the
-/// model gives no `@default` and the service no value of its own — "Flag to set if you want a
-/// request to be forwarded to the origin even if the profile specified by the field-level
-/// encryption query argument, fle-profile, is unknown" — so the section a request states is
-/// stored carrying the boolean that request submitted, whatever its mapping maps, and every
-/// reader of the stored record answers that boolean. Applied wherever a submitted
-/// configuration is resolved, so a read-modify-write round trip of the stored record stores
-/// the same thing again.
+/// model gives no `@default` and no value of its own — "Flag to set if you want a request to be
+/// forwarded to the origin even if the profile specified by the field-level encryption query
+/// argument, fle-profile, is unknown" — so the document this resolution produces, which is the
+/// one the mutation that submitted it answers with, carries the boolean that request submitted.
+/// WHICH boolean the RECORD is then held with is a separate reading of the same section
+/// ([`stored_field_level_encryption_config`]).
 pub(super) fn resolve_query_arg_profile_config(
     mut config: QueryArgProfileConfig,
 ) -> QueryArgProfileConfig {
     config.query_arg_profiles = config.query_arg_profiles.map(resolve_query_arg_profiles);
     config
+}
+
+/// The configuration RECORD this service holds for the resolved configuration `config` — the
+/// one every read of the resource answers from, and the one the edge enforces.
+///
+/// It differs from the document the request submitted in ONE member. A configuration whose
+/// query argument-profile section maps at least one query argument to a profile is HELD
+/// forwarding a request whose named profile it cannot resolve: the record carries
+/// `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` SET whenever that section's
+/// `QueryArgProfiles` maps anything at all, whatever boolean the request submitted for it, and
+/// every reader of the record — the resource read, the configuration-document read, the summary
+/// a listing carries — therefore reports it set. A section that maps NOTHING is held with the
+/// boolean it submitted, which is what leaves a configuration able to hold back a request naming
+/// a profile at all.
+///
+/// Recorded behaviour: the model states no normalisation of this member (it is a `@required`
+/// boolean with no `@default`), and the call that SUBMITTED the document answers with the
+/// document as submitted ([`resolve_query_arg_profile_config`]) rather than with the record —
+/// so the create's and the update's own answers report the submitted boolean while the reads
+/// report the stored one.
+///
+/// Applied wherever a configuration record is WRITTEN — the create and the update alike — so the
+/// two cannot disagree about what is held, and so a read-modify-write round trip of the stored
+/// record holds the same thing again.
+pub fn stored_field_level_encryption_config(
+    mut config: FieldLevelEncryptionConfig,
+) -> FieldLevelEncryptionConfig {
+    if let Some(section) = config.query_arg_profile_config.as_mut() {
+        if maps_a_query_argument(section) {
+            section.forward_when_query_arg_profile_is_unknown = true;
+        }
+    }
+    config
+}
+
+/// Whether a query argument-profile section maps at least one query argument to a profile: the
+/// `QueryArgProfiles` wrapper it states carries an entry.
+///
+/// A section stating no wrapper, and one whose wrapper carries no entries, map nothing — so the
+/// `fle-profile` query argument of every request is a profile such a section cannot resolve.
+fn maps_a_query_argument(section: &QueryArgProfileConfig) -> bool {
+    section
+        .query_arg_profiles
+        .as_ref()
+        .is_some_and(|profiles| {
+            profiles
+                .items
+                .as_ref()
+                .is_some_and(|items| !items.is_empty())
+        })
 }
 
 /// Resolve the `Items` list of a `QueryArgProfiles` wrapper a request states: the mapping
@@ -159,8 +209,9 @@ pub(super) fn empty_query_arg_profiles() -> QueryArgProfiles {
 /// the whole block out still carries the flag, and an update of one cannot leave the block
 /// out either ([`QUERY_ARG_PROFILE_CONFIG_REQUIRED_MESSAGE`]), so every reader reports this
 /// mapping and a read-modify-write round trip of the configuration stores it again
-/// unchanged. A section the request DID state keeps the flag it submitted, whichever way it
-/// is set and whatever its mapping maps ([`resolve_query_arg_profile_config`]).
+/// unchanged. A section the request DID state is held under the reading
+/// [`stored_field_level_encryption_config`] gives it: the submitted flag for a section that
+/// maps nothing, and the flag SET for one that maps a query argument to a profile.
 pub fn default_query_arg_profile_config() -> QueryArgProfileConfig {
     QueryArgProfileConfig {
         forward_when_query_arg_profile_is_unknown: true,

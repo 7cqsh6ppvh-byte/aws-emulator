@@ -72,3 +72,41 @@ Bootstrap gate: get_bootstrap_status() reports an empty `pending` list, so no se
 7. Negative controls for cause 2: a well-formed FLE-profile Id that was created and then deleted must still answer 404 NoSuchFieldLevelEncryptionProfile with "The specified field level encryption profile does not exist.", and the cross-type isolation must be preserved (a PublicKey id must never resolve as a profile).
 8. Confirm the modeled contract with smithy_query(query='operation', operation='GetFieldLevelEncryptionConfig,GetFieldLevelEncryptionProfile,CreateFieldLevelEncryptionConfig', model_path='services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json') and smithy_query(query='shape', shape='QueryArgProfileConfig,NoSuchFieldLevelEncryptionProfile', same model_path).
 9. Both checks in trace_ids must pass before submitting.
+
+## Resolution
+
+Cause 1 FIXED, cause 2 ALREADY FIXED on the mainline this branch forked from. Both replayed
+units pass.
+
+- Cause 1: a field-level encryption configuration is now HELD forwarding what its query
+  argument-profile section cannot resolve — the record carries
+  `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` set whenever that section's
+  `QueryArgProfiles` maps at least one query argument to a profile, whatever the request
+  submitted — while the call that SUBMITTED the document (the create, the update) answers with
+  the document as submitted. The normalisation lives in the one place a configuration record is
+  written (`state::stored_field_level_encryption_config`, applied by the create's write and by
+  `apply_field_level_encryption_config`), so the resource read, the configuration-document read,
+  the listing's summary and the edge all read the one record. A section that maps NOTHING keeps
+  the boolean it submitted, which is what leaves a configuration able to hold back a request
+  naming a profile at all.
+- The two corpora RECONCILE under that split, rather than one being flipped to satisfy the
+  other: the behavioural create check asserts the 201 echo of a submitted `false` over one
+  mapping and still passes, because the echo is the submitted document; the behavioural read
+  check asserts `true` for the same input and now passes, because the read answers the record.
+  The wire keys of
+  `20261203T052744Z-cloudfront-reopens-field-level-encryption-forwarding-flag-and.md` (resolved
+  as declined) are untouched by this change: the creates of those fixtures submit `true` over a
+  non-empty mapping, which this rule holds as `true` on every projection exactly as before.
+- Which configuration a request DESCRIBES is now the RECORD it would leave behind, so a repeat
+  of a create under a taken caller reference is the same request again wherever the record holds
+  both settings of the flag identically, and the different configuration it was before wherever
+  the record keeps them apart (`tests/all/field_level_encryption_replayed_create_submitted_flag.rs`
+  tables both halves).
+- Cause 2 needed no change: an operation addressed by a profile `Id` already reports the
+  identifier it cannot READ, "Id format is invalid", for a value this account really holds
+  another kind's record under, and the absent-profile sentence for every other unresolvable
+  well-formed id — pinned over four live resource kinds and all four profile routes by
+  `tests/all/field_level_encryption_profile_id_of_another_live_resource.rs`.
+- The rule is tabled end to end by the new
+  `tests/all/field_level_encryption_held_query_arg_forwarding.rs`, and the suites that stated the
+  old reading now state the split between the submitting call's answer and the record.

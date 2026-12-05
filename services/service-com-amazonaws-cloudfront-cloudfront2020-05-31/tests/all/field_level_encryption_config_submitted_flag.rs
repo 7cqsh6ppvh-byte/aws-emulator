@@ -7,15 +7,16 @@
 //! (de)serialization, the handler, the persisted state and serialization — the same path a
 //! client takes.
 //!
-//! RULE: a configuration member the request STATES is persisted and projected verbatim; only a
-//! member the request leaves out carries a value the service supplies.
+//! RULE: a configuration member the request STATES is projected verbatim by the call that
+//! submitted it; only a member the request leaves out carries a value the service supplies.
 //! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is a
 //! REQUIRED boolean the model gives no default and no server-side override
 //! (`smithy_query(query="shape",shape="FieldLevelEncryptionConfig,QueryArgProfileConfig,ContentTypeProfileConfig")`),
 //! so it is created, stored and read back exactly as submitted. Its sibling
-//! `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is the same kind of member and
-//! follows the same rule: a stated section keeps the boolean it submitted whatever its mapping
-//! maps — and a later update is stored under the same rule.
+//! `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is answered as submitted by the
+//! create and the update too, while the RECORD behind them is held forwarding what the section
+//! it states cannot resolve — so a stated section that maps at least one query argument to a
+//! profile READS BACK with the flag set, and one that maps nothing reads back as submitted.
 //!
 //! The rows differ along what the rule generalises over: the setting each required flag is
 //! submitted with (both), how many query arguments the stated section maps (none, one, two,
@@ -277,21 +278,22 @@ async fn created(router: &MultiServiceRouter, row: &Config) -> (String, String, 
     (id, etag, answer)
 }
 
-/// The create reports the configuration as it is STORED, and every reader of the stored record
-/// reports the same settings at the same version.
+/// The create reports the configuration as it was SUBMITTED, and every reader of the stored
+/// record reports the record's own settings at the same version.
 #[tokio::test]
 async fn a_create_echoes_the_submitted_forwarding_flags_and_both_reads_agree() {
     let router = emulator();
     let profile = store_profile(&router, "fle-flag-suite-profile").await;
 
     for row in rows(&profile) {
-        let stored = row
+        let section = row
             .query_arg
             .as_ref()
-            .map(stored_query_arg_forwarding)
             .expect("every row of this table states a query argument section");
+        let submitted = section.forward_when_unknown;
+        let stored = stored_query_arg_forwarding(section);
         let (id, etag, create) = created(&router, &row).await;
-        assert_submitted_flags(&create, &row, stored, "CreateFieldLevelEncryptionConfig");
+        assert_submitted_flags(&create, &row, submitted, "CreateFieldLevelEncryptionConfig");
         assert_comment(&create, &row, "CreateFieldLevelEncryptionConfig");
 
         let read = get_config(&router, &id).await;
@@ -369,7 +371,7 @@ async fn an_update_that_submits_the_other_setting_stores_that_setting() {
         assert_submitted_flags(
             &updated,
             &toggled,
-            stored,
+            !submitted,
             "UpdateFieldLevelEncryptionConfig",
         );
 
@@ -438,7 +440,7 @@ async fn a_mapping_naming_no_stored_profile_is_refused_and_stores_nothing() {
         None,
     );
     let (_id, _etag, create) = created(&router, &allowed).await;
-    // The section states its flag off, and that is what the stored configuration carries,
-    // whatever its mapping maps.
+    // The section states its flag off over one mapping, and that is what the create answers
+    // with — the record behind it is held forwarding what that mapping cannot resolve.
     assert_submitted_flags(&create, &allowed, false, "CreateFieldLevelEncryptionConfig");
 }

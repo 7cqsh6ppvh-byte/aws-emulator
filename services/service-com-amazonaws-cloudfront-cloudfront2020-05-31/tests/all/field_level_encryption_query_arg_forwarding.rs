@@ -11,19 +11,20 @@
 //! want a request to be forwarded to the origin even if the profile specified by the
 //! field-level encryption query argument, fle-profile, is unknown"
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` member of a
-//! stated section with no `@default` and no server-side override, so a stated section reads
-//! back with the setting it submitted whatever its `QueryArgProfiles` map — a request
-//! submitting the off position reads back off over an empty mapping and over a mapping that
-//! maps several query arguments alike.
+//! stated section with no `@default`: the call that submits the section answers with the
+//! setting it submitted, and the RECORD behind it is held forwarding what that section cannot
+//! resolve — so a section mapping at least one query argument to a profile READS BACK
+//! forwarding whatever the request submitted, while one that maps nothing (an empty wrapper, no
+//! wrapper at all) reads back with the setting it submitted.
 //! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is the other section's own
 //! member, a REQUIRED boolean with no default and no override, so it is stored exactly as
 //! submitted, and a configuration that states no content type section at all carries the
 //! mapping the service supplies for it.
 //!
-//! The rule holds of the STORED configuration, so every reader reports it: the create's own
-//! answer, `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, the listing's summary,
-//! and the answer of an `UpdateFieldLevelEncryptionConfig` that submits the same flag again —
-//! and a client that reads the configuration back and puts it straight back sees no drift.
+//! The reading rule holds of the STORED configuration, so every reader reports it:
+//! `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig` and the read after an
+//! `UpdateFieldLevelEncryptionConfig` — and a client that reads the configuration back and puts
+//! it straight back sees no drift.
 //!
 //! The rows differ along what the rule generalises over: the flag the request submits (both
 //! settings), how many query arguments the mapping maps (none, one, several), whether the
@@ -47,10 +48,21 @@ use crate::field_level_encryption_profile_lifecycle::store_profile;
 /// report for it.
 struct Row {
     config: Config,
-    /// What `ForwardWhenQueryArgProfileIsUnknown` must read back as — the flag the request
-    /// submitted for a section it stated, or the supplied mapping's flag for a request that
+    /// What `ForwardWhenQueryArgProfileIsUnknown` must READ BACK as — set for a stated section
+    /// that maps at least one query argument to a profile, the flag the request submitted for a
+    /// stated section that maps nothing, and the supplied mapping's flag for a request that
     /// states no section.
     forwards: bool,
+}
+
+/// What `ForwardWhenQueryArgProfileIsUnknown` the call that SUBMITTED `row`'s document answers
+/// with: the setting that document stated, or the supplied section's own for a document that
+/// states none.
+fn submitted_forwarding(row: &Row) -> bool {
+    row.config
+        .query_arg
+        .as_ref()
+        .is_none_or(|section| section.forward_when_unknown)
 }
 
 /// The configurations the rule is asserted over, each mapping pointing at the stored profile
@@ -79,7 +91,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 Some(Section::new(false, Some(vec![mapped("fle-profile")]))),
                 None,
             ),
-            forwards: false,
+            forwards: true,
         },
         Row {
             config: Config::new(
@@ -96,7 +108,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 )),
                 None,
             ),
-            forwards: false,
+            forwards: true,
         },
         Row {
             config: Config::new(
@@ -107,7 +119,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 Some(Section::new(false, Some(vec![mapped("fle-profile")]))),
                 Some(Section::new(false, Some(Vec::new()))),
             ),
-            forwards: false,
+            forwards: true,
         },
         Row {
             config: Config::new(
@@ -170,9 +182,9 @@ fn flags(config: &Node) -> (Option<String>, Option<String>) {
     )
 }
 
-/// Assert that the `FieldLevelEncryptionConfig` inside `answer` reports `forwards` for the
+/// Assert that the `FieldLevelEncryptionConfig` inside `answer` reports `expected` for the
 /// query argument section, and the submitted value for the content type section beside it.
-fn assert_flags(answer: &Answer, row: &Row, context: &str) {
+fn assert_flags(answer: &Answer, row: &Row, context: &str, expected: bool) {
     let case = row.config.case.as_str();
     let config = answer
         .root()
@@ -183,10 +195,9 @@ fn assert_flags(answer: &Answer, row: &Row, context: &str) {
     let (query_arg, content_type) = flags(config);
     assert_eq!(
         query_arg.as_deref(),
-        Some(row.forwards.to_string().as_str()),
-        "case {case:?} ({context}): expected ForwardWhenQueryArgProfileIsUnknown {}, got \
+        Some(expected.to_string().as_str()),
+        "case {case:?} ({context}): expected ForwardWhenQueryArgProfileIsUnknown {expected}, got \
          {query_arg:?} in {}",
-        row.forwards,
         answer.raw
     );
     let submitted = Some(
@@ -229,8 +240,8 @@ async fn created(router: &MultiServiceRouter, row: &Row) -> (String, String, Ans
     (id, etag, answer)
 }
 
-/// A configuration is stored with the forwarding flag its request submitted, and every reader
-/// of the stored configuration reports that value.
+/// The create answers with the forwarding flag its request submitted, and every reader of the
+/// stored configuration reports the flag that record is held with.
 #[tokio::test]
 async fn a_configuration_is_stored_with_the_forwarding_flag_its_request_submitted() {
     let router = emulator();
@@ -238,7 +249,7 @@ async fn a_configuration_is_stored_with_the_forwarding_flag_its_request_submitte
 
     for row in rows(&profile) {
         let (id, _, create) = created(&router, &row).await;
-        assert_flags(&create, &row, "the create's answer");
+        assert_flags(&create, &row, "the create's answer", submitted_forwarding(&row));
 
         let read = get_config(&router, &id).await;
         assert_eq!(
@@ -246,7 +257,7 @@ async fn a_configuration_is_stored_with_the_forwarding_flag_its_request_submitte
             "case {:?}: expected HTTP 200 from the read, got {} with {}",
             row.config.case, read.status, read.raw
         );
-        assert_flags(&read, &row, "GetFieldLevelEncryption");
+        assert_flags(&read, &row, "GetFieldLevelEncryption", row.forwards);
 
         let document = get_config_document(&router, &id).await;
         assert_eq!(
@@ -286,7 +297,12 @@ async fn an_update_stores_the_same_flag_and_the_readback_is_a_fixed_point() {
             "case {:?}: expected HTTP 200 from the update, got {} with {}",
             row.config.case, updated.status, updated.raw
         );
-        assert_flags(&updated, &row, "the update's answer");
+        assert_flags(
+            &updated,
+            &row,
+            "the update's answer",
+            submitted_forwarding(&row),
+        );
         let updated_etag = updated.header("etag").to_string();
 
         // And putting the flag the READ reported straight back stores the same value, so a
@@ -304,9 +320,9 @@ async fn an_update_stores_the_same_flag_and_the_readback_is_a_fixed_point() {
             "case {:?}: expected HTTP 200 writing back what the read reported, got {} with {}",
             row.config.case, again.status, again.raw
         );
-        assert_flags(&again, &row, "the write-back's answer");
+        assert_flags(&again, &row, "the write-back's answer", row.forwards);
 
         let read = get_config(&router, &id).await;
-        assert_flags(&read, &row, "the read after the write-back");
+        assert_flags(&read, &row, "the read after the write-back", row.forwards);
     }
 }

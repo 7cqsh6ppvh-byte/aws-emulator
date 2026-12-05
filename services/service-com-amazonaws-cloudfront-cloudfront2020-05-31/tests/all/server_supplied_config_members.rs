@@ -24,8 +24,10 @@
 //!   configuration carries (an update of one cannot leave it out), is the mapping that maps
 //!   nothing: a `QueryArgProfiles` wrapper stating `Quantity` 0 beside the flag that forwards
 //!   a request naming a profile it cannot resolve, since such a mapping designates none. A
-//!   member the request DOES state is never resolved: a stated `QueryArgProfileConfig` keeps
-//!   its own required `ForwardWhenQueryArgProfileIsUnknown` whatever its mapping maps
+//!   member the request DOES state is never resolved: the call that submitted a stated
+//!   `QueryArgProfileConfig` answers with its own required
+//!   `ForwardWhenQueryArgProfileIsUnknown` whatever its mapping maps, while the record behind
+//!   it is held forwarding what that mapping cannot resolve
 //!   (`field_level_encryption_query_arg_forwarding.rs` states that rule over its own table).
 //!
 //! Each table spans what the rule generalises over: which members the request states at all,
@@ -457,12 +459,20 @@ impl FleRow {
         self.comment.unwrap_or_default().to_string()
     }
 
-    /// The `ForwardWhenQueryArgProfileIsUnknown` the stored configuration carries: the one
-    /// this request submitted where it stated the section at all — or, for a configuration
-    /// that states no section, the flag of the mapping the service supplies, which maps
-    /// nothing and so forwards every request whose named profile it cannot resolve.
+    /// The `ForwardWhenQueryArgProfileIsUnknown` the call that SUBMITTED this configuration
+    /// answers with: the one this request submitted where it stated the section at all — or,
+    /// for a configuration that states no section, the flag of the mapping the service
+    /// supplies, which maps nothing and so forwards every request whose named profile it
+    /// cannot resolve.
     fn expected_flag(&self) -> bool {
         self.query_arg_flag.unwrap_or(true)
+    }
+
+    /// The `ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries, which every reader
+    /// of it reports: set wherever the stored wrapper maps a query argument to a profile, and
+    /// the submitting call's own value otherwise.
+    fn held_flag(&self) -> bool {
+        self.expected_flag() || self.expected_wrapper().unwrap_or(0) > 0
     }
 
     /// How many mappings the stored `QueryArgProfiles` wrapper carries, or `None` when the
@@ -478,8 +488,9 @@ impl FleRow {
 
     /// Assert one serialised document — a whole `FieldLevelEncryptionConfig` or a
     /// `FieldLevelEncryptionSummary`, which repeats the same two members — reports the
-    /// comment and the mapping the stored configuration carries.
-    fn assert_members(&self, node: &Node, profile: &str, context: &str, raw: &str) {
+    /// comment and the mapping the stored configuration carries, with `flag` for the query
+    /// argument section's own forwarding flag.
+    fn assert_members(&self, node: &Node, profile: &str, context: &str, raw: &str, flag: bool) {
         assert_member(
             node,
             "Comment",
@@ -491,7 +502,7 @@ impl FleRow {
         assert_member(
             node,
             "QueryArgProfileConfig/ForwardWhenQueryArgProfileIsUnknown",
-            &self.expected_flag().to_string(),
+            &flag.to_string(),
             self.case,
             context,
             raw,
@@ -624,6 +635,7 @@ async fn a_field_level_encryption_configuration_reports_the_comment_and_mapping_
             &profile,
             "CreateFieldLevelEncryptionConfig",
             &created.raw,
+            row.expected_flag(),
         );
 
         let id = created.root().find_text("Id").unwrap_or_default().to_string();
@@ -637,6 +649,7 @@ async fn a_field_level_encryption_configuration_reports_the_comment_and_mapping_
             &profile,
             "GetFieldLevelEncryption",
             &read.raw,
+            row.held_flag(),
         );
 
         let read_config = get_config_document(&router, &id).await;
@@ -645,6 +658,7 @@ async fn a_field_level_encryption_configuration_reports_the_comment_and_mapping_
             &profile,
             "GetFieldLevelEncryptionConfig",
             &read_config.raw,
+            row.held_flag(),
         );
 
         let page = list_configs(&router, "").await;
@@ -653,6 +667,7 @@ async fn a_field_level_encryption_configuration_reports_the_comment_and_mapping_
             &profile,
             "ListFieldLevelEncryptionConfigs",
             &page.raw,
+            row.held_flag(),
         );
 
         // An update states a `QueryArgProfileConfig` on every path ("QueryArgProfileConfig
@@ -661,7 +676,7 @@ async fn a_field_level_encryption_configuration_reports_the_comment_and_mapping_
         // flag beside the empty wrapper — and still states no comment of its own.
         let mut updated_row = row;
         updated_row.query_arg_mappings = updated_row.expected_wrapper();
-        updated_row.query_arg_flag = Some(updated_row.expected_flag());
+        updated_row.query_arg_flag = Some(updated_row.held_flag());
         let updated =
             update_config(&router, &id, &updated_row.config(&profile).xml(), Some(&etag)).await;
         assert_eq!(
@@ -682,6 +697,7 @@ async fn a_field_level_encryption_configuration_reports_the_comment_and_mapping_
             &profile,
             "UpdateFieldLevelEncryptionConfig",
             &updated.raw,
+            updated_row.expected_flag(),
         );
     }
 }

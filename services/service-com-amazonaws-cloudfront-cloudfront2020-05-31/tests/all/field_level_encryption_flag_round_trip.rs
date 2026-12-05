@@ -11,17 +11,21 @@
 //! request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown")
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig,ContentTypeProfileConfig")`) are
-//! REQUIRED members of the section that carries them which the service decides nothing about,
-//! so a request that states a section states its flag and the stored configuration carries
-//! exactly what was submitted, whatever the mapping beside the flag maps. The service supplies
+//! REQUIRED members of the section that carries them, so a request that states a section states
+//! its flag and the call that submitted it answers with exactly what was submitted. The content
+//! type flag is READ BACK as submitted too; the query argument flag is read back off a record
+//! held forwarding what the section it states cannot resolve, so a section that maps at least
+//! one query argument to a profile reads back with that flag set ([`stored_query_arg_flag`]) and
+//! one that maps NOTHING reads back as submitted. The service supplies
 //! a whole section only where the request states none at all
 //! (`server_supplied_config_members.rs` states that rule).
 //!
 //! The rows are PAIRS that differ in nothing but the flags: the same mapping is submitted
-//! twice, once under each setting, and the two stored configurations must report different
-//! flags. A service that derived either flag from its own mapping — or from anything else in
-//! the configuration — would report one value for both rows of a pair and fail here, however
-//! the single-row suites happened to be written.
+//! twice, once under each setting, and the two configurations must report different
+//! flags wherever the rule keeps them apart. A service that derived the content type flag from
+//! its own mapping — or either flag from anything the request did not state — would report one
+//! value for both rows of a pair and fail here, however the single-row suites happened to be
+//! written.
 //!
 //! The rows differ along what the rule generalises over: how many query arguments the mapping
 //! maps (none, one, three), how many content types the mapping beside it maps (one, two),
@@ -81,6 +85,15 @@ const CASES: &[Mappings] = &[
 
 /// Both settings of a required boolean, which every pair below is asserted over.
 const SETTINGS: [bool; 2] = [true, false];
+
+/// What `ForwardWhenQueryArgProfileIsUnknown` every READER reports for a section that submitted
+/// `submitted` over `mappings`: set for a section that maps at least one query argument to a
+/// profile, the submitted boolean for one that maps nothing.
+///
+/// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
+fn stored_query_arg_flag(submitted: bool, mappings: &Mappings) -> bool {
+    submitted || !mappings.query_args.is_empty()
+}
 
 /// The configuration one row submits: `mappings`, with the two flags set to `query_arg_flag`
 /// and `content_type_flag`.
@@ -195,7 +208,7 @@ async fn created(router: &MultiServiceRouter, config: &Config) -> (String, Strin
     (id, answer.header("etag").to_string(), answer)
 }
 
-/// Every reader reports the flags the request submitted, under either setting of each and
+/// Every reader reports the flags the stored record carries, under either setting of each and
 /// whatever the mapping beside it maps.
 #[tokio::test]
 async fn every_reader_reports_the_submitted_forwarding_flags() {
@@ -205,10 +218,14 @@ async fn every_reader_reports_the_submitted_forwarding_flags() {
     for (index, mappings) in CASES.iter().enumerate() {
         for query_arg_flag in SETTINGS {
             for content_type_flag in SETTINGS {
-                // Both flags are the request's own, whatever the mappings beside them map:
-                // spelled out here rather than taken from the crate, so a changed rule fails
-                // this suite.
+                // What the call that submitted the document answers with, and what every reader
+                // of the record reports: spelled out here rather than taken from the crate, so
+                // a changed rule fails this suite.
                 let submitted = (query_arg_flag, content_type_flag);
+                let stored = (
+                    stored_query_arg_flag(query_arg_flag, mappings),
+                    content_type_flag,
+                );
                 let row = config(
                     mappings,
                     query_arg_flag,
@@ -226,7 +243,7 @@ async fn every_reader_reports_the_submitted_forwarding_flags() {
                     "case {case:?}: expected HTTP 200 from the read, got {} with {}",
                     read.status, read.raw
                 );
-                assert_flags(&read, &case, "GetFieldLevelEncryption", submitted);
+                assert_flags(&read, &case, "GetFieldLevelEncryption", stored);
 
                 let document = get_config_document(&router, &id).await;
                 assert_eq!(
@@ -239,7 +256,7 @@ async fn every_reader_reports_the_submitted_forwarding_flags() {
                     document.root(),
                     &case,
                     "GetFieldLevelEncryptionConfig",
-                    submitted,
+                    stored,
                     &document.raw,
                 );
 
@@ -248,7 +265,7 @@ async fn every_reader_reports_the_submitted_forwarding_flags() {
                     summary_of(&page, &id, &case),
                     &case,
                     "ListFieldLevelEncryptionConfigs",
-                    submitted,
+                    stored,
                     &page.raw,
                 );
             }
@@ -295,15 +312,19 @@ async fn flipping_a_flag_over_the_same_mapping_changes_what_is_stored() {
             let expected = (!submitted, !submitted);
             assert_flags(&updated, &case, "the update's answer", expected);
 
+            let stored = (
+                stored_query_arg_flag(!submitted, mappings),
+                !submitted,
+            );
             let read = get_config(&router, &id).await;
-            assert_flags(&read, &case, "the read after the update", expected);
+            assert_flags(&read, &case, "the read after the update", stored);
 
             let document = get_config_document(&router, &id).await;
             assert_flags_on(
                 document.root(),
                 &case,
                 "the configuration read after the update",
-                expected,
+                stored,
                 &document.raw,
             );
         }

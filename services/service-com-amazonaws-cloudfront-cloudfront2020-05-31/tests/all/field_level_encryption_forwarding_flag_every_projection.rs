@@ -5,17 +5,19 @@
 //! states no content type-profile section at all.
 //!
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` boolean
-//! the model gives no `@default` and the service no value of its own — "Flag to set if you want
+//! the model gives no `@default` — "Flag to set if you want
 //! a request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown"
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`) — so the boolean a stated
-//! section carries is the boolean the configuration is stored with, and the create's own answer,
-//! `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, every
-//! `FieldLevelEncryptionSummary` the listing carries and the update's answer all report it. The
-//! posture is a property of the query argument section ALONE: nothing else about the submitted
+//! section carries is the boolean the create's own answer and the update's answer report, while
+//! the RECORD those calls leave behind is held forwarding what the section it states cannot
+//! resolve: `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig` and every
+//! `FieldLevelEncryptionSummary` the listing carries report the flag SET for a section that maps
+//! at least one query argument to a profile ([`reported_posture`]). The posture is a property of
+//! the query argument section ALONE: nothing else about the submitted
 //! configuration moves it, so a configuration that states no `ContentTypeProfileConfig` — which
-//! is stored carrying the content type-profile mapping the service supplies — keeps the flag it
-//! declared just as one that states both sections does.
+//! is stored carrying the content type-profile mapping the service supplies — is answered and
+//! read back just as one that states both sections is.
 //!
 //! WHAT the rows span is what the rule generalises over: both settings of the flag, crossed
 //! with whether the configuration states a `ContentTypeProfileConfig` at all (left out, stated
@@ -138,6 +140,15 @@ fn content_type_forwarding(row: &Row) -> bool {
         ContentType::LeftOut => SUPPLIED_CONTENT_TYPE_FORWARDING,
         ContentType::Stated { forwarding, .. } => forwarding,
     }
+}
+
+/// What `ForwardWhenQueryArgProfileIsUnknown` every READER of the stored record reports for a
+/// row that declared `declared`: the flag is set for a section that maps at least one query
+/// argument to a profile, and the declared boolean for one that maps nothing.
+///
+/// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
+fn reported_posture(row: &Row, declared: bool) -> bool {
+    declared || row.mapped > 0
 }
 
 /// The configuration `row` submits, declaring `declared` for the query argument section so one
@@ -292,8 +303,9 @@ async fn created(router: &MultiServiceRouter, row: &Row, document: &Config) -> (
     (id, etag)
 }
 
-/// Assert that every READER of the stored configuration `id` reports `declared`: the resource
-/// read, the configuration-document read and the summary the listing carries.
+/// Assert that every READER of the stored configuration `id` reports the posture the record is
+/// held with for a row that declared `declared`: the resource read, the configuration-document
+/// read and the summary the listing carries.
 async fn assert_every_reader(
     router: &MultiServiceRouter,
     id: &str,
@@ -301,6 +313,7 @@ async fn assert_every_reader(
     declared: bool,
     etag: &str,
 ) {
+    let reported = reported_posture(row, declared);
     let read = get_config(router, id).await;
     assert_eq!(
         read.status, 200,
@@ -311,7 +324,7 @@ async fn assert_every_reader(
         configuration(&read, row.case, "GetFieldLevelEncryption"),
         row,
         "GetFieldLevelEncryption",
-        declared,
+        reported,
         &read.raw,
     );
     assert_eq!(
@@ -332,7 +345,7 @@ async fn assert_every_reader(
         configuration(&document, row.case, "GetFieldLevelEncryptionConfig"),
         row,
         "GetFieldLevelEncryptionConfig",
-        declared,
+        reported,
         &document.raw,
     );
     assert_eq!(
@@ -353,14 +366,14 @@ async fn assert_every_reader(
         summary_of(&page, id, row.case),
         row,
         "the ListFieldLevelEncryptionConfigs summary",
-        declared,
+        reported,
         &page.raw,
     );
 }
 
-/// RULE: the boolean the query argument section submits is the one the create answers and every
-/// reader of the stored record reports — whether or not the configuration states a content
-/// type-profile section of its own.
+/// RULE: the boolean the query argument section submits is the one the create answers, and every
+/// reader of the stored record reports the posture that record is held with — whether or not the
+/// configuration states a content type-profile section of its own.
 #[tokio::test]
 async fn every_projection_reports_the_submitted_query_arg_forwarding_flag() {
     let router: MultiServiceRouter = emulator();
@@ -379,8 +392,9 @@ async fn every_projection_reports_the_submitted_query_arg_forwarding_flag() {
 }
 
 /// RULE: the same write path serves an UPDATE, so a read-modify-write round trip that flips the
-/// posture stores the flag it submitted and every reader then reports the flipped one — at the
-/// version the update minted, with the posture the create stored gone.
+/// posture answers with the flag it submitted and every reader then reports the posture the
+/// record is held with — at the version the update minted, with the posture the create stored
+/// gone.
 #[tokio::test]
 async fn a_read_modify_write_round_trip_stores_the_posture_it_submits() {
     let router: MultiServiceRouter = emulator();

@@ -289,9 +289,9 @@ fn targets(row: &Config, profile: &str) -> Vec<Config> {
 // ---------------------------------------------------------------------------
 
 /// An update under the configuration's current version token REPLACES the stored
-/// configuration: the answer and both readers report the submitted configuration, the id the
-/// create minted is kept, `LastModifiedTime` is a wire instant the readers agree on, and the
-/// fresh version token supersedes the one the update matched on.
+/// configuration: the answer reports the submitted configuration, both readers report the
+/// record it left behind, the id the create minted is kept, `LastModifiedTime` is a wire instant
+/// the readers agree on, and the fresh version token supersedes the one the update matched on.
 #[tokio::test]
 async fn an_update_replaces_the_stored_configuration_and_both_reads_report_it() {
     let router = emulator();
@@ -321,7 +321,7 @@ async fn an_update_replaces_the_stored_configuration_and_both_reads_report_it() 
                 target.case,
                 answer.raw
             );
-            target.assert_matches(
+            target.assert_submitted(
                 answer
                     .root()
                     .at("FieldLevelEncryptionConfig")

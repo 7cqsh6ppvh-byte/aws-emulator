@@ -8,21 +8,27 @@
 //! request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown",
 //! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` boolean with no
-//! `@default` and no server-side value, so the boolean a request submits for a section it states
-//! belongs to that configuration: every projection of the stored record reports it verbatim, and
-//! two requests whose flags differ describe two different configurations.
+//! `@default`, so the boolean a request submits for a section it states is the boolean the create
+//! answers with — a repeat of a request the service already stored included — while the RECORD
+//! behind it is held forwarding what the section it states cannot resolve. Which configuration a
+//! request DESCRIBES is therefore the record it would leave behind: two requests that differ only
+//! in a flag the record keeps apart describe two different configurations, and two that the record
+//! holds identically are the same request again.
 //!
 //! What this adds to the flag suites beside it is the projection NO other suite reaches: the
 //! answer `CreateFieldLevelEncryptionConfig` gives a repeat of a request it has already stored.
 //! `FieldLevelEncryptionConfig$CallerReference` is "a unique number that ensures the request can't
-//! be replayed", so a repeat of the same request mints nothing and is answered from the stored
-//! record (`smithy_query(query="doc",shape="FieldLevelEncryptionConfig",member="CallerReference")`)
+//! be replayed", so a repeat of the same request mints nothing and is answered at the stored
+//! record's identity and version
+//! (`smithy_query(query="doc",shape="FieldLevelEncryptionConfig",member="CallerReference")`)
 //! — a separate path through the handler from the one that stores a configuration, and one that
 //! would report the mapping the service supplies for a configuration stating no section at all if
-//! the flag were not the record's own. The second test is the other half of the same rule: the flag
-//! takes part in what makes two requests the same request, so a repeat carrying the OTHER setting
-//! is refused (`FieldLevelEncryptionConfigAlreadyExists`, 409) rather than answered with the
-//! stored configuration, and the stored flag survives the refusal.
+//! the flag were not read off the request. The second test is the other half of the same rule: a
+//! repeat carrying the OTHER setting of the flag over a section that maps NOTHING describes a
+//! different configuration under a reference already taken and is refused
+//! (`FieldLevelEncryptionConfigAlreadyExists`, 409), while over a section that maps a query
+//! argument to a profile both requests describe the one record and the repeat is the same request
+//! again — and either way the stored record survives unchanged.
 //!
 //! The rows differ along what the rule generalises over: both settings of the flag, how many query
 //! arguments the stated section maps (none, one, three), whether that section states its
@@ -118,8 +124,8 @@ fn minted(answer: &Answer, case: &str) -> (String, String) {
     (id, etag)
 }
 
-/// Assert that `answer` carries a configuration document reporting exactly the configuration
-/// `row` submitted, and answer that document's own flag for the message of a failing caller.
+/// Assert that `answer` — the answer of a CREATE, including one answering a repeat — carries a
+/// configuration document reporting exactly the configuration `row` submitted.
 fn assert_reports(answer: &Answer, row: &Config, context: &str) {
     let config = answer
         .root()
@@ -130,7 +136,18 @@ fn assert_reports(answer: &Answer, row: &Config, context: &str) {
                 row.case, answer.raw
             )
         });
-    row.assert_matches(config, context, &answer.raw);
+    row.assert_submitted(config, context, &answer.raw);
+}
+
+/// Whether `row`'s query argument-profile section maps at least one query argument to a profile
+/// — which is what decides whether the record keeps the two settings of its flag apart.
+fn maps_a_query_argument(row: &Config) -> bool {
+    row.query_arg.as_ref().is_some_and(|section| {
+        section
+            .mappings
+            .as_ref()
+            .is_some_and(|mappings| !mappings.is_empty())
+    })
 }
 
 /// Create `row` and assert the create answered 201 reporting the configuration it submitted.
@@ -145,9 +162,9 @@ async fn created(router: &MultiServiceRouter, row: &Config) -> (String, String) 
     minted(&answer, &row.case)
 }
 
-/// RULE: a repeat of a create the service already stored is answered from the stored record, which
-/// carries the forwarding flag the first request submitted — as does the independent configuration
-/// read of the same record.
+/// RULE: a repeat of a create the service already stored mints nothing and is answered at the
+/// stored record's identity and version, reporting the configuration the repeat submitted — while
+/// the independent configuration read of the same record reports the record itself.
 #[tokio::test]
 async fn a_replayed_create_reports_the_flag_the_first_request_submitted() {
     let router = emulator();
@@ -204,9 +221,10 @@ async fn a_replayed_create_reports_the_flag_the_first_request_submitted() {
     }
 }
 
-/// RULE: the submitted flag is part of what the configuration IS, so a second create under the
-/// same caller reference that differs in nothing but the flag is a different configuration under a
-/// reference already taken — refused, with the stored flag left exactly as it was.
+/// RULE: which configuration a request describes is the RECORD it would leave behind, so a second
+/// create under the same caller reference that differs in nothing but the flag is a different
+/// configuration — refused (409) — wherever the record keeps the two settings apart, and the same
+/// request again wherever it does not. Either way the stored record is left exactly as it was.
 #[tokio::test]
 async fn a_repeat_that_flips_the_flag_is_a_different_configuration() {
     let router = emulator();
@@ -222,23 +240,56 @@ async fn a_repeat_that_flips_the_flag_is_a_different_configuration() {
             }),
             ..row.clone()
         };
-        let refused = create_config(&router, &flipped.xml()).await;
-        assert_eq!(
-            refused.status, 409,
-            "case {:?}: expected HTTP 409 for a repeat carrying the other setting of the flag, \
-             got {} with {}",
-            row.case, refused.status, refused.raw
-        );
-        assert_eq!(
-            refused.error_code(),
-            "FieldLevelEncryptionConfigAlreadyExists",
-            "case {:?}: expected FieldLevelEncryptionConfigAlreadyExists, got {}",
-            row.case,
-            refused.raw
-        );
+        let answer = create_config(&router, &flipped.xml()).await;
+        if maps_a_query_argument(&row) {
+            // The section maps a query argument to a profile, so the record is held forwarding
+            // what it cannot resolve under either setting: both requests describe the one
+            // configuration, and the repeat is the same request again — nothing minted, answered
+            // at the stored identity and version with the document it submitted.
+            assert_eq!(
+                answer.status, 201,
+                "case {:?}: expected the repeat to be answered as the same request, got {} with \
+                 {}",
+                row.case, answer.status, answer.raw
+            );
+            let replayed_id = answer.root().text_at("Id").map(str::to_string);
+            assert_eq!(
+                replayed_id.as_deref(),
+                Some(id.as_str()),
+                "case {:?}: expected the repeat to report the stored id {id:?}, got \
+                 {replayed_id:?} in {}",
+                row.case,
+                answer.raw
+            );
+            assert_eq!(
+                answer.header("etag"),
+                etag,
+                "case {:?}: expected the repeat at the stored version {etag:?}, got {:?} in {}",
+                row.case,
+                answer.header("etag"),
+                answer.raw
+            );
+            assert_reports(&answer, &flipped, "the answer to the flipped repeat");
+        } else {
+            // The section maps NOTHING, so the record keeps the setting it was submitted: the
+            // repeat describes a different configuration under a reference already taken.
+            assert_eq!(
+                answer.status, 409,
+                "case {:?}: expected HTTP 409 for a repeat carrying the other setting of the \
+                 flag, got {} with {}",
+                row.case, answer.status, answer.raw
+            );
+            assert_eq!(
+                answer.error_code(),
+                "FieldLevelEncryptionConfigAlreadyExists",
+                "case {:?}: expected FieldLevelEncryptionConfigAlreadyExists, got {}",
+                row.case,
+                answer.raw
+            );
+        }
 
-        // The refusal stored nothing: the record still carries the flag the first create
-        // submitted, at the version it was stored under.
+        // Neither answer stored anything: the record still carries what the first create left
+        // behind, at the version it was stored under.
         let read = get_config_document(&router, &id).await;
         assert_eq!(
             read.status, 200,
@@ -247,13 +298,13 @@ async fn a_repeat_that_flips_the_flag_is_a_different_configuration() {
         );
         row.assert_matches(
             read.root(),
-            "GetFieldLevelEncryptionConfig after the refused repeat",
+            "GetFieldLevelEncryptionConfig after the flipped repeat",
             &read.raw,
         );
         assert_eq!(
             read.header("etag"),
             etag,
-            "case {:?}: the refused repeat must not move the version ({etag:?}), got {:?} in {}",
+            "case {:?}: the repeat must not move the version ({etag:?}), got {:?} in {}",
             row.case,
             read.header("etag"),
             read.raw

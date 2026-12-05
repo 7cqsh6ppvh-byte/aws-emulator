@@ -7,8 +7,10 @@
 //! want a request to be forwarded to the origin even if the profile specified by the
 //! field-level encryption query argument, fle-profile, is unknown"
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` boolean read off
-//! the section the request states: the submitted boolean is persisted and answered verbatim by
-//! every call that reports the configuration, whatever that section's mapping maps. A
+//! the section the request states: the submitted boolean is answered verbatim by the call that
+//! submitted it, whatever spelling the document used, and the RECORD behind it is held
+//! forwarding what that section cannot resolve — so a section whose `QueryArgProfiles` wrapper
+//! maps a query argument to a profile reads back forwarding. A
 //! configuration that states no section at all
 //! carries the mapping the service supplies, which maps nothing and so forwards every request
 //! whose named profile it cannot resolve — the sibling mapping the service supplies is not
@@ -90,10 +92,14 @@ struct Row {
     case: &'static str,
     spelling: Spelling,
     submitted: Option<bool>,
-    /// The flag every call that reports the configuration has to answer: the submitted one,
-    /// or the supplied section's for a document that states no section. Spelled out row by row
-    /// rather than derived from `submitted`, so a changed rule fails this suite.
+    /// The flag the CREATE has to answer: the submitted one, or the supplied section's for a
+    /// document that states no section. Spelled out row by row rather than derived from
+    /// `submitted`, so a changed rule fails this suite.
     expected: bool,
+    /// The flag the configuration READER has to answer: the one the record is held with — set
+    /// wherever the stated section maps a query argument to a profile. Spelled out row by row
+    /// too.
+    read_back: bool,
 }
 
 const ROWS: &[Row] = &[
@@ -102,6 +108,7 @@ const ROWS: &[Row] = &[
         spelling: PLAIN,
         submitted: Some(false),
         expected: false,
+        read_back: true,
     },
     Row {
         case: "the same document under an XML prolog, the flag OFF",
@@ -111,6 +118,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(false),
         expected: false,
+        read_back: true,
     },
     Row {
         case: "an XML prolog and a comment, the flag ON",
@@ -121,6 +129,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(true),
         expected: true,
+        read_back: true,
     },
     Row {
         case: "the payload element with NO namespace, the flag OFF",
@@ -131,6 +140,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(false),
         expected: false,
+        read_back: true,
     },
     Row {
         case: "the section stating its wrapper BEFORE its flag, the flag OFF",
@@ -140,6 +150,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(false),
         expected: false,
+        read_back: true,
     },
     Row {
         case: "the whole document written with newlines and indentation, the flag OFF",
@@ -151,6 +162,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(false),
         expected: false,
+        read_back: true,
     },
     Row {
         case: "indented, with the wrapper before the flag, the flag ON",
@@ -161,6 +173,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(true),
         expected: true,
+        read_back: true,
     },
     Row {
         case: "no QueryArgProfiles wrapper at all, the flag OFF",
@@ -171,6 +184,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(false),
         expected: false,
+        read_back: false,
     },
     Row {
         case: "no QueryArgProfiles wrapper at all, the flag ON",
@@ -181,6 +195,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(true),
         expected: true,
+        read_back: true,
     },
     Row {
         case: "no query argument section at all: the supplied mapping, which forwards what it \
@@ -192,6 +207,7 @@ const ROWS: &[Row] = &[
         },
         submitted: None,
         expected: true,
+        read_back: true,
     },
 ];
 
@@ -305,9 +321,9 @@ fn reported_mappings(node: &Node) -> usize {
         .unwrap_or_default()
 }
 
-/// RULE: the flag the create answers, and the flag the configuration reader answers, are the
-/// one the request submitted — whatever spelling the request used — beside the mapping that
-/// request submitted.
+/// RULE: the flag the create answers is the one the request submitted — whatever spelling the
+/// request used — beside the mapping that request submitted, and the flag the configuration
+/// reader answers is the one the record is held with.
 #[tokio::test]
 async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
     let router: MultiServiceRouter = emulator();
@@ -345,8 +361,8 @@ async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
             created.raw
         );
 
-        // ROUND TRIP: the value is read back off the stored record, so the configuration
-        // reader reports the same flag.
+        // ROUND TRIP: the value is read back off the stored record, which is held forwarding
+        // what the section it states cannot resolve.
         let id = created
             .root()
             .text_at("Id")
@@ -358,15 +374,16 @@ async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
             "case {case:?}: expected HTTP 200 from GetFieldLevelEncryptionConfig, got {} with {}",
             read.status, read.raw
         );
+        let held = row.read_back.to_string();
         let on_read = read
             .root()
             .text_at("QueryArgProfileConfig/ForwardWhenQueryArgProfileIsUnknown")
             .map(str::to_string);
         assert_eq!(
             on_read.as_deref(),
-            Some(expected.as_str()),
+            Some(held.as_str()),
             "case {case:?}: the reader must report ForwardWhenQueryArgProfileIsUnknown \
-             {expected}, got {on_read:?} in {}",
+             {held}, got {on_read:?} in {}",
             read.raw
         );
         let listed = reported_mappings(read.root());

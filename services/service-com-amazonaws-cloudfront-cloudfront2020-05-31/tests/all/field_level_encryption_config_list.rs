@@ -273,7 +273,7 @@ impl Row {
 
         // `QueryArgProfileConfig` is the mapping every stored configuration carries, so a
         // configuration created without one is summarised with the mapping that maps
-        // nothing; one that states a section is summarised with it as submitted.
+        // nothing; one that states a section is summarised with it as the record HOLDS it.
         let query_arg = self.effective_query_arg();
         self.assert_section(
             summary,
@@ -297,13 +297,21 @@ impl Row {
         );
     }
 
-    /// The `QueryArgProfileConfig` the stored configuration carries: the section this row
-    /// submits, as it submitted it — or, for a row that states no section, the mapping that
-    /// maps nothing and so forwards every request whose named profile it cannot resolve.
+    /// The `QueryArgProfileConfig` the stored RECORD carries: the section this row submits,
+    /// with the forwarding flag the record is held with — SET whenever the section maps at least
+    /// one query argument to a profile, whatever the row submitted — or, for a row that states
+    /// no section, the mapping that maps nothing and so forwards every request whose named
+    /// profile it cannot resolve.
     fn effective_query_arg(&self) -> Section {
-        self.query_arg
-            .clone()
-            .unwrap_or_else(|| Section::new(true, &[], false))
+        match &self.query_arg {
+            Some(section) => {
+                let mut stored = section.clone();
+                stored.forward_when_unknown =
+                    section.forward_when_unknown || !section.selectors.is_empty();
+                stored
+            }
+            None => Section::new(true, &[], false),
+        }
     }
 
     /// The `ContentTypeProfileConfig` the stored configuration carries: the section this row

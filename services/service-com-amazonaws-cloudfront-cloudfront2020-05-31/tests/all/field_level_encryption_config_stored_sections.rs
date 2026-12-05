@@ -22,8 +22,10 @@
 //! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` — "Flag to set if you want a
 //!   request to be forwarded to the origin even if the profile specified by the field-level
 //!   encryption query argument, fle-profile, is unknown" — is a `@required` member of a STATED
-//!   section the service supplies no value for, so such a section keeps the setting it
-//!   submitted whatever its mapping maps.
+//!   section with no `@default`: the call that SUBMITS the document answers with the setting it
+//!   submitted, while the RECORD is held forwarding what the section it states cannot resolve,
+//!   so a section mapping at least one query argument to a profile is READ BACK with the flag
+//!   set whatever the request submitted, and one mapping nothing is read back as submitted.
 //!
 //! Neither rule is a property of one request document's form, so the table below spans what
 //! they generalise over: whether the configuration states a content type section at all,
@@ -103,12 +105,23 @@ fn supplied() -> ExpectedContentType {
 /// configuration has to report for it.
 struct Row {
     config: Config,
-    /// What `ForwardWhenQueryArgProfileIsUnknown` has to read back as: the flag the request
-    /// stated for a section it stated at all, and the supplied mapping's own — which maps
-    /// nothing, so it forwards every request whose named profile it cannot resolve — for a
-    /// request that states no section.
+    /// What `ForwardWhenQueryArgProfileIsUnknown` has to READ BACK as: set for a stated section
+    /// that maps at least one query argument to a profile, the flag the request stated for a
+    /// stated section that maps nothing, and the supplied mapping's own — which maps nothing, so
+    /// it forwards every request whose named profile it cannot resolve — for a request that
+    /// states no section.
     forwards_unknown_profile: bool,
     content_type: ExpectedContentType,
+}
+
+/// What `ForwardWhenQueryArgProfileIsUnknown` the call that SUBMITTED `row`'s document answers
+/// with: the setting that document stated, or the supplied section's own for a document that
+/// states no section at all.
+fn submitted_forwarding(row: &Row) -> bool {
+    row.config
+        .query_arg
+        .as_ref()
+        .is_none_or(|section| section.forward_when_unknown)
 }
 
 /// The rows, each mapping pointing at the stored profile `profile`.
@@ -144,7 +157,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 )),
                 None,
             ),
-            forwards_unknown_profile: false,
+            forwards_unknown_profile: true,
             content_type: supplied(),
         },
         // A configuration that states one: stored as stated, including its own flag.
@@ -204,7 +217,7 @@ fn rows(profile: &str) -> Vec<Row> {
                     ]),
                 )),
             ),
-            forwards_unknown_profile: false,
+            forwards_unknown_profile: true,
             content_type: ExpectedContentType {
                 forward_when_unknown: true,
                 mappings: Some(vec![
@@ -252,17 +265,24 @@ fn rows(profile: &str) -> Vec<Row> {
 }
 
 /// Assert that one serialised `FieldLevelEncryptionConfig` — or a `FieldLevelEncryptionSummary`,
-/// which repeats the same two sections — reports the sections `row` has to report.
-fn assert_sections(row: &Row, document: &Node, context: &str, raw: &str) {
+/// which repeats the same two sections — reports the sections `row` has to report, with
+/// `forwards_unknown_profile` for the query argument-profile section's own flag: the setting the
+/// submitting call answers with, or the one the record is read back with.
+fn assert_sections(
+    row: &Row,
+    document: &Node,
+    context: &str,
+    raw: &str,
+    forwards_unknown_profile: bool,
+) {
     let case = row.config.case.as_str();
 
     let flag = document.text_at("QueryArgProfileConfig/ForwardWhenQueryArgProfileIsUnknown");
     assert_eq!(
         flag,
-        Some(row.forwards_unknown_profile.to_string().as_str()),
-        "case {case:?} ({context}): expected ForwardWhenQueryArgProfileIsUnknown {}, got \
-         {flag:?} in {raw}",
-        row.forwards_unknown_profile
+        Some(forwards_unknown_profile.to_string().as_str()),
+        "case {case:?} ({context}): expected ForwardWhenQueryArgProfileIsUnknown \
+         {forwards_unknown_profile}, got {flag:?} in {raw}"
     );
 
     let section = document.at("ContentTypeProfileConfig").unwrap_or_else(|| {
@@ -368,7 +388,13 @@ async fn every_representation_reports_the_sections_the_configuration_is_stored_w
                     row.config.case, create.raw
                 )
             });
-        assert_sections(&row, config, "CreateFieldLevelEncryptionConfig", &create.raw);
+        assert_sections(
+            &row,
+            config,
+            "CreateFieldLevelEncryptionConfig",
+            &create.raw,
+            submitted_forwarding(&row),
+        );
 
         let read = get_config(&router, &id).await;
         assert_eq!(
@@ -385,7 +411,13 @@ async fn every_representation_reports_the_sections_the_configuration_is_stored_w
                     row.config.case, read.raw
                 )
             });
-        assert_sections(&row, config, "GetFieldLevelEncryption", &read.raw);
+        assert_sections(
+            &row,
+            config,
+            "GetFieldLevelEncryption",
+            &read.raw,
+            row.forwards_unknown_profile,
+        );
 
         let document = get_config_document(&router, &id).await;
         assert_eq!(
@@ -398,6 +430,7 @@ async fn every_representation_reports_the_sections_the_configuration_is_stored_w
             document.root(),
             "GetFieldLevelEncryptionConfig",
             &document.raw,
+            row.forwards_unknown_profile,
         );
 
         let page = list_configs(&router, "").await;
@@ -411,6 +444,7 @@ async fn every_representation_reports_the_sections_the_configuration_is_stored_w
             summary_of(&page, &id),
             "ListFieldLevelEncryptionConfigs",
             &page.raw,
+            row.forwards_unknown_profile,
         );
     }
 }
@@ -437,15 +471,27 @@ async fn an_update_stores_the_same_sections_and_the_readback_is_a_fixed_point() 
             content_type: Some(stored_content_type(&row)),
             ..row.config.clone()
         };
-        let mut documents: Vec<(&str, String)> = vec![
-            ("the write-back's answer", back.xml()),
-            ("the write-back submitted again", back.xml()),
+        let mut documents: Vec<(&str, String, bool)> = vec![
+            (
+                "the write-back's answer",
+                back.xml(),
+                row.forwards_unknown_profile,
+            ),
+            (
+                "the write-back submitted again",
+                back.xml(),
+                row.forwards_unknown_profile,
+            ),
         ];
         if row.config.query_arg.is_some() {
-            documents.push(("the original document again", row.config.xml()));
+            documents.push((
+                "the original document again",
+                row.config.xml(),
+                submitted_forwarding(&row),
+            ));
         }
 
-        for (context, document) in documents {
+        for (context, document, submitted) in documents {
             let updated = update_config(&router, &id, &document, Some(&version)).await;
             assert_eq!(
                 updated.status, 200,
@@ -462,7 +508,7 @@ async fn an_update_stores_the_same_sections_and_the_readback_is_a_fixed_point() 
                         row.config.case, updated.raw
                     )
                 });
-            assert_sections(&row, config, context, &updated.raw);
+            assert_sections(&row, config, context, &updated.raw, submitted);
 
             let read = get_config(&router, &id).await;
             let config = read
@@ -474,7 +520,13 @@ async fn an_update_stores_the_same_sections_and_the_readback_is_a_fixed_point() 
                         row.config.case, read.raw
                     )
                 });
-            assert_sections(&row, config, "the read after that update", &read.raw);
+            assert_sections(
+                &row,
+                config,
+                "the read after that update",
+                &read.raw,
+                row.forwards_unknown_profile,
+            );
         }
     }
 }

@@ -25,9 +25,9 @@
 //! * `FieldLevelEncryptionConfig$Comment`: "The comment cannot be longer than 128
 //!   characters", so a longer comment is refused before anything is stored;
 //! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` member of a
-//!   STATED section with no `@default` and no server-side value, so the section is stored
-//!   carrying the boolean the request submitted for it, whatever its mapping maps
-//!   ([`stored_query_arg_forwarding`]);
+//!   STATED section with no `@default`, and the call that submits a configuration answers with
+//!   the boolean it submitted while the RECORD is held forwarding what a mapping it states
+//!   cannot resolve ([`stored_query_arg_forwarding`]);
 //! * a mapping list is bounded, and a configuration past the bound is refused
 //!   (`TooManyFieldLevelEncryptionQueryArgProfiles` /
 //!   `TooManyFieldLevelEncryptionContentTypeProfiles`, 400);
@@ -352,9 +352,29 @@ impl Config {
     }
 
     /// Assert that `config` — a `FieldLevelEncryptionConfig` element the emulator serialised
-    /// — reports the configuration the stored record runs under: every member this request
-    /// carried, and for a member it left out the value CloudFront supplies for it.
+    /// for a READ of the stored configuration — reports the configuration the stored record
+    /// runs under: every member this request carried, for a member it left out the value
+    /// CloudFront supplies for it, and the query argument-profile forwarding flag the record is
+    /// HELD with ([`stored_query_arg_forwarding`]).
     pub(crate) fn assert_matches(&self, config: &Node, context: &str, raw: &str) {
+        self.assert_members(config, context, raw, self.effective_query_arg());
+    }
+
+    /// Assert that `config` — the `FieldLevelEncryptionConfig` the MUTATION that submitted this
+    /// document answered with — reports it as submitted: the same members, with the query
+    /// argument-profile section's forwarding flag the one the request stated.
+    pub(crate) fn assert_submitted(&self, config: &Node, context: &str, raw: &str) {
+        self.assert_members(config, context, raw, self.submitted_query_arg());
+    }
+
+    /// The walk both of those make, over the query argument-profile section `query_arg`.
+    fn assert_members(
+        &self,
+        config: &Node,
+        context: &str,
+        raw: &str,
+        query_arg: Section<QueryArgMapping>,
+    ) {
         let case = self.case.as_str();
         for (member, expected) in [
             ("CallerReference", Some(self.caller_reference.clone())),
@@ -375,7 +395,7 @@ impl Config {
             // `QueryArgProfileConfig` is the mapping every stored configuration carries, so
             // a configuration that states none is reported with the mapping that maps
             // nothing.
-            let section = self.effective_query_arg();
+            let section = query_arg;
             let node = config.at("QueryArgProfileConfig").unwrap_or_else(|| {
                 panic!("case {case:?} ({context}): expected a QueryArgProfileConfig in {raw}")
             });
@@ -434,14 +454,11 @@ impl Config {
         self.comment.clone().unwrap_or_default()
     }
 
-    /// The `QueryArgProfileConfig` the stored configuration carries: the section this request
-    /// submits, as it submitted it — or, for a request that states no section at all, the
+    /// The `QueryArgProfileConfig` the stored RECORD carries: the section this request
+    /// submits, with the forwarding flag the record is held with
+    /// ([`stored_query_arg_forwarding`]) — or, for a request that states no section at all, the
     /// mapping that maps nothing and so forwards every request whose named profile it cannot
     /// resolve.
-    ///
-    /// `ForwardWhenQueryArgProfileIsUnknown` is the request's own: a stated section keeps the
-    /// boolean it submitted, whatever its mapping maps. Spelled out here rather than taken
-    /// from the crate, so a changed rule fails these suites.
     pub(crate) fn effective_query_arg(&self) -> Section<QueryArgMapping> {
         match &self.query_arg {
             Some(section) => {
@@ -449,6 +466,16 @@ impl Config {
                 stored.forward_when_unknown = stored_query_arg_forwarding(section);
                 stored
             }
+            None => Section::new(true, Some(Vec::new())),
+        }
+    }
+
+    /// The `QueryArgProfileConfig` the call that SUBMITTED this configuration answers with: the
+    /// section as the request stated it, flag included — or, for a request that states no
+    /// section at all, the mapping the service supplies for it, which the answer reports too.
+    pub(crate) fn submitted_query_arg(&self) -> Section<QueryArgMapping> {
+        match &self.query_arg {
+            Some(section) => section.clone(),
             None => Section::new(true, Some(Vec::new())),
         }
     }
@@ -463,11 +490,18 @@ impl Config {
     }
 }
 
-/// What `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` reads back as for a request
-/// that submitted `section`: the flag it submitted, whatever that section's mapping maps
+/// What `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries
+/// for a request that submitted `section`: the flag SET for a section that maps at least one
+/// query argument to a profile, and the submitted flag for a section that maps nothing
 /// ([`Config::effective_query_arg`] states the rule).
+///
+/// Spelled out here rather than taken from the crate, so a changed rule fails these suites.
 pub(crate) fn stored_query_arg_forwarding(section: &Section<QueryArgMapping>) -> bool {
     section.forward_when_unknown
+        || section
+            .mappings
+            .as_ref()
+            .is_some_and(|mappings| !mappings.is_empty())
 }
 
 /// The content type-profile mapping a configuration that states none is stored with: the one
@@ -706,7 +740,7 @@ async fn create_persists_the_configuration_the_read_then_reports() {
             row.case,
             created.header("location")
         );
-        row.assert_matches(
+        row.assert_submitted(
             created
                 .root()
                 .at("FieldLevelEncryptionConfig")

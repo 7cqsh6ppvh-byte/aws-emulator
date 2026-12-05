@@ -7,7 +7,7 @@
 //! states `FieldLevelEncryptionConfig`'s members in is no part of the values it submits
 //! (`smithy_query(query="shape",shape="FieldLevelEncryptionConfig")` declares
 //! `CallerReference`, `Comment`, `QueryArgProfileConfig` and `ContentTypeProfileConfig`, none of
-//! them order-sensitive): the stored configuration carries each section's own `@required`
+//! them order-sensitive): the create's answer reports each section's own `@required`
 //! forwarding flag and its own mappings, whichever section the document happens to state first.
 //!
 //! This is what separates a configuration READ from one whose sections were matched by
@@ -100,7 +100,7 @@ fn assert_flags(answer: &Answer, case: &str) {
     }
 }
 
-/// RULE: whichever order the two sections arrive in, each is stored with its own submitted
+/// RULE: whichever order the two sections arrive in, each is read with its own submitted
 /// flag and its own mappings.
 #[tokio::test]
 async fn mapping_sections_are_read_by_name_whatever_order_the_document_states_them_in() {

@@ -385,10 +385,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A configuration member the request left out carries the value CloudFront applies to
+        // it, so the document this update's own answer reports is the one it submitted,
+        // resolved ([`crate::state::resolve_field_level_encryption_config`]) — while the record
+        // the write leaves behind is held as the create holds one
+        // ([`crate::state::stored_field_level_encryption_config`], applied by the write).
+        let submitted = crate::state::resolve_field_level_encryption_config(config);
+
         // Defensive: the id was confirmed present above under this same lock, so the write
         // cannot miss. The `None` arm is the modelled 404 rather than a panic, and the id
         // addressed a configuration a moment ago, so it carries the absent-record sentence.
-        let Some(stored) = store.apply_field_level_encryption_config(&input.id, config, now) else {
+        let Some(stored) =
+            store.apply_field_level_encryption_config(&input.id, submitted.clone(), now)
+        else {
             return Err(
                 UpdateFieldLevelEncryptionConfigErrorModeled::NoSuchFieldLevelEncryptionConfig(
                     crate::state::no_such_field_level_encryption_config(),
@@ -398,9 +407,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(UpdateFieldLevelEncryptionConfigOutput {
-            // "Return the results of updating the configuration." — the record just written,
-            // never the request that was served.
-            field_level_encryption: Some(stored.to_field_level_encryption()),
+            // "Return the results of updating the configuration." — the identity and the
+            // instant the record just written carries, around the configuration document this
+            // request submitted.
+            field_level_encryption: Some(stored.to_field_level_encryption_of(submitted)),
             // "The value of the ETag header that you received when updating the configuration"
             // — a fresh version token, so the one this caller matched on no longer satisfies
             // an `If-Match`.

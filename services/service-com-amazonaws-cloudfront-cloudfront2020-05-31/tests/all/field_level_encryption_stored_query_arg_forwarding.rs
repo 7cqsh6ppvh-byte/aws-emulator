@@ -11,15 +11,16 @@
 //! a request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown" —
 //! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` member of a
-//! submitted query argument-profile section that the model gives no `@default` and the SERVICE
-//! supplies nothing for: the section is stored with the boolean the request submitted for it,
-//! whatever its `QueryArgProfiles` map. The rule holds of the stored record, so
-//! every reader answers it and a read-modify-write round trip of the configuration is a fixed
-//! point.
+//! submitted query argument-profile section that the model gives no `@default`: the call that
+//! submits the section answers with the boolean it submitted, and the RECORD is held forwarding
+//! what that section cannot resolve — SET wherever the section maps at least one query argument
+//! to a profile, and the submitted boolean wherever it maps nothing. The reading rule holds of
+//! the stored record, so every reader answers it and a read-modify-write round trip of the
+//! configuration is a fixed point.
 //!
 //! The sibling flag `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is stored
-//! exactly as submitted under every row too, which is what shows neither section's flag is
-//! derived from the mapping beside it.
+//! exactly as submitted under every row, which is what scopes the reading rule to the query
+//! argument-profile section's own flag.
 //!
 //! The rows differ along what the rule generalises over: how many query arguments the stated
 //! section maps (none, one, two, three), both settings of the flag submitted for it, and both
@@ -53,12 +54,13 @@ const SETTINGS: [bool; 2] = [true, false];
 /// The query argument names the mappings of a row map, in the order it maps them.
 const QUERY_ARGS: [&str; 3] = ["fle-profile", "alt-profile", "profile&arg"];
 
-/// What `ForwardWhenQueryArgProfileIsUnknown` reads back as for a section that submitted
-/// `flag` over any mapping at all: the submitted setting, whatever the mapping maps.
+/// What `ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries for a section that
+/// submitted `flag` over `mapped` mappings: the flag is SET for a section that maps at least one
+/// query argument to a profile, and the submitted setting for one that maps nothing.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
-fn stored_flag(flag: bool) -> bool {
-    flag
+fn stored_flag(flag: bool, mapped: usize) -> bool {
+    flag || mapped > 0
 }
 
 /// One row's configuration: a query argument section submitting `flag` over `mapped` mappings,
@@ -171,8 +173,8 @@ fn summary_of<'a>(page: &'a Answer, id: &str, case: &str) -> &'a Node {
         .unwrap_or_else(|| panic!("case {case:?}: no summary for {id} in {}", page.raw))
 }
 
-/// RULE: the create stores the flag its request submitted, and every reader of the stored
-/// record answers it.
+/// RULE: the create answers with the flag its request submitted, and every reader of the stored
+/// record answers the flag that record is held with.
 #[tokio::test]
 async fn a_create_stores_the_flag_its_request_submitted() {
     let router = emulator();
@@ -184,7 +186,7 @@ async fn a_create_stores_the_flag_its_request_submitted() {
                 let reference = format!("fle-mapped-{mapped}-{flag}-{content_type_flag}");
                 let row = config(&reference, flag, mapped, content_type_flag, &profile);
                 let case = row.case.clone();
-                let expected = stored_flag(flag);
+                let expected = stored_flag(flag, mapped);
 
                 let created = create_config(&router, &row.xml()).await;
                 assert_eq!(
@@ -196,7 +198,7 @@ async fn a_create_stores_the_flag_its_request_submitted() {
                     configuration(&created, &case, "the create's answer"),
                     &case,
                     "the create's answer",
-                    expected,
+                    flag,
                     mapped,
                     content_type_flag,
                     &created.raw,
@@ -252,8 +254,8 @@ async fn a_create_stores_the_flag_its_request_submitted() {
     }
 }
 
-/// RULE: the update stores it under the same rule, and the readback is a FIXED POINT — the
-/// document a client reads back, submitted again, is stored with the same flag once more.
+/// RULE: the update is answered and held under the same rule, and the readback is a FIXED POINT
+/// — the document a client reads back, submitted again, is held with the same flag once more.
 #[tokio::test]
 async fn an_update_stores_the_submitted_flag_and_the_readback_is_a_fixed_point() {
     let router = emulator();
@@ -265,7 +267,7 @@ async fn an_update_stores_the_submitted_flag_and_the_readback_is_a_fixed_point()
             let reference = format!("fle-mapped-update-{mapped}-{flag}");
             let row = config(&reference, flag, mapped, content_type_flag, &profile);
             let case = row.case.clone();
-            let expected = stored_flag(flag);
+            let expected = stored_flag(flag, mapped);
 
             let created = create_config(&router, &row.xml()).await;
             assert_eq!(
@@ -277,15 +279,16 @@ async fn an_update_stores_the_submitted_flag_and_the_readback_is_a_fixed_point()
             let mut version = created.header("etag").to_string();
 
             // The same section again, and then the section as the READ reported it: both are
-            // stored with the flag the request submitted for that mapping.
+            // answered with the flag the request submitted and held under the reading rule.
             let documents = [
-                ("the document submitted again", row.clone()),
+                ("the document submitted again", row.clone(), flag),
                 (
                     "the document the read reported",
                     config(&reference, expected, mapped, content_type_flag, &profile),
+                    expected,
                 ),
             ];
-            for (context, document) in documents {
+            for (context, document, submitted) in documents {
                 let updated = update_config(&router, &id, &document.xml(), Some(&version)).await;
                 assert_eq!(
                     updated.status, 200,
@@ -297,7 +300,7 @@ async fn an_update_stores_the_submitted_flag_and_the_readback_is_a_fixed_point()
                     configuration(&updated, &case, context),
                     &case,
                     context,
-                    expected,
+                    submitted,
                     mapped,
                     content_type_flag,
                     &updated.raw,

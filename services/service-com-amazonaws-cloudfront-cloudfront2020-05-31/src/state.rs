@@ -4173,7 +4173,9 @@ pub struct StoredFieldLevelEncryptionConfig {
     /// The configuration the resource runs under — stored RESOLVED, so a read reports what
     /// was stored rather than re-deriving anything from a request: a member the create left
     /// out carries the value CloudFront supplies for it
-    /// ([`resolve_field_level_encryption_config`]).
+    /// ([`resolve_field_level_encryption_config`]), and the query argument-profile section is
+    /// held under the reading its own mapping gives it
+    /// ([`stored_field_level_encryption_config`]).
     pub config: FieldLevelEncryptionConfig,
     /// The version token the last mutation handed back, and the single source of truth for
     /// every `If-Match` check against this configuration.
@@ -4188,6 +4190,26 @@ impl StoredFieldLevelEncryptionConfig {
             id: self.id.clone(),
             last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
             field_level_encryption_config: self.config.clone(),
+        }
+    }
+
+    /// The `FieldLevelEncryption` the MUTATION that submitted `config` answers: the identity
+    /// this record carries and the instant it was written, around the configuration DOCUMENT
+    /// that request submitted.
+    ///
+    /// A create and an update answer with the document they were handed, resolved
+    /// ([`resolve_field_level_encryption_config`]); every READ of the configuration answers
+    /// with the record ([`Self::to_field_level_encryption`]), which is held under
+    /// [`stored_field_level_encryption_config`] and so can carry a different query
+    /// argument-profile forwarding flag.
+    pub fn to_field_level_encryption_of(
+        &self,
+        config: FieldLevelEncryptionConfig,
+    ) -> FieldLevelEncryption {
+        FieldLevelEncryption {
+            id: self.id.clone(),
+            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            field_level_encryption_config: config,
         }
     }
 

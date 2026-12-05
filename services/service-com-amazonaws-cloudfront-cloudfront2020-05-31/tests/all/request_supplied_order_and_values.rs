@@ -320,9 +320,11 @@ async fn a_profile_reports_its_field_patterns_in_the_order_submitted() {
 /// `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` and
 /// `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` are REQUIRED booleans, and both
 /// sections are OPTIONAL on `FieldLevelEncryptionConfig`: so each stated section's flag and
-/// its mappings are reported with the values the request submitted for them, and a section
-/// the request left out is reported as the mapping the service supplies for it — on the
-/// create, on both reads, and in the summary a listing carries.
+/// its mappings are reported with the values the request submitted for them by the create that
+/// submitted them, a section the request left out is reported as the mapping the service
+/// supplies for it, and every read of the record reports the record's own query argument
+/// forwarding flag — set wherever the stored section maps a query argument to a profile
+/// (`field_level_encryption_stored_query_arg_forwarding.rs` tables that rule).
 #[tokio::test]
 async fn a_configuration_reports_the_values_submitted() {
     let router = emulator();
@@ -395,8 +397,9 @@ async fn a_configuration_reports_the_values_submitted() {
         );
         let id = answer.root().text_at("Id").unwrap_or_default().to_string();
 
-        // The whole submitted document, as the create and both reads report it.
-        row.assert_matches(
+        // The whole submitted document, as the create reports it, and the record both reads
+        // report.
+        row.assert_submitted(
             answer
                 .root()
                 .at("FieldLevelEncryptionConfig")
@@ -438,9 +441,9 @@ async fn a_configuration_reports_the_values_submitted() {
 /// Assert that one serialised element reports each section as the stored configuration
 /// carries it: `QueryArgProfileConfig` always — a configuration that submits none carries
 /// the mapping that maps nothing — `ContentTypeProfileConfig` always too, the section the
-/// request carried or the mapping the service supplies for a request that carried none, each
-/// required flag at the value the request submitted for it, and each content type
-/// mapping's members as submitted.
+/// request carried or the mapping the service supplies for a request that carried none, the
+/// content type flag at the value the request submitted, the query argument flag as the record
+/// is held, and each content type mapping's members as submitted.
 fn assert_sections(row: &Config, node: &Node, case: &str, context: &str, raw: &str) {
     let query_arg = row.effective_query_arg();
     let flag = node.text_at("QueryArgProfileConfig/ForwardWhenQueryArgProfileIsUnknown");

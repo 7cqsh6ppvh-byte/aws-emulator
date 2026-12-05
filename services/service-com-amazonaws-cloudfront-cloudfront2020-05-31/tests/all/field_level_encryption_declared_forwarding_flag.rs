@@ -10,21 +10,23 @@
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` ("Flag to set if you want a
 //! request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown") is a `@required` boolean of the section
-//! the request states, with no `@default` in the model and no value the service supplies for it
+//! the request states, with no `@default` in the model
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig,FieldLevelEncryptionConfig")`): the
-//! boolean the request submits is the boolean the configuration is stored with, whatever the
-//! `QueryArgProfiles` beside it map, and every projection of that stored record repeats it —
-//! the create's own body, `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, the
-//! `FieldLevelEncryptionSummary` a listing carries, and the answer of an
-//! `UpdateFieldLevelEncryptionConfig`. Only a configuration that states no section at all
-//! carries a section the service supplies, which is a different rule
+//! boolean the request declares is the one the call that submitted it answers — the create's own
+//! body and the answer of an `UpdateFieldLevelEncryptionConfig` — while the RECORD behind them is
+//! held forwarding what the section it states cannot resolve, so every reader of the stored
+//! record (`GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, the
+//! `FieldLevelEncryptionSummary` a listing carries) reports the flag SET for a section that maps
+//! a query argument to a profile and the declared boolean for a section that maps NOTHING
+//! ([`stored_flag`]). Only a configuration that states no section at all carries a section the
+//! service supplies, which is a different rule
 //! (`field_level_encryption_supplied_query_arg_section.rs` pins it).
 //!
 //! The rows differ along what the rule generalises over: both settings of the submitted flag,
 //! crossed with how many query arguments the section beside the flag maps (none, one, two,
-//! three) — the dimension a service that derived the flag from its own mapping would collapse.
-//! Each row is then UPDATED with the opposite setting over the same mapping, which shows the
-//! value is read off the stored record rather than computed from the configuration's content.
+//! three) — the dimension that separates what the submitting call answers from what the record
+//! is held with. Each row is then UPDATED with the opposite setting over the same mapping, which
+//! shows the update's answer is the document it submitted and the record moves with it.
 //!
 //! The harness (the router, the request helpers, the configuration writer and the profile every
 //! mapping points at) is the configuration suites', reused rather than copied.
@@ -52,6 +54,16 @@ const MAPPED: [usize; 4] = [0, 1, 2, 3];
 
 /// Both settings of a required boolean.
 const SETTINGS: [bool; 2] = [true, false];
+
+/// What `ForwardWhenQueryArgProfileIsUnknown` every READER of the stored record reports for a
+/// section that declared `declared` over `mapped` mappings: the flag is SET for a section that
+/// maps at least one query argument to a profile, and the declared boolean for one that maps
+/// nothing.
+///
+/// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
+fn stored_flag(declared: bool, mapped: usize) -> bool {
+    declared || mapped > 0
+}
 
 /// The configuration one row submits: a query argument section declaring `flag` over `mapped`
 /// mappings, beside a content type section that names `profile` so the configuration names a
@@ -163,8 +175,8 @@ async fn created(router: &MultiServiceRouter, row: &Config) -> (String, String, 
     (id, etag, answer)
 }
 
-/// RULE: the create echoes the declared flag and every reader of the stored record repeats it,
-/// whatever the section's mapping maps.
+/// RULE: the create echoes the declared flag and every reader of the stored record reports the
+/// flag that record is held with.
 #[tokio::test]
 async fn every_reader_reports_the_declared_query_arg_forwarding_flag() {
     let router = emulator();
@@ -199,7 +211,7 @@ async fn every_reader_reports_the_declared_query_arg_forwarding_flag() {
                 configuration(&read, &case, "GetFieldLevelEncryption"),
                 &case,
                 "GetFieldLevelEncryption",
-                declared,
+                stored_flag(declared, mapped),
                 mapped,
                 &read.raw,
             );
@@ -215,7 +227,7 @@ async fn every_reader_reports_the_declared_query_arg_forwarding_flag() {
                 document.root(),
                 &case,
                 "GetFieldLevelEncryptionConfig",
-                declared,
+                stored_flag(declared, mapped),
                 mapped,
                 &document.raw,
             );
@@ -231,7 +243,7 @@ async fn every_reader_reports_the_declared_query_arg_forwarding_flag() {
                 summary_of(&page, &id, &case),
                 &case,
                 "ListFieldLevelEncryptionConfigs",
-                declared,
+                stored_flag(declared, mapped),
                 mapped,
                 &page.raw,
             );
@@ -240,8 +252,7 @@ async fn every_reader_reports_the_declared_query_arg_forwarding_flag() {
 }
 
 /// RULE, as a change: an update that declares the OPPOSITE setting over the very same mapping
-/// moves the stored flag, so the value every reader answers is stored rather than derived from
-/// what the configuration maps.
+/// answers with the setting it declared and moves the record with it.
 #[tokio::test]
 async fn an_update_moves_the_declared_flag_over_the_same_mapping() {
     let router = emulator();
@@ -276,7 +287,7 @@ async fn an_update_moves_the_declared_flag_over_the_same_mapping() {
                 document.root(),
                 &case,
                 "GetFieldLevelEncryptionConfig after the update",
-                !declared,
+                stored_flag(!declared, mapped),
                 mapped,
                 &document.raw,
             );
@@ -286,7 +297,7 @@ async fn an_update_moves_the_declared_flag_over_the_same_mapping() {
                 summary_of(&page, &id, &case),
                 &case,
                 "ListFieldLevelEncryptionConfigs after the update",
-                !declared,
+                stored_flag(!declared, mapped),
                 mapped,
                 &page.raw,
             );

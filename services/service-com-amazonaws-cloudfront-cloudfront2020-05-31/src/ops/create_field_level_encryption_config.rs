@@ -211,8 +211,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A configuration member the request left out is not unset on the configuration: it
-        // carries the value CloudFront applies to it, and the configuration is stored — and
-        // reported — resolved ([`crate::state::resolve_field_level_encryption_config`]).
+        // carries the value CloudFront applies to it, and the configuration is reported
+        // resolved ([`crate::state::resolve_field_level_encryption_config`]).
         // Resolved HERE, before the caller reference below is compared, so a repeat of the
         // same request is compared against the stored record on equal terms.
         let config = crate::state::resolve_field_level_encryption_config(config);
@@ -262,6 +262,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The RECORD this request would leave behind, which is not quite the document it
+        // submitted: a configuration whose query argument-profile section maps a query argument
+        // to a profile is HELD forwarding what that section cannot resolve
+        // ([`crate::state::stored_field_level_encryption_config`]). Compared against the stored
+        // record below — record against record — so a repeat of one request is still the same
+        // request, and stored as the record further down.
+        let stored_config = crate::state::stored_field_level_encryption_config(config.clone());
+
         // A caller reference identifies ONE configuration for its whole life: it is "a unique
         // number that ensures the request can't be replayed", so a repeat under a reference
         // the store already holds is either the SAME request again or a second configuration
@@ -274,11 +282,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(existing) =
             store.field_level_encryption_config_by_caller_reference(&config.caller_reference)
         {
-            if crate::state::same_field_level_encryption_config(&existing.config, &config) {
+            if crate::state::same_field_level_encryption_config(&existing.config, &stored_config) {
                 // The same request again: the record the first create left behind, at its
-                // current version. Nothing is minted and nothing is stored.
+                // current version, around the configuration document THIS request submitted —
+                // the answer the first create gave. Nothing is minted and nothing is stored.
                 return Ok(CreateFieldLevelEncryptionConfigOutput {
-                    field_level_encryption: Some(existing.to_field_level_encryption()),
+                    field_level_encryption: Some(existing.to_field_level_encryption_of(config)),
                     location: Some(crate::state::location_uri(
                         ctx,
                         &crate::state::field_level_encryption_config_path(&existing.id),
@@ -354,13 +363,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The last time the field-level encryption configuration was changed": for a
             // configuration nothing has changed yet, the instant this call stored it.
             last_modified_time: now,
-            // Stored as resolved above: a later read answers from this record, never from
-            // the request that was served.
-            config,
+            // Held as the record above, which every later read answers from.
+            config: stored_config,
             etag: etag.clone(),
         };
-        // Read from the record just built, never from the request.
-        let field_level_encryption = stored.to_field_level_encryption();
+        // "Returned when you create a new field-level encryption configuration": the identity
+        // and the instant the record just built carries, around the configuration document
+        // THIS request submitted.
+        let field_level_encryption = stored.to_field_level_encryption_of(config);
         let location = crate::state::location_uri(
             ctx,
             &crate::state::field_level_encryption_config_path(&id),
