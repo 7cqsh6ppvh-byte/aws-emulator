@@ -5,28 +5,32 @@
 //!
 //! # The media type
 //!
-//! Every reply of the Lex Models V2 model-building front end is labelled with ONE media
-//! type: the awsJson `1.1` one this front end announces, rather than the `application/json`
-//! the `restJson1` protocol trait its model declares implies. It is a constant of the
-//! service — no part of it comes from the request or from stored state — so a call is
-//! answered under it whatever it declared for its own body, on whichever status it reaches
-//! and from whichever layer answers it. A client that keys its parsing or its content
-//! negotiation off the media type reads that label, so it is part of the wire contract.
+//! Which of two media types a reply of the Lex Models V2 model-building front end is
+//! labelled with is decided by ONE thing: whether the call declared the `application/json`
+//! the `restJson1` protocol trait the model declares implies for its own body. A call that
+//! declared THAT media type is answered under it; every other call is answered under this
+//! front end's own label, the awsJson `1.1` media type — a call that framed its JSON
+//! document as an awsJson media type instead, a call that declared a media type this front
+//! end serves no body in, and a read or a delete that carries no body and declares nothing
+//! at all. A client that keys its parsing or its content negotiation off the media type
+//! reads that label, so it is part of the wire contract; neither value is taken FROM the
+//! request, which only decides which of this service's own two the answer carries.
 //!
 //! The rule is asserted over a TABLE spanning three dimensions, because it is the SERVICE's
 //! and so belongs to neither one declaration, one layer nor one operation:
 //!
 //! * what the request declares — nothing at all, the media type an SDK declares for a JSON
-//!   document, that media type with a parameter, and the awsJson media type a caller may
-//!   declare instead;
+//!   document, that media type in another case and with a parameter, either awsJson media
+//!   type a caller may frame the same document as, and a media type that is not JSON at all;
 //! * the layers that can answer a request — a handler's success, a handler's modelled
 //!   error, the boundary refusal the framework renders inside the walk, an operation
 //!   nobody has written yet, a request that names no modelled operation at all, and (in a
-//!   test of its own, because it is answered before any operation is named) a transport-level
-//!   failure the orchestrator detects while stripping the request's framing;
-//! * the operations that answer them, across the bot, bot locale and slot type resources
-//!   of this front end, on each status those operations reach here (200, 202, 400, 404,
-//!   409, 412, 501).
+//!   test of its own, because it is answered before any operation is named, with no request
+//!   for the question above to be asked of) a transport-level failure the orchestrator
+//!   detects while stripping the request's framing;
+//! * the operations that answer them, across the bot, bot locale, slot type, intent, slot
+//!   and export resources of this front end, on each status those operations reach here
+//!   (200, 202, 400, 404, 409, 412, 501).
 //!
 //! The pair itself is named once in `src/service.rs` (`RESPONSE_MEDIA_TYPE`) and read from
 //! there, so this suite cannot drift from the service.
@@ -60,6 +64,7 @@ use crate::bot_lifecycle::{
     call, call_declaring, call_raw, create_bot, create_body, emulator, text, AUTHORIZATION,
 };
 use crate::bot_locale::{locale_body, locale_uri, locales_uri};
+use crate::exports::export_body;
 use crate::intents_and_builds::{create_intent, intent_body, intent_uri, intents_uri};
 use crate::slot_type::{
     create_slot_type, host_locale, slot_type_body, slot_type_uri, slot_types_uri,
@@ -76,6 +81,15 @@ struct Answered {
     status: u16,
 }
 
+/// An id of the modelled `Id` shape (length 10..10, pattern `^[0-9a-zA-Z]+$`,
+/// `smithy_query(query="shape",shape="Id")`) that nothing was ever created under: the
+/// syntactically valid id of a resource this store does not hold.
+const ABSENT_ID: &str = "Zq7Lm4Xb2P";
+
+/// `CreateExport`'s URI, `PUT /exports`
+/// (`smithy_query(query="operation",operation="CreateExport")`).
+const EXPORTS_URI: &str = "/exports";
+
 /// The layer table, over a bot and a slot-type host of this pass's own, so every
 /// declaration the outer table spans is answered over a store in the same state.
 ///
@@ -90,15 +104,26 @@ async fn layers(router: &MultiServiceRouter, pass: &str) -> Vec<Answered> {
     )
     .await;
 
-    // A second bot with a locale of its own, carrying one slot type already, so the
-    // slot-type rows below can read a stored record back, collide with a name the locale
-    // holds, and ask for one no record carries.
+    // A second bot with a locale of its own, carrying one slot type and one intent
+    // already, so the slot-type, intent, slot and export rows below can read a stored
+    // record back, collide with a name the locale holds, define a slot under a stored
+    // intent, and ask for one no record carries.
     let slot_bot = host_locale(router, &format!("MediaTypeSlotTypeBot{pass}"), "en_US").await;
     let stored_slot_type =
         create_slot_type(router, &slot_bot, "en_US", &slot_type_body("City", json!({}))).await;
+    let stored_intent =
+        create_intent(router, &slot_bot, "en_US", &intent_body("OrderDrink", json!({}))).await;
     let slot_types = slot_types_uri(&slot_bot, "DRAFT", "en_US");
+    let intents = intents_uri(&slot_bot, "DRAFT", "en_US");
 
     vec![
+        Answered {
+            case: "a bot a create minted",
+            method: "PUT",
+            uri: "/bots".to_string(),
+            body: Some(create_body(&format!("MediaTypeMintedBot{pass}"), 300, json!({}))),
+            status: 202,
+        },
         Answered {
             case: "a create a handler served",
             method: "PUT",
@@ -228,38 +253,139 @@ async fn layers(router: &MultiServiceRouter, pass: &str) -> Vec<Answered> {
             body: Some(slot_type_body("City", json!({}))),
             status: 501,
         },
+        Answered {
+            case: "an intent a handler created",
+            method: "PUT",
+            uri: intents.clone(),
+            body: Some(intent_body("OrderFood", json!({}))),
+            status: 200,
+        },
+        Answered {
+            case: "an intent name a handler refused as already taken",
+            method: "PUT",
+            uri: intents.clone(),
+            body: Some(intent_body("OrderDrink", json!({}))),
+            status: 400,
+        },
+        Answered {
+            case: "an intent for a locale a handler refused",
+            method: "PUT",
+            uri: intents_uri(&slot_bot, "DRAFT", "nl_NL"),
+            body: Some(intent_body("Orphan", json!({}))),
+            status: 412,
+        },
+        Answered {
+            case: "an intent a handler read back",
+            method: "GET",
+            uri: intent_uri(&slot_bot, "DRAFT", "en_US", &stored_intent),
+            body: None,
+            status: 200,
+        },
+        Answered {
+            case: "a slot a handler created",
+            method: "PUT",
+            uri: slots_uri(&slot_bot, "DRAFT", "en_US", &stored_intent),
+            body: Some(slot_body(
+                "Size",
+                json!({ "slotTypeId": stored_slot_type.clone() }),
+            )),
+            status: 200,
+        },
+        Answered {
+            case: "a slot for an intent no record carries, refused",
+            method: "PUT",
+            uri: slots_uri(&slot_bot, "DRAFT", "en_US", ABSENT_ID),
+            body: Some(slot_body(
+                "Orphan",
+                json!({ "slotTypeId": stored_slot_type.clone() }),
+            )),
+            status: 412,
+        },
+        Answered {
+            case: "an export a handler accepted",
+            method: "PUT",
+            uri: EXPORTS_URI.to_string(),
+            body: Some(export_body(
+                json!({
+                    "botExportSpecification": { "botId": slot_bot.clone(), "botVersion": "DRAFT" },
+                }),
+                "LexJson",
+                json!({}),
+            )),
+            status: 202,
+        },
+        Answered {
+            case: "an export of a bot no record carries, refused",
+            method: "PUT",
+            uri: EXPORTS_URI.to_string(),
+            body: Some(export_body(
+                json!({
+                    "botExportSpecification": { "botId": ABSENT_ID, "botVersion": "DRAFT" },
+                }),
+                "LexJson",
+                json!({}),
+            )),
+            status: 412,
+        },
     ]
 }
 
 #[tokio::test]
-async fn every_answer_announces_this_front_doors_media_type_whatever_the_request_declared() {
+async fn the_media_type_an_answer_announces_follows_what_the_request_declared() {
     let router = emulator();
 
-    // (the pass's own name, the case, what the request declares). What a call declares for
-    // its own body does not reach the label its answer carries: the media type a request
-    // declares does not have to be the one it is answered under, and a declaration this
-    // front end does not serve bodies in is still a declaration.
-    let declarations: [(&str, &str, Option<&str>); 4] = [
-        ("Unlabelled", "a request declaring no media type", None),
+    // (the pass's own name, the case, what the request declares, the media type every
+    // answer to it is announced under). A call that declared the media type this model's
+    // protocol trait implies is answered under it, parameters and letter case aside; every
+    // other call — one that framed the same JSON document as either awsJson media type, one
+    // that declared a media type this front end serves no body in, and one that declared
+    // nothing at all — is answered under this front end's own label.
+    let declarations: [(&str, &str, Option<&str>, &str); 7] = [
+        (
+            "Unlabelled",
+            "a request declaring no media type",
+            None,
+            RESPONSE_MEDIA_TYPE.announced(),
+        ),
         (
             "Json",
             "a request declaring a JSON document",
             Some(RESPONSE_MEDIA_TYPE.implied()),
+            RESPONSE_MEDIA_TYPE.implied(),
         ),
         (
             "Charset",
             "a request declaring a JSON document with a parameter",
             Some("application/json; charset=utf-8"),
+            RESPONSE_MEDIA_TYPE.implied(),
+        ),
+        (
+            "Cased",
+            "a request declaring a JSON document in another letter case",
+            Some("Application/JSON"),
+            RESPONSE_MEDIA_TYPE.implied(),
         ),
         (
             "AwsJson",
             "a request declaring the awsJson media type",
             Some(RESPONSE_MEDIA_TYPE.announced()),
+            RESPONSE_MEDIA_TYPE.announced(),
+        ),
+        (
+            "AwsJsonTen",
+            "a request declaring the other awsJson media type",
+            Some("application/x-amz-json-1.0"),
+            RESPONSE_MEDIA_TYPE.announced(),
+        ),
+        (
+            "NotJson",
+            "a request declaring a media type that is not JSON",
+            Some("application/octet-stream"),
+            RESPONSE_MEDIA_TYPE.announced(),
         ),
     ];
-    let expected = RESPONSE_MEDIA_TYPE.announced();
 
-    for (pass, case, declared) in declarations {
+    for (pass, case, declared, expected) in declarations {
         for row in layers(&router, pass).await {
             let (status, announced, body) =
                 call_declaring(&router, row.method, &row.uri, row.body.clone(), declared).await;
