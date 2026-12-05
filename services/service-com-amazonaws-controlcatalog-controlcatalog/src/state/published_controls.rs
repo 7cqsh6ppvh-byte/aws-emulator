@@ -441,12 +441,26 @@ pub(super) struct ControlSeed {
     pub(super) frameworks: &'static [FrameworkItem],
 }
 
+/// The controls the catalog publishes over the AWS Config managed rules that govern who
+/// can reach a resource: public reachability, administrative port exposure,
+/// multi-factor authentication and how wide a permission grant may be.
+mod access_exposure_config_rule_controls;
+
 /// Further controls the catalog publishes over AWS Config managed rules, kept in their
 /// own file so the published table can grow by service without any one file growing
 /// without bound. Their rows are read through [`published_controls`] exactly like this
 /// module's own, and their published catalog records through
 /// [`published_catalog_record`].
 mod config_rule_controls;
+
+/// The controls the catalog publishes over the AWS Config managed rules that govern how
+/// data is protected at rest and in transit, and the certificate authority that anchors
+/// it. One concern per file, read through [`published_controls`] like every other table.
+mod data_protection_config_rule_controls;
+
+/// The controls the catalog publishes over the AWS Config managed rules that govern what
+/// an account can see: log delivery, threat detection, monitoring and inventory.
+mod observability_config_rule_controls;
 
 /// Every control the catalog publishes, across the tables that hold the rows.
 ///
@@ -458,7 +472,10 @@ mod config_rule_controls;
 pub(super) fn published_controls() -> impl Iterator<Item = &'static ControlSeed> {
     PUBLISHED_CONTROLS
         .iter()
+        .chain(access_exposure_config_rule_controls::PUBLISHED_ACCESS_EXPOSURE_CONTROLS)
         .chain(config_rule_controls::PUBLISHED_CONFIG_RULE_CONTROLS)
+        .chain(data_protection_config_rule_controls::PUBLISHED_DATA_PROTECTION_CONTROLS)
+        .chain(observability_config_rule_controls::PUBLISHED_OBSERVABILITY_CONTROLS)
 }
 
 /// The controls this module's own table publishes.
@@ -2995,6 +3012,7 @@ pub(super) fn published_catalog_records() -> impl Iterator<Item = &'static Publi
     PUBLISHED_CATALOG_RECORDS
         .iter()
         .chain(config_rule_controls::PUBLISHED_CONFIG_RULE_CATALOG_RECORDS)
+        .chain(data_protection_config_rule_controls::PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS)
 }
 
 /// The opaque catalog identifier published for the control `slug` names, or `None` when
@@ -3177,6 +3195,64 @@ const CONFIG_RULE_PARAMETERS: &[(&str, &[(&str, &str)])] = &[
     (
         "SECRETSMANAGER_SECRET_UNUSED",
         &[("unusedForDays", OPTIONAL)],
+    ),
+    // The private certificate authorities the disabled-root-CA check exempts.
+    ("ACM_PCA_ROOT_CA_DISABLED", &[("exemptedCAArns", OPTIONAL)]),
+    // The key a cluster's storage has to be encrypted with.
+    ("REDSHIFT_CLUSTER_KMS_ENABLED", &[("kmsKeyArn", OPTIONAL)]),
+    // The keys a bucket's default encryption may use.
+    ("S3_DEFAULT_ENCRYPTION_KMS", &[("kmsKeyArns", OPTIONAL)]),
+    // The TLS security policies a domain's HTTPS endpoint may be configured with.
+    ("OPENSEARCH_HTTPS_REQUIRED", &[("tlsPolicies", OPTIONAL)]),
+    // The buckets whose public bucket-level settings the check exempts.
+    (
+        "S3_BUCKET_LEVEL_PUBLIC_ACCESS_PROHIBITED",
+        &[("excludedPublicBuckets", OPTIONAL)],
+    ),
+    // The ports a security group open to the internet may still expose.
+    (
+        "VPC_SG_OPEN_ONLY_TO_AUTHORIZED_PORTS",
+        &[
+            ("authorizedTcpPorts", OPTIONAL),
+            ("authorizedUdpPorts", OPTIONAL),
+        ],
+    ),
+    // The buckets whose data events a trail has to log.
+    (
+        "CLOUDTRAIL_S3_DATAEVENTS_ENABLED",
+        &[("S3BucketNames", OPTIONAL)],
+    ),
+    // The buckets a cluster's audit logs have to be delivered to.
+    (
+        "REDSHIFT_CLUSTER_AUDIT_LOGGING_ENABLED",
+        &[("bucketNames", OPTIONAL)],
+    ),
+    // The log types a domain has to publish.
+    ("OPENSEARCH_LOGS_TO_CLOUDWATCH", &[("logTypes", OPTIONAL)]),
+    // The delivery streams a web ACL's logs have to be delivered to.
+    (
+        "WAFV2_LOGGING_ENABLED",
+        &[("KinesisFirehoseDeliveryStreamArns", OPTIONAL)],
+    ),
+    // Whether an attached volume also has to be marked for deletion on instance
+    // termination.
+    (
+        "EC2_VOLUME_INUSE_CHECK",
+        &[("deleteOnTermination", OPTIONAL)],
+    ),
+    // The granularity, in seconds, enhanced monitoring has to collect metrics at.
+    (
+        "RDS_ENHANCED_MONITORING_ENABLED",
+        &[("monitoringInterval", OPTIONAL)],
+    ),
+    // How long a finding of each severity may stay non-archived.
+    (
+        "GUARDDUTY_NON_ARCHIVED_FINDINGS",
+        &[
+            ("daysLowSev", OPTIONAL),
+            ("daysMediumSev", OPTIONAL),
+            ("daysHighSev", OPTIONAL),
+        ],
     ),
 ];
 
@@ -4070,6 +4146,37 @@ mod tests {
                  of artefact for the rule to be tested, saw {kinds_seen:?}"
             );
         }
+    }
+
+    /// A control an AWS Config managed rule implements declares no parameters on its own
+    /// row: its parameters are the implementing RULE's input parameters.
+    ///
+    /// The lookup guards this with a `debug_assert!`, which a release build compiles out —
+    /// so the invariant is checked here as well, where it holds for every build profile. A
+    /// row that declared both would have its own list silently dropped in favour of the
+    /// rule's, which is a divergence no response would signal. The rows are every
+    /// published control, so the rule is read off the whole table.
+    #[test]
+    fn a_control_an_aws_config_rule_implements_declares_no_parameters_of_its_own() {
+        let mut config_rule_rows = 0usize;
+        for seed in published_controls() {
+            if seed.implementation_type != CONFIG_RULE {
+                continue;
+            }
+            config_rule_rows += 1;
+            assert!(
+                seed.parameters.is_empty(),
+                "case {}: a control an AWS Config managed rule implements takes its \
+                 parameters from the rule, so its row declares none, got {:?}",
+                seed.slug,
+                seed.parameters
+            );
+        }
+        assert!(
+            config_rule_rows > 0,
+            "case catalog: the catalog must publish a control an AWS Config managed rule \
+             implements for the rule to be tested"
+        );
     }
 
     /// Every ISO/IEC 27001:2022 Annex A clause this catalog cross-walks into records

@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The controls the catalog publishes over the AWS Config managed rules that govern who
+//! can REACH a resource: whether it is reachable from the internet, which administrative
+//! ports it exposes, how a human proves who they are, and how wide a permission grant may
+//! be.
+//!
+//! One concern, one file: these rows are the access-exposure half of the catalog's AWS
+//! Config surface, in the same [`super::ControlSeed`] form as every other table of rows
+//! and read through the same [`super::published_controls`] iterator, so the published
+//! table grows by concern rather than by growing one file without bound. Nothing here is
+//! a special case — the handler and the seeder treat these rows exactly like the rows
+//! beside them.
+//!
+//! Where the values come from, as the parent module's header states for every row:
+//!
+//! * `implementation_identifier` is the AWS Config managed rule identifier that
+//!   implements the control, which is also the value an `Implementations.Identifiers`
+//!   filter selects the control by.
+//! * `name` and `description` are the implementing managed rule's own published title and
+//!   description, reproduced and never re-worded: the first sentence is the control's
+//!   published name, followed by the rule's own compliance criterion.
+//! * `designators` is empty on a row whose published `CONFIG.…` designator this crate
+//!   does not record, because a designator is catalog content and a lookup key a client
+//!   joins on, so one the catalog publishes but this crate does not record is left ABSENT
+//!   rather than invented.
+//! * `parameters` is empty on every row, because the parameters of a control an AWS Config
+//!   managed rule implements are the RULE's input parameters, read through
+//!   [`super::CONFIG_RULE_PARAMETERS`].
+//! * `scope` is `GLOBAL`, with no deployable Regions, for a control over a rule that
+//!   evaluates a global service's configuration — an IAM policy, an IAM principal, the
+//!   account's root user — because such a control is effective in every Region at once.
+//! * `implements` names the common control in `super::super::published_ontology` the
+//!   control implements, which is the COMMON_CONTROL mapping the catalog publishes for it
+//!   and the objective whose framework cross-walk it inherits
+//!   (`super::OBJECTIVE_FRAMEWORKS`).
+//!
+//! No row here carries a published catalog record, so each is served under an identifier
+//! minted from its slug and dated from that same slug, which is all a control whose
+//! published record this crate does not hold can be served under.
+
+use super::*;
+
+/// The controls the catalog publishes over the access-exposure AWS Config managed rules
+/// named here.
+pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
+    // --- reachable from the internet -----------------------------------------
+    ControlSeed {
+        slug: "s3-bucket-level-public-access-prohibited",
+        name: "Checks if S3 buckets are publicly accessible",
+        description: "Checks if S3 buckets are publicly accessible. The rule is \
+                      NON_COMPLIANT if an S3 bucket is not listed in the \
+                      excludedPublicBuckets parameter and bucket level settings are \
+                      public.",
+        behavior: DETECTIVE,
+        severity: HIGH,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("S3_BUCKET_LEVEL_PUBLIC_ACCESS_PROHIBITED"),
+        control_tower_identifier: None,
+        designators: NO_DESIGNATORS,
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::S3::Bucket"],
+        governed_providers: AWS,
+        implements: "restrict-public-access",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    ControlSeed {
+        slug: "emr-master-no-public-ip",
+        name: "Checks if Amazon Elastic MapReduce (EMR) clusters' master nodes have public \
+               IPs",
+        description: "Checks if Amazon Elastic MapReduce (EMR) clusters' master nodes have \
+                      public IPs. The rule is NON_COMPLIANT if the master node has a \
+                      public IP.",
+        behavior: DETECTIVE,
+        severity: HIGH,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("EMR_MASTER_NO_PUBLIC_IP"),
+        control_tower_identifier: None,
+        designators: NO_DESIGNATORS,
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::EMR::Cluster"],
+        governed_providers: AWS,
+        implements: "restrict-public-access",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    ControlSeed {
+        slug: "dms-replication-not-public",
+        name: "Checks whether AWS Database Migration Service replication instances are \
+               public",
+        description: "Checks whether AWS Database Migration Service replication instances \
+                      are public. The rule is NON_COMPLIANT if PubliclyAccessible field is \
+                      set to true.",
+        behavior: DETECTIVE,
+        severity: HIGH,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("DMS_REPLICATION_NOT_PUBLIC"),
+        control_tower_identifier: None,
+        designators: NO_DESIGNATORS,
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::DMS::ReplicationInstance"],
+        governed_providers: AWS,
+        implements: "restrict-public-access",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    ControlSeed {
+        slug: "ssm-document-not-public",
+        name: "Checks if AWS Systems Manager documents owned by the account are public",
+        description: "Checks if AWS Systems Manager documents owned by the account are \
+                      public. The rule is NON_COMPLIANT if Systems Manager documents with \
+                      the owner 'Self' are public.",
+        behavior: DETECTIVE,
+        severity: HIGH,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("SSM_DOCUMENT_NOT_PUBLIC"),
+        control_tower_identifier: None,
+        designators: NO_DESIGNATORS,
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::SSM::Document"],
+        governed_providers: AWS,
+        implements: "restrict-public-access",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    // --- the ports a security group leaves open ------------------------------
+    ControlSeed {
+        slug: "vpc-sg-open-only-to-authorized-ports",
+        name: "Checks if any security groups with inbound 0.0.0.0/0 have TCP or UDP ports \
+               accessible",
+        description: "Checks if any security groups with inbound 0.0.0.0/0 have TCP or UDP \
+                      ports accessible. The rule is NON_COMPLIANT when a security group \
+                      with inbound 0.0.0.0/0 has a port accessible which is not specified \
+                      in the rule parameters.",
+        behavior: DETECTIVE,
+        severity: HIGH,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("VPC_SG_OPEN_ONLY_TO_AUTHORIZED_PORTS"),
+        control_tower_identifier: None,
+        designators: NO_DESIGNATORS,
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::EC2::SecurityGroup"],
+        governed_providers: AWS,
+        implements: "restrict-administrative-port-exposure",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    // --- how an identity proves itself, and how much it may do ---------------
+    ControlSeed {
+        slug: "root-account-mfa-enabled",
+        name: "Checks if the root user of your AWS account requires multi-factor \
+               authentication for console sign-in",
+        description: "Checks if the root user of your AWS account requires multi-factor \
+                      authentication for console sign-in. The rule is NON_COMPLIANT if the \
+                      MFA device is not enabled for the root user.",
+        behavior: DETECTIVE,
+        severity: CRITICAL,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("ROOT_ACCOUNT_MFA_ENABLED"),
+        control_tower_identifier: None,
+        designators: NO_DESIGNATORS,
+        scope: GLOBAL,
+        deployable_regions: NO_REGIONS,
+        parameters: NO_PARAMETERS,
+        // The root user's own credentials, which no available resource type represents.
+        governed_resources: NO_GOVERNED_RESOURCES,
+        governed_providers: AWS,
+        implements: "require-multi-factor-authentication",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    ControlSeed {
+        slug: "iam-no-inline-policy-check",
+        name: "Checks if the inline policy feature is not in use",
+        description: "Checks if the inline policy feature is not in use. The rule is \
+                      NON_COMPLIANT if an AWS Identity and Access Management (IAM) user, \
+                      IAM role or IAM group has any inline policy.",
+        behavior: DETECTIVE,
+        severity: MEDIUM,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("IAM_NO_INLINE_POLICY_CHECK"),
+        control_tower_identifier: None,
+        designators: NO_DESIGNATORS,
+        scope: GLOBAL,
+        deployable_regions: NO_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::IAM::User", "AWS::IAM::Role", "AWS::IAM::Group"],
+        governed_providers: AWS,
+        implements: "privileged-access-approval",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    ControlSeed {
+        slug: "iam-policy-no-statements-with-full-access",
+        name: "Checks if AWS Identity and Access Management (IAM) policies that you create \
+               grant permissions to all actions on individual AWS resources",
+        description: "Checks if AWS Identity and Access Management (IAM) policies that you \
+                      create grant permissions to all actions on individual AWS resources. \
+                      The rule is NON_COMPLIANT if the created customer managed IAM policy \
+                      allows full access to at least 1 AWS service.",
+        behavior: DETECTIVE,
+        severity: MEDIUM,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("IAM_POLICY_NO_STATEMENTS_WITH_FULL_ACCESS"),
+        control_tower_identifier: None,
+        designators: NO_DESIGNATORS,
+        scope: GLOBAL,
+        deployable_regions: NO_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::IAM::Policy"],
+        governed_providers: AWS,
+        implements: "privileged-access-approval",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+];

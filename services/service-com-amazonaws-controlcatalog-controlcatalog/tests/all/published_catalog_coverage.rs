@@ -336,6 +336,19 @@ const PUBLISHED_CONFIG_CONTROLS: &[PublishedConfigControl] = &[
         ),
     },
     PublishedConfigControl {
+        rule: "ACM_PCA_ROOT_CA_DISABLED",
+        identifier: "dko768m656poh0kaq5f16xyzs",
+        designators: &["CONFIG.ACM-PCA.DT.1"],
+        release_time: 1_697_068_800,
+        governed_resources: &["AWS::ACMPCA::CertificateAuthority"],
+        parameter_requirement_summary: "OPTIONAL",
+        description: Some(
+            "Checks if AWS Private Certificate Authority (AWS Private CA) has a root CA \
+             that is disabled. The rule is NON_COMPLIANT for root CAs with status that is \
+             not DISABLED.",
+        ),
+    },
+    PublishedConfigControl {
         rule: "COGNITO_USER_POOL_ADVANCED_SECURITY_ENABLED",
         identifier: "1038h7d21e6g8i10g6v3xsssi",
         designators: &["CONFIG.COGNITO-IDP.DT.1"],
@@ -769,11 +782,14 @@ struct PublishedImplementation {
 
 /// Implementations the catalog publishes a control over, spanning what the rule below
 /// generalises over rather than one shape of row: the governing service (certificates,
-/// block storage, Kubernetes clusters, API stages, model endpoints, backup recovery
-/// points, secrets, keys, load balancers, distributions, search domains, subnets, internet
-/// gateways, buckets, functions, databases, trails, log groups, instances, network
-/// interfaces, addresses, users), a governed-resource list of none against one, both
-/// parameter summaries a Config-implemented control can carry, and both control scopes.
+/// private certificate authorities, block storage, Kubernetes clusters, API stages, model
+/// endpoints, notebook instances, backup recovery points, secrets, keys, load balancers,
+/// distributions, search domains, query workgroups, caches, streams, brokers, data
+/// warehouses, subnets, internet gateways, buckets, functions, databases, replication
+/// instances, automation documents, big-data clusters, trails, web ACLs, log groups,
+/// instances, volumes, network interfaces, addresses, users, roles, groups and policies),
+/// a governed-resource list of none against one and three, both parameter summaries a
+/// Config-implemented control can carry, and both control scopes.
 ///
 /// Source: the published AWS Config managed rule identifiers themselves. None of these is
 /// an implementation the suite's other tables name, so the rule is asserted beyond the
@@ -984,6 +1000,205 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
         governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
         parameter_requirement_summary: "OPTIONAL",
         severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    // Data protection: the services that hold data, and the ones that carry it.
+    PublishedImplementation {
+        rule: "ATHENA_WORKGROUP_ENCRYPTED_AT_REST",
+        governed_resources: &["AWS::Athena::WorkGroup"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "DAX_ENCRYPTION_ENABLED",
+        governed_resources: &["AWS::DAX::Cluster"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "KINESIS_STREAM_ENCRYPTED",
+        governed_resources: &["AWS::Kinesis::Stream"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "ELASTICACHE_REPL_GRP_ENCRYPTED_AT_REST",
+        governed_resources: &["AWS::ElastiCache::ReplicationGroup"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "ELASTICACHE_REPL_GRP_ENCRYPTED_IN_TRANSIT",
+        governed_resources: &["AWS::ElastiCache::ReplicationGroup"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "REDSHIFT_CLUSTER_KMS_ENABLED",
+        governed_resources: &["AWS::Redshift::Cluster"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "S3_DEFAULT_ENCRYPTION_KMS",
+        governed_resources: &["AWS::S3::Bucket"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "SAGEMAKER_NOTEBOOK_INSTANCE_KMS_KEY_CONFIGURED",
+        governed_resources: &["AWS::SageMaker::NotebookInstance"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "MSK_IN_CLUSTER_NODE_REQUIRE_TLS",
+        governed_resources: &["AWS::MSK::Cluster"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "OPENSEARCH_HTTPS_REQUIRED",
+        governed_resources: &["AWS::OpenSearchService::Domain"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    // Access exposure: what is reachable, which ports are open, and how wide a grant is.
+    PublishedImplementation {
+        rule: "S3_BUCKET_LEVEL_PUBLIC_ACCESS_PROHIBITED",
+        governed_resources: &["AWS::S3::Bucket"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "EMR_MASTER_NO_PUBLIC_IP",
+        governed_resources: &["AWS::EMR::Cluster"],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "DMS_REPLICATION_NOT_PUBLIC",
+        governed_resources: &["AWS::DMS::ReplicationInstance"],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "SSM_DOCUMENT_NOT_PUBLIC",
+        governed_resources: &["AWS::SSM::Document"],
+        parameter_requirement_summary: "NONE",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "VPC_SG_OPEN_ONLY_TO_AUTHORIZED_PORTS",
+        governed_resources: &["AWS::EC2::SecurityGroup"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        // The root user's own credentials, which no available resource type represents;
+        // the root user is global, so the control deploys to no Region of its own.
+        rule: "ROOT_ACCOUNT_MFA_ENABLED",
+        governed_resources: &[],
+        parameter_requirement_summary: "NONE",
+        severity: "CRITICAL",
+        scope: "GLOBAL",
+    },
+    PublishedImplementation {
+        rule: "IAM_NO_INLINE_POLICY_CHECK",
+        governed_resources: &["AWS::IAM::User", "AWS::IAM::Role", "AWS::IAM::Group"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "GLOBAL",
+    },
+    PublishedImplementation {
+        rule: "IAM_POLICY_NO_STATEMENTS_WITH_FULL_ACCESS",
+        governed_resources: &["AWS::IAM::Policy"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "GLOBAL",
+    },
+    // Observability: what a service delivers for review, what reads it, and what is
+    // deployed at all.
+    PublishedImplementation {
+        rule: "CLOUDTRAIL_S3_DATAEVENTS_ENABLED",
+        governed_resources: &["AWS::CloudTrail::Trail"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "REDSHIFT_CLUSTER_AUDIT_LOGGING_ENABLED",
+        governed_resources: &["AWS::Redshift::Cluster"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "OPENSEARCH_LOGS_TO_CLOUDWATCH",
+        governed_resources: &["AWS::OpenSearchService::Domain"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "WAFV2_LOGGING_ENABLED",
+        governed_resources: &["AWS::WAFv2::WebACL"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "EKS_CLUSTER_LOGGING_ENABLED",
+        governed_resources: &["AWS::EKS::Cluster"],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        // Whether the account has Security Hub enabled, which no available resource type
+        // represents.
+        rule: "SECURITYHUB_ENABLED",
+        governed_resources: &[],
+        parameter_requirement_summary: "NONE",
+        severity: "MEDIUM",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        // The account's own GuardDuty findings, which no available resource type
+        // represents.
+        rule: "GUARDDUTY_NON_ARCHIVED_FINDINGS",
+        governed_resources: &[],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "HIGH",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "EC2_VOLUME_INUSE_CHECK",
+        governed_resources: &["AWS::EC2::Volume"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "LOW",
+        scope: "REGIONAL",
+    },
+    PublishedImplementation {
+        rule: "RDS_ENHANCED_MONITORING_ENABLED",
+        governed_resources: &["AWS::RDS::DBInstance"],
+        parameter_requirement_summary: "OPTIONAL",
+        severity: "LOW",
         scope: "REGIONAL",
     },
 ];
@@ -1213,4 +1428,113 @@ async fn a_filter_naming_a_published_implementation_answers_with_its_control_row
         "case table: the rows must span the services the catalog governs with AWS Config \
          managed rules, saw {governing_services:?}"
     );
+}
+
+/// A published catalog designator and the AWS Config managed rule whose control the
+/// catalog publishes under it.
+///
+/// Source: the catalog's own published designators, each a "human-readable designator"
+/// that a client holds instead of an ARN (`smithy_query(query="doc", shape="ControlSummary",
+/// member="Aliases")`). The rows span the designators of six services, both numbers
+/// published under one service's hyphenated segment (`CONFIG.ACM-PCA.DT.1` and `.DT.2`) and
+/// a segment with no hyphen, so the rule below is read off more than one designator.
+const PUBLISHED_CONFIG_DESIGNATORS: &[(&str, &str)] = &[
+    ("CONFIG.ACM-PCA.DT.1", "ACM_PCA_ROOT_CA_DISABLED"),
+    ("CONFIG.ACM-PCA.DT.2", "ACMPCA_CERTIFICATE_AUTHORITY_TAGGED"),
+    (
+        "CONFIG.ACM.DT.2",
+        "ACM_CERTIFICATE_TRANSPARENT_LOGGING_ENABLED",
+    ),
+    ("CONFIG.S3.DT.14", "S3_BUCKET_LOGGING_ENABLED"),
+    ("CONFIG.CLOUDTRAIL.DT.10", "MULTI_REGION_CLOUD_TRAIL_ENABLED"),
+    ("CONFIG.EC2.DT.49", "VPC_DEFAULT_SECURITY_GROUP_CLOSED"),
+];
+
+/// Designators of the published form that the catalog publishes no control under, so the
+/// other side of the rule is read too: a number beyond the ones published for a service,
+/// and a service segment no published control names.
+const UNPUBLISHED_CONFIG_DESIGNATORS: &[&str] = &["CONFIG.ACM-PCA.DT.97", "CONFIG.NOSUCH.DT.1"];
+
+/// A client that holds a published designator resolves it to a control by paging
+/// `ListControls`: the catalog walk carries exactly one control under each published
+/// designator, that control reports the implementing rule the catalog publishes the
+/// designator for, the `Identifiers` filter the client narrows with next selects the same
+/// control, and the ARN it carries reads back through `GetControl` still carrying the
+/// designator. A designator the catalog publishes no control under resolves to nothing,
+/// which is how a client learns a control it names does not exist.
+#[tokio::test]
+async fn a_published_designator_resolves_to_one_control_through_the_catalog_walk() {
+    let emulator = Emulator::new();
+    let published = catalog(&emulator).await;
+
+    // The designator index a client builds as it pages the catalog.
+    let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (arn, control) in &published {
+        for alias in strings(control, "Aliases") {
+            owners.entry(alias).or_default().push(arn.clone());
+        }
+    }
+
+    for (designator, rule) in PUBLISHED_CONFIG_DESIGNATORS {
+        let carriers = owners.get(*designator).cloned().unwrap_or_default();
+        assert_eq!(
+            carriers.len(),
+            1,
+            "case {designator}: expected exactly one published control under this \
+             designator, got {carriers:?}"
+        );
+        let arn = &carriers[0];
+        let control = &published[arn];
+        assert_eq!(
+            (
+                control["Implementation"]["Type"].as_str(),
+                control["Implementation"]["Identifier"].as_str(),
+            ),
+            (Some(CONFIG_RULE), Some(*rule)),
+            "case {designator}: expected the implementing surface {CONFIG_RULE}/{rule}, \
+             got {:?}",
+            control["Implementation"]
+        );
+
+        // The next call a client makes with what it resolved: the identifier filter, at
+        // the smallest page size a walk can take, still carries that control.
+        let selected = drain(
+            &emulator,
+            "/list-controls",
+            "Controls",
+            Some(1),
+            &identifier_filter(rule),
+        )
+        .await;
+        assert!(
+            selected
+                .iter()
+                .any(|carried| carried["Arn"].as_str() == Some(arn.as_str())),
+            "case {designator}: the {rule} page must carry {arn}, got {selected:?}"
+        );
+
+        let read_back = emulator
+            .ok("/get-control", &format!(r#"{{"ControlArn":"{arn}"}}"#))
+            .await;
+        assert_eq!(
+            read_back["Arn"].as_str(),
+            Some(arn.as_str()),
+            "case {designator}: GetControl must resolve the resolved ARN, got {read_back:?}"
+        );
+        assert!(
+            strings(&read_back, "Aliases").contains(&(*designator).to_string()),
+            "case {designator}: the control read back must still carry the designator, \
+             got {:?}",
+            strings(&read_back, "Aliases")
+        );
+    }
+
+    for designator in UNPUBLISHED_CONFIG_DESIGNATORS {
+        assert!(
+            !owners.contains_key(*designator),
+            "case {designator}: the catalog publishes no control under this designator, \
+             got {:?}",
+            owners.get(*designator)
+        );
+    }
 }
