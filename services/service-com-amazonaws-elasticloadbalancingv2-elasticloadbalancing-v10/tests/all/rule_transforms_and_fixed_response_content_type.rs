@@ -23,7 +23,8 @@
 
 use crate::listener_rules::{
     add_rule, create_listener, create_load_balancer, fixed_response_configured, forward_to,
-    host_header, host_header_rewrite, url_rewrite, Form,
+    host_header, host_header_rewrite, url_rewrite, Form, DEFAULT_FIXED_RESPONSE_CONTENT_TYPE,
+    FIXED_RESPONSE_CONTENT_TYPES,
 };
 use crate::provisioning_loop::{
     action, call, create_http_target_group, emulator, first_text, members, p,
@@ -31,21 +32,11 @@ use crate::provisioning_loop::{
 use crate::rule_deletion_and_condition_value_spellings::describe_rule;
 
 /// The value `FixedResponseActionConfig$ContentType` takes when a fixed-response action
-/// names none: "If the value is not specified, the default value is `text/plain`".
-const DEFAULT_CONTENT_TYPE: &str = "text/plain";
-
-/// Every content type a fixed-response action may name, from
-/// `smithy_query(query="shape",shape="FixedResponseActionConfig")`'s `ContentType` member:
-/// "Valid Values: text/plain | text/css | text/html | application/javascript |
-/// application/json". The member is a plain string in the model, so this list is the
-/// documented catalog rather than a modelled enum.
-const CONTENT_TYPES: &[&str] = &[
-    "text/plain",
-    "text/css",
-    "text/html",
-    "application/javascript",
-    "application/json",
-];
+/// names none, and every value it may name: the crate's ONE test-side reading of that
+/// member's documented catalogue ([`crate::listener_rules`]), so this suite and its
+/// siblings cannot drift on it.
+const DEFAULT_CONTENT_TYPE: &str = DEFAULT_FIXED_RESPONSE_CONTENT_TYPE;
+const CONTENT_TYPES: &[&str] = FIXED_RESPONSE_CONTENT_TYPES;
 
 /// One row of the rule table: the request fields the rule is created with, the transforms
 /// it must then report and the content type its fixed-response action must report.

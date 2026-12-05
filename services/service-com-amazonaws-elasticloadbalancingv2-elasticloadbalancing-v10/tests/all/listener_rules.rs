@@ -153,6 +153,29 @@ pub(crate) fn forward_to(tg_arn: &str) -> Form {
     ]
 }
 
+/// Every media type a fixed-response action may name, from
+/// `smithy_query(query="doc",shape="FixedResponseActionConfig",member="ContentType")`: "The
+/// content type. Valid Values: text/plain | text/css | text/html | application/javascript |
+/// application/json". The member is a plain string in the model, so this is the documented
+/// catalogue rather than a modelled enum.
+///
+/// ONE catalogue for the crate's suites, beside the builder that spells a fixed response on
+/// the wire, so no two suites drift on which media types the member documents. Kept test-side
+/// (rather than read off the implementation) so the expectation stays independent of the code
+/// under test.
+pub(crate) const FIXED_RESPONSE_CONTENT_TYPES: &[&str] = &[
+    "text/plain",
+    "text/css",
+    "text/html",
+    "application/javascript",
+    "application/json",
+];
+
+/// The media type a fixed-response action is reported and served under when it names none:
+/// "If the value is not specified, the default value is `text/plain`" — one of the catalogue's
+/// own entries.
+pub(crate) const DEFAULT_FIXED_RESPONSE_CONTENT_TYPE: &str = "text/plain";
+
 /// A fixed-response action answering `status`, naming the content type and the message
 /// body only where the caller gives them: the two members
 /// `smithy_query(query="shape",shape="FixedResponseActionConfig")` declares beside the

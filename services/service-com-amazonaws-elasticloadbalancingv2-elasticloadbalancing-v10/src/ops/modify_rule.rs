@@ -296,6 +296,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // And a fixed response is returned under one of the media types its own configuration
+        // admits, judged on the actions this call LEAVES the rule with — the ONE reading
+        // `CreateRule` applies to the actions a rule is created with
+        // ([`crate::state::check_fixed_response_actions`]).
+        crate::state::check_fixed_response_actions(&updated.actions).map_err(|message| {
+            ModifyRuleErrorModeled::InvalidLoadBalancerActionException(
+                InvalidLoadBalancerActionException {
+                    message: Some(message),
+                },
+            )
+        })?;
+
         // And a forward's weights leave a target group to select, judged on the actions this
         // call LEAVES the rule with — so a modification cannot drain every group of a
         // forward at once; the refusal is this service's own `ValidationError` and the rule

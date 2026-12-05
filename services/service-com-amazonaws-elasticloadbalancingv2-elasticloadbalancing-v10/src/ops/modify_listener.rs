@@ -412,6 +412,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // And a fixed response is returned under one of the media types its own configuration
+        // admits, judged on the default actions this call LEAVES the listener with — the ONE
+        // reading the create of a listener applies to the actions it is created with
+        // ([`crate::state::check_fixed_response_actions`]).
+        crate::state::check_fixed_response_actions(&updated.default_actions).map_err(
+            |message| {
+                ModifyListenerErrorModeled::InvalidLoadBalancerActionException(
+                    InvalidLoadBalancerActionException {
+                        message: Some(message),
+                    },
+                )
+            },
+        )?;
+
         // And a forward's weights leave a target group to select, judged on the default
         // actions this call LEAVES the listener with — so a modification cannot drain every
         // group of a forward at once and leave the listener with nothing to forward to.

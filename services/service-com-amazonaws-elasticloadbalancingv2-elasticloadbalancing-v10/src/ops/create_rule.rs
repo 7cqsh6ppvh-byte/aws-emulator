@@ -248,6 +248,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // And a fixed response is returned under one of the media types its own configuration
+        // admits: a content type outside that catalogue names a representation the load
+        // balancer would never return ([`crate::state::check_fixed_response_actions`]), so no
+        // rule is created for it.
+        crate::state::check_fixed_response_actions(&input.actions).map_err(|message| {
+            CreateRuleErrorModeled::InvalidLoadBalancerActionException(
+                InvalidLoadBalancerActionException {
+                    message: Some(message),
+                },
+            )
+        })?;
         // And a forward's weights leave a target group to select: a rule whose action can
         // select none would answer nothing the rule matches, so the action is refused with
         // this service's own `ValidationError` and no rule is created.

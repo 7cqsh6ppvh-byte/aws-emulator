@@ -373,6 +373,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // And a fixed response is returned under one of the media types its own configuration
+        // admits, here for the default actions this listener is created with: a content type
+        // outside that catalogue names a representation the load balancer would never return
+        // ([`crate::state::check_fixed_response_actions`]), so no listener is created for it.
+        crate::state::check_fixed_response_actions(&input.default_actions).map_err(|message| {
+            CreateListenerErrorModeled::InvalidLoadBalancerActionException(
+                InvalidLoadBalancerActionException {
+                    message: Some(message),
+                },
+            )
+        })?;
+
         // And each weight a forward STATES is one a target group may carry, and its stickiness
         // states the period it pins a client for — the two clauses a forward's own
         // configurations hold, read off the request alone and judged BEFORE the distribution

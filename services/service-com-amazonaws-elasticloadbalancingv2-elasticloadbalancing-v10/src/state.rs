@@ -95,6 +95,15 @@ pub use forward_distribution::{
     TARGET_GROUP_WEIGHT_MESSAGE,
 };
 
+/// What a fixed-response action's own configuration admits: the media type its custom
+/// response is returned under.
+pub mod fixed_response_actions;
+
+pub use fixed_response_actions::{
+    check_fixed_response_actions, fixed_response_content_type_message,
+    FIXED_RESPONSE_CONTENT_TYPES,
+};
+
 /// The address blocks a `source-ip` rule condition matches on: what makes one of its
 /// values a block, and the block a value names.
 ///
@@ -1056,6 +1065,19 @@ pub fn rule_selection_not_found_message() -> String {
 /// about the member names of the API — because the caller has to add one of them.
 pub fn rule_selector_required_message() -> String {
     "You must specify either listener rule ARNs or a listener ARN".to_string()
+}
+
+/// The message Elastic Load Balancing refuses a listener read that names NEITHER selector
+/// with: `DescribeListeners` "[d]escribes the specified listeners or the listeners for the
+/// specified … Load Balancer. You must specify either a load balancer or one or more
+/// listeners", and both members are optional in the model, so a request carrying neither is
+/// refused under this service's own `ValidationError` — the same reading its sibling read of
+/// RULES holds ([`rule_selector_required_message`]).
+///
+/// Fixed text, worded the way the service words it — about the two selectors rather than about
+/// the member names of the API — because the caller has to add one of them.
+pub fn listener_selector_required_message() -> String {
+    "You must specify either listener ARNs or a load balancer ARN".to_string()
 }
 
 /// The message Elastic Load Balancing answers a `RuleNotFound` with for an operation

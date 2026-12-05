@@ -2,10 +2,14 @@
 
 //! @op DescribeListeners
 //!
-//! Reports exactly the listeners in state, filtered by `ListenerArns` or the
+//! Reports exactly the listeners in state, selected by `ListenerArns` or by the
 //! `LoadBalancerArn` they belong to (an identifier nothing in state carries is the
 //! matching not-found refusal) and paged by `PageSize`/`Marker`. This is the
 //! read-back for `CreateListener`.
+//!
+//! One of the two selectors is REQUIRED — "you must specify either a load balancer or one or
+//! more listeners" — so a request naming neither selects no collection at all and is refused
+//! rather than answered with a listing of everything in state.
 //!
 //! ## Shape of an operation
 //!
@@ -153,60 +157,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let guard = state.lock();
 
-        let selected: Vec<&crate::state::ListenerRecord> =
-            if let Some(arns) = input.listener_arns.as_deref() {
-                let mut selected = Vec::new();
-                for arn in arns {
-                    // A value that is no listener ARN at all names no listener this API
-                    // can have: an invalid ARN rather than a missing listener.
-                    crate::state::check_listener_arn(arn)
-                        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
-                    let Some(listener) = guard.listeners.get(arn) else {
-                        return Err(DescribeListenersErrorModeled::ListenerNotFoundException(
-                            ListenerNotFoundException {
-                                // A read over a LIST of identifiers: the refusal is about
-                                // the selection the request asked for rather than one
-                                // listener it acts on, and the service names no value in
-                                // it.
-                                message: Some(crate::state::listener_selection_not_found_message()),
-                            },
-                        )
-                        .into());
-                    };
-                    selected.push(listener);
-                }
-                selected
-            } else if let Some(load_balancer_arn) = input.load_balancer_arn.as_ref() {
-                // The FORM of the ARN is judged before the store is read, exactly as the
-                // listener ARNs above are: a value that is not an ARN this API could have
-                // minted for the Region the request addresses names no load balancer that
-                // could exist ([`crate::state::identifier_syntax`]).
-                crate::state::check_resource_arn(
-                    crate::state::ArnKind::LoadBalancer,
-                    load_balancer_arn,
-                    &region,
-                )
-                .map_err(crate::scaffolded::Scaffolded::validation_error)?;
-                let Some(load_balancer) = guard.load_balancers.get(load_balancer_arn) else {
-                    return Err(DescribeListenersErrorModeled::LoadBalancerNotFoundException(
-                        LoadBalancerNotFoundException {
-                            message: Some(crate::state::load_balancer_not_found_message(
-                                load_balancer_arn,
-                            )),
+        let selected: Vec<&crate::state::ListenerRecord> = if let Some(arns) = input
+            .listener_arns
+            .as_deref()
+            .filter(|arns| !arns.is_empty())
+        {
+            let mut selected = Vec::new();
+            for arn in arns {
+                // A value that is no listener ARN at all names no listener this API
+                // can have: an invalid ARN rather than a missing listener.
+                crate::state::check_listener_arn(arn)
+                    .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+                let Some(listener) = guard.listeners.get(arn) else {
+                    return Err(DescribeListenersErrorModeled::ListenerNotFoundException(
+                        ListenerNotFoundException {
+                            // A read over a LIST of identifiers: the refusal is about
+                            // the selection the request asked for rather than one
+                            // listener it acts on, and the service names no value in
+                            // it.
+                            message: Some(crate::state::listener_selection_not_found_message()),
                         },
                     )
                     .into());
                 };
-                let mut selected: Vec<&crate::state::ListenerRecord> = load_balancer
-                    .listener_arns
-                    .iter()
-                    .filter_map(|arn| guard.listeners.get(arn))
-                    .collect();
-                selected.sort_by(|a, b| a.arn.cmp(&b.arn));
-                selected
-            } else {
-                guard.listeners_in_order()
+                selected.push(listener);
+            }
+            selected
+        } else if let Some(load_balancer_arn) = input.load_balancer_arn.as_ref() {
+            // The FORM of the ARN is judged before the store is read, exactly as the
+            // listener ARNs above are: a value that is not an ARN this API could have
+            // minted for the Region the request addresses names no load balancer that
+            // could exist ([`crate::state::identifier_syntax`]).
+            crate::state::check_resource_arn(
+                crate::state::ArnKind::LoadBalancer,
+                load_balancer_arn,
+                &region,
+            )
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+            let Some(load_balancer) = guard.load_balancers.get(load_balancer_arn) else {
+                return Err(DescribeListenersErrorModeled::LoadBalancerNotFoundException(
+                    LoadBalancerNotFoundException {
+                        message: Some(crate::state::load_balancer_not_found_message(
+                            load_balancer_arn,
+                        )),
+                    },
+                )
+                .into());
             };
+            let mut selected: Vec<&crate::state::ListenerRecord> = load_balancer
+                .listener_arns
+                .iter()
+                .filter_map(|arn| guard.listeners.get(arn))
+                .collect();
+            selected.sort_by(|a, b| a.arn.cmp(&b.arn));
+            selected
+        } else {
+            // The operation's own documented requirement: it "[d]escribes the specified
+            // listeners or the listeners for the specified … Load Balancer. You must
+            // specify either a load balancer or one or more listeners." Both members are
+            // optional in the model, which declares no error shape for breaking the
+            // either/or, so this is the service's own `ValidationError`, worded as
+            // Elastic Load Balancing words it
+            // ([`crate::state::listener_selector_required_message`]) — the same reading
+            // the sibling read of RULES holds ([`crate::ops::describe_rules`]). A request
+            // that selects neither names no collection to report, so nothing of the store
+            // is reported for it: a `ListenerArns` carrying no ARN at all selects no
+            // listener, which is no selector either — the same reading that sibling holds
+            // of its own `RuleArns`, where a list carrying nothing leaves the either/or
+            // unsatisfied too.
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::listener_selector_required_message(),
+            ));
+        };
 
         let (page, next_marker) = crate::state::paginate(
             selected,
