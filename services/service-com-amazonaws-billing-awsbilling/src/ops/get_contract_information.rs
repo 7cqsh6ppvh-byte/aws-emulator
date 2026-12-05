@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetContractInformation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetContractInformation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: the answer is computed from the ONE record
+//! [`crate::state::ComAmazonawsBillingAwsbillingState::private_pricing_contracts`]
+//! holds under the `contractArn` the request names — its term, the accounts
+//! eligible under it, the legal entities on its document and its restrictions —
+//! so what this reports changes only when that record does, and the facts it
+//! reports are the same facts `ListContracts` reports for the same contract.
+//! This is a pure read: it writes nothing, so a later caller sees exactly what
+//! it saw.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetContractInformation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A contract is negotiated with Amazon Web Services outside this API, so no
+//! call of this service mints one: the agreements the account holds are
+//! provisioned with the store this reads
+//! ([`crate::state::provisioned_private_pricing_contracts`]), and an ARN the
+//! account holds no contract under is refused with the modeled 404 rather than
+//! served a contract nothing backs. The account boundary comes first, as it
+//! does for every ARN-addressed operation of this service.
 //!
 //! ## Shape of an operation
 //!
@@ -115,6 +122,62 @@ impl From<GetContractInformationErrorModeled> for GetContractInformationError {
     }
 }
 
+/// The modeled 404 `ResourceNotFoundException` for an own-account ARN this store
+/// holds no private pricing contract under: the sentence the model documents for
+/// the error class, with the ARN that resolved to nothing and its resource type in
+/// the error's own members.
+fn arn_not_found(contract_arn: &str) -> GetContractInformationError {
+    GetContractInformationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
+        resource_id: contract_arn.to_string(),
+        resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
+    })
+    .into()
+}
+
+/// A stored list as an optional modeled list: absent when nothing is recorded,
+/// which is what the model says about a contract that carries no restriction —
+/// "an empty or absent value indicates that no restrictions apply".
+fn optional_list<Entry>(entries: Vec<Entry>) -> Option<Vec<Entry>> {
+    if entries.is_empty() {
+        None
+    } else {
+        Some(entries)
+    }
+}
+
+/// One stored contract as the modeled `PrivatePricingAddendum` the wire carries.
+///
+/// Every member is a fact of the record: its ARN, the two inclusive ends of its
+/// term, the payer accounts eligible under it (the account it belongs to, which
+/// is the account its ARN names), the accounts eligible to receive an investment
+/// under it, the legal entities on its document and the restrictions recorded on
+/// it.
+fn private_pricing_addendum(
+    contract: &crate::state::PrivatePricingContract,
+) -> PrivatePricingAddendum {
+    PrivatePricingAddendum {
+        contract_arn: contract.arn.clone(),
+        // "The contract term period of the contract, expressed as an interval
+        // with an inclusive start date and an inclusive end date" — the same
+        // reading of the record's term `ListContracts` reports.
+        contract_term: Interval {
+            start_date_inclusive: crate::state::timestamp(contract.term_start),
+            end_date_inclusive: crate::state::timestamp(contract.term_end),
+        },
+        eligible_payer_accounts: contract.eligible_payer_accounts(),
+        investment_accounts: contract.investment_accounts.clone(),
+        legal_entities: contract
+            .legal_entities
+            .iter()
+            .map(|name| LegalEntity {
+                legal_entity_name: name.clone(),
+            })
+            .collect(),
+        contract_restrictions: optional_list(contract.contract_restrictions.clone()),
+    }
+}
+
 /// The `GetContractInformation` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -151,18 +214,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetContractInformation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetContractInformationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The modeled `contractArn` length and pattern are refused by the request
+        // boundary before this runs; what is left to decide is whose contract the
+        // ARN names and whether this store holds it.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetContractInformation"))
+        // The account boundary comes first, as it does for every operation of this
+        // service that identifies a resource by ARN: a well-formed ARN outside the
+        // caller's own account is refused before the store is consulted, so the
+        // answer never depends on what another account holds.
+        if !crate::state::is_caller_account_arn(&input.contract_arn) {
+            return Err(GetContractInformationErrorModeled::AccessDeniedException(
+                crate::state::cross_account_access_denied(
+                    Self::NAME,
+                    &input.contract_arn,
+                    &*self.engine,
+                    ctx,
+                ),
+            )
+            .into());
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetContractInformationErrorModeled::InternalServerException(InternalServerException {
+                message: "the private pricing contract store is unavailable".to_string(),
+            })
+        })?;
+
+        // A reporting operation (`@readonly`): the guard is only read through and
+        // released again, so two callers reading the same contract see the same
+        // answer and nothing this call does changes what a later one sees.
+        let contract = {
+            let store = state.lock();
+            store
+                .private_pricing_contracts
+                .get(&input.contract_arn)
+                .cloned()
+        }
+        .ok_or_else(|| arn_not_found(&input.contract_arn))?;
+
+        // The modeled `ContractDetails` is a union over the KINDS of contract this
+        // API reports, and the contracts this service holds are private pricing
+        // addenda, so a stored record is reported as that member.
+        Ok(GetContractInformationOutput {
+            contract: ContractDetails::privatePricingAddendum(private_pricing_addendum(&contract)),
+        })
     }
 }

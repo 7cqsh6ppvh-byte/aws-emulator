@@ -166,6 +166,9 @@ fn recorded_contract(contract_id: &str) -> PrivatePricingContract {
             SECOND_INVESTMENT_ACCOUNT.to_string(),
         ],
         contract_restrictions: Vec::new(),
+        // The legal entities on the contract document, which an attestation
+        // listing reports nothing of.
+        legal_entities: Vec::new(),
     }
 }
 

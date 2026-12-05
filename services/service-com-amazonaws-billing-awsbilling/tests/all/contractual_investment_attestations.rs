@@ -178,6 +178,9 @@ fn recorded_contract(
             .iter()
             .map(|restriction| restriction.to_string())
             .collect(),
+        // The legal entities on the contract document, which a submission
+        // reports nothing of.
+        legal_entities: Vec::new(),
     }
 }
 

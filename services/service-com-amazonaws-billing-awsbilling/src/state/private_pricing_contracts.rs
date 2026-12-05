@@ -112,6 +112,13 @@ pub struct PrivatePricingContract {
     /// restrictions apply" — each one a `ContractRestriction` value, e.g.
     /// [`CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED`].
     pub contract_restrictions: Vec<String>,
+    /// "The legal entities on the private pricing addendum", each one the
+    /// modeled `LegalEntity$legalEntityName`: "the name of the legal entity as
+    /// it appears on the contract document". A fact of the paper contract, like
+    /// [`Self::contract_document_id`], so it is recorded with the agreement and
+    /// no call of this service changes it; `@sensitive`, so it is never written
+    /// to a log. The model admits at most ten.
+    pub legal_entities: Vec<String>,
 }
 
 impl std::fmt::Debug for PrivatePricingContract {
@@ -130,6 +137,7 @@ impl std::fmt::Debug for PrivatePricingContract {
             .field("contract_document_id", &super::REDACTED_VALUE)
             .field("investment_accounts", &self.investment_accounts)
             .field("contract_restrictions", &self.contract_restrictions)
+            .field("legal_entities", &super::REDACTED_VALUE)
             .finish()
     }
 }
@@ -177,6 +185,23 @@ impl PrivatePricingContract {
             [only] => Some(only.as_str()),
             _ => None,
         }
+    }
+
+    /// "The payer accounts that are eligible under the private pricing
+    /// addendum": the account the contract belongs to, which is the account its
+    /// own ARN names.
+    ///
+    /// Ownership has exactly ONE reading in this service — the account an ARN
+    /// embeds ([`super::is_caller_account_arn`], [`arn_account_id`]) — and this
+    /// is that reading applied to the contract's own ARN, so the payer accounts
+    /// a read reports for a contract are exactly the accounts whose listing
+    /// reports it ([`ComAmazonawsBillingAwsbillingState::payer_eligible_contracts`]).
+    /// Empty for an ARN that embeds no account, which no stored contract ARN
+    /// does.
+    pub fn eligible_payer_accounts(&self) -> Vec<String> {
+        arn_account_id(&self.arn)
+            .map(|account_id| vec![account_id.to_string()])
+            .unwrap_or_default()
     }
 
     /// Whether `account_id` is one of the accounts eligible to receive an
@@ -278,6 +303,11 @@ struct ProvisionedContract {
     term_began_months_ago: i32,
     /// How many whole calendar months the term runs from that instant.
     term_months: i32,
+    /// The legal entities named on the agreement document, as
+    /// [`PrivatePricingContract::legal_entities`] holds them — the names printed
+    /// on the paper the agreement was signed on, handed over outside this API
+    /// the way [`Self::document_id`] is.
+    legal_entities: &'static [&'static str],
 }
 
 /// The private pricing agreements this emulator's account is an eligible payer
@@ -297,6 +327,7 @@ const PROVISIONED_CONTRACTS: &[ProvisionedContract] = &[
         contract_type: CONTRACT_TYPE_CROSS_SERVICE,
         term_began_months_ago: 12,
         term_months: 36,
+        legal_entities: &["Example Holdings Pte. Ltd.", "Example Holdings K.K."],
     },
     ProvisionedContract {
         contract_id: "ppa-service-specific",
@@ -304,6 +335,7 @@ const PROVISIONED_CONTRACTS: &[ProvisionedContract] = &[
         contract_type: CONTRACT_TYPE_SERVICE_SPECIFIC,
         term_began_months_ago: 0,
         term_months: 12,
+        legal_entities: &["Example Holdings Pte. Ltd."],
     },
     ProvisionedContract {
         contract_id: "ppa-other-arrangement",
@@ -311,6 +343,7 @@ const PROVISIONED_CONTRACTS: &[ProvisionedContract] = &[
         contract_type: CONTRACT_TYPE_OTHER,
         term_began_months_ago: 6,
         term_months: 24,
+        legal_entities: &["Example Holdings Pte. Ltd.", "Example Logistics GmbH"],
     },
 ];
 
@@ -379,6 +412,13 @@ pub fn provisioned_private_pricing_contracts(
                 // apply": a provisioned agreement blocks no self-service
                 // action on itself.
                 contract_restrictions: Vec::new(),
+                // The names printed on the agreement document, which the
+                // agreement carries from the moment the account holds it.
+                legal_entities: provisioned
+                    .legal_entities
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect(),
             };
             Some((contract.arn.clone(), contract))
         })

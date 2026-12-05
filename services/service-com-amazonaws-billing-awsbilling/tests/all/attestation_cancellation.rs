@@ -190,6 +190,9 @@ fn recorded_contract() -> PrivatePricingContract {
         contract_document_id: DOCUMENT_ID.to_string(),
         investment_accounts: vec![INVESTMENT_ACCOUNT.to_string()],
         contract_restrictions: Vec::new(),
+        // The legal entities on the contract document, which a cancellation
+        // reports nothing of.
+        legal_entities: Vec::new(),
     }
 }
 

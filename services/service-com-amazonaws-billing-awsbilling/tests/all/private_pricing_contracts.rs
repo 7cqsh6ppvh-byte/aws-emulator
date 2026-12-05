@@ -141,6 +141,10 @@ pub(crate) fn eligible(
         contract_document_id: format!("doc-{contract_id}"),
         investment_accounts: vec![caller_account_id().to_string()],
         contract_restrictions: Vec::new(),
+        // The legal entities on the contract document are reported by
+        // `GetContractInformation`, not by the listing this suite is about, so a
+        // row records none.
+        legal_entities: Vec::new(),
     }
 }
 
