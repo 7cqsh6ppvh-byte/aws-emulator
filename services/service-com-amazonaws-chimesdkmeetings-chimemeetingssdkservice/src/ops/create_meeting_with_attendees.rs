@@ -6,10 +6,12 @@
 //! `MeetingArn` derived from that id), then each requested attendee is created inside it
 //! exactly as `CreateAttendee` creates one (fresh `AttendeeId`, minted `JoinToken`,
 //! capabilities from the request or the meeting's documented defaults). A request item
-//! the meeting cannot admit — capabilities its features forbid, or an attendee past the
-//! meeting's ceiling — is reported in `Errors` rather than failing the whole call, and the
-//! response is projected from the STORED record, so `GetMeeting` / `ListAttendees` read
-//! back exactly what it returned. A replayed `ClientRequestToken` of THIS operation
+//! the MEETING cannot admit — capabilities its features forbid — is reported in `Errors`
+//! rather than failing the whole call, while anything the REQUEST itself gets wrong (a
+//! documented rule on an item's `ExternalUserId`, a list naming one attendee twice, more
+//! attendees than the meeting it creates would admit) refuses the whole call and stores
+//! neither the meeting nor an attendee. The response is projected from the STORED record,
+//! so `GetMeeting` / `ListAttendees` read back exactly what it returned. A replayed `ClientRequestToken` of THIS operation
 //! returns the meeting the first call created, with its attendees, rather than minting a
 //! second one; a token another create operation recorded is no replay of this call.
 //!
@@ -227,6 +229,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),
             );
         }
+        // And the same rules over the list of attendee items this call carries, from the
+        // one place they are stated for both batch creation routes
+        // (`crate::state::attendee_items_refusal`): the documented rules on each item's
+        // `ExternalUserId`, then whether the list names one attendee twice. Both are facts
+        // about the REQUEST, so each refuses the whole call — neither the meeting nor any
+        // attendee is stored — rather than being reported per item in `Errors`, which is
+        // where what the MEETING refuses about a well-formed item is reported.
+        if let Some(refusal) = crate::state::attendee_items_refusal(&input.attendees) {
+            return Err(match refusal {
+                crate::state::AttendeeItemsRefusal::Invalid(payload) => {
+                    CreateMeetingWithAttendeesErrorModeled::BadRequestException(payload).into()
+                }
+                crate::state::AttendeeItemsRefusal::Duplicates => {
+                    crate::scaffolded::Scaffolded::validation(
+                        crate::state::DUPLICATE_ATTENDEE_ITEMS_MESSAGE,
+                    )
+                }
+            });
+        }
 
         // `ClientRequestToken` is `@idempotencyToken`: a replay returns the meeting the
         // first call created — with the attendees that call created — so a client that
@@ -322,12 +343,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         );
 
-        // One request item at a time, into the meeting just stored. An item whose own
-        // members break a documented rule does NOT fail the call: the modelled `Errors`
-        // list is what reports it, naming the `ExternalUserId` the caller sent, the error
-        // code of the modelled exception that refusal corresponds to, and why. The
-        // meeting's attendee ceiling is not such a rule — it was judged over the whole
-        // request above, before this meeting was minted.
+        // One request item at a time, into the meeting just stored. An item the MEETING
+        // refuses does NOT fail the call: the modelled `Errors` list is what reports it,
+        // naming the `ExternalUserId` the caller sent, the error code of the modelled
+        // exception that refusal corresponds to, and why. Neither the meeting's attendee
+        // ceiling nor a documented rule on an item's `ExternalUserId` is such a refusal —
+        // both were judged over the whole request above, before this meeting was minted.
         //
         // `created` collects each attendee AS STORED, in request order: the store keys
         // attendees by `AttendeeId` (so a later `ListAttendees` pages them in id order),
@@ -356,8 +377,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 crate::state::AttendeeAdmission::Admitted { attendee, minted: id } => {
                     created.push(attendee);
-                    // An identity named twice in this request got ONE attendee, reported
-                    // for both items: the second minted nobody, so it owes no event.
+                    // Every item of an admitted request names a DISTINCT identity (a list
+                    // that repeats one was refused above), and this meeting was just
+                    // minted, so an admitted item here always minted an attendee; the
+                    // option is carried through rather than assumed, because the rule this
+                    // reads is the one every creation route reads.
                     minted.extend(id);
                 }
                 crate::state::AttendeeAdmission::Refused(refused) => {

@@ -24,9 +24,9 @@
 //! refused for every request that carries one, so a create for an identity the meeting
 //! already holds an attendee for is refused too — the same answer through each of the three
 //! creation paths — while an admissible set is answered with the stored attendee and is
-//! never applied to it. The last suite drives the same rule WITHIN one request, where the
-//! identity an item names is one an earlier item of that same request already minted an
-//! attendee for: every occurrence of it is judged on its own.
+//! never applied to it. The last suite pins what happens BEFORE any of that: a list of
+//! items that names one identity more than once is a malformed request, refused as a whole
+//! with nothing created, whatever its items carried.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -708,14 +708,17 @@ async fn a_capability_set_is_judged_before_the_external_user_id_replay() {
             }
         }
 
-        // The creation path that mints the meeting too: the identity is named TWICE in one
-        // request, the second item carrying the row's set.
+        // The creation path that mints the meeting too. A list that named the identity
+        // TWICE is no longer a way to reach the replay through it — that list is refused as
+        // malformed before anything is created — so the route is driven with ONE item per
+        // identity, which is what a well-formed request carries: the set is judged against
+        // the features of the meeting this very call mints.
         let paired = create_meeting_with_attendees(
             &router,
             &format!("tok-order-pair-{index}"),
             features.clone(),
             &json!([
-                { "ExternalUserId": user },
+                { "ExternalUserId": format!("{user}-plain") },
                 { "ExternalUserId": user, "Capabilities": carried },
             ]),
         )
@@ -732,9 +735,9 @@ async fn a_capability_set_is_judged_before_the_external_user_id_replay() {
                 assert_eq!(
                     (paired_attendees.len(), paired_errors.len()),
                     (1, 1),
-                    "case {name:?} via CreateMeetingWithAttendees: expected the first item \
-                     created and the repeat refused, got {paired_attendees:?} and \
-                     {paired_errors:?}"
+                    "case {name:?} via CreateMeetingWithAttendees: expected the item \
+                     carrying no set created and the one carrying the row's set refused, \
+                     got {paired_attendees:?} and {paired_errors:?}"
                 );
                 assert_eq!(
                     (
@@ -753,13 +756,13 @@ async fn a_capability_set_is_judged_before_the_external_user_id_replay() {
                     (paired_attendees.len(), paired_errors.len()),
                     (2, 0),
                     "case {name:?} via CreateMeetingWithAttendees: an admissible set must \
-                     replay the item the first one minted and refuse nothing, got \
+                     be created beside the item carrying none and refuse nothing, got \
                      {paired_attendees:?} and {paired_errors:?}"
                 );
-                assert_eq!(
+                assert_ne!(
                     paired_attendees[0], paired_attendees[1],
-                    "case {name:?} via CreateMeetingWithAttendees: one identity gets one \
-                     attendee, reported for both items, got {:?} and {:?}",
+                    "case {name:?} via CreateMeetingWithAttendees: two identities get two \
+                     attendees, got {:?} and {:?}",
                     paired_attendees[0], paired_attendees[1]
                 );
             }
@@ -930,243 +933,83 @@ async fn a_per_item_capability_conflict_carries_the_same_message() {
     }
 }
 
-/// One row of the repetition table: the meeting's `MeetingFeatures`, its effective maximum
-/// resolutions (so the expectation is read from the documentation and not from the handler),
-/// and the capability set each OCCURRENCE of ONE identity carries in a single request —
-/// `None` for an occurrence that carries no `Capabilities` at all.
+/// One row of the duplicate table: the meeting's `MeetingFeatures`, and the capability set
+/// each OCCURRENCE of ONE identity carries in a single request — `None` for an occurrence
+/// that carries no `Capabilities` at all.
+///
+/// No effective resolutions are part of a row: the verdict on such a list does not depend
+/// on the meeting at all, which is exactly what the rule below pins.
 struct RepetitionCase {
     name: &'static str,
     features: Option<Value>,
-    resolutions: (&'static str, &'static str),
     occurrences: Vec<Option<Value>>,
 }
 
-/// The sentence each occurrence of the identity must be refused with, in request order, read
-/// from the documented rule alone: an occurrence carrying no set breaks no rule, and one
-/// carrying a set is judged against the meeting's features exactly as a single
-/// `CreateAttendee` carrying it is.
-fn expected_per_occurrence(case: &RepetitionCase) -> Vec<Option<&'static str>> {
-    case.occurrences
-        .iter()
-        .map(|carried| {
-            carried.as_ref().and_then(|set| {
-                expected_refusal(
-                    &axis(set, "Video"),
-                    &axis(set, "Content"),
-                    case.resolutions.0,
-                    case.resolutions.1,
-                )
-            })
-        })
-        .collect()
-}
-
-/// The set the identity's attendee must end up holding: the one the FIRST occurrence the
-/// meeting admits carried, since a later occurrence never replaces it — changing a stored set
-/// is `UpdateAttendeeCapabilities`. `None` when that occurrence carried no set, which leaves
-/// the stored value to the documented defaults the sibling suites cover.
-fn applied_set(case: &RepetitionCase, expected: &[Option<&'static str>]) -> Option<Value> {
-    case.occurrences
-        .iter()
-        .zip(expected.iter())
-        .find(|(_, refusal)| refusal.is_none())
-        .and_then(|(carried, _)| carried.clone())
-}
-
-/// Where one repetition request went and what it named: the row it came from, the operation
-/// that answered it (both must answer identically, so this only names the path in the
-/// assertion messages), the identity every occurrence carries, the meeting the request filled
-/// and the set the attendee must end up holding.
-struct Repeated<'a> {
-    case: &'a str,
-    operation: &'a str,
-    user: &'a str,
-    meeting_id: &'a str,
-    applied: Option<&'a Value>,
-}
-
-/// Check one repetition request's answer, and the state it left, against the rule.
+/// RULE: a list of attendee items that names one identity more than once is a malformed
+/// REQUEST, so the whole call is refused before anything is created — not answered as
+/// though the repeat had asked for a second attendee, and not reported against the item it
+/// named. `ExternalUserId` is the identity an item names and an idempotency token, so one
+/// item per identity is all a well-formed list can carry.
 ///
-/// `expected` is the per-occurrence verdict the documentation gives, in request order.
-async fn assert_repetition(
-    router: &MultiServiceRouter,
-    sent: &Repeated<'_>,
-    reply: &Reply,
-    expected: &[Option<&'static str>],
-) {
-    let Repeated {
-        case,
-        operation,
-        user,
-        meeting_id,
-        applied,
-    } = *sent;
-    let attendees = list_of(reply, "Attendees");
-    let errors = list_of(reply, "Errors");
-    let refused: Vec<&str> = expected.iter().filter_map(|refusal| *refusal).collect();
-    let admitted = expected.iter().filter(|refusal| refusal.is_none()).count();
-
-    assert_eq!(
-        attendees.len(),
-        admitted,
-        "case {case:?} via {operation}: expected the {admitted} occurrence(s) the meeting \
-         admits reported in Attendees, got {attendees:?}"
-    );
-    // One identity gets ONE attendee however many times it is named, so every admitted
-    // occurrence reports the attendee the first of them minted.
-    if let Some(first) = attendees.first() {
-        for (position, reported) in attendees.iter().enumerate() {
-            assert_eq!(
-                reported, first,
-                "case {case:?} via {operation}: occurrence {position} must report the one \
-                 attendee the identity has, got {reported:?} against {first:?}"
-            );
-        }
-    }
-
-    let served: Vec<&str> = errors
-        .iter()
-        .map(|error| {
-            error
-                .get("ErrorMessage")
-                .and_then(Value::as_str)
-                .unwrap_or("<no ErrorMessage>")
-        })
-        .collect();
-    assert_eq!(
-        served, refused,
-        "case {case:?} via {operation}: expected one refusal per inadmissible occurrence, in \
-         request order, got {errors:?}"
-    );
-    for error in &errors {
-        assert_eq!(
-            (
-                error.get("ExternalUserId").and_then(Value::as_str),
-                error.get("ErrorCode").and_then(Value::as_str),
-            ),
-            (Some(user), Some("BadRequest")),
-            "case {case:?} via {operation}: a per-item refusal names the identity the caller \
-             sent and the refusal's code, got {error:?}"
-        );
-    }
-
-    // The state the request left: at most ONE attendee for the identity, holding the set the
-    // first admitted occurrence carried, and nothing minted for a refused one.
-    let listed = list_attendees(router, meeting_id).await;
-    let held: Vec<&Value> = listed
-        .iter()
-        .filter(|attendee| attendee.get("ExternalUserId").and_then(Value::as_str) == Some(user))
-        .collect();
-    let expected_held = usize::from(admitted > 0);
-    assert_eq!(
-        held.len(),
-        expected_held,
-        "case {case:?} via {operation}: the meeting must hold {expected_held} attendee(s) for \
-         the identity, got {listed:?}"
-    );
-    let Some(stored) = held.first().copied() else {
-        return;
-    };
-    assert_eq!(
-        Some(stored),
-        attendees.first(),
-        "case {case:?} via {operation}: ListAttendees must read back exactly the attendee the \
-         answer reported, got {stored:?}"
-    );
-    let attendee_id = stored
-        .get("AttendeeId")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("case {case:?}: a stored attendee carries its id"));
-
-    let read_back = get_attendee(router, meeting_id, attendee_id).await;
-    assert_eq!(
-        read_back.body.get("Attendee"),
-        Some(stored),
-        "case {case:?} via {operation}: GetAttendee must read back the stored attendee, got \
-         {:?}",
-        read_back.body
-    );
-    if let Some(applied) = applied {
-        assert_eq!(
-            stored.get("Capabilities"),
-            Some(applied),
-            "case {case:?} via {operation}: the stored set must be the one the first admitted \
-             occurrence carried, got {:?}",
-            stored.get("Capabilities")
-        );
-    }
-}
-
-/// A capability set is judged for EVERY occurrence of an identity in one request, so
-/// repeating an `ExternalUserId` inside a single request never carries an inadmissible set
-/// past the judgement: each occurrence that breaks a documented rule is reported in `Errors`
-/// on its own, the occurrences the meeting admits all report the one attendee the first of
-/// them minted, and that attendee's stored set is never replaced.
+/// The refusal is the boundary validator's: HTTP 400, the generic client-input error class,
+/// and a body carrying the sentence alone in the member that validator writes it in. And
+/// nothing is created by it: the meeting the batch named still holds exactly the attendee
+/// it held before, and the create that mints its own meeting mints none.
 ///
-/// The rows span what the rule generalises over: which of the three documented classes the
-/// set breaks, where in the request the inadmissible occurrence sits (first, last, between
-/// two admitted ones), how many times the identity is repeated, whether an occurrence carries
-/// a set at all, and which meeting features make it inadmissible. Each row is driven through
-/// both operations that take a list of items — `CreateMeetingWithAttendees`, which mints the
-/// meeting in the same call, and `BatchCreateAttendee` against a meeting that already exists
-/// — which must answer it identically.
+/// The rows span what the rule generalises over: where in the request the repeat sits
+/// (first, last, between others), how many times the identity is named, whether an
+/// occurrence carries a capability set at all and whether the sets it carries are ones the
+/// meeting would admit, and which meeting features the call names — none of which the
+/// verdict depends on. Each row is driven through both operations that take a list of items
+/// — `CreateMeetingWithAttendees`, which would mint the meeting in the same call, and
+/// `BatchCreateAttendee` against a meeting that already exists — which must answer it
+/// identically.
 #[tokio::test]
-async fn every_occurrence_of_a_repeated_external_user_id_is_judged_on_its_own() {
+async fn a_request_naming_one_identity_more_than_once_is_refused_and_creates_nothing() {
     let cases = [
         RepetitionCase {
-            name: "the inadmissible occurrence first, the repeat carrying no set",
+            name: "a repeat carrying no set, after one carrying a set",
             features: Some(json!({ "Content": { "MaxResolution": "None" } })),
-            resolutions: ("HD", "None"),
-            occurrences: vec![Some(capability_set("Send", "SendReceive", "Send")), None],
+            occurrences: vec![Some(capability_set("Send", "None", "None")), None],
         },
         RepetitionCase {
-            name: "the inadmissible occurrence last, after one carrying no set",
+            name: "the repeat carrying a set the meeting forbids",
             features: Some(json!({ "Video": { "MaxResolution": "None" } })),
-            resolutions: ("None", "FHD"),
             occurrences: vec![None, Some(capability_set("SendReceive", "Send", "None"))],
         },
         RepetitionCase {
-            name: "the inadmissible occurrence between two the meeting admits",
+            name: "the repeat between two occurrences carrying admissible sets",
             features: Some(json!({ "Content": { "MaxResolution": "None" } })),
-            resolutions: ("HD", "None"),
             occurrences: vec![
                 None,
-                Some(capability_set("None", "None", "Receive")),
+                Some(capability_set("None", "None", "None")),
                 Some(capability_set("Send", "None", "None")),
             ],
         },
         RepetitionCase {
-            name: "every occurrence inadmissible, each refused on its own",
+            name: "every occurrence carrying a set the meeting forbids",
             features: Some(json!({ "Video": { "MaxResolution": "None" } })),
-            resolutions: ("None", "FHD"),
             occurrences: vec![
                 Some(capability_set("SendReceive", "SendReceive", "None")),
                 Some(capability_set("None", "Receive", "None")),
             ],
         },
         RepetitionCase {
-            name: "content reception without video reception, under the default features",
+            name: "occurrences carrying no set at all, under the default features",
             features: None,
-            resolutions: ("HD", "FHD"),
-            occurrences: vec![
-                None,
-                Some(capability_set("SendReceive", "None", "SendReceive")),
-                None,
-            ],
+            occurrences: vec![None, None],
         },
         RepetitionCase {
-            name: "an admissible set first, which a bare repeat must not re-default",
+            name: "an admissible set first and a bare repeat, under the default features",
             features: None,
-            resolutions: ("HD", "FHD"),
             occurrences: vec![Some(capability_set("None", "Receive", "Receive")), None],
         },
         RepetitionCase {
-            name: "a set a meeting capping both axes at None admits, named four times",
+            name: "the identity named four times",
             features: Some(json!({
                 "Video": { "MaxResolution": "None" },
                 "Content": { "MaxResolution": "None" },
             })),
-            resolutions: ("None", "None"),
             occurrences: vec![
                 Some(capability_set("Send", "None", "None")),
                 Some(capability_set("None", "Send", "None")),
@@ -1177,14 +1020,8 @@ async fn every_occurrence_of_a_repeated_external_user_id_is_judged_on_its_own() 
     ];
 
     let router = router();
-    let mut refused_occurrences = 0usize;
-    let mut admitted_occurrences = 0usize;
 
     for (index, case) in cases.iter().enumerate() {
-        let expected = expected_per_occurrence(case);
-        refused_occurrences += expected.iter().filter(|refusal| refusal.is_some()).count();
-        admitted_occurrences += expected.iter().filter(|refusal| refusal.is_none()).count();
-        let applied = applied_set(case, &expected);
         let user = format!("user-repeat-{index}");
         let items = Value::Array(
             case.occurrences
@@ -1196,75 +1033,106 @@ async fn every_occurrence_of_a_repeated_external_user_id_is_judged_on_its_own() 
                 .collect(),
         );
 
-        // The path that mints the meeting in the same call.
-        let minted = create_meeting_with_attendees(
+        // The path that would mint the meeting in the same call: it mints neither the
+        // meeting nor an attendee, which the SAME `ClientRequestToken` then shows — a
+        // refused call recorded no idempotency marker, so the corrected request is a fresh
+        // create rather than a replay of something stored.
+        let token = format!("tok-repeat-{index}");
+        let minted =
+            create_meeting_with_attendees(&router, &token, case.features.clone(), &items).await;
+        assert_duplicates_refused(&minted, case.name, "CreateMeetingWithAttendees");
+        assert!(
+            minted.body.get("Meeting").is_none(),
+            "case {:?} via CreateMeetingWithAttendees: a refused create announces no \
+             meeting, got {:?}",
+            case.name,
+            minted.body
+        );
+        let corrected = create_meeting_with_attendees(
             &router,
-            &format!("tok-repeat-{index}"),
+            &token,
             case.features.clone(),
-            &items,
+            &json!([{ "ExternalUserId": user }]),
         )
         .await;
         assert_eq!(
-            minted.status, 200,
-            "case {:?} via CreateMeetingWithAttendees: a per-item refusal never fails the \
-             call, got {} with {:?}",
-            case.name, minted.status, minted.body
+            corrected.status, 200,
+            "case {:?} via CreateMeetingWithAttendees: the corrected create must be served, \
+             got {} with {:?}",
+            case.name, corrected.status, corrected.body
         );
-        let minted_meeting = minted
+        let corrected_meeting = corrected
             .body
             .get("Meeting")
             .and_then(|meeting| meeting.get("MeetingId"))
             .and_then(Value::as_str)
             .unwrap_or_else(|| {
                 panic!(
-                    "case {:?}: CreateMeetingWithAttendees returned no MeetingId",
+                    "case {:?}: the corrected create returned no MeetingId",
                     case.name
                 )
             })
             .to_string();
-        assert_repetition(
-            &router,
-            &Repeated {
-                case: case.name,
-                operation: "CreateMeetingWithAttendees",
-                user: &user,
-                meeting_id: &minted_meeting,
-                applied: applied.as_ref(),
-            },
-            &minted,
-            &expected,
-        )
-        .await;
+        let held = list_attendees(&router, &corrected_meeting).await;
+        assert_eq!(
+            held.len(),
+            1,
+            "case {:?} via CreateMeetingWithAttendees: the corrected create's meeting must \
+             hold exactly the one attendee it asked for, got {held:?}",
+            case.name
+        );
 
-        // The same items against a meeting with the same features that already exists, which
-        // must answer every occurrence the same way.
+        // The same items against a meeting that already exists and already holds one
+        // attendee for ANOTHER identity: the refusal leaves that attendee exactly as it
+        // was, and adds nobody for the repeated identity.
         let stored_meeting =
             new_meeting(&router, &format!("tok-repeat-batch-{index}"), case.features.clone()).await;
+        let present = format!("user-present-{index}");
+        new_attendee(&router, &stored_meeting, &present).await;
+        let before = list_attendees(&router, &stored_meeting).await;
         let batched = batch_create_attendees(&router, &stored_meeting, &items).await;
+        assert_duplicates_refused(&batched, case.name, "BatchCreateAttendee");
+        let after = list_attendees(&router, &stored_meeting).await;
         assert_eq!(
-            batched.status, 200,
-            "case {:?} via BatchCreateAttendee: a per-item refusal never fails the call, got \
-             {} with {:?}",
-            case.name, batched.status, batched.body
+            after, before,
+            "case {:?} via BatchCreateAttendee: a refused batch must leave the meeting's \
+             attendees untouched, expected {before:?}, got {after:?}",
+            case.name
         );
-        assert_repetition(
-            &router,
-            &Repeated {
-                case: case.name,
-                operation: "BatchCreateAttendee",
-                user: &user,
-                meeting_id: &stored_meeting,
-                applied: applied.as_ref(),
-            },
-            &batched,
-            &expected,
-        )
-        .await;
     }
+}
 
-    assert!(
-        refused_occurrences > 0 && admitted_occurrences > 0,
-        "the table must span both verdicts, got {refused_occurrences} refused and \
-         {admitted_occurrences} admitted occurrences"
+/// The sentence a list that names one attendee more than once is refused with — fixed text,
+/// naming neither the repeated identity (the member is `@sensitive`) nor how many times it
+/// was named, so it is the same sentence whichever item was repeated.
+const DUPLICATE_ATTENDEE_ITEMS_MESSAGE: &str =
+    "Provided list of attendee items contains duplicates";
+
+/// Check that `reply` is the refusal such a list earns: HTTP 400, the generic client-input
+/// error class, and the sentence alone in the member the boundary validator writes a
+/// refusal's text in — no per-item `Errors` entry and no attendee reported.
+fn assert_duplicates_refused(reply: &Reply, case: &str, operation: &str) {
+    assert_eq!(
+        (reply.status, reply.error_code.as_deref()),
+        (400, Some("ValidationException")),
+        "case {case:?} via {operation}: expected the whole call refused with HTTP 400, got \
+         {} {:?} with {:?}",
+        reply.status,
+        reply.error_code,
+        reply.body
+    );
+    assert_eq!(
+        reply.body.get("message").and_then(Value::as_str),
+        Some(DUPLICATE_ATTENDEE_ITEMS_MESSAGE),
+        "case {case:?} via {operation}: expected the sentence in the refusal's `message` \
+         member, got {:?}",
+        reply.body
+    );
+    assert_eq!(
+        (list_of(reply, "Attendees").len(), list_of(reply, "Errors").len()),
+        (0, 0),
+        "case {case:?} via {operation}: a refused request reports no attendee and no \
+         per-item error, got {:?}",
+        reply.body
     );
 }

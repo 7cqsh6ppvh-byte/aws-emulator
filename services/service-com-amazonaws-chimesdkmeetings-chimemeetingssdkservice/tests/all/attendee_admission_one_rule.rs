@@ -11,10 +11,12 @@
 //! and only then are the `AttendeeId` and the `JoinToken` minted and the record stored.
 //! The verdict and its wording are the same whichever operation the item was sent through
 //! — `CreateAttendee`, `BatchCreateAttendee` or `CreateMeetingWithAttendees`. Only the
-//! SHAPE the answer is reported in differs: the single-item route fails the whole call with
-//! the modelled exception, while a batch route reports the item in the modelled `Errors`
-//! list, naming the `ExternalUserId` the caller sent and the `Code` of that exception, and
-//! serves the rest of the request.
+//! SHAPE the answer is reported in differs, and only for what the MEETING refuses: the
+//! single-item route fails the whole call with the modelled exception, while a batch route
+//! reports that item in the modelled `Errors` list, naming the `ExternalUserId` the caller
+//! sent and the `Code` of that exception, and serves the rest of the request. What the
+//! REQUEST itself got wrong — a documented rule on the item's own `ExternalUserId` — fails
+//! the whole call on every route alike, since it is true before anything is resolved.
 //!
 //! The table spans the class the rule generalises over: which of the five steps decides the
 //! item (the documented character pattern, the reserved prefix, each of the three
@@ -92,14 +94,32 @@ impl Route {
         }
     }
 
-    /// The status this route answers a REFUSED item with: the single-item route fails the
-    /// call, a batch route serves the call and reports the item in `Errors`.
-    fn refusal_status(self) -> u16 {
-        match self {
-            Route::CreateAttendee => 400,
-            Route::BatchCreateAttendee | Route::CreateMeetingWithAttendees => 200,
+    /// The status this route answers a refusal of CLASS `refused_by` with.
+    ///
+    /// What the REQUEST itself got wrong fails the whole call on EVERY route, batch or not:
+    /// it is true before anything is resolved, so there is no well-formed request left to
+    /// serve the other items of. What the MEETING refuses about an otherwise well-formed
+    /// item is the per-item verdict a batch route reports in its modelled `Errors` list,
+    /// serving the call; the single-item route has no such list and fails.
+    fn refusal_status(self, refused_by: RefusedBy) -> u16 {
+        match (self, refused_by) {
+            (_, RefusedBy::Request) | (Route::CreateAttendee, RefusedBy::Meeting) => 400,
+            (
+                Route::BatchCreateAttendee | Route::CreateMeetingWithAttendees,
+                RefusedBy::Meeting,
+            ) => 200,
         }
     }
+}
+
+/// Which of the two judgements refused an item — the class of answer, not its wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefusedBy {
+    /// A rule the model documents on the item's own `ExternalUserId`: a fact about the
+    /// REQUEST, true whatever the meeting holds.
+    Request,
+    /// A capability set the MEETING's features do not admit.
+    Meeting,
 }
 
 /// What a route answered for one item, reduced to what the rule is about.
@@ -112,10 +132,11 @@ enum Outcome {
 }
 
 /// One route's whole answer: the meeting the item was admitted into (minted by the call
-/// itself, for the route that creates one) and the verdict.
+/// itself, for the route that creates one — and `None` when that call was refused as a
+/// whole, since then it minted none) and the verdict.
 #[derive(Debug)]
 struct Answer {
-    meeting_id: String,
+    meeting_id: Option<String>,
     status: u16,
     outcome: Outcome,
 }
@@ -149,14 +170,16 @@ fn item(external_user_id: &str, capabilities: Option<Value>) -> Value {
     item
 }
 
-/// The verdict a route that reports per-item refusals answered with.
+/// The verdict a route that takes a LIST of items answered with: the refusal of the whole
+/// call it answers when the REQUEST was malformed, and otherwise the per-item verdict its
+/// modelled `Errors` list reports.
 fn per_item_outcome(case: &str, route: Route, status: u16, body: &Value) -> Outcome {
-    assert_eq!(
-        status, 200,
-        "case {case:?} ({}): a per-item refusal must not fail the call, got {status} with \
-         {body:?}",
-        route.name()
-    );
+    if status != 200 {
+        return Outcome::Refused {
+            code: string_member(body, "Code"),
+            message: string_member(body, "Message"),
+        };
+    }
     let errors = body
         .get("Errors")
         .and_then(Value::as_array)
@@ -226,7 +249,7 @@ async fn admit_one(
                 }
             };
             Answer {
-                meeting_id,
+                meeting_id: Some(meeting_id),
                 status: reply.status,
                 outcome,
             }
@@ -242,7 +265,7 @@ async fn admit_one(
             .await;
             let outcome = per_item_outcome(case, route, reply.status, &reply.body);
             Answer {
-                meeting_id,
+                meeting_id: Some(meeting_id),
                 status: reply.status,
                 outcome,
             }
@@ -264,14 +287,14 @@ async fn admit_one(
                 Some(&request),
             )
             .await;
-            let meeting = reply
+            // A call refused as a whole minted no meeting, so there is none to name.
+            let meeting_id = reply
                 .body
                 .get("Meeting")
-                .cloned()
-                .unwrap_or_else(|| panic!("case {case:?}: no Meeting in {:?}", reply.body));
+                .map(|meeting| string_member(meeting, "MeetingId"));
             let outcome = per_item_outcome(case, route, reply.status, &reply.body);
             Answer {
-                meeting_id: string_member(&meeting, "MeetingId"),
+                meeting_id,
                 status: reply.status,
                 outcome,
             }
@@ -284,8 +307,9 @@ async fn admit_one(
 enum Expected {
     /// Admitted, holding exactly this capability set.
     Admitted(Value),
-    /// Refused, with this sentence.
-    Refused(String),
+    /// Refused, with this sentence, by the judgement named — which is what decides whether
+    /// a batch route fails the call or reports the item ([`Route::refusal_status`]).
+    Refused(RefusedBy, String),
 }
 
 /// One row: the meeting's features, the item, and the one answer every route owes it.
@@ -348,35 +372,44 @@ async fn one_item_gets_one_verdict_whichever_creation_route_it_arrives_through()
             features: Some(video_none()),
             external_user_id: "user-video-forbidden",
             capabilities: Some(capability_set("SendReceive", "Send", "None")),
-            expected: Expected::Refused(VIDEO_MAX_RESOLUTION_NONE_MESSAGE.to_string()),
+            expected: Expected::Refused(
+                RefusedBy::Meeting,
+                VIDEO_MAX_RESOLUTION_NONE_MESSAGE.to_string(),
+            ),
         },
         Case {
             name: "a set asking to send content in a Content:MaxResolution:None meeting",
             features: Some(content_none()),
             external_user_id: "user-content-forbidden",
             capabilities: Some(send_receive.clone()),
-            expected: Expected::Refused(CONTENT_MAX_RESOLUTION_NONE_MESSAGE.to_string()),
+            expected: Expected::Refused(
+                RefusedBy::Meeting,
+                CONTENT_MAX_RESOLUTION_NONE_MESSAGE.to_string(),
+            ),
         },
         Case {
             name: "content reception asked for without video reception",
             features: None,
             external_user_id: "user-content-needs-video",
             capabilities: Some(capability_set("SendReceive", "Send", "Receive")),
-            expected: Expected::Refused(CONTENT_NEEDS_VIDEO_MESSAGE.to_string()),
+            expected: Expected::Refused(
+                RefusedBy::Meeting,
+                CONTENT_NEEDS_VIDEO_MESSAGE.to_string(),
+            ),
         },
         Case {
             name: "an ExternalUserId in the reserved namespace",
             features: None,
             external_user_id: "AWS:reserved-identity",
             capabilities: None,
-            expected: Expected::Refused(reserved_prefix_message()),
+            expected: Expected::Refused(RefusedBy::Request, reserved_prefix_message()),
         },
         Case {
             name: "an ExternalUserId carrying a character the documented pattern excludes",
             features: None,
             external_user_id: "user~excluded",
             capabilities: None,
-            expected: Expected::Refused(pattern_message()),
+            expected: Expected::Refused(RefusedBy::Request, pattern_message()),
         },
         Case {
             // The identifier rules are read before the capability set, so an item breaking
@@ -385,7 +418,7 @@ async fn one_item_gets_one_verdict_whichever_creation_route_it_arrives_through()
             features: Some(video_none()),
             external_user_id: "user~both",
             capabilities: Some(send_receive.clone()),
-            expected: Expected::Refused(pattern_message()),
+            expected: Expected::Refused(RefusedBy::Request, pattern_message()),
         },
     ];
 
@@ -441,10 +474,15 @@ async fn one_item_gets_one_verdict_whichever_creation_route_it_arrives_through()
                     );
                     // The record the route answered with is the record the store holds:
                     // the mint is the last step of the rule, and it stores what it answers.
+                    let meeting_id = answer
+                        .meeting_id
+                        .as_deref()
+                        .unwrap_or_else(|| panic!("case {name:?}: an admitted item has a \
+                             meeting to be read back from"));
                     let read_back = call(
                         &emulator,
                         "GET",
-                        &format!("/meetings/{}/attendees/{attendee_id}", answer.meeting_id),
+                        &format!("/meetings/{meeting_id}/attendees/{attendee_id}"),
                         None,
                     )
                     .await;
@@ -464,13 +502,18 @@ async fn one_item_gets_one_verdict_whichever_creation_route_it_arrives_through()
                         read_back.body
                     );
                 }
-                (Expected::Refused(message), Outcome::Refused { code, message: served }) => {
+                (
+                    Expected::Refused(refused_by, message),
+                    Outcome::Refused { code, message: served },
+                ) => {
                     assert_eq!(
                         answer.status,
-                        route.refusal_status(),
-                        "case {name:?} ({}): expected {} for a refused item, got {}",
+                        route.refusal_status(*refused_by),
+                        "case {name:?} ({}): expected {} for an item refused by the {:?}, \
+                         got {}",
                         route.name(),
-                        route.refusal_status(),
+                        route.refusal_status(*refused_by),
+                        refused_by,
                         answer.status
                     );
                     assert_eq!(
@@ -485,11 +528,15 @@ async fn one_item_gets_one_verdict_whichever_creation_route_it_arrives_through()
                         "case {name:?} ({}): expected {message:?}, got {served:?}",
                         route.name()
                     );
-                    // A refused item creates nobody, whichever route refused it.
+                    // A refused item creates nobody, whichever route refused it — and a
+                    // request refused as a whole minted no meeting to hold anybody.
+                    let Some(meeting_id) = answer.meeting_id.as_deref() else {
+                        continue;
+                    };
                     let listed = call(
                         &emulator,
                         "GET",
-                        &format!("/meetings/{}/attendees", answer.meeting_id),
+                        &format!("/meetings/{meeting_id}/attendees"),
                         None,
                     )
                     .await;
@@ -514,13 +561,13 @@ async fn one_item_gets_one_verdict_whichever_creation_route_it_arrives_through()
     }
 }
 
-/// `ExternalUserId` is a fact about the REQUEST and the `MeetingId` names the call's
-/// subject, so each route judges the two in the order its own answer is about: the
-/// single-item route refuses the value it was given before it resolves the meeting, while a
-/// batch resolves the meeting first because a `MeetingId` naming none leaves nothing for any
-/// item to be added to.
+/// Every route judges the values the REQUEST carries before it resolves the `MeetingId`
+/// that request names: a call naming both a value its `ExternalUserId` may not hold and a
+/// meeting that does not exist is refused for the value, not for the meeting, because the
+/// value is wrong whatever the meeting. (A well-formed request naming no meeting is the
+/// modelled `NotFoundException`, which the sibling suites pin.)
 #[tokio::test]
-async fn each_route_keeps_its_own_precedence_between_a_refused_item_and_an_absent_meeting() {
+async fn every_route_judges_the_requests_own_values_before_it_resolves_the_meeting() {
     let emulator = router();
     // A `GuidString` the store holds no meeting under, so the member's own pattern is
     // satisfied and the id simply names nothing.
@@ -554,10 +601,16 @@ async fn each_route_keeps_its_own_precedence_between_a_refused_item_and_an_absen
     )
     .await;
     assert_eq!(
-        batch.status, 404,
-        "case \"BatchCreateAttendee\": expected the absent meeting to fail the whole call, \
-         got {} with {:?}",
+        batch.status, 400,
+        "case \"BatchCreateAttendee\": expected the item's own refusal rather than the \
+         absent meeting, got {} with {:?}",
         batch.status, batch.body
+    );
+    assert_eq!(
+        string_member(&batch.body, "Message"),
+        pattern_message(),
+        "case \"BatchCreateAttendee\": expected the documented pattern refusal, got {:?}",
+        batch.body
     );
 }
 
@@ -586,7 +639,11 @@ async fn a_repeated_identity_gets_one_attendee_and_a_forbidden_set_is_still_refu
                 first.outcome
             );
         };
-        let meeting_id = first.meeting_id.clone();
+        let meeting_id = first
+            .meeting_id
+            .clone()
+            .unwrap_or_else(|| panic!("case \"first create\" ({}): an admitted item has a \
+                 meeting", route.name()));
 
         // The same identity again, through the same route and into the same meeting. The
         // route that mints its own meeting cannot be sent a second call for it, so its

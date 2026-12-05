@@ -35,8 +35,76 @@
 //! is reported as an entry of the modelled `Errors` list or fails the whole call
 //! ([`RefusedAttendee`]), whether the whole request was judged against the ceiling before
 //! anything was minted, and which operation's error enum a store failure is lifted into.
+//!
+//! # Before any item is admitted: the REQUEST
+//!
+//! The five steps judge ONE item against a meeting. A route that carries a LIST of them
+//! first judges the list itself ([`attendee_items_refusal`]): the documented
+//! `ExternalUserId` rules over every item, and whether the list names one attendee twice.
+//! Those are facts about the REQUEST — true before anything is resolved and whatever the
+//! meeting holds — so each refuses the WHOLE call and creates nobody, which is what makes
+//! a batch all-or-nothing. Only what the MEETING refuses about an item it could otherwise
+//! admit (a capability set its features forbid) is reported per item in `Errors` while the
+//! rest of the request is served.
 
 use super::*;
+
+/// How a request whose list of attendee items names the same attendee more than once is
+/// refused.
+///
+/// `ExternalUserId` is the identity an item names and an idempotency token, so one item per
+/// identity is all a list can ask for: a list that repeats one is malformed, and the whole
+/// request is refused rather than answered as though the repeat had asked for a second
+/// attendee. Entirely FIXED text: neither the repeated identity (the member is
+/// `@sensitive`), nor how many times it was repeated, nor the meeting is in it, so the
+/// sentence is the same whichever item was repeated.
+pub const DUPLICATE_ATTENDEE_ITEMS_MESSAGE: &str =
+    "Provided list of attendee items contains duplicates";
+
+/// Why a request's LIST of attendee items cannot be admitted AT ALL — the verdict the two
+/// batch creation routes reach before they resolve or mint anything.
+///
+/// These are facts about the REQUEST rather than about what a meeting holds, so each
+/// refuses the WHOLE call: nothing is created for any item, not even the items beside the
+/// offending one. What a MEETING refuses about one item it can admit the rest of the
+/// request without ([`AttendeeAdmission::Refused`]) and reports in the modelled `Errors`
+/// list; the two are different classes of answer and this is the first of them.
+#[derive(Debug)]
+pub enum AttendeeItemsRefusal {
+    /// One item's `ExternalUserId` breaks a rule the model documents on that member — its
+    /// character pattern or the reserved prefix — with the modelled `BadRequestException`
+    /// already worded ([`external_identifier_refusal`]). The first offending item in list
+    /// order is the one reported, so the answer does not depend on how many items break
+    /// the rule.
+    Invalid(BadRequestException),
+    /// The list names the same attendee more than once
+    /// ([`DUPLICATE_ATTENDEE_ITEMS_MESSAGE`]).
+    Duplicates,
+}
+
+/// `None` when every item of `items` may be admitted as far as the REQUEST can say, or why
+/// the whole request is refused.
+///
+/// The two rules in this order: the documented rules on each item's `ExternalUserId`, read
+/// over every item in list order, and then whether the list names one attendee twice — the
+/// same order the sibling Amazon Chime SDK batch writes read their input rules in (the
+/// per-element rule, then the list's own), so the answer to a list that breaks both is the
+/// one a client gets for the element.
+///
+/// Reads nothing of this store and writes nothing: a request refused here is refused
+/// before anything is resolved, which is what makes the batch routes all-or-nothing.
+pub fn attendee_items_refusal(items: &[CreateAttendeeRequestItem]) -> Option<AttendeeItemsRefusal> {
+    if let Some(refusal) = items.iter().find_map(|item| {
+        external_identifier_refusal(EXTERNAL_USER_ID_MEMBER, &item.external_user_id)
+    }) {
+        return Some(AttendeeItemsRefusal::Invalid(refusal));
+    }
+    let mut named: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+    items
+        .iter()
+        .any(|item| !named.insert(item.external_user_id.as_str()))
+        .then_some(AttendeeItemsRefusal::Duplicates)
+}
 
 /// What a meeting answers for one request item, as a CLASS of answer rather than one
 /// operation's output shape: the three creation routes declare three output and three

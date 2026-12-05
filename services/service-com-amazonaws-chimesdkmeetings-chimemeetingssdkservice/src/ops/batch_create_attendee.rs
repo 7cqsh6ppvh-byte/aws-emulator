@@ -5,11 +5,18 @@
 //! One call adds every attendee the request lists to a meeting this service already
 //! holds, so the records it answers with are the records `GetAttendee`/`ListAttendees`
 //! read back. The id and the join token of each attendee are minted here, exactly as
-//! `CreateAttendee` mints them for a single item; an item whose own members break a
-//! documented rule is reported in the modelled `Errors` list instead of failing the call,
-//! since the other items of the same request are created regardless. The meeting's
-//! attendee ceiling is NOT such a rule: it limits the meeting rather than an item, so a
-//! request that would take the meeting past it is refused as a whole and adds nobody.
+//! `CreateAttendee` mints them for a single item.
+//!
+//! The call is ALL-OR-NOTHING for anything the REQUEST itself gets wrong: a documented rule
+//! on an item's `ExternalUserId`, and a list that names one attendee twice, are facts about
+//! the request rather than about what the meeting holds, so each refuses the whole call
+//! before any attendee is created. The meeting's attendee ceiling is the same kind of
+//! verdict for the other reason — it limits the MEETING rather than an item, so a request
+//! that would take the meeting past it is refused as a whole and adds nobody.
+//!
+//! What the modelled `Errors` list reports is what is left: an item the MEETING refuses
+//! though the request was well formed — a capability set its features forbid — which does
+//! not fail the call, since the other items of the same request are created regardless.
 //!
 //! ## Shape of an operation
 //!
@@ -167,6 +174,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ctx` carries the Region this call was signed for, which is the Region a
         // notification record names; nothing about an attendee depends on it — the meeting
         // this request names is what every rule below is read from.
+        //
+        // The REQUEST is judged first, before the store is even reached: the documented
+        // rules on each item's `ExternalUserId` and whether the list names one attendee
+        // twice are facts about the request, true whatever this service holds, so each
+        // refuses the WHOLE call and creates nobody — the one place the all-or-nothing
+        // half of this operation is decided
+        // (`crate::state::attendee_items_refusal`). Only what the MEETING refuses about an
+        // item it could otherwise admit is reported per item in `Errors` below.
+        if let Some(refusal) = crate::state::attendee_items_refusal(&input.attendees) {
+            return Err(match refusal {
+                // A member rule the model documents: the modelled structure's own refusal,
+                // carrying its `Code`, its sentence and the `RequestId` of this call.
+                crate::state::AttendeeItemsRefusal::Invalid(payload) => {
+                    BatchCreateAttendeeErrorModeled::BadRequestException(payload).into()
+                }
+                // The LIST itself is malformed, which is a rule the model cannot express
+                // (nothing marks the list `@uniqueItems`), so the boundary validator passed
+                // it and the refusal is answered the way that validator answers one: the
+                // sentence alone, in the member it writes a refusal's text in, under the
+                // generic client-input class — no `Code` and no `RequestId` beside it.
+                crate::state::AttendeeItemsRefusal::Duplicates => {
+                    crate::scaffolded::Scaffolded::validation(
+                        crate::state::DUPLICATE_ATTENDEE_ITEMS_MESSAGE,
+                    )
+                }
+            });
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             BatchCreateAttendeeErrorModeled::ServiceFailureException(
                 crate::state::store_unavailable(),
@@ -228,12 +262,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for item in input.attendees {
             // The per-item admission rule, stated once for the three operations that
             // create attendees (`crate::state::admit_attendee`): the documented
-            // `ExternalUserId` rules, then the item's capability set against the MEETING's
-            // features, then this identity's stored attendee, then the ceiling, then the
-            // mint. An item the meeting refuses does NOT fail the call: the modelled
-            // `Errors` list is what reports it, naming the `ExternalUserId` the caller
-            // sent, the error code of the modelled exception that refusal corresponds to,
-            // and why — while the rest of the batch is served.
+            // `ExternalUserId` rules (already answered for the whole request above), then
+            // the item's capability set against the MEETING's features, then this
+            // identity's stored attendee, then the ceiling, then the mint. An item the
+            // MEETING refuses does NOT fail the call: the modelled `Errors` list is what
+            // reports it, naming the `ExternalUserId` the caller sent, the error code of
+            // the modelled exception that refusal corresponds to, and why — while the rest
+            // of the batch is served.
             match crate::state::admit_attendee(
                 &mut store,
                 &input.meeting_id,

@@ -39,7 +39,8 @@
 //! character the value carries (ASCII punctuation the class omits, and the code points
 //! immediately outside the `À-ÿ` range it lists), WHERE in the value it sits (first, inside,
 //! last), which member carries it, and which operation supplies that member — the two batch
-//! paths refusing the ITEM as they refuse any other bad item.
+//! paths refusing the WHOLE request, because a rule on the value an item carries is a fact
+//! about the request rather than about what a meeting holds.
 
 use std::sync::Arc;
 
@@ -303,11 +304,13 @@ async fn repeating_a_create_for_one_external_identity_answers_the_same_attendee(
         }
 
         // The batch create resolves the same token the same way, so a mixed retry does not
-        // duplicate the identity either; and an item naming a FRESH identity is minted.
-        // The fresh value stays inside the modelled maximum length of 64.
+        // duplicate the identity either; and an item naming a FRESH identity is minted. One
+        // item per identity: a list naming one of them twice is a malformed request, which
+        // the sibling suite pins. The fresh value stays inside the modelled maximum length
+        // of 64.
         let fresh = format!("{}-2", &external_user_id[..external_user_id.len().min(60)]);
         let batch = emulator
-            .batch_create_attendee(&meeting_id, &[&external_user_id, &fresh, &fresh])
+            .batch_create_attendee(&meeting_id, &[&external_user_id, &fresh])
             .await;
         assert_eq!(
             (batch.status, batch.error_code.as_deref()),
@@ -321,7 +324,7 @@ async fn repeating_a_create_for_one_external_identity_answers_the_same_attendee(
             batch.list("Attendees").iter().map(identity_of).collect();
         assert_eq!(
             returned.len(),
-            3,
+            2,
             "case {case:?}: expected one record per batch item, got {returned:?}"
         );
         assert_eq!(
@@ -330,11 +333,11 @@ async fn repeating_a_create_for_one_external_identity_answers_the_same_attendee(
              stored attendee {created:?}, got {:?}",
             returned[0]
         );
-        assert_eq!(
-            returned[1], returned[2],
-            "case {case:?}: expected one attendee for an identity named twice in one batch, \
-             got {:?} and {:?}",
-            returned[1], returned[2]
+        assert_ne!(
+            returned[0], returned[1],
+            "case {case:?}: expected the fresh identity to be minted its own attendee, got \
+             {:?} twice",
+            returned[0]
         );
 
         // The meeting holds exactly one attendee per identity.
@@ -370,35 +373,99 @@ async fn repeating_a_create_for_one_external_identity_answers_the_same_attendee(
     }
 }
 
-/// RULE 1, through `CreateMeetingWithAttendees`: an identity named twice in the request
-/// that CREATES the meeting gets one attendee, reported for both items.
+/// RULE 1, through `CreateMeetingWithAttendees`: one item per identity is all a request may
+/// carry, so a list that names an identity more than once is refused as a whole and neither
+/// the meeting nor an attendee is created; a list of distinct identities is served, one
+/// attendee each.
 #[tokio::test]
-async fn one_identity_named_twice_in_a_create_with_attendees_gets_one_attendee() {
+async fn a_create_with_attendees_naming_one_identity_twice_is_refused() {
     let emulator = Emulator::new();
 
-    // Rows: how often the identity repeats and where in the list it sits.
-    let rows: Vec<(&str, Vec<&str>, usize)> = vec![
-        ("the same identity twice", vec!["user-a", "user-a"], 1),
+    // Rows: how often an identity repeats and where in the list it sits.
+    let rows: Vec<(&str, Vec<&str>, bool)> = vec![
+        ("the same identity twice", vec!["user-a", "user-a"], true),
         (
             "the same identity three times among others",
             vec!["user-a", "user-b", "user-a", "user-a"],
-            2,
+            true,
+        ),
+        (
+            "the repeat last, after distinct identities",
+            vec!["user-a", "user-b", "user-b"],
+            true,
         ),
         (
             "distinct identities only",
             vec!["user-a", "user-b", "user-c"],
-            3,
+            false,
         ),
     ];
 
-    for (index, (case, items, distinct)) in rows.into_iter().enumerate() {
+    for (index, (case, items, repeats)) in rows.into_iter().enumerate() {
+        let token = format!("tok-cwa-{index}");
         let reply = emulator
-            .create_meeting_with_attendees(
-                &format!("tok-cwa-{index}"),
-                &format!("ext-cwa-{index}"),
-                &items,
-            )
+            .create_meeting_with_attendees(&token, &format!("ext-cwa-{index}"), &items)
             .await;
+
+        if repeats {
+            assert_eq!(
+                (reply.status, reply.error_code.as_deref()),
+                (400, Some("ValidationException")),
+                "case {case:?}: expected the whole call refused, got {} {:?} with {:?}",
+                reply.status,
+                reply.error_code,
+                reply.body
+            );
+            assert_eq!(
+                reply.text("message"),
+                Some(DUPLICATE_ATTENDEE_ITEMS_MESSAGE),
+                "case {case:?}: expected the duplicate-list refusal, got {:?}",
+                reply.body
+            );
+            assert!(
+                reply.body.get("Meeting").is_none(),
+                "case {case:?}: a refused create announces no meeting, got {:?}",
+                reply.body
+            );
+            // Nothing was recorded for the request either, so the SAME token still mints a
+            // meeting once the list is corrected.
+            let distinct: Vec<&str> = {
+                let mut seen: Vec<&str> = Vec::new();
+                for user in &items {
+                    if !seen.contains(user) {
+                        seen.push(user);
+                    }
+                }
+                seen
+            };
+            let corrected = emulator
+                .create_meeting_with_attendees(
+                    &token,
+                    &format!("ext-cwa-{index}"),
+                    &distinct,
+                )
+                .await;
+            assert_eq!(
+                (corrected.status, corrected.error_code.as_deref()),
+                (200, None),
+                "case {case:?}: expected the corrected create served, got {} {:?} with {:?}",
+                corrected.status,
+                corrected.error_code,
+                corrected.body
+            );
+            let meeting_id = corrected.body["Meeting"]["MeetingId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: no MeetingId in {:?}", corrected.body))
+                .to_string();
+            let listed = emulator.list_attendees(&meeting_id).await;
+            assert_eq!(
+                listed.len(),
+                distinct.len(),
+                "case {case:?}: expected one attendee per distinct identity, got {listed:?}"
+            );
+            continue;
+        }
+
         assert_eq!(
             (reply.status, reply.error_code.as_deref()),
             (200, None),
@@ -414,20 +481,6 @@ async fn one_identity_named_twice_in_a_create_with_attendees_gets_one_attendee()
             items.len(),
             "case {case:?}: expected one record per request item, got {returned:?}"
         );
-        // Every item naming the same identity answers the same attendee.
-        for (position, user) in items.iter().enumerate() {
-            let first_position = items
-                .iter()
-                .position(|candidate| candidate == user)
-                .expect("the item is in the list");
-            assert_eq!(
-                returned[position], returned[first_position],
-                "case {case:?}: item {position} ({user}) must answer the attendee item \
-                 {first_position} did, got {:?} against {:?}",
-                returned[position], returned[first_position]
-            );
-        }
-
         let meeting_id = reply.body["Meeting"]["MeetingId"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: no MeetingId in {:?}", reply.body))
@@ -435,11 +488,17 @@ async fn one_identity_named_twice_in_a_create_with_attendees_gets_one_attendee()
         let listed = emulator.list_attendees(&meeting_id).await;
         assert_eq!(
             listed.len(),
-            distinct,
-            "case {case:?}: expected one attendee per distinct identity, got {listed:?}"
+            items.len(),
+            "case {case:?}: expected one attendee per identity, got {listed:?}"
         );
     }
 }
+
+/// The sentence a list of attendee items that names one identity more than once is refused
+/// with — fixed text, naming neither the repeated identity (the member is `@sensitive`) nor
+/// how many times it was named.
+const DUPLICATE_ATTENDEE_ITEMS_MESSAGE: &str =
+    "Provided list of attendee items contains duplicates";
 
 /// How a request naming the reserved prefix in `member` is refused, as this service words
 /// it: fixed text apart from the input member it names.
@@ -500,63 +559,40 @@ async fn an_external_identifier_in_the_reserved_namespace_is_refused() {
             "case {case:?} (CreateAttendee): a refused create must mint nothing"
         );
 
-        // `BatchCreateAttendee`: the ITEM is refused, reported in `Errors` naming the value
-        // the caller sent, while the item beside it is created.
+        // `BatchCreateAttendee`: a documented rule on an item's own `ExternalUserId` is a
+        // fact about the REQUEST, so the WHOLE call is refused with the same modelled 400 —
+        // the item beside it is not created either.
         let batch = emulator
             .batch_create_attendee(&meeting_id, &[&value, "user-admitted"])
             .await;
         assert_eq!(
-            (batch.status, batch.error_code.as_deref()),
-            (200, None),
-            "case {case:?} (BatchCreateAttendee): a per-item refusal must not fail the call, \
-             got {} {:?} with {:?}",
+            (
+                batch.status,
+                batch.error_code.as_deref(),
+                batch.text("Message")
+            ),
+            (
+                400,
+                Some("BadRequestException"),
+                Some(reserved_prefix_message("ExternalUserId").as_str())
+            ),
+            "case {case:?} (BatchCreateAttendee): expected the whole call refused with the \
+             modelled 400 naming the member, got {} {:?} with {:?}",
             batch.status,
             batch.error_code,
             batch.body
         );
-        let errors = batch.list("Errors");
-        assert_eq!(
-            errors.len(),
-            1,
-            "case {case:?} (BatchCreateAttendee): expected exactly the reserved item to be \
-             refused, got {errors:?}"
-        );
-        assert_eq!(
-            (
-                errors[0]["ExternalUserId"].as_str(),
-                errors[0]["ErrorCode"].as_str(),
-                errors[0]["ErrorMessage"].as_str()
-            ),
-            (
-                Some(value.as_str()),
-                Some("BadRequest"),
-                Some(reserved_prefix_message("ExternalUserId").as_str())
-            ),
-            "case {case:?} (BatchCreateAttendee): expected the item refusal to name the \
-             value sent and the rule, got {errors:?}"
+        assert!(
+            batch.list("Errors").is_empty(),
+            "case {case:?} (BatchCreateAttendee): a refused request reports no per-item \
+             error, got {:?}",
+            batch.body
         );
         let admitted = emulator.list_attendees(&meeting_id).await;
-        assert_eq!(
-            admitted.len(),
-            1,
-            "case {case:?} (BatchCreateAttendee): expected only the admitted item stored, \
-             got {admitted:?}"
-        );
-        // Leave the meeting as the next row found it.
-        let attendee_id = admitted[0]["AttendeeId"]
-            .as_str()
-            .expect("a stored attendee carries its id");
-        let dropped = emulator
-            .call(
-                "DELETE",
-                &format!("/meetings/{meeting_id}/attendees/{attendee_id}"),
-                None,
-            )
-            .await;
-        assert_eq!(
-            dropped.status, 204,
-            "case {case:?}: expected DeleteAttendee to answer 204, got {} with {:?}",
-            dropped.status, dropped.body
+        assert!(
+            admitted.is_empty(),
+            "case {case:?} (BatchCreateAttendee): a refused request must create nobody — \
+             not even the item beside the refused one, got {admitted:?}"
         );
 
         // The SAME rule on the meeting's own external id, in both creates: refused, and no
@@ -765,66 +801,56 @@ async fn an_external_user_id_outside_the_documented_pattern_is_refused() {
     }
 }
 
-/// RULE 3 as a PER-ITEM refusal of `BatchCreateAttendee`: the offending item is reported in
-/// `Errors` naming the value the caller sent, the item beside it is created, and the call
-/// itself succeeds.
+/// RULE 3 as a refusal of the WHOLE `BatchCreateAttendee` call: a documented rule on an
+/// item's own `ExternalUserId` is a fact about the REQUEST, so the call is refused with the
+/// modelled 400 naming the member and nothing is created — not even the item beside the
+/// offending one.
 #[tokio::test]
-async fn a_batch_item_outside_the_documented_pattern_is_refused_on_its_own() {
+async fn a_batch_item_outside_the_documented_pattern_refuses_the_whole_call() {
     let emulator = Emulator::new();
     let meeting_id = emulator.meeting_id("tok-pattern-batch").await;
     let expected = pattern_message("ExternalUserId");
 
     for (index, (case, value)) in out_of_pattern_values().into_iter().enumerate() {
         let admitted = format!("user-admitted-{index}");
-        let reply = emulator
-            .batch_create_attendee(&meeting_id, &[&value, &admitted])
-            .await;
-        assert_eq!(
-            (reply.status, reply.error_code.as_deref()),
-            (200, None),
-            "case {case:?} ({value:?}): a per-item refusal must not fail the call, got {} \
-             {:?} with {:?}",
-            reply.status,
-            reply.error_code,
-            reply.body
-        );
-        let errors = reply.list("Errors");
-        assert_eq!(
-            errors.len(),
-            1,
-            "case {case:?} ({value:?}): expected exactly the out-of-pattern item refused, \
-             got {errors:?}"
-        );
-        assert_eq!(
-            (
-                errors[0]["ExternalUserId"].as_str(),
-                errors[0]["ErrorCode"].as_str(),
-                errors[0]["ErrorMessage"].as_str()
-            ),
-            (
-                Some(value.as_str()),
-                Some("BadRequest"),
-                Some(expected.as_str())
-            ),
-            "case {case:?} ({value:?}): expected the item refusal to name the value sent and \
-             the rule, got {errors:?}"
-        );
-        let stored = emulator.list_attendees(&meeting_id).await;
-        let out_of_pattern: Vec<&Value> = stored
-            .iter()
-            .filter(|attendee| attendee["ExternalUserId"].as_str() == Some(value.as_str()))
-            .collect();
-        assert!(
-            out_of_pattern.is_empty(),
-            "case {case:?} ({value:?}): a refused item must mint nothing, got \
-             {out_of_pattern:?}"
-        );
-        assert_eq!(
-            stored.len(),
-            index + 1,
-            "case {case:?} ({value:?}): expected only the admitted item of each round stored, \
-             got {stored:?}"
-        );
+        // The offending item in both positions, so the verdict does not depend on where in
+        // the list it sits.
+        for (position, items) in [
+            ("first", vec![value.clone(), admitted.clone()]),
+            ("last", vec![admitted.clone(), value.clone()]),
+        ] {
+            let sent: Vec<&str> = items.iter().map(String::as_str).collect();
+            let reply = emulator.batch_create_attendee(&meeting_id, &sent).await;
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code.as_deref(),
+                    reply.text("Message")
+                ),
+                (
+                    400,
+                    Some("BadRequestException"),
+                    Some(expected.as_str())
+                ),
+                "case {case:?} ({value:?}, {position}): expected the whole call refused with \
+                 the modelled 400 naming the member, got {} {:?} with {:?}",
+                reply.status,
+                reply.error_code,
+                reply.body
+            );
+            assert!(
+                reply.list("Errors").is_empty(),
+                "case {case:?} ({value:?}, {position}): a refused request reports no \
+                 per-item error, got {:?}",
+                reply.body
+            );
+            let stored = emulator.list_attendees(&meeting_id).await;
+            assert!(
+                stored.is_empty(),
+                "case {case:?} ({value:?}, {position}): a refused request must create \
+                 nobody, got {stored:?}"
+            );
+        }
     }
 }
 
@@ -898,62 +924,75 @@ async fn an_external_meeting_id_outside_the_documented_pattern_is_refused() {
     }
 }
 
-/// RULE 3 as a PER-ITEM refusal of `CreateMeetingWithAttendees`: the meeting is created,
-/// the out-of-pattern item is reported in `Errors`, and only the admitted item becomes an
-/// attendee of it.
+/// RULE 3 as a refusal of the WHOLE `CreateMeetingWithAttendees` call: the same fact about
+/// the request refuses the call that would have minted the meeting, so neither the meeting
+/// nor the item beside the offending one is created, and the refused `ClientRequestToken`
+/// still serves the corrected request.
 #[tokio::test]
-async fn a_create_with_attendees_item_outside_the_documented_pattern_is_refused_on_its_own() {
+async fn a_create_with_attendees_item_outside_the_documented_pattern_refuses_the_whole_call() {
     let emulator = Emulator::new();
     let expected = pattern_message("ExternalUserId");
 
     for (index, (case, value)) in out_of_pattern_values().into_iter().enumerate() {
         let admitted = format!("user-admitted-{index}");
+        let token = format!("tok-pattern-cwa-item-{index}");
         let reply = emulator
             .create_meeting_with_attendees(
-                &format!("tok-pattern-cwa-item-{index}"),
+                &token,
                 &format!("ext-cwa-item-{index}"),
                 &[&value, &admitted],
             )
             .await;
         assert_eq!(
-            (reply.status, reply.error_code.as_deref()),
-            (200, None),
-            "case {case:?} ({value:?}): a per-item refusal must not fail the call, got {} \
-             {:?} with {:?}",
+            (
+                reply.status,
+                reply.error_code.as_deref(),
+                reply.text("Message")
+            ),
+            (
+                400,
+                Some("BadRequestException"),
+                Some(expected.as_str())
+            ),
+            "case {case:?} ({value:?}): expected the whole call refused with the modelled \
+             400 naming the member, got {} {:?} with {:?}",
             reply.status,
             reply.error_code,
             reply.body
         );
-        let errors = reply.list("Errors");
-        assert_eq!(
-            errors.len(),
-            1,
-            "case {case:?} ({value:?}): expected exactly the out-of-pattern item refused, \
-             got {errors:?}"
+        assert!(
+            reply.body.get("Meeting").is_none(),
+            "case {case:?} ({value:?}): a refused create announces no meeting, got {:?}",
+            reply.body
         );
+
+        // Nothing was stored for it, so the same token mints a meeting once the offending
+        // item is corrected — and that meeting holds only what the corrected list asked for.
+        let corrected = emulator
+            .create_meeting_with_attendees(
+                &token,
+                &format!("ext-cwa-item-{index}"),
+                &[&admitted],
+            )
+            .await;
         assert_eq!(
-            (
-                errors[0]["ExternalUserId"].as_str(),
-                errors[0]["ErrorCode"].as_str(),
-                errors[0]["ErrorMessage"].as_str()
-            ),
-            (
-                Some(value.as_str()),
-                Some("BadRequest"),
-                Some(expected.as_str())
-            ),
-            "case {case:?} ({value:?}): expected the item refusal to name the value sent and \
-             the rule, got {errors:?}"
+            (corrected.status, corrected.error_code.as_deref()),
+            (200, None),
+            "case {case:?} ({value:?}): expected the corrected create served, got {} {:?} \
+             with {:?}",
+            corrected.status,
+            corrected.error_code,
+            corrected.body
         );
-        let meeting_id = reply.body["Meeting"]["MeetingId"]
+        let meeting_id = corrected.body["Meeting"]["MeetingId"]
             .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: no MeetingId in {:?}", reply.body))
+            .unwrap_or_else(|| panic!("case {case:?}: no MeetingId in {:?}", corrected.body))
             .to_string();
         let stored = emulator.list_attendees(&meeting_id).await;
         assert_eq!(
             stored.len(),
             1,
-            "case {case:?} ({value:?}): expected only the admitted item stored, got {stored:?}"
+            "case {case:?} ({value:?}): expected only the corrected item stored, got {stored:?}"
         );
         assert_eq!(
             stored[0]["ExternalUserId"].as_str(),

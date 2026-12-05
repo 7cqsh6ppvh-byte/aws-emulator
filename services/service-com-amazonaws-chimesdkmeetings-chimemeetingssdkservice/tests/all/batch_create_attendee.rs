@@ -10,13 +10,15 @@
 //! The rule under test: ONE call adds every attendee the request lists to the meeting it
 //! names and PERSISTS each of them, minting that attendee's own `AttendeeId` and
 //! `JoinToken`, so each record the call returns reads back through `GetAttendee` and
-//! `ListAttendees`; an item whose own members break a documented rule is reported in the
-//! modelled `Errors` list naming the `ExternalUserId` the caller sent, instead of failing
-//! the call or the other items; a request that would take the meeting past its
-//! attendees-per-meeting ceiling is refused AS A WHOLE with the modelled
+//! `ListAttendees`; an item the MEETING refuses — a capability set its features forbid — is
+//! reported in the modelled `Errors` list naming the `ExternalUserId` the caller sent,
+//! instead of failing the call or the other items; a request that would take the meeting
+//! past its attendees-per-meeting ceiling is refused AS A WHOLE with the modelled
 //! `LimitExceededException` and creates nobody, because that ceiling limits the meeting and
-//! not an item; and a `MeetingId` naming no meeting fails the whole call with
-//! `NotFoundException`, creating nothing.
+//! not an item; anything the REQUEST itself got wrong (a documented rule on an item's
+//! `ExternalUserId`, a list naming one attendee twice) likewise refuses the whole call and
+//! creates nobody, which the sibling suites pin; and a `MeetingId` naming no meeting fails
+//! the whole call with `NotFoundException`, creating nothing.
 //!
 //! The table spans the class the rule generalises over: how many items the request carries
 //! (1, 3, and the modelled maximum of 100), whether each item names its own capabilities
@@ -778,12 +780,6 @@ async fn every_item_of_a_batch_is_judged_against_the_meetings_features() {
                 None,
                 Outcome::Minted,
             ),
-            (
-                "the held identity named a second time in the same call",
-                held.clone(),
-                Some(carried.clone()),
-                refusal.map_or(Outcome::Replayed, Outcome::Refused),
-            ),
         ];
 
         // The same items in both directions: an item's answer is its own, so it cannot
@@ -1331,7 +1327,9 @@ async fn the_default_attendee_ceiling_refuses_a_batch_as_a_whole() {
 /// `ExternalUserId` is an idempotency token
 /// (`smithy_query(query="doc",shape="CreateAttendeeRequest",member="ExternalUserId")`), so
 /// such an item adds nobody and cannot take the meeting past its ceiling. The rows differ
-/// along how many repeats the batch carries and whether one fresh identity rides along.
+/// along how many identities the batch names, in which order, and whether one fresh identity
+/// rides along. (One item per identity: a list that repeats one is a malformed request, which
+/// the sibling suites pin.)
 #[tokio::test]
 async fn repeats_of_attendees_a_full_meeting_holds_take_no_place() {
     let emulator = Emulator::new();
@@ -1369,8 +1367,8 @@ async fn repeats_of_attendees_a_full_meeting_holds_take_no_place() {
         ("one identity the meeting holds", vec![held[0].clone()], true),
         ("every identity the meeting holds", held.clone(), true),
         (
-            "an identity the meeting holds, named twice in one call",
-            vec![held[1].clone(), held[1].clone()],
+            "two identities it holds, in the other order",
+            vec![held[1].clone(), held[0].clone()],
             true,
         ),
         (
