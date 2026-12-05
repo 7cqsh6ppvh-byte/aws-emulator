@@ -118,12 +118,10 @@ pub fn same_region_backup_replication_message(source_arn: &str) -> String {
 /// replicating its automated backups into THIS Region? — has one state it can refuse:
 /// "nothing is replicating here", which is the modelled `InvalidDBInstanceStateFault` ("the
 /// DB instance isn't in a valid state"). It is the answer whether the replication was never
-/// enabled, has already been stopped, or runs into another Region: none of them is a
-/// replication into this Region. It is a judgement OF the source instance, so it is reached
-/// only once that instance has been resolved in the Region its ARN names; an ARN naming an
-/// instance no Region holds is refused the `DBInstanceNotFoundFault` that resolution answers
-/// ([`source_db_instance_not_found_message`]) instead. The sentence's one variable part is
-/// the request's `SourceDBInstanceArn`, reproduced whole.
+/// enabled, has already been stopped, runs into another Region, or names an instance that
+/// does not exist at all: none of them is a replication into this Region, and the stop
+/// resolves nothing but this Region's own record, so no source-instance lookup precedes it.
+/// The sentence's one variable part is the request's `SourceDBInstanceArn`, reproduced whole.
 pub fn backup_replication_not_to_this_region_message(source_arn: &str) -> String {
     format!("DB Instance {source_arn} is not replicating to the current region.")
 }

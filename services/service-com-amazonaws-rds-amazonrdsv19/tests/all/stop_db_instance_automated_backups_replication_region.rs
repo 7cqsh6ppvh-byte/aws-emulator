@@ -10,16 +10,15 @@
 //! and a destination Region two different Regions of one emulator. The assertions read the XML
 //! the emulator answers with, so a handler that computed nothing could not pass them.
 //!
-//! The rule under test: an operation that acts on a relationship a Region holds resolves the
-//! resource its request NAMES before it judges that relationship. So a stop whose source DB
-//! instance exists and that names no replication into the Region of the call is refused the
-//! one modelled state fault, `InvalidDBInstanceStateFault`, awsQuery code
-//! `InvalidDBInstanceState`, HTTP 400, worded from the ARN the request carried, whether the
-//! replication was never enabled, has already been stopped, or runs into another Region —
-//! while an ARN naming an instance no Region holds is refused the modelled
-//! `DBInstanceNotFoundFault` (awsQuery code `DBInstanceNotFound`, HTTP 404) first, by this
-//! leg exactly as by the START leg: the state of a resource is judged only once that resource
-//! has been resolved, so one unresolvable ARN earns one answer from both legs.
+//! The rule under test: an operation that acts on a relationship the Region of the call holds
+//! resolves that relationship alone, so every request that names none of it is refused the
+//! one state the relationship's absence is. For this stop that is
+//! `InvalidDBInstanceStateFault`, awsQuery code `InvalidDBInstanceState`, HTTP 400, worded
+//! from the ARN the request carried, whether the replication was never enabled, has already
+//! been stopped, runs into another Region, or names an instance no Region holds — the START
+//! leg's `DBInstanceNotFoundFault` (awsQuery code `DBInstanceNotFound`, HTTP 404) belongs to
+//! the leg that has to read the source instance's properties, so one and the same
+//! unresolvable ARN earns a DIFFERENT answer from each leg.
 //!
 //! The table below spans what the rule generalises over: an instance that exists and never
 //! replicated, a replication already stopped, a replication in force into ANOTHER Region, the
@@ -90,9 +89,9 @@ async fn replication_in_force(
     .await;
 }
 
-/// RULE: a stop whose source instance IS resolved and that names no replication into the
-/// Region of the call is refused HTTP 400 `InvalidDBInstanceState`, worded from the ARN the
-/// request carried — however the Region of the call came to hold no such replication.
+/// RULE: a stop that names no replication into the Region of the call is refused HTTP 400
+/// `InvalidDBInstanceState`, worded from the ARN the request carried — however the Region of
+/// the call came to hold no such replication.
 #[tokio::test]
 async fn a_stop_with_no_replication_into_this_region_is_refused_invalid_state() {
     let router = emulator();
@@ -174,12 +173,14 @@ async fn a_stop_with_no_replication_into_this_region_is_refused_invalid_state() 
     );
 }
 
-/// RULE: the two legs of backup replication both resolve the source DB instance their
-/// `SourceDBInstanceArn` names before anything else, so one and the same ARN naming an
-/// instance that does not exist earns the same answer from each: 404 `DBInstanceNotFound`
-/// with the Region-qualified sentence, never a judgement of a state nothing was resolved for.
+/// RULE: the two legs of backup replication resolve different things — the START leg the
+/// source DB instance whose properties it must replicate, the STOP leg only the replication
+/// the Region of the call holds — so one and the same ARN naming an instance that does not
+/// exist earns a different answer from each: 404 `DBInstanceNotFound` with the
+/// Region-qualified sentence from the start, 400 `InvalidDBInstanceState` naming the ARN whole
+/// from the stop.
 #[tokio::test]
-async fn both_legs_refuse_an_unresolvable_source_arn_with_the_not_found_fault() {
+async fn the_two_legs_refuse_an_unresolvable_source_arn_differently() {
     let router = emulator();
     let destination = "us-east-1";
     // The rows differ in the Region the ARN points at and in the identifier it carries, which
@@ -207,13 +208,13 @@ async fn both_legs_refuse_an_unresolvable_source_arn_with_the_not_found_fault() 
         let refused_stop = expect_error(
             case,
             stop_replication(&router, destination, &arn).await,
-            404,
-            NOT_FOUND,
+            400,
+            INVALID_STATE,
         );
         assert_eq!(
             text(&refused_stop, "Message"),
-            expected,
-            "case {case:?}: the stop resolves the source instance before any state, got \
+            not_replicating_here(&arn),
+            "case {case:?}: the stop resolves only this Region's replication, got \
              {refused_stop}"
         );
     }
