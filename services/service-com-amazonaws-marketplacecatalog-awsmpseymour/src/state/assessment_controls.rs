@@ -215,10 +215,7 @@ pub fn current_delivery_option(details: &Value) -> (Option<String>, Map<String, 
         return (None, Map::new());
     };
     (
-        option
-            .get(DELIVERY_OPTION_ID_MEMBER)
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        submitted_delivery_option_id(option).map(str::to_string),
         delivery_option_details(option),
     )
 }

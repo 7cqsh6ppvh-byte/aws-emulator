@@ -1958,16 +1958,29 @@ impl AssessmentRecord {
         match self.framework.as_str() {
             FRAMEWORK_AMI_SECURITY => Some(FrameworkSummary::AMISecuritySummary(
                 AMISecuritySummary {
-                    delivery_option_id: self.delivery_option_id.clone(),
+                    delivery_option_id: self.reported_delivery_option_id(),
                 },
             )),
             FRAMEWORK_CONTAINER_SECURITY => Some(FrameworkSummary::ContainerSecuritySummary(
                 ContainerSecuritySummary {
-                    delivery_option_id: self.delivery_option_id.clone(),
+                    delivery_option_id: self.reported_delivery_option_id(),
                 },
             )),
             _ => None,
         }
+    }
+
+    /// The delivery-option id a `FrameworkSummary` of this assessment names:
+    /// the id the record holds, when that id satisfies the contract the model
+    /// declares for the members reporting it ([`DELIVERY_OPTION_ID`]).
+    ///
+    /// Judged here as well as on the write path, exactly as an entity's `Name`
+    /// is ([`details_defects`] fails the change set and
+    /// [`EntityRecord::summary_name`] drops the value): a value a reporting
+    /// member cannot hold is reported by no projection of this record.
+    fn reported_delivery_option_id(&self) -> Option<String> {
+        let id = self.delivery_option_id.clone()?;
+        DELIVERY_OPTION_ID.admits_text(&id).then_some(id)
     }
 
     /// Whether the run this assessment is has not finished as of `now`.
@@ -2698,7 +2711,11 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     /// An option submitted WITH an id keeps it: the change is updating the
     /// option that id names — and that id is then one of the ids in play, so
     /// the id assigned to any option still needing one is never it
-    /// ([`Self::mint_delivery_option_id`]).
+    /// ([`Self::mint_delivery_option_id`]). An id a submitted option is
+    /// ADOPTED by is one the members reporting it can hold, since the change
+    /// set is failed against their contract before it is applied
+    /// ([`delivery_option_id_defects`]), and an option carrying no id there
+    /// ([`submitted_delivery_option_id`]) is given one here.
     ///
     /// The list is bounded at [`MAX_DELIVERY_OPTIONS_PER_CHANGE`], which
     /// `StartChangeSet` refuses a change past, so the work here and the number
@@ -2722,11 +2739,7 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
             if !option.is_object() {
                 continue;
             }
-            let submitted = option
-                .get(DELIVERY_OPTION_ID_MEMBER)
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .map(str::to_string);
+            let submitted = submitted_delivery_option_id(option).map(str::to_string);
             match submitted {
                 Some(submitted) => {
                     in_use.insert(submitted);
@@ -2771,10 +2784,7 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
             id,
             framework_id: format!("{framework}@{ASSESSMENT_FRAMEWORK_VERSION}"),
             framework: framework.to_string(),
-            delivery_option_id: option
-                .get(DELIVERY_OPTION_ID_MEMBER)
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            delivery_option_id: submitted_delivery_option_id(option).map(str::to_string),
             entity_id: Some(entity_id.to_string()),
             change_set_id: Some(change_set_id.to_string()),
             result: assessment_result(&controls).to_string(),
@@ -3001,6 +3011,10 @@ pub enum DetailSyntax {
     /// [`ENTITY_ID_PATTERN`], the pattern of every id member a seller or the
     /// catalog assigns.
     Id,
+    /// `ResourceId`'s `^[\w\-]+$`: one or more word characters (an ASCII
+    /// letter, digit or underscore, as `\w` stands for in the regular
+    /// expressions a `@pattern` is) or hyphens.
+    Word,
     /// The same form behind a fixed prefix, as `OfferSetIdString`'s
     /// `^offerset-[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$` declares it.
     PrefixedId(&'static str),
@@ -3021,6 +3035,12 @@ impl DetailSyntax {
             Self::NonBlankStart => value.chars().next().is_some_and(|c| !c.is_whitespace()),
             Self::Digits(count) => counted(value, count, |c| c.is_ascii_digit()),
             Self::Id => is_entity_id(value),
+            Self::Word => {
+                !value.is_empty()
+                    && value
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            }
             Self::PrefixedId(prefix) => value.strip_prefix(prefix).is_some_and(is_entity_id),
             Self::PrefixedCode(prefix, count) => value
                 .strip_prefix(prefix)
@@ -3038,6 +3058,7 @@ impl DetailSyntax {
             Self::NonBlankStart => r"^\S+[\S\s]*$".to_string(),
             Self::Digits(count) => format!(r"^\d{{{count}}}$"),
             Self::Id => ENTITY_ID_PATTERN.to_string(),
+            Self::Word => RESOURCE_ID_PATTERN.to_string(),
             Self::PrefixedId(prefix) => {
                 format!("^{prefix}{}", ENTITY_ID_PATTERN.trim_start_matches('^'))
             }
@@ -3270,6 +3291,26 @@ const SUBSIDIARY_AUTHORIZATION_ID: DetailContract = DetailContract {
     items: None,
 };
 
+/// `ResourceId`'s `@pattern`, quoted in a refusal of a value outside it.
+pub const RESOURCE_ID_PATTERN: &str = r"^[\w\-]+$";
+
+/// The `@length(max)` of `ResourceId`, the shape every member reporting or
+/// selecting by a delivery-option id targets.
+const RESOURCE_ID_MAX: usize = 255;
+
+/// The contract of a delivery-option id: `ResourceId`'s
+/// `@length(min: 1, max: 255)` and its [`RESOURCE_ID_PATTERN`], which is what
+/// `AMISecuritySummary$DeliveryOptionId` and
+/// `ContainerSecuritySummary$DeliveryOptionId` report such an id through and
+/// what `AMISecurityFilters$DeliveryOptionId` and
+/// `ContainerSecurityFilters$DeliveryOptionId` select by.
+pub const DELIVERY_OPTION_ID: DetailContract = DetailContract {
+    values: &[],
+    length: (1, RESOURCE_ID_MAX),
+    syntax: &[DetailSyntax::Word],
+    items: None,
+};
+
 /// The members `OfferSummary` reports besides the entity's `Name`, each with
 /// the contract its own target declares
 /// (`smithy_query(query="shape", shape="OfferSummary")`).
@@ -3464,6 +3505,11 @@ pub fn entity_name_contract(entity_type: &str) -> DetailContract {
 /// [`summary_member_contracts`]. A member NO summary reports is carried into
 /// the entity's details untouched and reported only inside the opaque `Details`
 /// document, so nothing here judges it.
+///
+/// A value NESTED inside a details member is judged the same way when the
+/// catalog reads it out to report it: the id of a submitted delivery option
+/// ([`delivery_option_id_defects`]) is reported by `FrameworkSummary`, so it is
+/// held to the contract that member declares for it.
 pub fn details_defects(entity_type: &str, details: Option<&Value>) -> Vec<ErrorDetail> {
     let mut defects: Vec<ErrorDetail> = Vec::new();
     let Some(Value::Object(members)) = details else {
@@ -3497,6 +3543,7 @@ pub fn details_defects(entity_type: &str, details: Option<&Value>) -> Vec<ErrorD
             }
         }
     }
+    defects.extend(delivery_option_id_defects(members));
     defects
 }
 
@@ -3767,11 +3814,7 @@ pub fn applied_details_growth(details: &Map<String, Value>) -> usize {
         .iter()
         .take(MAX_DELIVERY_OPTIONS_PER_CHANGE)
         .filter(|option| {
-            option.is_object()
-                && option
-                    .get(DELIVERY_OPTION_ID_MEMBER)
-                    .and_then(Value::as_str)
-                    .is_none_or(str::is_empty)
+            option.is_object() && submitted_delivery_option_id(option).is_none()
         })
         .count()
         * MINTED_DELIVERY_OPTION_ID_LENGTH
