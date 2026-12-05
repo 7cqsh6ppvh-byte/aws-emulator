@@ -22058,6 +22058,7 @@ dependencies = [
  "http",
  "mailparse",
  "md-5 0.10.6",
+ "memchr",
  "multer",
  "percent-encoding",
  "quick-xml",

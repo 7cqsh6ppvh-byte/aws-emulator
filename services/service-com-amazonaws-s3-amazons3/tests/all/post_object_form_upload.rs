@@ -28,6 +28,11 @@
 //!   `reason` is "POST Object", so a destination or a rule scoped to the `PUT` of an object
 //!   does not receive it.
 //!
+//! Every form submitted here carries the presentation that AUTHENTICATES one — the `policy`
+//! and the four fields that sign it ([`authentication_fields`]) — because that is what a
+//! browser's form carries and what S3 serves an upload on; the refusals of a form that does
+//! not are [`super::post_object_form_authentication`]'s own suite.
+//!
 //! The rows differ along what each rule generalises over: the shape of the key, which
 //! fields the form carries, the size of the file, which status it asked for, which
 //! condition the policy states and which half of it the form breaks, and which event value
@@ -35,7 +40,8 @@
 
 use serde_json::{json, Value};
 
-use super::object_event_notifications::{queue_arn, Answer, Destination, Emulator};
+use super::object_event_dual_destinations::{policy_signature, signing_dates};
+use super::object_event_notifications::{queue_arn, Answer, Destination, Emulator, REGION};
 
 /// The boundary every form in this suite is submitted with. A boundary is a client's own
 /// choice of a delimiter that does not occur in the payload; one serves every row.
@@ -48,7 +54,9 @@ const FILE_BYTES: &[u8] = b"browser,form,upload\n1,2,3\n";
 const FILE_NAME: &str = "quarterly.csv";
 
 /// An expiration no run of this suite reaches, for a policy that is meant to be usable.
-const UNEXPIRED: &str = "2999-01-01T00:00:00Z";
+///
+/// `pub(crate)` for the same reason as [`encoded_policy`].
+pub(crate) const UNEXPIRED: &str = "2999-01-01T00:00:00Z";
 
 /// One part of a submitted form: the field name and its value.
 type FormField<'a> = (&'a str, &'a str);
@@ -68,6 +76,19 @@ pub(crate) fn form_document(
     fields: &[FormField<'_>],
     file: Option<(&str, &[u8], Option<&str>)>,
 ) -> Vec<u8> {
+    let attached: Vec<(&str, &[u8], Option<&str>)> = file.into_iter().collect();
+    form_document_with_files(fields, &attached)
+}
+
+/// The same document carrying `files` as its file parts, in the order given — none, one, or
+/// more than one, which is what the file-part count is judged over
+/// ([`super::post_object_form_authentication`]).
+///
+/// `pub(crate)`: the one place this test crate spells the wire format of a submitted form.
+pub(crate) fn form_document_with_files(
+    fields: &[FormField<'_>],
+    files: &[(&str, &[u8], Option<&str>)],
+) -> Vec<u8> {
     let mut document = Vec::new();
     for (name, value) in fields {
         document.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
@@ -77,7 +98,7 @@ pub(crate) fn form_document(
         document.extend_from_slice(value.as_bytes());
         document.extend_from_slice(b"\r\n");
     }
-    if let Some((file_name, bytes, media_type)) = file {
+    for (file_name, bytes, media_type) in files {
         document.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
         document.extend_from_slice(
             format!(
@@ -104,7 +125,38 @@ pub(crate) fn form_media_type() -> String {
     format!("multipart/form-data; boundary={BOUNDARY}")
 }
 
+/// How many bytes of a submitted document precede the FILE it uploads: the offset of the
+/// file's first byte, which is the measure S3's limit on what precedes a file is taken
+/// against.
+///
+/// Measured off the document itself — a one-byte file that occurs nowhere else in it marks
+/// where the file begins — rather than by counting the framing a second way.
+///
+/// `pub(crate)`: the authentication suite ([`super::post_object_form_authentication`]) sizes
+/// its padding against this one measure.
+pub(crate) fn pre_file_bytes(
+    fields: &[FormField<'_>],
+    file_name: &str,
+    media_type: Option<&str>,
+) -> usize {
+    /// A file of one byte no field of a form carries, so where it sits is where the file's
+    /// own bytes begin.
+    const MARKER: &[u8] = b"\x01";
+
+    let document = form_document_with_files(fields, &[(file_name, MARKER, media_type)]);
+    document
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)
+        .unwrap_or(document.len())
+}
+
 /// `POST /<bucket>/` — the browser-form upload, with `fields` and the attached file.
+///
+/// The presentation that authenticates the form is added for the caller unless `fields`
+/// already carry it: a form stating its own `policy` is signed with the four fields that
+/// sign that policy ([`signing_fields`]), and one stating none carries the whole
+/// presentation over a policy that states no conditions. A row that submits its own
+/// `x-amz-signature` is left exactly as it is.
 async fn post_form(
     emulator: &Emulator,
     bucket: &str,
@@ -112,15 +164,83 @@ async fn post_form(
     file: Option<(&str, &[u8], Option<&str>)>,
 ) -> Answer {
     let media_type = form_media_type();
+    let named = |wanted: &str| {
+        fields
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
+    };
+    let stated_policy = fields
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("policy"))
+        .map(|(_, value)| (*value).to_string());
+    let added: Vec<(String, String)> = match (named("x-amz-signature"), stated_policy) {
+        (true, _) => Vec::new(),
+        (false, Some(policy)) => signing_fields(&policy),
+        (false, None) => authentication_fields(&encoded_policy(UNEXPIRED, json!([]))),
+    };
+    let mut submitted: Vec<FormField<'_>> = fields.to_vec();
+    submitted.extend(
+        added
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    );
     emulator
         .send(
             "s3",
             "POST",
             &format!("/{bucket}/"),
             &[("content-type", media_type.as_str())],
-            form_document(fields, file),
+            form_document(&submitted, file),
         )
         .await
+}
+
+/// The fields that AUTHENTICATE one form: the base64 `policy` that authorizes the upload
+/// beside the four fields that sign it.
+///
+/// "A form must carry the `policy`, `x-amz-algorithm`, `x-amz-credential`, `x-amz-date` and
+/// `x-amz-signature` fields" (Amazon S3 API Reference, *Browser-based uploads using POST*),
+/// so this is what a browser's own form submits and what every served upload here carries.
+///
+/// `pub(crate)`: the announced-URL suite ([`super::announced_response_urls`]) submits a form
+/// of its own and authenticates it through this one presentation.
+pub(crate) fn authentication_fields(encoded_policy: &str) -> Vec<(String, String)> {
+    let mut fields = vec![("policy".to_string(), encoded_policy.to_string())];
+    fields.extend(signing_fields(encoded_policy));
+    fields
+}
+
+/// The four fields that SIGN `encoded_policy`: the algorithm, the credential this process
+/// published — which is what a client of this emulator signs with — the instant it was signed
+/// at, and the signature that credential's secret produces over the policy.
+fn signing_fields(encoded_policy: &str) -> Vec<(String, String)> {
+    let published =
+        ::emulator_server::request_authentication::SigV4Authenticator::for_this_process();
+    let signed_at = ::std::time::SystemTime::now();
+    let (day, instant) = signing_dates(signed_at);
+    vec![
+        (
+            "x-amz-algorithm".to_string(),
+            "AWS4-HMAC-SHA256".to_string(),
+        ),
+        (
+            "x-amz-credential".to_string(),
+            format!("{}/{day}/{REGION}/s3/aws4_request", published.access_key_id),
+        ),
+        ("x-amz-date".to_string(), instant),
+        (
+            "x-amz-signature".to_string(),
+            policy_signature(&published.secret_access_key, signed_at, encoded_policy),
+        ),
+    ]
+}
+
+/// The base64-encoded policy a form carries when the row states no conditions of its own:
+/// usable, and stating no condition, so what it allows is every form.
+///
+/// `pub(crate)` for the same reason as [`authentication_fields`].
+pub(crate) fn permissive_policy() -> String {
+    encoded_policy(UNEXPIRED, json!([]))
 }
 
 /// `GET /<bucket>/<key>` — what the upload really stored, which is what makes a served
@@ -154,7 +274,11 @@ fn element(body: &str, name: &str) -> Option<String> {
 
 /// The base64-encoded policy document a form carries, with `conditions` as its conditions
 /// and `expiration` as its expiration.
-fn encoded_policy(expiration: &str, conditions: Value) -> String {
+///
+/// `pub(crate)`: the authentication suite
+/// ([`super::post_object_form_authentication`]) states policies of its own and encodes them
+/// through this one reading of "a UTF-8 and base64-encoded document written in JSON".
+pub(crate) fn encoded_policy(expiration: &str, conditions: Value) -> String {
     use base64::Engine;
 
     let document = json!({ "expiration": expiration, "conditions": conditions });
@@ -298,13 +422,13 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
             content_type: Some("text/csv"),
         },
         Served {
-            case: "a form carrying no policy at all",
-            fields: vec![("key", "no-policy.csv".to_string())],
-            conditions: None,
+            case: "a policy stating no conditions at all",
+            fields: vec![("key", "no-conditions.csv".to_string())],
+            conditions: Some(json!([])),
             bytes: FILE_BYTES,
             part_media_type: Some("text/csv"),
             status: 204,
-            key: "no-policy.csv",
+            key: "no-conditions.csv",
             content_type: Some("text/csv"),
         },
     ];
@@ -319,10 +443,6 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
             .collect();
         if let Some(policy) = policy.as_deref() {
             fields.push(("policy", policy));
-            fields.push(("x-amz-algorithm", "AWS4-HMAC-SHA256"));
-            fields.push(("x-amz-credential", "emulator-test-key/20260101/us-east-1/s3/aws4_request"));
-            fields.push(("x-amz-date", "20260101T000000Z"));
-            fields.push(("x-amz-signature", "not-verified-by-this-emulator"));
         }
         let answer = post_form(
             &emulator,
@@ -426,7 +546,7 @@ struct Refused {
 }
 
 /// The sentence S3 refuses a form that states no `key` with.
-const KEY_FIELD_MISSING: &str = "Bucket POST must contain a field named 'key'. If it is \
+const KEY_FIELD_MISSING: &str = "Bucket POST must contain a field named 'key'.  If it is \
                                  specified, please check the order of the fields.";
 
 /// RULE: a form the policy it carries does not allow, and a form that is not a complete
@@ -531,7 +651,7 @@ async fn a_form_the_policy_does_not_allow_stores_nothing() {
             bytes: FILE_BYTES,
             status: 400,
             code: "EntityTooSmall",
-            message: "Your proposed upload is smaller than the minimum allowed object size.",
+            message: "Your proposed upload is smaller than the minimum allowed size",
         },
         Refused {
             case: "a file above the policy's content-length-range",
@@ -546,7 +666,7 @@ async fn a_form_the_policy_does_not_allow_stores_nothing() {
             bytes: FILE_BYTES,
             status: 400,
             code: "EntityTooLarge",
-            message: "Your proposed upload exceeds the maximum allowed size.",
+            message: "Your proposed upload exceeds the maximum allowed size",
         },
         Refused {
             case: "a policy field that is not a policy document",
@@ -567,7 +687,7 @@ async fn a_form_the_policy_does_not_allow_stores_nothing() {
             attaches_file: false,
             bytes: FILE_BYTES,
             status: 400,
-            code: "IncorrectNumberOfFilesInPostRequest",
+            code: "InvalidArgument",
             message: "POST requires exactly one file upload per request.",
         },
         Refused {

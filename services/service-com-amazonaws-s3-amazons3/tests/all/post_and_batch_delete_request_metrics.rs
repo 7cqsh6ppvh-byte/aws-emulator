@@ -43,7 +43,9 @@ use super::bucket_lifecycle::{create_bucket, send, send_bytes};
 use super::bucket_metrics_configuration::{put_metrics, Filter};
 use super::object_and_tagging_roundtrip::put_object;
 use super::object_batch_deletion::delete_objects;
-use super::post_object_form_upload::{form_document, form_media_type};
+use super::post_object_form_upload::{
+    authentication_fields, form_document, form_media_type, permissive_policy,
+};
 use super::request_metrics::{cloudwatch, emulator, now_secs, total_of, PERIOD_SECS, WINDOW_SECS};
 
 /// The name the browser states for the file a form attaches, and the bytes it carries: one
@@ -54,6 +56,25 @@ const FILE_BYTES: &[u8] = b"a,b,c\n1,2,3\n";
 
 /// The bytes a control write carries.
 const OBJECT_BYTES: &[u8] = b"object-bytes";
+
+/// `fields` with the presentation that authenticates a form upload added, which is what every
+/// form of this suite submits beside the fields its own row names.
+fn submitted_form(fields: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut submitted: Vec<(String, String)> = fields
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+        .collect();
+    submitted.extend(authentication_fields(&permissive_policy()));
+    submitted
+}
+
+/// Those fields as the borrowed pairs a form document is built from.
+fn borrowed(fields: &[(String, String)]) -> Vec<(&str, &str)> {
+    fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect()
+}
 
 /// How many keys the row that names more keys than it spells deletes in ONE request: enough to
 /// tell "one per request" from "one per key" without filling a bucket.
@@ -283,14 +304,19 @@ fn batch_keys(prefix: &str) -> Vec<String> {
 
 /// `POST /<bucket>/` — the browser-form upload of one object under `key`, which S3 answers
 /// `204` when the form asks for no other status.
+///
+/// The form carries the presentation that AUTHENTICATES one
+/// ([`super::post_object_form_upload::authentication_fields`]), which is what S3 serves an
+/// upload on; what is under test here is how many requests were counted.
 async fn post_form(router: &MultiServiceRouter, bucket: &str, key: &str, case: &str) {
     let media_type = form_media_type();
+    let submitted = submitted_form(&[("key", key)]);
     let answer = send_bytes(
         router,
         "POST",
         &format!("/{bucket}/"),
         &[("content-type", media_type.as_str())],
-        &form_document(&[("key", key)], Some((FILE_NAME, FILE_BYTES, None))),
+        &form_document(&borrowed(&submitted), Some((FILE_NAME, FILE_BYTES, None))),
     )
     .await;
     assert_eq!(
@@ -318,12 +344,13 @@ async fn drive(router: &MultiServiceRouter, bucket: &str, call: &Call, case: &st
             // A document carrying the file and no `key` field: the upload S3 refuses with
             // `InvalidArgument`, which is a served answer of this bucket all the same.
             let media_type = form_media_type();
+            let submitted = submitted_form(&[]);
             let answer = send_bytes(
                 router,
                 "POST",
                 &format!("/{bucket}/"),
                 &[("content-type", media_type.as_str())],
-                &form_document(&[], Some((FILE_NAME, FILE_BYTES, None))),
+                &form_document(&borrowed(&submitted), Some((FILE_NAME, FILE_BYTES, None))),
             )
             .await;
             assert_eq!(

@@ -391,7 +391,7 @@ fn refusal(
         message: message.to_string(),
         detail: crate::scaffolded::ErrorDetail::Method {
             method: method.to_string(),
-            resource_type: resource_type.to_string(),
+            resource_type: Some(resource_type.to_string()),
         },
     };
     rendered(

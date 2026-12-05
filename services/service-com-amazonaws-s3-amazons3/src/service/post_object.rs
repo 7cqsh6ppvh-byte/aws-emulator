@@ -37,20 +37,33 @@
 //!
 //! A form POST carries no `Authorization` header: its credential is in the form, which is
 //! why this operation declares its own (empty) auth schemes — there is no SigV4 signature
-//! for the framework to verify. Nothing is skipped by that:
+//! for the framework to verify. Nothing is skipped by that, and the order below is the order
+//! S3 decides in:
 //!
+//! * a form presenting NEITHER a policy nor a signature presents nothing, so it is the
+//!   ANONYMOUS caller's upload: it is refused `AccessDenied` unless the bucket's own
+//!   configuration gives the write to every principal
+//!   ([`crate::state::Bucket::anonymous_object_write_refusal`], the one reading of that rule
+//!   this service answers an unauthenticated request by);
+//! * a form presenting either of them authenticates itself, and a presentation is every
+//!   field of it — S3 publishes two, the SigV4 one and the legacy one, each with its own
+//!   fields ([`Presentation`]) — so a field the presentation the form is making does not
+//!   carry is refused as the field it is missing, before anything of the policy is read;
+//! * the CREDENTIAL is then resolved: a form whose credential names an access key id this
+//!   emulator holds no credential for is refused `InvalidAccessKeyId`
+//!   ([`unresolved_credential`]), never as a policy condition about the credential field;
 //! * the POLICY is enforced here — "the policy is a UTF-8 and base64-encoded document
 //!   written in JSON" whose `expiration` and `conditions` say what the form may contain,
 //!   and a form the policy does not allow is refused rather than stored;
-//! * the policy's SIGNATURE is verified against the secret of the credential the form
-//!   names, for a credential this process can resolve the secret of — the key pair the
-//!   emulator publishes at start, which is what a client of this emulator signs with. A
-//!   credential minted by another service is held in the emulator's credential store,
-//!   whose secrets no service reads, and so is a signature computed under a scheme this
-//!   derivation is not of; such a form is admitted on its policy alone — the same rule this
-//!   service already resolves a signed request's principal by
-//!   ([`crate::service::request_authorization::request_caller`]: a key id no store here
-//!   holds speaks for the account), and it is logged;
+//! * the policy's SIGNATURE is then verified: reproduced from the secret of the key pair
+//!   this process published, under the derivation the presentation the form made states, and
+//!   a form whose signature is not the one that credential produces — or one this process
+//!   cannot reproduce, a credential whose secret the framework's store hands to nobody among
+//!   them — is refused rather than admitted on the policy the same request supplied, because
+//!   what this surface serves is an object WRITE ([`SignatureVerdict`]). The one process that
+//!   demands no signature here is one that published no key pair: with request authentication
+//!   off no signature the emulator is sent is verified anywhere, and this surface does not
+//!   demand of a form what the front door demands of no other request;
 //! * what the resolved caller may then WRITE is the bucket's own business, decided by the
 //!   one authorization every object write of this service is decided by, inside the write
 //!   this module delegates to.
@@ -84,6 +97,8 @@ use ::smithy_server_runtime::{
 use ::std::sync::Arc;
 use ::std::time::{Duration, SystemTime};
 
+use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
+
 use crate::ops::types::{PutObjectInput, PutObjectOutput};
 use crate::state::notifications::ObjectEventKind;
 
@@ -94,8 +109,9 @@ use crate::state::notifications::ObjectEventKind;
 /// looks it up, and it cannot collide with a modelled operation's own name.
 pub const POST_OBJECT: &str = "PostObject";
 
-/// The media type of the payload a browser form submits, which is what tells a form upload
-/// from every other `POST` addressed to a bucket.
+/// The media type of the payload a browser form submits, which is what the bucket's `POST`
+/// endpoint serves: a payload of any other media type is refused there
+/// ([`not_a_form_refusal`]).
 const FORM_DATA_MEDIA_TYPE: &str = "multipart/form-data";
 
 /// Whether `content_type` — a request's own `Content-Type` — announces the form document a
@@ -104,7 +120,7 @@ const FORM_DATA_MEDIA_TYPE: &str = "multipart/form-data";
 /// The media type is read off the head of the value, because the boundary travels in its
 /// parameters (`multipart/form-data; boundary=…`), and case-insensitively, as a media type
 /// is compared.
-pub(super) fn carries_form_payload(content_type: Option<&str>) -> bool {
+fn carries_form_payload(content_type: Option<&str>) -> bool {
     let Some(value) = content_type else {
         return false;
     };
@@ -127,6 +143,14 @@ const SIGNATURE_FIELD: &str = "x-amz-signature";
 /// The field naming the credential that signed it, in the SigV4 form:
 /// `<access-key-id>/<date>/<region>/<service>/aws4_request`.
 const CREDENTIAL_FIELD: &str = "x-amz-credential";
+/// The field naming the algorithm the form's signature was computed with.
+///
+/// Declared here beside the other fields one form carries; what its one published value is,
+/// and how the signature is derived, is [`SIGV4_ALGORITHM`]'s own section.
+const ALGORITHM_FIELD: &str = "x-amz-algorithm";
+/// The field stating the instant the form's signature was computed at, whose day is the one
+/// the signing key is derived for.
+const DATE_FIELD: &str = "x-amz-date";
 /// The field naming the status an upload is answered with.
 const SUCCESS_ACTION_STATUS_FIELD: &str = "success_action_status";
 /// The field naming the URL the browser is redirected to.
@@ -242,20 +266,29 @@ const MALFORMED_POST_CODE: &str = "MalformedPOSTRequest";
 const MALFORMED_POST_MESSAGE: &str =
     "The body of your POST request is not well-formed multipart/form-data.";
 
-/// `IncorrectNumberOfFilesInPostRequest` (400): "POST requires exactly one file upload per
-/// request."
-const FILE_COUNT_CODE: &str = "IncorrectNumberOfFilesInPostRequest";
-/// See [`FILE_COUNT_CODE`].
+/// `POST requires exactly one file upload per request.` — the sentence S3 refuses a form
+/// carrying no file part, or more than one, with, under [`INVALID_ARGUMENT_CODE`]: the file
+/// count is an argument of the form, not a class of its own.
 const FILE_COUNT_MESSAGE: &str = "POST requires exactly one file upload per request.";
 
-/// `InvalidArgument` (400), the code a form stating no `key` is refused with, and the
-/// sentence S3 states for it — which also tells the caller that the field ORDER matters,
-/// because a `key` after the file is not read.
+/// `InvalidArgument` (400), the code a form that does not carry a field S3 needs is refused
+/// with — the `key`, and every field of the presentation that authenticates the upload
+/// ([`REQUIRED_SIGV4_FIELDS`]) — and the code of the file-count refusal
+/// ([`FILE_COUNT_MESSAGE`]).
 const INVALID_ARGUMENT_CODE: &str = "InvalidArgument";
-/// See [`INVALID_ARGUMENT_CODE`].
-const KEY_FIELD_MISSING_MESSAGE: &str =
-    "Bucket POST must contain a field named 'key'. If it is specified, please check the \
-     order of the fields.";
+
+/// The sentence S3 refuses a form that does not carry the field `named` with: fixed text
+/// naming the field, which also tells the caller that the field ORDER matters, because a
+/// field submitted AFTER the file part is not read.
+///
+/// One template for every such field, so the `key` and the authentication fields are refused
+/// identically.
+fn missing_field_message(named: &str) -> String {
+    format!(
+        "Bucket POST must contain a field named '{named}'.  If it is specified, please \
+         check the order of the fields."
+    )
+}
 
 /// `InvalidPolicyDocument` (400): "The content of the form does not meet the conditions
 /// specified in the policy document." — the code for a `policy` field that is not a policy
@@ -265,18 +298,19 @@ const INVALID_POLICY_CODE: &str = "InvalidPolicyDocument";
 const INVALID_POLICY_MESSAGE: &str =
     "The content of the form does not meet the conditions specified in the policy document.";
 
-/// `EntityTooSmall` (400): "Your proposed upload is smaller than the minimum allowed
-/// object size." — the refusal of a file below the policy's `content-length-range`.
-const ENTITY_TOO_SMALL_CODE: &str = "EntityTooSmall";
+/// `EntityTooSmall` (400) and the FIXED sentence S3 states for it — the refusal of a file
+/// below the policy's `content-length-range`, worded about the upload that was proposed and
+/// naming neither bound, taken from the ONE declaration of that code and that sentence, which
+/// every size refusal of this service states ([`crate::state::ENTITY_TOO_SMALL_MESSAGE`]).
+const ENTITY_TOO_SMALL_CODE: &str = crate::state::ENTITY_TOO_SMALL_CODE;
 /// See [`ENTITY_TOO_SMALL_CODE`].
-const ENTITY_TOO_SMALL_MESSAGE: &str =
-    "Your proposed upload is smaller than the minimum allowed object size.";
+const ENTITY_TOO_SMALL_MESSAGE: &str = crate::state::ENTITY_TOO_SMALL_MESSAGE;
 
-/// `EntityTooLarge` (400): "Your proposed upload exceeds the maximum allowed size." — the
-/// refusal of a file above that same range.
-const ENTITY_TOO_LARGE_CODE: &str = "EntityTooLarge";
+/// `EntityTooLarge` (400) and its own fixed sentence — the refusal of a file above that same
+/// range, worded the same way and taken from the same place.
+const ENTITY_TOO_LARGE_CODE: &str = crate::state::ENTITY_TOO_LARGE_CODE;
 /// See [`ENTITY_TOO_LARGE_CODE`].
-const ENTITY_TOO_LARGE_MESSAGE: &str = "Your proposed upload exceeds the maximum allowed size.";
+const ENTITY_TOO_LARGE_MESSAGE: &str = crate::state::ENTITY_TOO_LARGE_MESSAGE;
 
 /// `SignatureDoesNotMatch` (403) and the sentence S3 states for it.
 const SIGNATURE_MISMATCH_CODE: &str = "SignatureDoesNotMatch";
@@ -317,15 +351,31 @@ const BAD_REQUEST_STATUS: u16 = 400;
 /// and is refused rather than held in memory one field at a time.
 const MAX_FORM_FIELDS: usize = 256;
 
+/// How many bytes of the submitted document may precede the FILE it uploads.
+///
+/// A published S3 limit on the browser-form upload, not an emulator ceiling: what a client
+/// sends before the file itself has to stay inside 20 KB. A document carrying more is not a
+/// form this endpoint reads at all, and S3 answers it as the document it is — the
+/// `MalformedPOSTRequest` of [`MALFORMED_POST_CODE`], which is why it is answered ahead of
+/// every other refusal of the document and before any field is read. What is measured is the
+/// document's own BYTES up to the first byte of the file ([`pre_file_refusal`]), because that
+/// is what the limit is on.
+const MAX_PRE_FILE_FIELD_BYTES: usize = 20 * 1024;
+
 /// The form `body` carries, or the refusal the document itself earns.
 ///
 /// `content_type` is the request's own, which is where the multipart BOUNDARY travels. The
 /// body is already buffered by the time any operation runs, so the parser reads it as a
 /// one-chunk stream; a document it cannot read, and one carrying more fields than
-/// [`MAX_FORM_FIELDS`], are the published `MalformedPOSTRequest`.
+/// [`MAX_FORM_FIELDS`], are the published `MalformedPOSTRequest`, and one carrying more than
+/// [`MAX_PRE_FILE_FIELD_BYTES`] before its file is that same refusal, answered before any
+/// field is read.
 async fn read_form(content_type: &str, body: &[u8]) -> Result<Form, Refusal> {
     let malformed = || Refusal::new(MALFORMED_POST_CODE, BAD_REQUEST_STATUS, MALFORMED_POST_MESSAGE);
     let boundary = ::multer::parse_boundary(content_type).map_err(|_| malformed())?;
+    if let Some(refusal) = pre_file_refusal(body, &boundary) {
+        return Err(refusal);
+    }
     let payload = ::bytes::Bytes::copy_from_slice(body);
     let stream = ::futures_util::stream::once(async move {
         Ok::<::bytes::Bytes, ::std::io::Error>(payload)
@@ -343,11 +393,7 @@ async fn read_form(content_type: &str, body: &[u8]) -> Result<Form, Refusal> {
         let bytes = field.bytes().await.map_err(|_| malformed())?;
         if name.eq_ignore_ascii_case(FILE_FIELD) {
             if form.file.is_some() {
-                return Err(Refusal::new(
-                    FILE_COUNT_CODE,
-                    BAD_REQUEST_STATUS,
-                    FILE_COUNT_MESSAGE,
-                ));
+                return Err(file_count_refusal());
             }
             form.file = Some((
                 file_name.unwrap_or_default(),
@@ -364,6 +410,139 @@ async fn read_form(content_type: &str, body: &[u8]) -> Result<Form, Refusal> {
         form.fields.push((name, value));
     }
     Ok(form)
+}
+
+/// Why `body` is refused for how much of it precedes the FILE it uploads, or `None` when
+/// that file's own bytes begin inside [`MAX_PRE_FILE_FIELD_BYTES`].
+///
+/// The limit is on the document's own LAYOUT — how many bytes a client sends before the file
+/// itself, which is the fields in front of it, that part's delimiter and that part's head —
+/// and the form parser reports none of it: it hands back each field's name and value, not the
+/// offset the part was read at. So the delimiters are walked here, in order, until the part
+/// whose head names the file field is reached, and what precedes the file is where that
+/// part's head ends.
+///
+/// Nothing past the ceiling, one delimiter and one part head can be the start of a file the
+/// limit admits, so only that much of the document is read AT ALL ([`pre_file_horizon`]): a
+/// delimiter found past the ceiling refuses the document whichever part it introduces, and a
+/// document reaching beyond that horizon with no file part inside it is refused for the same
+/// reason rather than searched to its end. The scan therefore costs a constant however large
+/// the payload is, and each search inside it is linear in what it reads ([`subslice`]), so
+/// neither the payload nor the boundary the caller chose can multiply the work.
+fn pre_file_refusal(body: &[u8], boundary: &str) -> Option<Refusal> {
+    let delimiter = format!("--{boundary}");
+    let horizon = pre_file_horizon(body.len(), delimiter.len());
+    let read = &body[..horizon];
+    let mut at = 0usize;
+    while let Some(found) = subslice(&read[at..], delimiter.as_bytes()) {
+        let start = at + found;
+        if start > MAX_PRE_FILE_FIELD_BYTES {
+            return Some(max_pre_data_refusal());
+        }
+        at = start + delimiter.len();
+        if let Some(head) = file_part_head(&read[at..]) {
+            return (at.saturating_add(head) > MAX_PRE_FILE_FIELD_BYTES)
+                .then(max_pre_data_refusal);
+        }
+    }
+    // No part inside the horizon carries the file: a document that ENDS inside it carries no
+    // file part at all, which the file-part count answers, and a longer one carries its file
+    // past the ceiling, which is what the ceiling refuses.
+    (horizon < body.len()).then(max_pre_data_refusal)
+}
+
+/// How much of a document of `length` bytes, delimited by a delimiter of `delimiter` bytes,
+/// [`pre_file_refusal`] reads: the ceiling it enforces, plus the one delimiter and the one
+/// part head that may still begin inside it.
+fn pre_file_horizon(length: usize, delimiter: usize) -> usize {
+    length.min(
+        MAX_PRE_FILE_FIELD_BYTES
+            .saturating_add(delimiter)
+            .saturating_add(MAX_PART_HEAD_BYTES),
+    )
+}
+
+/// See [`MAX_PRE_FILE_FIELD_BYTES`].
+fn max_pre_data_refusal() -> Refusal {
+    Refusal::new(
+        MALFORMED_POST_CODE,
+        BAD_REQUEST_STATUS,
+        MALFORMED_POST_MESSAGE,
+    )
+}
+
+/// How long the head of the part starting at `part` is, when that part declares the FILE
+/// field — the bytes from the end of its delimiter to the first byte of the file itself —
+/// or `None` for a part that declares another field.
+///
+/// The field name is read off the part's `Content-Disposition`, case-insensitively the way
+/// every field name of this form is, and only the HEAD is looked at: the bytes up to the empty
+/// line that ends it, bounded by [`MAX_PART_HEAD_BYTES`] so a payload with no empty line at
+/// all is not scanned whole.
+fn file_part_head(part: &[u8]) -> Option<usize> {
+    let window = &part[..part.len().min(MAX_PART_HEAD_BYTES)];
+    let ends = subslice(window, HEAD_TERMINATOR)? + HEAD_TERMINATOR.len();
+    let head = ::std::str::from_utf8(&window[..ends])
+        .ok()?
+        .to_ascii_lowercase();
+    let names_the_file = head.contains(&format!("name=\"{FILE_FIELD}\""))
+        || head.contains(&format!("name={FILE_FIELD}"));
+    names_the_file.then_some(ends)
+}
+
+/// The empty line that ends one part's head.
+const HEAD_TERMINATOR: &[u8] = b"\r\n\r\n";
+
+/// How far into one part this reading looks for that empty line: a part's head carries its
+/// disposition, the field name and at most a file name, each bounded by the key ceiling, so a
+/// head longer than this belongs to no form a browser submitted.
+const MAX_PART_HEAD_BYTES: usize = 8 * 1024;
+
+/// Where `needle` first occurs in `haystack`, or `None` when it does not occur at all.
+///
+/// The maintained linear-time search for a byte string (`memchr::memmem`), which is also the
+/// one the form parser reads the same bytes with: a naive window scan would multiply what one
+/// request costs by the length of the boundary the caller chose.
+fn subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    ::memchr::memmem::find(haystack, needle)
+}
+
+/// The refusal a form carrying no file part, or more than one, earns: the published sentence
+/// for that count under [`INVALID_ARGUMENT_CODE`], one place so both counts are refused
+/// alike.
+fn file_count_refusal() -> Refusal {
+    Refusal::new(INVALID_ARGUMENT_CODE, BAD_REQUEST_STATUS, FILE_COUNT_MESSAGE)
+}
+
+/// The refusal a form that does not carry the field `named` earns: the client error S3
+/// publishes for a field it needed and did not get, stating [`missing_field_message`].
+fn missing_field_refusal(named: &str) -> Refusal {
+    Refusal::new(
+        INVALID_ARGUMENT_CODE,
+        BAD_REQUEST_STATUS,
+        missing_field_message(named),
+    )
+}
+
+/// The refusal a `POST` to a bucket that is NOT a form submission earns, naming the `method`
+/// it was made with.
+///
+/// The bucket's `POST` endpoint serves the browser-form upload and nothing else — "the POST
+/// operation adds an object to a specified bucket by using HTML forms" — so a payload
+/// announced as any other media type is the method being refused against the resource:
+/// `MethodNotAllowed` at [`crate::state::METHOD_NOT_ALLOWED_STATUS`] with the fixed sentence
+/// that code publishes, the same refusal every other method this service does not serve
+/// against a resource earns, carrying the `<Method>` that sentence does not name.
+fn not_a_form_refusal(method: &str) -> Refusal {
+    Refusal::new(
+        crate::state::METHOD_NOT_ALLOWED_CODE,
+        crate::state::METHOD_NOT_ALLOWED_STATUS,
+        crate::state::METHOD_NOT_ALLOWED_MESSAGE,
+    )
+    .naming(crate::scaffolded::ErrorDetail::Method {
+        method: method.to_string(),
+        resource_type: None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -531,18 +710,30 @@ fn listed_condition_rejection(
         };
         let size = file_bytes as u64;
         if size < minimum {
-            return Some(Refusal::new(
-                ENTITY_TOO_SMALL_CODE,
-                BAD_REQUEST_STATUS,
-                ENTITY_TOO_SMALL_MESSAGE,
-            ));
+            return Some(
+                Refusal::new(
+                    ENTITY_TOO_SMALL_CODE,
+                    BAD_REQUEST_STATUS,
+                    ENTITY_TOO_SMALL_MESSAGE,
+                )
+                .naming(size_detail(
+                    size,
+                    crate::scaffolded::SizeBound::Minimum(bounded(minimum)),
+                )),
+            );
         }
         if size > maximum {
-            return Some(Refusal::new(
-                ENTITY_TOO_LARGE_CODE,
-                BAD_REQUEST_STATUS,
-                ENTITY_TOO_LARGE_MESSAGE,
-            ));
+            return Some(
+                Refusal::new(
+                    ENTITY_TOO_LARGE_CODE,
+                    BAD_REQUEST_STATUS,
+                    ENTITY_TOO_LARGE_MESSAGE,
+                )
+                .naming(size_detail(
+                    size,
+                    crate::scaffolded::SizeBound::Maximum(bounded(maximum)),
+                )),
+            );
         }
         return None;
     }
@@ -575,6 +766,22 @@ fn stated_condition(matcher: &str, field: &str, value: &str) -> String {
     format!("[\"{matcher}\", \"${field}\", \"{value}\"]")
 }
 
+/// The members a SIZE refusal of this upload carries beside its sentence: the size the
+/// submitted file has and the bound of the policy's `content-length-range` it was judged
+/// against, which the fixed sentences of those two classes name neither of
+/// ([`crate::scaffolded::ErrorDetail::ProposedSize`]).
+fn size_detail(size: u64, bound: crate::scaffolded::SizeBound) -> crate::scaffolded::ErrorDetail {
+    crate::scaffolded::ErrorDetail::ProposedSize {
+        proposed_size: bounded(size),
+        bound,
+    }
+}
+
+/// `size` as the signed byte count an error document reports, saturated at its ceiling.
+fn bounded(size: u64) -> i64 {
+    i64::try_from(size).unwrap_or(i64::MAX)
+}
+
 /// Whether the instant `stated` names has already passed at `now`, or `None` when the text
 /// names no instant at all.
 ///
@@ -598,58 +805,249 @@ fn expiration_passed(stated: &str, now: SystemTime) -> Option<bool> {
 }
 
 // ---------------------------------------------------------------------------
+// The credential one form presents
+// ---------------------------------------------------------------------------
+
+/// WHICH presentation one form authenticates its upload with — or that it presents nothing.
+///
+/// S3 publishes two for a browser upload, told apart by the fields the form carries: the
+/// SigV4 one ("`x-amz-algorithm` — the signing algorithm used. For SigV4, this value is
+/// `AWS4-HMAC-SHA256`") and the LEGACY one, whose fields are "`AWSAccessKeyId`", "`policy`"
+/// and "`signature`" (*POST Object*'s own field list). Each requires its OWN fields
+/// ([`Presentation::required_fields`]), so a form is never refused for a field the
+/// presentation it is making does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presentation {
+    /// Neither presentation's fields: the ANONYMOUS caller's upload, served only what the
+    /// bucket gives to every principal ([`PostObject::anonymous_refusal`]).
+    None,
+    /// The SigV4 presentation: the policy, the algorithm, the credential, the date and the
+    /// signature.
+    SigV4,
+    /// The legacy presentation: the policy, the access key id and the signature.
+    Legacy,
+}
+
+impl Presentation {
+    /// Every field this presentation must carry, in the order S3 reads them, each beside the
+    /// NAME its refusal states — the spelling AWS's own sentence names the field by, which is
+    /// the field's own published spelling.
+    ///
+    /// The presentation is ALL of them, so a form carrying some and not the rest
+    /// authenticates nothing and is refused for the field it is missing
+    /// ([`missing_presentation_field`]).
+    fn required_fields(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::None => &[],
+            Self::SigV4 => &[
+                (POLICY_FIELD, POLICY_FIELD),
+                (ALGORITHM_FIELD, "X-Amz-Algorithm"),
+                (CREDENTIAL_FIELD, "X-Amz-Credential"),
+                (DATE_FIELD, "X-Amz-Date"),
+                (SIGNATURE_FIELD, "X-Amz-Signature"),
+            ],
+            Self::Legacy => &[
+                (POLICY_FIELD, POLICY_FIELD),
+                (LEGACY_CREDENTIAL_FIELD, LEGACY_CREDENTIAL_FIELD),
+                (LEGACY_SIGNATURE_FIELD, LEGACY_SIGNATURE_FIELD),
+            ],
+        }
+    }
+}
+
+/// The field the LEGACY presentation names its credential in: "`AWSAccessKeyId` — the AWS
+/// access key ID of the owner of the bucket" (*POST Object*'s own field list), which carries
+/// the key id alone rather than a credential scope.
+const LEGACY_CREDENTIAL_FIELD: &str = "AWSAccessKeyId";
+/// The field that same presentation carries the signature of the policy in.
+const LEGACY_SIGNATURE_FIELD: &str = "signature";
+
+/// The presentation `form` is making, read off the fields it carries.
+///
+/// A field of EITHER presentation makes the form that presentation's; a form carrying a
+/// `policy` and nothing that signs it is an incomplete SigV4 one, which is what names the
+/// field it is missing; and a form carrying none of them presents nothing at all.
+fn presentation_of(form: &Form) -> Presentation {
+    let names = |fields: &[&str]| fields.iter().any(|field| form.value(field).is_some());
+    if names(&[SIGNATURE_FIELD, CREDENTIAL_FIELD, ALGORITHM_FIELD, DATE_FIELD]) {
+        return Presentation::SigV4;
+    }
+    if names(&[LEGACY_SIGNATURE_FIELD, LEGACY_CREDENTIAL_FIELD]) {
+        return Presentation::Legacy;
+    }
+    if names(&[POLICY_FIELD]) {
+        return Presentation::SigV4;
+    }
+    Presentation::None
+}
+
+/// The first field of `presented` that `form` does not carry, as the refusal it earns, or
+/// `None` for a form carrying every one of them.
+fn missing_presentation_field(form: &Form, presented: Presentation) -> Option<Refusal> {
+    presented.required_fields().iter().find_map(|(field, named)| {
+        form.value(field)
+            .is_none()
+            .then(|| missing_field_refusal(named))
+    })
+}
+
+/// The ACCESS KEY ID `form` names under `presented`: the first element of the SigV4
+/// credential scope (`<access-key-id>/<date>/<region>/<service>/aws4_request`), which is the
+/// whole value for a credential stating no scope at all, and the legacy field's whole value.
+fn presented_key_id(form: &Form, presented: Presentation) -> &str {
+    let stated = match presented {
+        Presentation::Legacy => form.value(LEGACY_CREDENTIAL_FIELD),
+        _ => form.value(CREDENTIAL_FIELD),
+    }
+    .unwrap_or_default();
+    stated.split('/').next().unwrap_or(stated).trim()
+}
+
+/// Whether `key_id` names a credential this emulator holds NOTHING for, which is what S3
+/// answers `InvalidAccessKeyId` — "the AWS access key ID that you provided does not exist in
+/// our records" ([`crate::state::INVALID_ACCESS_KEY_ID_CODE`]) — and answers at credential
+/// resolution, before any policy is read.
+///
+/// WHICH key ids this emulator holds a credential for: the key pair this process published at
+/// start, which is what a client of this emulator signs with; the long-term access keys the
+/// account's IAM records hold; and the temporary credentials of the sessions STS minted.
+///
+/// With no pair published the answer is NO for every key id, so nothing is refused here: a
+/// process that publishes none verifies no signature anywhere and resolves every key id to
+/// the account ([`crate::service::request_authorization::request_caller`]), and this one
+/// surface does not demand of a form a credential the rest of the emulator does not — the
+/// same boundary the other presentations this service authenticates are judged inside
+/// ([`crate::service::sigv4_verification`] and [`crate::service::legacy_query_credential`]).
+fn unresolved_credential<Eng: Send + Sync + 'static>(engine: &Eng, key_id: &str) -> bool {
+    let Some(published) =
+        ::emulator_server::request_authentication::SigV4Authenticator::minted_credentials()
+    else {
+        return false;
+    };
+    if published.access_key_id == key_id {
+        return false;
+    }
+    let held_by_the_account = sts_store::iam_state(engine)
+        .is_some_and(|iam| iam.lock().access_keys.contains_key(key_id));
+    let names_a_session =
+        sts_store::service_state(engine).is_some_and(|sts| sts.lock().session(key_id).is_some());
+    !held_by_the_account && !names_a_session
+}
+
+// ---------------------------------------------------------------------------
 // The policy's signature
 // ---------------------------------------------------------------------------
 
-/// The field naming the algorithm the form's signature was computed with, and the one
-/// value of it this derivation is: "`x-amz-algorithm` — the signing algorithm used. For
-/// SigV4, this value is `AWS4-HMAC-SHA256`" (*Browser-based uploads using POST*).
-const ALGORITHM_FIELD: &str = "x-amz-algorithm";
-/// See [`ALGORITHM_FIELD`].
+/// The one value of [`ALGORITHM_FIELD`] this derivation is: "`x-amz-algorithm` — the
+/// signing algorithm used. For SigV4, this value is `AWS4-HMAC-SHA256`" (*Browser-based
+/// uploads using POST*).
 const SIGV4_ALGORITHM: &str = "AWS4-HMAC-SHA256";
 /// The terminator of a SigV4 credential scope.
 const SIGV4_TERMINATOR: &str = "aws4_request";
 /// What the derived signing key's first stage mixes the secret with.
 const SIGV4_SECRET_PREFIX: &str = "AWS4";
 
-/// Whether the signature the form carries is the one the policy it carries signs to, for a
-/// credential whose secret this process can resolve — `None` when it cannot resolve it, so
-/// nothing is judged.
+/// What this process can say about the signature a form presents over the policy it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignatureVerdict {
+    /// Reproduced from the secret of the credential the form named, and equal to it.
+    Verified,
+    /// NOT the signature that credential produces over this policy — or one this process
+    /// cannot reproduce at all while it does verify credentials: a credential whose secret no
+    /// service reads, an algorithm the derivation is not of, or a scope it cannot read. Either
+    /// way the form demonstrates no secret, and this surface performs an object WRITE, so it
+    /// is refused rather than admitted on the policy the same request supplied.
+    Mismatched,
+    /// Nothing in this process verifies a signature at all: it published no key pair, which is
+    /// what request authentication being off leaves, so no signature the emulator is sent is
+    /// checked anywhere and this surface demands of a form what the front door demands of
+    /// every other request — nothing.
+    Unverified,
+}
+
+/// The verdict on the signature `form` presents under `presented`, over `encoded_policy`.
+///
+/// Each presentation is derived from the secret of the key pair this process PUBLISHED, which
+/// is what a client of this emulator signs with: SigV4's own derivation for a form upload
+/// ([`sigv4_policy_signature`]), and for the legacy presentation "the HMAC-SHA1 of the UTF-8
+/// encoding of the StringToSign, base64-encoded" over the policy itself, which is the one
+/// derivation this service already judges a legacy presentation by
+/// ([`super::legacy_query_credential::signature_for`]).
+///
+/// The secrets of the credentials another service minted live in the framework's store, which
+/// hands none of them back, so a form naming one of those presents a signature nothing here
+/// can reproduce: [`SignatureVerdict::Mismatched`], since what cannot be checked is not
+/// admitted to a write plane.
+fn signature_verdict(
+    form: &Form,
+    presented: Presentation,
+    encoded_policy: &str,
+) -> SignatureVerdict {
+    let Some(published) =
+        ::emulator_server::request_authentication::SigV4Authenticator::minted_credentials()
+    else {
+        return SignatureVerdict::Unverified;
+    };
+    if published.access_key_id != presented_key_id(form, presented) {
+        return SignatureVerdict::Mismatched;
+    }
+    let reproduced = match presented {
+        Presentation::Legacy => super::legacy_query_credential::signature_for(
+            &published.secret_access_key,
+            encoded_policy.trim(),
+        ),
+        _ => sigv4_policy_signature(form, &published.secret_access_key, encoded_policy),
+    };
+    let field = match presented {
+        Presentation::Legacy => LEGACY_SIGNATURE_FIELD,
+        _ => SIGNATURE_FIELD,
+    };
+    let presented_signature = form.value(field).unwrap_or_default().trim();
+    // The SigV4 signature is hexadecimal, which is compared as the hexadecimal it is; the
+    // legacy one is base64, where case carries value.
+    let matches = match (presented, reproduced) {
+        (Presentation::Legacy, Some(reproduced)) => reproduced == presented_signature,
+        (_, Some(reproduced)) => reproduced.eq_ignore_ascii_case(presented_signature),
+        (_, None) => false,
+    };
+    match matches {
+        true => SignatureVerdict::Verified,
+        false => SignatureVerdict::Mismatched,
+    }
+}
+
+/// The SigV4 signature of `encoded_policy` under `secret`, for the algorithm and the
+/// credential scope the form states — `None` for a form stating another algorithm, or a
+/// credential that is no SigV4 scope, neither of which this derivation is of.
 ///
 /// The derivation is SigV4's own for a form upload: "`HMAC-SHA256(derived signing key,
 /// base64-encoded policy)`", with the signing key derived from the date, the Region and
 /// the service of the credential the form named (Amazon S3 API Reference, *Authenticating
 /// requests: browser-based uploads using POST*).
-fn signature_matches(form: &Form, encoded_policy: &str) -> Option<bool> {
-    let credential = form.value(CREDENTIAL_FIELD)?;
-    let signature = form.value(SIGNATURE_FIELD)?;
+fn sigv4_policy_signature(form: &Form, secret: &str, encoded_policy: &str) -> Option<String> {
     if !form
         .value(ALGORITHM_FIELD)
         .is_some_and(|stated| stated.eq_ignore_ascii_case(SIGV4_ALGORITHM))
     {
-        // A form stating another algorithm states a signature this derivation is not of,
-        // so nothing here can judge it.
         return None;
     }
-    let mut scope = credential.split('/');
-    let key_id = scope.next()?;
+    let mut scope = form.value(CREDENTIAL_FIELD)?.split('/');
+    let _key_id = scope.next()?;
     let date = scope.next()?;
     let region = scope.next()?;
     let service = scope.next()?;
     if scope.next() != Some(SIGV4_TERMINATOR) {
         return None;
     }
-    let published = ::emulator_server::request_authentication::SigV4Authenticator::minted_credentials()?;
-    if published.access_key_id != key_id {
-        return None;
-    }
-    let seed = format!("{SIGV4_SECRET_PREFIX}{}", published.secret_access_key);
+    let seed = format!("{SIGV4_SECRET_PREFIX}{secret}");
     let mut signing_key = hmac(seed.as_bytes(), date.as_bytes())?;
     for stage in [region, service, SIGV4_TERMINATOR] {
         signing_key = hmac(&signing_key, stage.as_bytes())?;
     }
-    let expected = ::hex::encode(hmac(&signing_key, encoded_policy.trim().as_bytes())?);
-    Some(expected.eq_ignore_ascii_case(signature.trim()))
+    Some(::hex::encode(hmac(
+        &signing_key,
+        encoded_policy.trim().as_bytes(),
+    )?))
 }
 
 /// One HMAC-SHA256 stage of that derivation, or `None` for a key the construction does not
@@ -1059,6 +1457,13 @@ impl<Eng: Send + Sync + 'static> PostObject<Eng> {
         // request — so this response is named by its own request's pair or by a fresh one.
         crate::state::request_ids::forget_any_unanswered();
         let content_type = req.headers().get("content-type").unwrap_or_default();
+        // WHAT this endpoint serves is the form submission: a `POST` to the bucket
+        // announcing any other payload is refused the METHOD rather than answered as an
+        // upload or as an operation nobody wrote ([`not_a_form_refusal`]), and nothing is
+        // read out of its body.
+        if !carries_form_payload(Some(content_type)) {
+            return refused(svc, &not_a_form_refusal(req.method()));
+        }
         let form = match read_form(content_type, req.body().bytes().unwrap_or_default()).await {
             Ok(form) => form,
             Err(refusal) => return refused(svc, &refusal),
@@ -1067,14 +1472,7 @@ impl<Eng: Send + Sync + 'static> PostObject<Eng> {
             // Routing reached this operation from an address naming a bucket, so there is
             // none to serve without one; the published refusal of a form naming no key is
             // the nearest thing a caller can act on.
-            return refused(
-                svc,
-                &Refusal::new(
-                    INVALID_ARGUMENT_CODE,
-                    BAD_REQUEST_STATUS,
-                    KEY_FIELD_MISSING_MESSAGE,
-                ),
-            );
+            return refused(svc, &missing_field_refusal(KEY_FIELD));
         };
         match self.upload(svc, &form, &bucket, ctx).await {
             Ok(response) => response,
@@ -1093,18 +1491,10 @@ impl<Eng: Send + Sync + 'static> PostObject<Eng> {
         ctx: &OperationContext<'_>,
     ) -> Result<RtResponse, Refusal> {
         let Some((file_name, _, file_bytes)) = form.file.as_ref() else {
-            return Err(Refusal::new(
-                FILE_COUNT_CODE,
-                BAD_REQUEST_STATUS,
-                FILE_COUNT_MESSAGE,
-            ));
+            return Err(file_count_refusal());
         };
         let Some(stated_key) = form.value(KEY_FIELD) else {
-            return Err(Refusal::new(
-                INVALID_ARGUMENT_CODE,
-                BAD_REQUEST_STATUS,
-                KEY_FIELD_MISSING_MESSAGE,
-            ));
+            return Err(missing_field_refusal(KEY_FIELD));
         };
         // The key the form states and the name the browser stated for its file are both
         // arbitrary request text, and filling the placeholder is the PRODUCT of the two, so
@@ -1119,7 +1509,29 @@ impl<Eng: Send + Sync + 'static> PostObject<Eng> {
             }
         }
         let key = stated_key.replace(FILENAME_PLACEHOLDER, file_name);
-        if let Some(encoded) = form.value(POLICY_FIELD) {
+        // WHO is uploading, in the order S3 decides it (see the module docs): a form making
+        // either presentation is held to the whole of it, then to the credential being one
+        // this emulator holds, then to its policy, then to the signature over that policy; a
+        // form making neither is the anonymous caller's.
+        let presented = presentation_of(form);
+        if presented == Presentation::None {
+            if let Some(refusal) = self.anonymous_refusal(bucket, &key) {
+                return Err(refusal);
+            }
+        } else {
+            if let Some(refusal) = missing_presentation_field(form, presented) {
+                return Err(refusal);
+            }
+            if unresolved_credential(&*self.engine, presented_key_id(form, presented)) {
+                return Err(Refusal::new(
+                    crate::state::INVALID_ACCESS_KEY_ID_CODE,
+                    crate::state::INVALID_ACCESS_KEY_ID_STATUS,
+                    crate::state::INVALID_ACCESS_KEY_ID_MESSAGE,
+                ));
+            }
+            // Carried by every form that reached here: the policy is a field of both
+            // presentations.
+            let encoded = form.value(POLICY_FIELD).unwrap_or_default();
             let policy = read_policy(encoded)?;
             if let Some(refusal) = policy_rejection(
                 &policy,
@@ -1130,32 +1542,21 @@ impl<Eng: Send + Sync + 'static> PostObject<Eng> {
             ) {
                 return Err(refusal);
             }
-            match signature_matches(form, encoded) {
-                Some(true) => {}
-                Some(false) => {
+            match signature_verdict(form, presented, encoded) {
+                SignatureVerdict::Verified => {}
+                SignatureVerdict::Mismatched => {
                     return Err(Refusal::new(
                         SIGNATURE_MISMATCH_CODE,
                         crate::state::ACCESS_DENIED_STATUS,
                         SIGNATURE_MISMATCH_MESSAGE,
                     ))
                 }
-                None => ::tracing::debug!(
+                SignatureVerdict::Unverified => ::tracing::debug!(
                     bucket = %bucket,
-                    "this form upload names a credential whose secret this process does \
-                     not hold, so its policy signature is not verified here"
+                    "this process published no key pair, so no signature it is sent is \
+                     verified and this form upload's policy signature is not either"
                 ),
             }
-        } else {
-            // A form carrying no policy at all presents nothing that authorizes the write:
-            // what it may store is decided solely by what the bucket grants, which is the
-            // authorization the object write below makes. The authentication fields are
-            // the policy's signature, so without a policy there is nothing for them to
-            // sign and they decide nothing either.
-            ::tracing::debug!(
-                bucket = %bucket,
-                "this form upload carries no policy; what it may store is left to the \
-                 bucket's own authorization"
-            );
         }
         let input = object_write(form, bucket, &key, file_bytes.clone());
         let write = crate::ops::put_object::PutObject::new(Arc::clone(&self.engine));
@@ -1169,6 +1570,36 @@ impl<Eng: Send + Sync + 'static> PostObject<Eng> {
             Ok(output) => Ok(self.answered(form, bucket, &key, &output, ctx)),
             Err(error) => Ok(refused_write(svc, &error)),
         }
+    }
+
+    /// Why this upload is refused to the ANONYMOUS caller — the form presenting no
+    /// credential at all — or `None` when the bucket's own configuration gives the write of
+    /// `key` to every principal.
+    ///
+    /// "The policy is required for non-anonymous uploads" (*POST Object*): a form that
+    /// presents nothing is served only what the bucket makes public, which is the one reading
+    /// of that rule this service answers an unauthenticated request by
+    /// ([`crate::state::Bucket::anonymous_object_write_refusal`]), asked about the WRITE this
+    /// upload performs. A bucket this emulator does not hold is left to the write itself,
+    /// which answers that the bucket is not there.
+    ///
+    /// Read-only: the guard is taken, the decision copied out, and the guard given up before
+    /// the write runs.
+    fn anonymous_refusal(&self, bucket: &str, key: &str) -> Option<Refusal> {
+        let state = crate::state::service_state(&*self.engine)?;
+        let store = state.lock();
+        let held = store.bucket(bucket)?;
+        let message = held.anonymous_object_write_refusal(
+            bucket,
+            key,
+            crate::service::request_authorization::PUT_OBJECT_ACTION,
+            store.owner_account_public_access_block(),
+        )?;
+        Some(Refusal::new(
+            crate::state::ACCESS_DENIED_CODE,
+            crate::state::ACCESS_DENIED_STATUS,
+            message,
+        ))
     }
 
     /// The answer the stored object earns, with the `Location` it is reachable at: the
@@ -1582,13 +2013,13 @@ mod tests {
         String,
         Option<&'static str>,
         String,
-        Option<bool>,
+        SignatureVerdict,
     );
 
     /// RULE: the signature a form carries is the HMAC-SHA256 of the base64 policy under the
-    /// signing key SigV4 derives from the credential the form named — judged for a
-    /// credential whose secret this process holds, and not judged at all for one it does
-    /// not.
+    /// signing key SigV4 derives from the credential the form named, reproduced from the
+    /// secret of the key pair this process published — and a signature that is not that one,
+    /// or that this process cannot reproduce at all, is refused rather than admitted.
     ///
     /// The rows differ along what the rule generalises over: whether the signature is the
     /// derived one, whether the credential names the key this process published, whether
@@ -1629,42 +2060,42 @@ mod tests {
                 scope.clone(),
                 Some(SIGV4_ALGORITHM),
                 signature.clone(),
-                Some(true),
+                SignatureVerdict::Verified,
             ),
             (
                 "a tampered signature",
                 scope.clone(),
                 Some(SIGV4_ALGORITHM),
                 tampered,
-                Some(false),
+                SignatureVerdict::Mismatched,
             ),
             (
                 "a credential this process published no secret for",
                 "AKIAEXAMPLE/20260101/eu-west-1/s3/aws4_request".to_string(),
                 Some(SIGV4_ALGORITHM),
                 signature.clone(),
-                None,
+                SignatureVerdict::Mismatched,
             ),
             (
                 "a form stating no algorithm",
                 scope.clone(),
                 None,
                 signature.clone(),
-                None,
+                SignatureVerdict::Mismatched,
             ),
             (
                 "a form stating another algorithm",
                 scope,
                 Some("AWS4-HMAC-SHA1"),
                 signature.clone(),
-                None,
+                SignatureVerdict::Mismatched,
             ),
             (
                 "a credential that is no SigV4 scope",
                 published.access_key_id.clone(),
                 Some(SIGV4_ALGORITHM),
                 signature,
-                None,
+                SignatureVerdict::Mismatched,
             ),
         ];
 
@@ -1676,7 +2107,68 @@ mod tests {
             if let Some(algorithm) = algorithm {
                 fields.push((ALGORITHM_FIELD, algorithm));
             }
-            let verdict = signature_matches(&form(&fields, b"payload"), encoded);
+            let verdict = signature_verdict(
+                &form(&fields, b"payload"),
+                Presentation::SigV4,
+                encoded,
+            );
+            assert_eq!(
+                verdict, expected,
+                "case {case:?}: expected {expected:?}, got {verdict:?}"
+            );
+        }
+    }
+
+    /// RULE: the LEGACY presentation's signature is judged by the one derivation this service
+    /// reads that scheme's signature with — "the HMAC-SHA1 of the UTF-8 encoding of the
+    /// StringToSign, base64-encoded", over the base64 policy — and a signature that is not
+    /// that one is refused.
+    ///
+    /// The rows differ along what the rule generalises over: the derived signature, a
+    /// tampered one, and a credential this process holds no secret for.
+    #[test]
+    fn the_legacy_presentations_signature_is_verified_by_its_own_derivation() {
+        let published =
+            ::emulator_server::request_authentication::SigV4Authenticator::for_this_process();
+        let encoded = "eyJjb25kaXRpb25zIjpbXX0=";
+        let signature = crate::service::legacy_query_credential::signature_for(
+            &published.secret_access_key,
+            encoded,
+        )
+        .expect("the derivation takes this key");
+
+        // (case, the key id the form names, the signature it carries, the verdict)
+        let rows: Vec<(&str, &str, String, SignatureVerdict)> = vec![
+            (
+                "the derived signature",
+                published.access_key_id.as_str(),
+                signature.clone(),
+                SignatureVerdict::Verified,
+            ),
+            (
+                "a tampered signature",
+                published.access_key_id.as_str(),
+                format!("A{}", &signature[1..]),
+                SignatureVerdict::Mismatched,
+            ),
+            (
+                "a key id this process published no secret for",
+                "AKIAEXAMPLE",
+                signature,
+                SignatureVerdict::Mismatched,
+            ),
+        ];
+
+        for (case, key_id, signature, expected) in rows {
+            let fields = vec![
+                (LEGACY_CREDENTIAL_FIELD, key_id),
+                (LEGACY_SIGNATURE_FIELD, signature.as_str()),
+            ];
+            let verdict = signature_verdict(
+                &form(&fields, b"payload"),
+                Presentation::Legacy,
+                encoded,
+            );
             assert_eq!(
                 verdict, expected,
                 "case {case:?}: expected {expected:?}, got {verdict:?}"

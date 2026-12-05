@@ -807,20 +807,27 @@ pub const ENTITY_TOO_SMALL_CODE: &str = "EntityTooSmall";
 /// The HTTP status [`ENTITY_TOO_SMALL_CODE`] and [`ENTITY_TOO_LARGE_CODE`] are rendered
 /// with: 400, from Amazon S3's list of error codes ("400 Bad Request" for each).
 pub const ENTITY_SIZE_STATUS: u16 = 400;
-/// The `<Message>` an annotation payload under the one-byte floor its member publishes is
-/// refused with ("Must be between 1 byte and 1 MiB in size",
-/// `PutObjectAnnotationRequest$AnnotationPayload`), under [`ENTITY_TOO_SMALL_CODE`].
+/// The `<Message>` [`ENTITY_TOO_SMALL_CODE`] carries: FIXED text about the SIZE of what was
+/// proposed, with neither bound in it — the sentence every size refusal of this service is
+/// worded in, about the upload that was proposed rather than about an object.
 ///
-/// Recorded behaviour: fixed text about the SIZE of what was proposed, with neither bound in
-/// it — the sentence S3's size refusals are worded in, about the uploaded payload rather than
-/// about an object.
-pub const ANNOTATION_PAYLOAD_TOO_SMALL_MESSAGE: &str =
+/// Recorded behaviour, and one declaration for every surface that refuses a payload for being
+/// under a floor: a part of a multipart upload below the published minimum, an annotation
+/// payload under the one-byte floor its member publishes ("Must be between 1 byte and 1 MiB in
+/// size", `PutObjectAnnotationRequest$AnnotationPayload`), and a browser-form upload under its
+/// policy's `content-length-range`. The bound itself travels in the document's own members
+/// ([`crate::scaffolded::ErrorDetail::ProposedSize`]), which is why the sentence names none.
+pub const ENTITY_TOO_SMALL_MESSAGE: &str =
     "Your proposed upload is smaller than the minimum allowed size";
-/// The `<Message>` an annotation payload past the 1 MiB ceiling that same member publishes is
-/// refused with, under [`ENTITY_TOO_LARGE_CODE`] — see
-/// [`ANNOTATION_PAYLOAD_TOO_SMALL_MESSAGE`].
-pub const ANNOTATION_PAYLOAD_TOO_LARGE_MESSAGE: &str =
-    "Your proposed upload exceeds the maximum allowed size";
+/// The `<Message>` [`ENTITY_TOO_LARGE_CODE`] carries, worded the same way — see
+/// [`ENTITY_TOO_SMALL_MESSAGE`].
+pub const ENTITY_TOO_LARGE_MESSAGE: &str = "Your proposed upload exceeds the maximum allowed size";
+/// See [`ENTITY_TOO_SMALL_MESSAGE`], which is the sentence the annotation payload's own floor
+/// is refused with as well.
+pub const ANNOTATION_PAYLOAD_TOO_SMALL_MESSAGE: &str = ENTITY_TOO_SMALL_MESSAGE;
+/// See [`ENTITY_TOO_LARGE_MESSAGE`], which is the sentence the annotation payload's own
+/// ceiling is refused with as well.
+pub const ANNOTATION_PAYLOAD_TOO_LARGE_MESSAGE: &str = ENTITY_TOO_LARGE_MESSAGE;
 /// The `<Message>` an annotation write against an object stored with server-side encryption
 /// using a customer-provided key is refused with, under [`INVALID_REQUEST_CODE`].
 ///

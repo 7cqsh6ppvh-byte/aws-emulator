@@ -580,19 +580,26 @@ async fn an_object_creation_is_routed_by_the_api_that_created_it() {
     );
 
     // The form-POST leg: the same bucket, written by the browser-based upload, which
-    // answers the status the form asked for.
+    // answers the status the form asked for. The form carries the presentation that
+    // authenticates one ([`super::post_object_form_upload::authentication_fields`]), which
+    // is what S3 serves an upload on.
     let post_key = "paths/posted.txt";
     let media_type = form_media_type();
+    let authentication =
+        super::post_object_form_upload::authentication_fields(&super::post_object_form_upload::permissive_policy());
+    let mut fields = vec![("key", post_key), ("success_action_status", "201")];
+    fields.extend(
+        authentication
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    );
     let answer = emulator
         .send(
             "s3",
             "POST",
             &format!("/{bucket}/"),
             &[("content-type", media_type.as_str())],
-            form_document(
-                &[("key", post_key), ("success_action_status", "201")],
-                Some(("quarterly.csv", BODY, Some("text/csv"))),
-            ),
+            form_document(&fields, Some(("quarterly.csv", BODY, Some("text/csv")))),
         )
         .await;
     assert_eq!(

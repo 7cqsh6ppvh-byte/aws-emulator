@@ -1247,6 +1247,31 @@ impl Bucket {
         self.anonymous_read_refusal(action, &self.arn(bucket), granted_by_acl, account)
     }
 
+    /// Why S3 refuses the WRITE of the object at `key` to a caller presenting NO credential —
+    /// the browser-form upload that carries neither a policy nor a signature
+    /// ([`crate::service::post_object`]) — or `None` when this bucket's own configuration
+    /// gives that write to everyone.
+    ///
+    /// The same rule [`Self::anonymous_object_read_refusal`] answers for a read, asked about
+    /// the write and the action that authorizes it: what the anonymous caller may do is what
+    /// the bucket's policy grants to EVERY principal, under the Block Public Access settings
+    /// in force at both levels, and an explicit `Deny` refuses it whatever else grants.
+    ///
+    /// `action` is the IAM action the write is authorized under, so a policy granting exactly
+    /// that action to everyone admits exactly the calls it names. NO ACL grant is weighed:
+    /// the object being created has no ACL yet, and the permissions an ACL read of this
+    /// service REPORTS are the read ones ([`Self::acl_grants`]), so the public write is the
+    /// bucket policy's to give.
+    pub fn anonymous_object_write_refusal(
+        &self,
+        bucket: &str,
+        key: &str,
+        action: &str,
+        account: Option<BucketPublicAccessBlock>,
+    ) -> Option<&'static str> {
+        self.anonymous_read_refusal(action, &object_arn(bucket, key), false, account)
+    }
+
     /// Why S3 refuses `action` on `resource` to a caller that presents NO credential, or `None`
     /// when this bucket's own configuration gives it to everyone — the ONE reading of that
     /// rule, which the object read and the bucket read above both ask.

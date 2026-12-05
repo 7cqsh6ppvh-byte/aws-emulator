@@ -1250,8 +1250,19 @@ pub enum ErrorDetail {
     Method {
         /// The HTTP method, as the operation is bound to it.
         method: String,
-        /// The kind of resource that method is not allowed against.
-        resource_type: String,
+        /// The kind of resource that method is not allowed against, for a refusal whose
+        /// document names one — `None` where S3 names the method alone.
+        resource_type: Option<String>,
+    },
+    /// A payload refused for its SIZE against a published bound, named by the
+    /// `<ProposedSize>` pair: how large the submitted payload is and the bound it was judged
+    /// against, which together are what a caller resizes it by — the sentence of such a
+    /// refusal names neither.
+    ProposedSize {
+        /// The size the submitted payload has, in bytes.
+        proposed_size: i64,
+        /// The bound it was judged against.
+        bound: SizeBound,
     },
     /// An unsatisfiable range, named by the `<RangeRequested>` / `<ActualObjectSize>` pair:
     /// the range the request asked for and the size it was judged against.
@@ -1309,6 +1320,17 @@ pub enum ErrorDetail {
     /// whose grant cannot work — since the sentence of such a refusal states the condition
     /// alone and names no part of the document.
     Detail(String),
+}
+
+/// Which END of a published size range a payload was refused against — see
+/// [`ErrorDetail::ProposedSize`]. S3 names the floor and the ceiling by different elements,
+/// so which one the refusal is about travels with its value.
+#[derive(Debug, Clone, Copy)]
+pub enum SizeBound {
+    /// The floor the payload fell under, named by `<MinSizeAllowed>`.
+    Minimum(i64),
+    /// The ceiling it went over, named by `<MaxSizeAllowed>`.
+    Maximum(i64),
 }
 
 /// What asked for functionality the service does not implement — see
@@ -1404,7 +1426,20 @@ impl ErrorDetail {
                 resource_type,
             } => {
                 s.write_string(&REFUSED_METHOD, method)?;
-                s.write_string(&REFUSED_RESOURCE_TYPE, resource_type)
+                match resource_type.as_deref() {
+                    Some(resource_type) => s.write_string(&REFUSED_RESOURCE_TYPE, resource_type),
+                    None => Ok(()),
+                }
+            }
+            Self::ProposedSize {
+                proposed_size,
+                bound,
+            } => {
+                s.write_long(&PROPOSED_SIZE, *proposed_size)?;
+                match bound {
+                    SizeBound::Minimum(minimum) => s.write_long(&MIN_SIZE_ALLOWED, *minimum),
+                    SizeBound::Maximum(maximum) => s.write_long(&MAX_SIZE_ALLOWED, *maximum),
+                }
             }
             Self::Range {
                 requested,
@@ -1478,7 +1513,10 @@ impl ErrorDetail {
             Self::Method {
                 method,
                 resource_type,
-            } => format!("{method} against {resource_type}"),
+            } => match resource_type.as_deref() {
+                Some(resource_type) => format!("{method} against {resource_type}"),
+                None => method.clone(),
+            },
             Self::Range {
                 requested,
                 actual_object_size,
@@ -1491,6 +1529,17 @@ impl ErrorDetail {
                 size,
                 max_size_allowed,
             } => format!("{size} bytes of {max_size_allowed} allowed"),
+            Self::ProposedSize {
+                proposed_size,
+                bound,
+            } => match bound {
+                SizeBound::Minimum(minimum) => {
+                    format!("{proposed_size} bytes under the {minimum} allowed")
+                }
+                SizeBound::Maximum(maximum) => {
+                    format!("{proposed_size} bytes over the {maximum} allowed")
+                }
+            },
         }
     }
 }
@@ -1798,7 +1847,7 @@ impl<E> Scaffolded<E> {
         )
         .naming(ErrorDetail::Method {
             method: method.to_string(),
-            resource_type: resource_type.to_string(),
+            resource_type: Some(resource_type.to_string()),
         })
     }
 

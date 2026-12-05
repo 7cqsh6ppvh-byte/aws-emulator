@@ -443,7 +443,11 @@ fn canonical_resource(path: &str, query: &str) -> String {
 /// The signature `string_to_sign` has under `secret`: "the HMAC-SHA1 of the UTF-8 encoding of
 /// the StringToSign, base64-encoded" (Amazon S3 API Reference, *REST Authentication*).
 /// `None` for a key the construction does not take, which HMAC has none of.
-fn signature_for(secret: &str, string_to_sign: &str) -> Option<String> {
+///
+/// `pub(super)`: the browser-form upload's LEGACY presentation signs the base64 policy it
+/// carries with this same derivation ([`super::post_object::signature_verdict`]), so both
+/// presentations of the pre-SigV4 scheme are judged by one reading of it.
+pub(super) fn signature_for(secret: &str, string_to_sign: &str) -> Option<String> {
     use ::base64::Engine as _;
     use ::hmac::Mac as _;
 

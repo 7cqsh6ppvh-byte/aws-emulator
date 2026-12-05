@@ -222,10 +222,22 @@ fn signed_for_s3_express(req: &RtRequest) -> bool {
     })
 }
 
-/// The header a request announces the media type of its payload in, which is what tells a
-/// BROWSER-FORM upload from every other `POST` addressed to a bucket
-/// ([`EmulatedService::addresses_form_post_upload`]).
+/// The header a request announces the media type of its payload in.
 const CONTENT_TYPE_HEADER: &str = "content-type";
+
+/// Whether `parts` addresses its operation by RPC TARGET, which no operation of this service
+/// is addressed by.
+///
+/// This model's protocol is `restXml` (`smithy_query(query="service_info")`), which addresses
+/// every operation by a method and a path, so a request carrying an RPC target names an
+/// operation of another service's protocol — whatever its host or its credential reads as to
+/// the rule that claims a virtual-hosted address ([`EmulatedService::can_handle`]).
+fn names_an_rpc_operation(parts: &http::request::Parts) -> bool {
+    parts.headers.contains_key(RPC_TARGET_HEADER)
+}
+
+/// The header an RPC protocol of this SDK names the operation a request addresses in.
+const RPC_TARGET_HEADER: &str = "x-amz-target";
 
 /// The first `/`-separated segment of `path`, or `None` for a path with no non-empty
 /// first segment (`"/"`, `""`).
@@ -2560,27 +2572,29 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             .map(|key| key.to_string())
     }
 
-    /// Whether `req` is the BROWSER-FORM upload of an object: "the POST operation adds an
-    /// object to a specified bucket by using HTML forms" (Amazon S3 API Reference, *POST
-    /// Object*), which is a `POST` of a `multipart/form-data` document to the bucket itself.
+    /// Whether `req` is a `POST` addressed to a BUCKET itself, which is the browser-form
+    /// upload of an object: "the POST operation adds an object to a specified bucket by using
+    /// HTML forms" (Amazon S3 API Reference, *POST Object*).
     ///
-    /// Four things make it that request and nothing else, and the model can express none of
-    /// them: the METHOD, an address naming the BUCKET rather than an object (read in the
-    /// PATH-STYLE form every route of this service is bound in, so a virtual-hosted-style
-    /// form POST — which carries its bucket in the host and `/` as its whole path —
-    /// resolves the same way), a query naming NO subresource (`POST /{Bucket}?delete` is
-    /// `DeleteObjects`, a modelled operation), and the form document as the payload.
+    /// Three things make it that request, and the model can express none of them: the METHOD,
+    /// an address naming the BUCKET rather than an object (read in the PATH-STYLE form every
+    /// route of this service is bound in, so a virtual-hosted-style form POST — which carries
+    /// its bucket in the host and `/` as its whole path — resolves the same way), and a query
+    /// naming NO subresource (`POST /{Bucket}?delete` is `DeleteObjects`, a modelled
+    /// operation).
+    ///
+    /// The PAYLOAD is deliberately not among them: the form submission is the only thing this
+    /// endpoint serves, so a `POST` announcing any other media type is refused the method by
+    /// the operation itself ([`post_object::PostObject`]) rather than answered as an operation
+    /// nobody wrote.
     ///
     /// Nothing is read out of the store here, so this costs one method comparison for every
     /// request that is not a `POST`.
-    fn addresses_form_post_upload(&self, req: &RtRequest) -> bool {
+    fn addresses_bucket_post(&self, req: &RtRequest) -> bool {
         if req.method() != http::Method::POST {
             return false;
         }
         if !wire::request_query(req.uri()).is_empty() {
-            return false;
-        }
-        if !post_object::carries_form_payload(req.headers().get(CONTENT_TYPE_HEADER)) {
             return false;
         }
         let path = self.path_style_path(req);
@@ -2928,13 +2942,24 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // holds ([`addressed_in_host`]); requiring the resolved key to BE that label is
             // what keeps a request signed for another service (whose own key the credential
             // named) out of this branch.
-            Some(key) => request_host(parts)
-                .and_then(|host| {
-                    addressed_in_host(host, parts.uri.path(), &|name| {
-                        self.addresses_a_bucket(name)
-                    })
-                })
-                .is_some_and(|bucket| key == bucket),
+            //
+            // That reading alone cannot tell this service's address from ANOTHER service's
+            // endpoint while a bucket is named after that service — `fsx.<region>` is the
+            // FSx endpoint and also reads as the label of a bucket named `fsx` — so an RPC
+            // call is excluded by what addresses it ([`names_an_rpc_operation`]): no
+            // operation of this model is addressed by an RPC target, so such a request is
+            // another service's however its host reads, and claiming it would leave two
+            // claimants for every call of that service.
+            Some(key) => {
+                !names_an_rpc_operation(parts)
+                    && request_host(parts)
+                        .and_then(|host| {
+                            addressed_in_host(host, parts.uri.path(), &|name| {
+                                self.addresses_a_bucket(name)
+                            })
+                        })
+                        .is_some_and(|bucket| key == bucket)
+            }
             // A request whose ONLY credential is a query-string one the framework's routing
             // key does not read: the legacy presigned form, whose three parameters
             // ([`carries_legacy_presigned_credential`]) are S3's own — "you can use query
@@ -3236,9 +3261,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The BROWSER-FORM upload of an object, which the model's routing table cannot name
         // at all: no operation is bound at `POST /{Bucket}`, so the request resolved to
         // nothing and was answered as unwritten. See
-        // [`Self::addresses_form_post_upload`] for what makes a request that one, and
-        // [`post_object`] for what serving it is.
-        if self.addresses_form_post_upload(req) {
+        // [`Self::addresses_bucket_post`] for what makes a request that one, and
+        // [`post_object`] for what serving it is — including the refusal of a payload that is
+        // not a form submission, which this endpoint serves nothing else of.
+        if self.addresses_bucket_post(req) {
             return self.door.get(post_object::POST_OBJECT);
         }
         // The SELECT data plane, which the model's routing table cannot name either: no entry

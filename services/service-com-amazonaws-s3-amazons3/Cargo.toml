@@ -66,6 +66,11 @@ quick-xml = "0.41"
 # (`src/service/post_object.rs`), read with a maintained parser for that media type rather
 # than by slicing the body by hand.
 multer = "3.1"
+# The one byte-string search this crate performs: the delimiter that introduces the file part
+# of a submitted form is located with this crate's linear-time search
+# (`src/service/post_object.rs`), the same one that parser reads the same bytes with, so
+# neither the payload nor the boundary a caller chose can multiply what one request costs.
+memchr = "2"
 # The one-chunk stream that parser reads the already-buffered request body from.
 futures-util = { version = "0.3", default-features = false }
 # The policy a browser-form upload carries is "a UTF-8 and base64-encoded document written

@@ -997,16 +997,18 @@ const INVALID_PART_ORDER_MESSAGE: &str =
 /// The code S3 answers a completion naming a part smaller than the published minimum part
 /// size: `EntityTooSmall`, HTTP 400 — also unmodelled in this service's model, from the same
 /// published list.
-const ENTITY_TOO_SMALL_CODE: &str = "EntityTooSmall";
+const ENTITY_TOO_SMALL_CODE: &str = crate::state::ENTITY_TOO_SMALL_CODE;
 /// See [`ENTITY_TOO_SMALL_CODE`].
-const ENTITY_TOO_SMALL_STATUS: u16 = 400;
+const ENTITY_TOO_SMALL_STATUS: u16 = crate::state::ENTITY_SIZE_STATUS;
 /// The `<Message>` S3 sends with that code — the FIXED text it carries whichever part of
 /// the list was too small, and whatever the minimum it was judged against is; the sizes S3
 /// reports beside it travel in the `MinSizeAllowed`, `ProposedSize`, `PartNumber` and `ETag`
 /// members of the error document, which the error channel attaches
 /// ([`crate::scaffolded::Scaffolded::naming_part_size`]) because no shape in this model
-/// declares them.
-const ENTITY_TOO_SMALL_MESSAGE: &str = "Your proposed upload is smaller than the minimum allowed size";
+/// declares them. Taken from the ONE declaration of that sentence
+/// ([`crate::state::ENTITY_TOO_SMALL_MESSAGE`]), which every size refusal of this service
+/// states.
+const ENTITY_TOO_SMALL_MESSAGE: &str = crate::state::ENTITY_TOO_SMALL_MESSAGE;
 
 /// The `Checksum*` members of this request, as the store's one mapping from member to
 /// `ChecksumAlgorithm` reads them ([`crate::state::DeclaredChecksums`]) — the same mapping
