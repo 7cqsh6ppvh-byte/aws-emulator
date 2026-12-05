@@ -1765,13 +1765,12 @@ pub use data_access::{
 };
 
 pub use domain_endpoint::{
-    addresses_the_endpoint_root, announced_authority, announced_domain,
-    announced_endpoint_authority, announced_endpoint_host, announced_endpoint_url,
+    addresses_the_endpoint_root, announced_domain, announced_endpoint_host, announced_endpoint_url,
     custom_endpoint_urls, domain_endpoint_authentication_required_page,
     domain_endpoint_host_route, domain_endpoint_not_found_page, domain_endpoint_page,
     domain_endpoint_path, domain_endpoint_route, domain_endpoint_url, domain_name_endpoint_path,
     DomainEndpointRoute, DOMAIN_BY_ID_SEGMENT, DOMAIN_BY_NAME_SEGMENT, DOMAIN_ENDPOINT_MEDIA_TYPE,
-    DOMAIN_ENDPOINT_SCHEME, DOMAIN_PLANE,
+    DOMAIN_ENDPOINT_SCHEME, DOMAIN_ENDPOINT_ZONE, DOMAIN_PLANE,
 };
 
 

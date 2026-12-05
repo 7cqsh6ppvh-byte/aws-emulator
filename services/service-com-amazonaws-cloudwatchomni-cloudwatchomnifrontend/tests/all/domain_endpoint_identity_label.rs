@@ -162,9 +162,9 @@ async fn an_announced_endpoint_carries_its_identity_as_the_leftmost_host_label()
         let case = format!("{case} as {name:?}");
         assert_identity_is_the_leftmost_host_label(&format!("{case} (CreateDomain)"), &created);
 
-        // The suffix is the one the address this emulator was reached at decides, so the
-        // label sits on an address this emulator answers on rather than on a zone of its own
-        // invention.
+        // The suffix is the one zone this service publishes its domain endpoints in, the same
+        // for every address this emulator was reached at, so the label sits on the address
+        // this emulator answers the domain at.
         let endpoint = announced_endpoint(&case, &created.domain_endpoint_url);
         let (_label, announced_suffix) = endpoint.label_and_suffix();
         assert_eq!(
@@ -185,8 +185,7 @@ async fn an_announced_endpoint_carries_its_identity_as_the_leftmost_host_label()
                 created.domain_endpoint_url.as_str(),
                 created.custom_endpoint_urls.as_deref()
             ),
-            "case {case:?}: the read announces the create's own addresses for one address, got \
-             {fetched:?}"
+            "case {case:?}: the read announces the published addresses, got {fetched:?}"
         );
     }
 }

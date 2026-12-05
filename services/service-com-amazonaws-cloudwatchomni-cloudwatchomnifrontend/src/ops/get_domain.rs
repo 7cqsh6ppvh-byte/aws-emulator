@@ -117,7 +117,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetDomainError::from(GetDomainErrorModeled::InternalServerException(
@@ -132,9 +132,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match store.domains.get(&input.domain_id) {
             Some(stored) => Ok(GetDomainOutput {
                 // The record as persisted, with the two endpoint members announced at the
-                // address this request reached the emulator on — the one address a client
-                // holding them can open.
-                domain: crate::state::announced_domain(ctx, &stored.domain),
+                // addresses this emulator answers that domain on — composed from the
+                // record's own identities, so nothing about this request moves them.
+                domain: crate::state::announced_domain(&stored.domain),
             }),
             // An unknown id and a deleted one are the same answer: the record is gone.
             None => Err(GetDomainErrorModeled::ResourceNotFoundException(

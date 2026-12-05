@@ -2022,9 +2022,7 @@ const OTHER_IDC_INSTANCE_ARN: &str = "arn:aws:sso:::instance/ssoins-fedcba098765
 /// name", against `domainEndpointUrl`'s "The HTTPS endpoint URL for accessing the
 /// domain", which [`create_domain_persists_a_record_get_domain_returns_it_verbatim`]
 /// already pins to the domain's ID. Each is an `https` URL carrying that identity as its
-/// LEFTMOST HOST LABEL over the suffix the address THIS emulator was reached at decides —
-/// which for an in-process call is the unserved base
-/// ([`smithy_server_runtime::UNSERVED_URL_BASE`]) this suite drives the handlers through.
+/// LEFTMOST HOST LABEL over the one zone this service publishes its domain endpoints in.
 fn custom_endpoint_url(name: &str) -> String {
     announced_endpoint_url(name)
 }
@@ -2034,13 +2032,13 @@ fn domain_endpoint_url(domain_id: &str) -> String {
     announced_endpoint_url(domain_id)
 }
 
-/// The URL the endpoint of `identity` is announced as, for the unserved base this suite's
-/// in-process calls are answered on.
+/// The URL the endpoint of `identity` is announced as: the identity as the leftmost label of
+/// the host, over the published zone, with no port and no path.
 fn announced_endpoint_url(identity: &str) -> String {
-    let unserved = smithy_server_runtime::UNSERVED_URL_BASE
-        .split_once("://")
-        .map_or(smithy_server_runtime::UNSERVED_URL_BASE, |(_, rest)| rest);
-    format!("https://{identity}.{unserved}")
+    format!(
+        "https://{identity}.{}",
+        crate::domain_endpoint_addressing::DOMAIN_ENDPOINT_ZONE
+    )
 }
 
 /// The members of a domain that `UpdateDomain`'s input cannot name, rendered for

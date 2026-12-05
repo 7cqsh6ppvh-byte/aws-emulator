@@ -258,10 +258,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `customEndpointUrls` are "Additional endpoint URLs derived from the domain name",
         // so they follow the name the patch leaves the domain with; `domainEndpointUrl` is
         // labelled with the domain's id rather than with its name, so a rename does not move
-        // it — and neither does `domainArn`, for the same reason. Both are announced over the
-        // authority this request reached the emulator on, which is where this emulator answers
+        // it — and neither does `domainArn`, for the same reason. Both sit on the one zone
+        // this service publishes its domain endpoints in, which is where this emulator answers
         // for the domain (`crate::state::announced_domain`).
-        let custom_endpoint_urls = Some(crate::state::custom_endpoint_urls(ctx, name.as_deref()));
+        let custom_endpoint_urls = Some(crate::state::custom_endpoint_urls(name.as_deref()));
 
         // `identityCenterApplicationArn` is "Absent for IAM-only domains", so it exists
         // exactly while the domain lists the IDC provider. The application itself is a
@@ -301,7 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stored.domain.updated_at
         };
 
-        let domain_endpoint_url = crate::state::domain_endpoint_url(ctx, &stored.domain.domain_id);
+        let domain_endpoint_url = crate::state::domain_endpoint_url(&stored.domain.domain_id);
         stored.domain = Domain {
             name,
             identity_providers,

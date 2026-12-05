@@ -5,9 +5,10 @@
 //!
 //! A domain reports `domainEndpointUrl` and `customEndpointUrls` for a caller to OPEN, and
 //! this emulator announces each of them on a host whose LEFTMOST LABEL is the domain's own
-//! identity, over the suffix it answers on ([`crate::state::domain_endpoint_url`],
-//! [`crate::state::custom_endpoint_urls`]). This module is the other half of those addresses:
-//! the claim that says a fetch of one is this service's to answer, and the answer itself.
+//! identity, over the one zone this service publishes its domain endpoints in
+//! ([`crate::state::domain_endpoint_url`], [`crate::state::custom_endpoint_urls`]). This
+//! module is the other half of those addresses: the claim that says a fetch of one is this
+//! service's to answer, and the answer itself.
 //!
 //! WHO is answered the domain. A domain endpoint is not an anonymous page: the session a
 //! browser reaches a domain through is authenticated and domain-scoped — "The code is
@@ -26,7 +27,8 @@
 //!
 //! An address is claimed in the two ways a domain endpoint is addressed:
 //!
-//! * by HOST — the identity label an announced endpoint carries, at the root of that host
+//! * by HOST — the identity label an announced endpoint carries, under the one zone this
+//!   service publishes its domain endpoints in, at the root of that host
 //!   ([`crate::state::domain_endpoint_host_route`]). The framework resolves no service from
 //!   such a host, so nothing else would claim the request; it is claimed only when THIS store
 //!   holds the domain the label names, so a host belonging to anything else is left alone.

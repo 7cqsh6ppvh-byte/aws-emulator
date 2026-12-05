@@ -18,29 +18,28 @@
 //! the label — and the two members share ONE host suffix, so they are one domain's two
 //! addresses rather than two unrelated hosts.
 //!
-//! The SUFFIX is the only part of the address this emulator chooses, and it has to lead back
-//! to this process: the zone of the endpoint the request was reached at
-//! ([`::service_common::data_plane_addressing::announced_zone_of_authority`], the workspace's
-//! one reading of that question), which is the loopback zone RFC 6761 reserves for the
-//! interface the core binds its listeners on when that endpoint is an ADDRESS rather than a
-//! name, and never a zone AWS publishes its own endpoints in — a name there resolves nowhere
-//! near this process, or at genuine AWS infrastructure. The PORT the request arrived on is
-//! kept, because the published value is exactly what a client dials.
+//! The SUFFIX is ONE zone: the zone this service's domain endpoints are published in
+//! ([`DOMAIN_ENDPOINT_ZONE`]), which is global — it carries no Region, no port and no path,
+//! and it is the same suffix for every domain, every member and every request. So the whole
+//! variable part of an endpoint is its leftmost label, and a client holding one identity of a
+//! domain can derive the address that identity addresses.
 //!
-//! What is announced is also what is ANSWERED: a fetch whose HOST carries the identity label
-//! of a stored domain is served that domain's page ([`domain_endpoint_host_route`]). A client
-//! configured with ONE local endpoint resolves no name beside it, so the same page is served
-//! under a PATH on this emulator's own endpoint as well ([`domain_endpoint_path`],
+//! What is announced is also what is ANSWERED: a fetch whose HOST is an announced endpoint —
+//! an identity label under that one zone — is served that domain's page
+//! ([`domain_endpoint_host_route`], which admits exactly the hosts this module mints and
+//! nothing else). A client reaches such a name the way it reaches any endpoint of a service
+//! this emulator stands in for: by resolving the name to the interface the core binds its
+//! listeners on. A client that resolves nothing but the one endpoint it is configured with
+//! has the same page under a PATH on that endpoint as well ([`domain_endpoint_path`],
 //! [`domain_name_endpoint_path`], read back by [`domain_endpoint_route`]) — the local
 //! addressing the shared data-plane reading states for a plane served at this emulator's front
 //! door, carried behind the reserved namespace segment, the segment naming this service's own
 //! plane and the segment saying which identity follows. Only the host form is ever ANNOUNCED;
 //! the path form carries no identity into any published member.
 //!
-//! The members are composed at PROJECTION time, per request ([`announced_domain`]), and the
-//! composition is never written by a read: a domain read through one address is never
-//! answered another address's, and two deployments of this emulator answer on two addresses,
-//! so they announce two sets.
+//! The members are composed from the stored record alone ([`announced_domain`]), so one domain
+//! has one pair of addresses however it is read: the create, the read and the patch announce
+//! the same two URLs, and nothing a request carries moves them.
 //!
 //! One function mints each URL and one reads each address back, and `crate::service` SERVES
 //! exactly those addresses from the stored domain, so what a response advertises and what
@@ -98,26 +97,25 @@ pub fn domain_name_endpoint_path(name: &str) -> String {
     )
 }
 
-/// The `host[:port]` this emulator was REACHED at for the request `ctx` is serving — the
-/// address every endpoint URL it announces takes its zone and its port from.
-///
-/// The whole of that reading is the workspace's one composition of it
-/// ([`addressing::announced_emulator_authority`]): the emulator's OWN endpoint the request
-/// addressed, port included, else the address this process is served at for a caller that
-/// addressed one of AWS's own hosts (an in-process call of another service included), else
-/// the base an emulator served on no port at all reports.
-#[must_use]
-pub fn announced_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    addressing::announced_emulator_authority(ctx.parts(), ctx.endpoint().as_str())
-}
-
 /// The scheme every endpoint URL a domain publishes carries: both members are documented
 /// HTTPS endpoints.
 pub const DOMAIN_ENDPOINT_SCHEME: &str = "https";
 
-/// The HOST an endpoint belonging to `identity` is announced at, for an emulator reached at
-/// `reached_authority`: the identity as the LEFTMOST label, then the zone this emulator may
-/// announce a name of its own in.
+/// The ONE zone this service's domain endpoints are published in — the suffix every announced
+/// endpoint's identity label sits on, shared by `domainEndpointUrl` and by every
+/// `customEndpointUrls` entry.
+///
+/// The model fixes no hostname, so the zone is this service's published endpoint identity
+/// rather than a modelled value: one GLOBAL zone of this service's own, carrying neither a
+/// Region nor a port, because a domain's endpoints are announced identically wherever the
+/// domain is read. This emulator ANSWERS a domain at that zone too
+/// ([`domain_endpoint_host_route`]), so the address a response advertises is the address a
+/// fetch is served the domain at.
+pub const DOMAIN_ENDPOINT_ZONE: &str = "cloudwatch-omni.global.app.aws";
+
+/// The HOST an endpoint belonging to `identity` is announced at: the identity as the LEFTMOST
+/// label, then the one zone this service publishes its domain endpoints in
+/// ([`DOMAIN_ENDPOINT_ZONE`]).
 ///
 /// The identity is folded through [`addressing::dns_label`], the workspace's one reading of a
 /// value a service publishes a name from, so nothing a request carried can make the announced
@@ -125,50 +123,27 @@ pub const DOMAIN_ENDPOINT_SCHEME: &str = "https";
 /// `domainId` and a `name` are drawn from a label's own alphabet already, so folding returns
 /// each of them unchanged.
 #[must_use]
-pub fn announced_endpoint_host(identity: &str, reached_authority: &str) -> String {
-    format!(
-        "{}.{}",
-        addressing::dns_label(identity),
-        addressing::announced_zone_of_authority(reached_authority)
-    )
+pub fn announced_endpoint_host(identity: &str) -> String {
+    format!("{}.{DOMAIN_ENDPOINT_ZONE}", addressing::dns_label(identity))
 }
 
-/// The `host[:port]` an endpoint belonging to `identity` is announced at: the host
-/// ([`announced_endpoint_host`]) on the PORT the request arrived on, so a client dials the
-/// socket this emulator answers at rather than the implicit HTTPS port nothing serves.
+/// The URL the endpoint belonging to `identity` is announced as: an `https` URL on the host
+/// that identity is answered at ([`announced_endpoint_host`]), with no port — the published
+/// zone is dialled on the scheme's own port — and no path, the endpoint being the one page at
+/// the root of its own host.
 #[must_use]
-pub fn announced_endpoint_authority(identity: &str, reached_authority: &str) -> String {
-    let host = announced_endpoint_host(identity, reached_authority);
-    match addressing::addressed_port(Some(reached_authority)).and_then(|port| u16::try_from(port).ok())
-    {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
-    }
-}
-
-/// The URL the endpoint belonging to `identity` is announced as, for the request `ctx` is
-/// serving: an `https` URL on the authority that identity is answered at
-/// ([`announced_endpoint_authority`]), and no path — the endpoint is the one page at the root
-/// of its own host.
-#[must_use]
-pub fn announced_endpoint_url(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    identity: &str,
-) -> String {
+pub fn announced_endpoint_url(identity: &str) -> String {
     format!(
         "{DOMAIN_ENDPOINT_SCHEME}://{}",
-        announced_endpoint_authority(identity, &announced_authority(ctx))
+        announced_endpoint_host(identity)
     )
 }
 
 /// A domain's HTTPS endpoint URL: the address whose leftmost host label is that domain's ID,
-/// over the suffix this emulator answers on.
+/// over the zone this service publishes its domain endpoints in.
 #[must_use]
-pub fn domain_endpoint_url(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    domain_id: &str,
-) -> String {
-    announced_endpoint_url(ctx, domain_id)
+pub fn domain_endpoint_url(domain_id: &str) -> String {
+    announced_endpoint_url(domain_id)
 }
 
 /// The additional endpoint URLs the model describes as "derived from the domain name": the
@@ -179,30 +154,21 @@ pub fn domain_endpoint_url(
 /// is empty — `name` is modelled optional on `Domain`. A domain that carries one publishes
 /// exactly that one endpoint.
 #[must_use]
-pub fn custom_endpoint_urls(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    name: Option<&str>,
-) -> Vec<String> {
-    name.into_iter()
-        .map(|name| announced_endpoint_url(ctx, name))
-        .collect()
+pub fn custom_endpoint_urls(name: Option<&str>) -> Vec<String> {
+    name.into_iter().map(announced_endpoint_url).collect()
 }
 
-/// `domain` as this service REPORTS it to the request `ctx` is serving: the stored record,
-/// with its two endpoint members announced at the addresses this emulator answers that
-/// domain on for that request.
+/// `domain` as this service REPORTS it: the stored record, with its two endpoint members
+/// announced at the addresses this emulator answers that domain on.
 ///
 /// Every operation that answers a `Domain` runs the record through this, so the create, the
-/// read and the update announce one set of addresses — and a reader announces the address it
-/// was reached on rather than the one the create happened to be reached on.
+/// read and the update announce one set of addresses — composed from the record's own
+/// identities, so a domain has one pair of addresses for every caller that reads it.
 #[must_use]
-pub fn announced_domain(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    domain: &Domain,
-) -> Domain {
+pub fn announced_domain(domain: &Domain) -> Domain {
     Domain {
-        domain_endpoint_url: domain_endpoint_url(ctx, &domain.domain_id),
-        custom_endpoint_urls: Some(custom_endpoint_urls(ctx, domain.name.as_deref())),
+        domain_endpoint_url: domain_endpoint_url(&domain.domain_id),
+        custom_endpoint_urls: Some(custom_endpoint_urls(domain.name.as_deref())),
         ..domain.clone()
     }
 }
@@ -225,24 +191,21 @@ pub enum DomainEndpointRoute<'a> {
 /// The domain endpoint a request HOST addresses, and `None` for a host that addresses no
 /// endpoint of this service.
 ///
-/// The inverse of the minting above: the leftmost label of the host, which is where an
-/// announced endpoint carries its identity, over any suffix — the request reached this
-/// process, which is the only proof the address leads here, so the suffix is not second-guessed.
-/// What is NOT such an address: a bare IP literal and a host of one label, neither of which
-/// carries a label in front of a suffix; a host whose first label is not a label an identity
-/// can be spelled in; and a host under a zone AWS publishes its own endpoints in, which this
-/// emulator never announces in and whose first label names the SERVICE answering there.
+/// The exact inverse of the minting above: a host is one of this service's addresses when it
+/// is an identity label under the one zone this service publishes its domain endpoints in
+/// ([`DOMAIN_ENDPOINT_ZONE`]) — the leftmost label naming which domain — so every address this
+/// module announces reads back and nothing else does. Any userinfo, the port a client dialled
+/// and a trailing root dot are not part of the name; the zone is compared case-insensitively,
+/// a `Host` header carrying whatever case the client wrote.
+///
+/// What is NOT such an address: this emulator's own endpoint, an address literal, a host under
+/// any other zone — including a zone AWS publishes its service endpoints in — and a host whose
+/// first label is not a label an identity can be spelled in.
 #[must_use]
 pub fn domain_endpoint_host_route(host: &str) -> Option<DomainEndpointRoute<'_>> {
     let named = addressing::host_only(host).trim_end_matches('.');
-    if named.starts_with('[')
-        || named.parse::<::std::net::IpAddr>().is_ok()
-        || addressing::addresses_an_aws_endpoint(named)
-    {
-        return None;
-    }
-    let (label, suffix) = named.split_once('.')?;
-    if suffix.is_empty() || !is_identity_label(label) {
+    let (label, zone) = named.split_once('.')?;
+    if !zone.eq_ignore_ascii_case(DOMAIN_ENDPOINT_ZONE) || !is_identity_label(label) {
         return None;
     }
     Some(DomainEndpointRoute::ByIdentityLabel(label))
@@ -417,73 +380,67 @@ fn announces_identity_label(identity: &str, label: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The addresses an emulator is reached at, standing for every form the reading
-    /// generalises over: an address literal with a port (whose zone is the loopback zone RFC
-    /// 6761 reserves for the interface the core binds on), the loopback name, a bracketed
-    /// IPv6 literal, an address with no port at all, a DNS name an operator serves this
-    /// emulator at, and a host AWS publishes its own endpoints at — which is never a zone
-    /// this emulator announces in.
-    ///
-    /// Each row is (case, the reached authority, the suffix an announced host carries).
-    const REACHED: &[(&str, &str, &str)] = &[
-        ("an IPv4 literal with a port", "127.0.0.1:9297", "localhost:9297"),
-        ("the loopback name", "localhost:19297", "localhost:19297"),
-        ("a bracketed IPv6 literal", "[::1]:8443", "localhost:8443"),
-        ("an address with no port", "127.0.0.1", "localhost"),
-        (
-            "a DNS name with a port",
-            "omni.endpoint.example.test:8443",
-            "omni.endpoint.example.test:8443",
-        ),
-        (
-            "a host AWS publishes its own endpoints at",
-            "cloudwatch-omni.us-west-2.amazonaws.com",
-            "localhost",
-        ),
-    ];
+    /// The identity shapes the two announced members carry, standing for every value the
+    /// composition generalises over: the shortest and one of the longest `domainId` the model
+    /// admits (`d-` plus 1 to 25 characters) and the shortest and one of the longest `name`
+    /// (3 to 63 characters) (`smithy_query(query="shape",shape="Domain")`).
+    fn announced_identities() -> Vec<String> {
+        vec![
+            "d-0".to_string(),
+            format!("d-{}", "a".repeat(25)),
+            "omn".to_string(),
+            format!("omni-{}", "x".repeat(58)),
+        ]
+    }
 
     /// RULE: an announced endpoint carries the identity as the LEFTMOST host label over the
-    /// suffix this emulator answers on, and both members of one domain share that suffix.
+    /// one zone this service publishes its domain endpoints in, with no port and no path — the
+    /// same suffix for every identity, so both members of one domain share it.
     ///
-    /// The rows span what the composition generalises over: the address this emulator was
-    /// reached at (every form [`REACHED`] lists) crossed with the identity shapes the two
-    /// members carry — the shortest and longest `domainId` the model admits and the shortest
-    /// and longest `name`.
+    /// The rows span the identity shapes the two members carry
+    /// ([`announced_identities`]); the suffix is written out from the published zone rather
+    /// than composed from anything a request carries.
     #[test]
     fn an_announced_endpoint_carries_its_identity_as_the_leftmost_host_label() {
-        // The model admits a `domainId` of `d-` plus 1 to 25 characters and a `name` of 3 to
-        // 63 (`smithy_query(query="shape",shape="Domain")`).
-        let longest_id = format!("d-{}", "a".repeat(25));
-        let longest_name = format!("omni-{}", "x".repeat(58));
-        for (case, reached, suffix) in REACHED {
-            for identity in ["d-0", longest_id.as_str(), "omn", longest_name.as_str()] {
-                let authority = announced_endpoint_authority(identity, reached);
-                let expected = format!("{identity}.{suffix}");
-                assert_eq!(
-                    authority, expected,
-                    "case {case:?} for {identity:?}: expected {expected:?}, got {authority:?}"
-                );
-                let (label, _) = authority
-                    .split_once('.')
-                    .unwrap_or_else(|| panic!("case {case:?}: {authority:?} carries one label"));
-                assert_eq!(
-                    label, identity,
-                    "case {case:?}: the leftmost label must be the identity, got {label:?}"
-                );
-            }
+        for identity in announced_identities() {
+            let url = announced_endpoint_url(&identity);
+            let expected = format!("https://{identity}.cloudwatch-omni.global.app.aws");
+            assert_eq!(
+                url, expected,
+                "case {identity:?}: expected {expected:?}, got {url:?}"
+            );
+            let host = announced_endpoint_host(&identity);
+            let (label, zone) = host
+                .split_once('.')
+                .unwrap_or_else(|| panic!("case {identity:?}: {host:?} carries one label"));
+            assert_eq!(
+                label, identity,
+                "case {identity:?}: the leftmost label must be the identity, got {label:?}"
+            );
+            assert_eq!(
+                zone, DOMAIN_ENDPOINT_ZONE,
+                "case {identity:?}: expected the published zone, got {zone:?}"
+            );
+            assert!(
+                !host.contains(':') && !url.ends_with('/'),
+                "case {identity:?}: an announced endpoint carries no port and no path, got \
+                 {url:?}"
+            );
         }
     }
 
     /// RULE: an announced endpoint host reads back to the identity its leftmost label names,
-    /// and nothing that carries no such label is one of this service's addresses.
+    /// and a host under any other zone is none of this service's addresses.
     ///
     /// The rows span the host forms a fetch arrives with: the announced host as handed out,
-    /// with a port, rooted, in mixed case, carrying userinfo, and the hosts that are NOT an
-    /// endpoint of this service — a bare address the emulator itself answers on, a single
-    /// label, an IPv6 literal, and a host under a zone AWS publishes its own endpoints in.
+    /// with the port a client dialled, rooted, in mixed case, carrying userinfo, and the hosts
+    /// that are NOT an endpoint of this service — this emulator's own address, a single label,
+    /// an IPv6 literal, a label under a zone AWS publishes its service endpoints in, a label
+    /// under the loopback zone, a deeper name under the published zone, and a label no
+    /// identity is spelled in.
     #[test]
     fn an_announced_endpoint_host_reads_back_to_the_identity_it_names() {
-        let announced = announced_endpoint_authority("d-0123456789abcdefghijklmno", "127.0.0.1:9297");
+        let announced = announced_endpoint_host("d-0123456789abcdefghijklmno");
         let rows: &[(&str, String, Option<DomainEndpointRoute<'_>>)] = &[
             (
                 "the announced host as handed out",
@@ -494,46 +451,63 @@ mod tests {
             ),
             (
                 "a name-addressed endpoint",
-                announced_endpoint_authority("omni-one", "127.0.0.1:9297"),
+                announced_endpoint_host("omni-one"),
                 Some(DomainEndpointRoute::ByIdentityLabel("omni-one")),
             ),
             (
-                "the host with no port",
-                "d-omni.localhost".to_string(),
-                Some(DomainEndpointRoute::ByIdentityLabel("d-omni")),
+                "the announced host on the port a client dialled",
+                format!("{announced}:9297"),
+                Some(DomainEndpointRoute::ByIdentityLabel(
+                    "d-0123456789abcdefghijklmno",
+                )),
             ),
             (
                 "a rooted host",
-                "d-omni.localhost.".to_string(),
+                format!("d-omni.{DOMAIN_ENDPOINT_ZONE}."),
                 Some(DomainEndpointRoute::ByIdentityLabel("d-omni")),
             ),
             (
                 "a host in mixed case",
-                "D-Omni.Localhost:9297".to_string(),
+                format!("D-Omni.{}", DOMAIN_ENDPOINT_ZONE.to_uppercase()),
                 Some(DomainEndpointRoute::ByIdentityLabel("D-Omni")),
             ),
             (
                 "a host carrying userinfo",
-                "visitor@d-omni.localhost:9297".to_string(),
+                format!("visitor@d-omni.{DOMAIN_ENDPOINT_ZONE}:9297"),
                 Some(DomainEndpointRoute::ByIdentityLabel("d-omni")),
-            ),
-            (
-                "a host under a DNS name this emulator is served at",
-                "omni-one.omni.endpoint.example.test:8443".to_string(),
-                Some(DomainEndpointRoute::ByIdentityLabel("omni-one")),
             ),
             ("the emulator's own address", "127.0.0.1:9297".to_string(), None),
             ("the loopback name itself", "localhost:9297".to_string(), None),
             ("a bracketed IPv6 literal", "[::1]:9297".to_string(), None),
             (
+                "the published zone with no label in front of it",
+                DOMAIN_ENDPOINT_ZONE.to_string(),
+                None,
+            ),
+            (
                 "a host AWS publishes its own endpoints at",
                 "cloudwatch-omni.us-west-2.amazonaws.com".to_string(),
+                None,
+            ),
+            (
+                "a label under the loopback zone",
+                "d-omni.localhost:9297".to_string(),
+                None,
+            ),
+            (
+                "a deeper name under the published zone",
+                format!("d-omni.space.{DOMAIN_ENDPOINT_ZONE}"),
+                None,
+            ),
+            (
+                "a host under a DNS name an operator serves this emulator at",
+                "omni-one.omni.endpoint.example.test:8443".to_string(),
                 None,
             ),
             ("nothing at all", String::new(), None),
             (
                 "a label no identity is spelled in",
-                "d_omni.localhost:9297".to_string(),
+                format!("d_omni.{DOMAIN_ENDPOINT_ZONE}"),
                 None,
             ),
         ];

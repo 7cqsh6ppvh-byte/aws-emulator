@@ -8,12 +8,12 @@
 //! required of these members is that the caller holding them can OPEN them.
 //!
 //! The RULE this suite asserts: a URL an operation hands a caller to fetch later carries the
-//! resource identity as the leftmost host label over a suffix that leads back to THIS
-//! emulator — the zone and port of the address the request that reported it arrived at — and a
-//! fetch of that URL, byte for byte as it was handed out, reaches the resource it names. The
-//! sibling suites assert the composition of the members; this one closes the loop the read
-//! opens: whatever `GetDomain` reports is dialled back, by the reader's own address, through
-//! the inverse reader and through an actual fetch.
+//! resource identity as the leftmost host label over the ONE zone this service publishes its
+//! domain endpoints in, and a fetch of that URL, byte for byte as it was handed out, reaches
+//! the resource it names. The sibling suites assert the composition of the members; this one
+//! closes the loop the read opens: whatever `GetDomain` reports is dialled back, whichever
+//! address the reader itself was reached at, through the inverse reader and through an actual
+//! fetch.
 //!
 //! The rows span what the rule generalises over: the address shapes a client reaches this
 //! emulator at (an IPv4 literal with a port, the loopback name on another port, a bracketed
@@ -23,7 +23,7 @@
 //! the reported envelope. Every assertion names its case and the actual value.
 
 use crate::domain_endpoint_addressing::{
-    reached_addresses, signed_parts, Omni, MODELLED_TARGET, REGION,
+    reached_addresses, signed_parts, Omni, DOMAIN_ENDPOINT_ZONE, MODELLED_TARGET, REGION,
 };
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
@@ -48,10 +48,10 @@ fn authority_and_path(case: &str, url: &str) -> (String, String) {
 }
 
 /// RULE: every endpoint URL `GetDomain` reports carries its identity as the leftmost host
-/// label over the suffix the READ was reached at, reads back to the domain it names, and is
-/// answered when fetched exactly as it was handed out.
+/// label over the published zone, reads back to the domain it names, and is answered when
+/// fetched exactly as it was handed out.
 #[tokio::test]
-async fn every_endpoint_the_read_hands_out_is_fetchable_at_the_readers_own_address() {
+async fn every_endpoint_the_read_hands_out_is_fetchable_as_it_was_handed_out() {
     // Rows pair the address the READ arrived on — in a header or in an absolute-form target —
     // with the suffix its answer must therefore be dialled at (see [`reached_addresses`]).
     for (case, host, uri, suffix) in reached_addresses() {
@@ -89,8 +89,8 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_at_the_readers_own_addre
             ("customEndpointUrls[0]", custom[0].clone(), name.clone()),
         ] {
             let (authority, path) = authority_and_path(case, &url);
-            // The announced authority is the identity over the suffix the READ was reached
-            // at: the label says which domain, and the suffix leads back to this emulator.
+            // The announced authority is the identity over the published zone: the label says
+            // which domain, and the zone is where this emulator answers for it.
             let expected = format!("{identity}.{suffix}");
             assert_eq!(
                 authority, expected,
@@ -130,8 +130,7 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_at_the_readers_own_addre
             }
         }
 
-        // Both members are one domain's two addresses, so they share the one suffix the read
-        // was reached at.
+        // Both members are one domain's two addresses, so they share the one published zone.
         let (id_authority, _) = authority_and_path(case, &read.domain_endpoint_url);
         let (custom_authority, _) = authority_and_path(case, &custom[0]);
         assert_eq!(
@@ -143,9 +142,9 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_at_the_readers_own_addre
     }
 }
 
-/// RULE: the read is a read — re-reading a domain through several addresses reports each
-/// reader's own address and leaves the stored domain alone, so the addresses the first caller
-/// was handed still reach it afterwards.
+/// RULE: the read is a read — re-reading a domain through several addresses reports the same
+/// two addresses and leaves the stored domain alone, so the addresses the first caller was
+/// handed still reach it afterwards.
 #[tokio::test]
 async fn re_reading_through_several_addresses_keeps_every_handed_out_address_reachable() {
     let omni = Omni::new();
@@ -157,23 +156,23 @@ async fn re_reading_through_several_addresses_keeps_every_handed_out_address_rea
         .await;
 
     // Rows differ along the address the reader is reached at, including the create's own and a
-    // repeat, so no read can be answered from a value another one left behind. Each is paired
-    // with the suffix its zone and port make.
+    // repeat, so no read can be answered from a value another one left behind — and every one
+    // of them is answered the one published zone.
     let mut handed_out: Vec<(String, String)> = Vec::new();
-    for (case, reader, suffix) in [
-        ("another address of the interface", "127.0.0.2:9297", "localhost:9297"),
-        ("the loopback name on another port", "localhost:38975", "localhost:38975"),
-        ("the create's own address", CREATING_ADDRESS, "localhost:19297"),
-        ("the first reader's address again", "127.0.0.2:9297", "localhost:9297"),
+    for (case, reader) in [
+        ("another address of the interface", "127.0.0.2:9297"),
+        ("the loopback name on another port", "localhost:38975"),
+        ("the create's own address", CREATING_ADDRESS),
+        ("the first reader's address again", "127.0.0.2:9297"),
     ] {
         let read = omni
             .get_domain(&signed_parts(Some(reader), MODELLED_TARGET), &created.domain_id)
             .await;
         let (authority, _path) = authority_and_path(case, &read.domain_endpoint_url);
-        let expected = format!("{}.{suffix}", read.domain_id);
+        let expected = format!("{}.{DOMAIN_ENDPOINT_ZONE}", read.domain_id);
         assert_eq!(
             authority, expected,
-            "case {case:?}: the read must announce its own address ({expected:?}), got \
+            "case {case:?}: the read must announce the published address ({expected:?}), got \
              {authority:?} in {:?}",
             read.domain_endpoint_url
         );
