@@ -2244,6 +2244,15 @@ pub use transit_gateway_policy_table_entries::*;
 pub mod transit_gateway_routes;
 pub use transit_gateway_routes::*;
 
+/// The multicast groups a transit gateway multicast domain carries — what one interface's
+/// registration with a group is stored as, how the group's address is read off a request, how
+/// a registration is resolved against the domain's subnet associations and the one writer that
+/// stores one — in a module of its own, re-exported so a handler reaches them as
+/// `crate::state::<item>` like every other primitive here. The domains the groups belong to
+/// live in the multicast domain store beside them.
+pub mod transit_gateway_multicast_groups;
+pub use transit_gateway_multicast_groups::*;
+
 /// The `route-search.*` filters an EC2 route search is narrowed by — which CIDR relation each
 /// documented name asks for and how that relation is evaluated against a route's destination —
 /// in a module of its own beside [`CompiledFilter`] and [`MatchBudget`], re-exported so a

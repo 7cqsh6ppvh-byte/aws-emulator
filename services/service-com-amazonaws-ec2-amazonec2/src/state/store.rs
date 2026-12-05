@@ -3587,6 +3587,16 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// Every transit gateway multicast domain the account holds, by
     /// `TransitGatewayMulticastDomainId`, each with its subnet associations.
     pub transit_gateway_multicast_domains: BTreeMap<String, TransitGatewayMulticastDomainRecord>,
+    /// The multicast GROUP registrations of each of those domains, by
+    /// `TransitGatewayMulticastDomainId` — see [`MulticastGroupRegistrations`] and the module
+    /// docs of [`crate::state::transit_gateway_multicast_groups`].
+    ///
+    /// Beside the domains rather than inside each domain record because a group is not part of
+    /// the domain a create mints: it comes into being when an interface is registered with it
+    /// (`RegisterTransitGatewayMulticastGroupSources` and its member counterpart) and is read
+    /// back by `SearchTransitGatewayMulticastGroups`, which is the one report of them.
+    pub transit_gateway_multicast_group_registrations:
+        BTreeMap<String, MulticastGroupRegistrations>,
     /// Every transit gateway route table announcement the account holds, by
     /// `TransitGatewayRouteTableAnnouncementId`.
     pub transit_gateway_route_table_announcements:
@@ -4709,6 +4719,9 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             released_vpn_concentrator_identifier_floor: 0,
             transit_gateway_attachments: BTreeMap::new(),
             transit_gateway_multicast_domains: BTreeMap::new(),
+            // A fresh account holds no multicast domain, so no group is registered in one
+            // either.
+            transit_gateway_multicast_group_registrations: BTreeMap::new(),
             transit_gateway_route_table_announcements: BTreeMap::new(),
             transit_gateway_connect_peers: BTreeMap::new(),
             transit_gateway_policy_tables: BTreeMap::new(),

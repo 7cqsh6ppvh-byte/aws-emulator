@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RegisterTransitGatewayMulticastGroupSources
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RegisterTransitGatewayMulticastGroupSources`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RegisterTransitGatewayMulticastGroupSources::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: registers the network interfaces the request names as SOURCES of the group
+//! its address names, inside the stored multicast domain it names and through that domain's
+//! stored subnet associations, and answers with the interfaces now registered. This is the
+//! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +139,125 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RegisterTransitGatewayMulticastGroupSources` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RegisterTransitGatewayMulticastGroupSourcesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RegisterTransitGatewayMulticastGroupSources"))
+        // `ctx` carries request metadata only; this operation reads none of it — the domain
+        // and every interface are named by id and the group by its address. The store is
+        // reached through the engine held on `self`.
+        let _ = ctx;
+        use crate::state;
+
+        // "The group sources' network interface IDs to register with the transit gateway
+        // multicast group" (`NetworkInterfaceIds`): the answer carries the interfaces now
+        // registered, so a request that names none asks for nothing this operation could do.
+        // The member is `@required`, so the boundary validator already refuses a request that
+        // leaves it out; this is the backstop that keeps an empty list from reading as a
+        // success whatever reaches the handler, worded as EC2 words a parameter the request
+        // left out.
+        if input.network_interface_ids.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter NetworkInterfaceIds",
+            ));
+        }
+        // The model publishes no bound on that list and every id named is resolved against the
+        // store, so the number of ids one request may name is capped here — the same ceiling
+        // the rest of this crate puts on a caller-chosen id list — before any work
+        // proportional to it is done.
+        if input.network_interface_ids.len() > state::MAX_RESOURCE_IDS {
+            return Err(state::invalid_parameter_value(format!(
+                "NetworkInterfaceIds carries {supplied} ids, above the maximum of {maximum}",
+                supplied = input.network_interface_ids.len(),
+                maximum = state::MAX_RESOURCE_IDS,
+            )));
+        }
+
+        // The ids' own form next, in the order the operation's members name the two resources:
+        // an id that is not an id of its kind at all is refused as malformed, so "not an id of
+        // this kind" never reads as "no such resource" and is never answered by the DryRun arm
+        // below either.
+        state::require_well_formed_id(
+            state::TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_PREFIX,
+            &input.transit_gateway_multicast_domain_id,
+            state::INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_MALFORMED,
+        )?;
+        if let Some(malformed) = input
+            .network_interface_ids
+            .iter()
+            .find(|interface_id| !state::network_interface_id_is_well_formed(interface_id))
+        {
+            return Err(state::invalid_network_interface_id_malformed(malformed));
+        }
+        // "The IP address assigned to the transit gateway multicast group"
+        // (`GroupIpAddress`): the group this call registers sources with is named by that
+        // address and by nothing else, read through the crate's one reader of it, so a request
+        // that names none or names a value that is no multicast address is refused on the
+        // request's own form.
+        let group_ip_address =
+            state::require_multicast_group_ip_address(input.group_ip_address.as_deref())?;
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation. Otherwise, it is
+        // UnauthorizedOperation" (`DryRun`): the flag asks about PERMISSION, not about the
+        // named resources, so it is answered once the request's own form has been checked and
+        // before anything is resolved; every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // An association whose own move has fallen due is already `associated`, so what this
+        // call is asked against is the state the store is ACTUALLY in.
+        store.materialize_due_transitions();
+
+        // The domain, the interfaces and the associations that reach them, through the crate's
+        // one resolution of a group registration — the same one the register of group MEMBERS
+        // makes, so the two cannot differ on which request is admissible. Nothing is written
+        // yet: these are the records the store is about to hold.
+        let registrations = store.resolve_multicast_group_registrations(
+            &input.transit_gateway_multicast_domain_id,
+            &group_ip_address,
+            &input.network_interface_ids,
+            state::MulticastGroupRole::Source,
+        )?;
+
+        // Nothing reclaims a stored registration, so the bytes these would hold are charged
+        // against the store's one byte budget before any of them is written. A request the
+        // budget has no room for stores NONE of them rather than part of what it asked for.
+        let charge: usize = registrations
+            .iter()
+            .map(state::TransitGatewayMulticastGroupRecord::stored_bytes)
+            .sum();
+        if store.would_exceed_stored_bytes(charge) {
+            return Err(state::resource_limit_exceeded(format!(
+                "This emulator holds {held} of at most {maximum} bytes of caller-supplied \
+                 data, so it cannot store another {count} multicast group registrations",
+                held = store.stored_bytes(),
+                maximum = state::MAX_STORED_BYTES,
+                count = registrations.len(),
+            )));
+        }
+
+        // "Information about the transit gateway multicast group sources"
+        // (`RegisteredMulticastGroupSources`): the group, the domain it is in and the
+        // interfaces this call registered with it — once each, in the order the request named
+        // them — read off the records the store is about to hold rather than off the request.
+        let registered: Vec<String> = registrations
+            .iter()
+            .map(|registration| registration.network_interface_id.clone())
+            .collect();
+        store.register_multicast_group_registrations(
+            &input.transit_gateway_multicast_domain_id,
+            registrations,
+        );
+
+        Ok(RegisterTransitGatewayMulticastGroupSourcesOutput {
+            registered_multicast_group_sources: Some(TransitGatewayMulticastRegisteredGroupSources {
+                transit_gateway_multicast_domain_id: Some(
+                    input.transit_gateway_multicast_domain_id.clone(),
+                ),
+                registered_network_interface_ids: Some(registered),
+                group_ip_address: Some(group_ip_address),
+            }),
+        })
     }
 }
