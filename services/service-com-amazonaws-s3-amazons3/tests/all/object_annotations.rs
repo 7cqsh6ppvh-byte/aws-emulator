@@ -869,7 +869,11 @@ fn counted_ceiling_message() -> String {
 ///
 /// For [`LIMIT_EXCEEDED_CODE`] that sentence is the API reference's DESCRIPTION of the
 /// condition, which is exactly what must NOT reach the wire in place of the counted message.
-fn modeled_documentation(shape: &str) -> String {
+///
+/// `pub(crate)`: the suite that pins the multipart not-found sentences
+/// ([`super::no_such_upload_message`]) reads the same documentation traits through this one
+/// reader rather than opening the model a second way.
+pub(crate) fn modeled_documentation(shape: &str) -> String {
     let model_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/smithy-model/com-amazonaws-s3-amazons3.json"
