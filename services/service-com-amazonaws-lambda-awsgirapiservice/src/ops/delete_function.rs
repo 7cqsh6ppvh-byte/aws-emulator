@@ -274,6 +274,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The HTTP status a successful `DeleteFunction` answers with: 204 No Content, bound
-/// through the output's `StatusCode` `@httpResponseCode` member.
+/// The HTTP status a successful `DeleteFunction` answers with: 204 No Content, bound through
+/// the output's `StatusCode` `@httpResponseCode` member.
+///
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, where the successful `DeleteFunction`
+/// of the fixtures `lambda-x2x-xlsx-layer-attach-mistakes-and-size-ceiling`,
+/// `lambda-function-url-config-lifecycle`, `update-event-invoke-config-event-age-range-edges`
+/// and `update-event-invoke-config-retry-attempts-range-edges` each answer 204 with no body.
+/// It is the status of a request whose work is DONE and that reports nothing back (RFC 9110
+/// section 15.3.5), which is what the delete leaves: every read of the function and of its
+/// versions answers `ResourceNotFoundException` from this call on. The other deletes of this
+/// service answer the 204 their own `@http` traits state.
 const DELETED_STATUS: i32 = 204;

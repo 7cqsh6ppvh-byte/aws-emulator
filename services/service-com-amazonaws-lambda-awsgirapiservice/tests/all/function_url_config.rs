@@ -222,9 +222,9 @@ async fn create_function(router: &MultiServiceRouter, name: &str) {
 }
 
 /// Assert the endpoint is the ADDRESS this emulator published for the function URL —
-/// `https://<host:port>/_aws/lambda-url/<url-id>/`, the one a consumer handed the endpoint
-/// reaches it at — with an opaque lowercase alphanumeric id and inside the modelled length
-/// bounds. Answers the id.
+/// `https://<url-id>.lambda-url.<region>.<zone>[:<port>]/`, the form
+/// `FunctionUrlConfig$FunctionUrl` documents in a zone that leads back to this emulator — with
+/// an opaque lowercase alphanumeric id and inside the modelled length bounds. Answers the id.
 fn url_id_of(case: &str, url: &str) -> String {
     assert!(
         url.len() >= FUNCTION_URL_MIN_LEN && url.len() <= FUNCTION_URL_MAX_LEN,
@@ -232,21 +232,29 @@ fn url_id_of(case: &str, url: &str) -> String {
          {FUNCTION_URL_MAX_LEN} length, got {} in {url:?}",
         url.len()
     );
-    let (authority, id) = url
+    let (authority, path) = url
         .strip_prefix("https://")
-        .and_then(|rest| rest.split_once("/_aws/lambda-url/"))
-        .map(|(authority, id)| (authority, id.trim_end_matches('/')))
+        .map(|rest| match rest.find('/') {
+            Some(at) => (&rest[..at], &rest[at..]),
+            None => (rest, ""),
+        })
         .unwrap_or_else(|| {
             panic!(
                 "case {case:?}: expected the published address \
-                 https://<host:port>/_aws/lambda-url/<url-id>/, got {url:?}"
+                 https://<url-id>.lambda-url.<region>.<zone>/, got {url:?}"
             )
         });
+    assert_eq!(
+        path, "/",
+        "case {case:?}: expected the endpoint's own root as the path, got {url:?}"
+    );
+    let host = ::service_common::data_plane_addressing::host_only(authority);
+    let (id, rest) = host.split_once('.').unwrap_or_else(|| {
+        panic!("case {case:?}: expected the url id as the host's first label, got {url:?}")
+    });
     assert!(
-        authority
-            .rsplit_once(':')
-            .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok()),
-        "case {case:?}: expected the `host:port` a client dials this URL at, got {url:?}"
+        rest.starts_with("lambda-url."),
+        "case {case:?}: expected the lambda-url label after the url id, got {url:?}"
     );
     assert!(
         !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()),

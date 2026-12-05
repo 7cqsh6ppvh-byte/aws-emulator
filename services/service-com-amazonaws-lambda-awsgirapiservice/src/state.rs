@@ -1633,11 +1633,13 @@ pub struct FunctionUrlConfigRecord {
     /// function URL at two different addresses.
     pub url: String,
     /// The `host:port` of the LISTENER this URL is published on
-    /// ([`function_url_endpoint`]), when one was opened for it: the authority of
-    /// [`Self::url`], held on its own so a request addressed at that authority alone — which
-    /// is how a consumer handed this endpoint addresses it, carrying a path of its own —
-    /// resolves to this URL. Absent for a URL published on the emulator's own shared
-    /// endpoint, whose authority names no function URL and must never be read as one.
+    /// ([`function_url_endpoint`]), when one was opened for it: the SOCKET's own address,
+    /// held on its own so a request addressed at that authority alone — which is how a
+    /// consumer that dialled the address rather than the announced NAME addresses it, carrying
+    /// a path of its own — resolves to this URL. The announced name resolves host-style
+    /// instead, out of the name itself ([`function_url::named_endpoint`]). Absent for a URL
+    /// published on the emulator's own shared endpoint, whose authority names no function URL
+    /// and must never be read as one.
     pub endpoint_authority: Option<String>,
     /// The `FunctionUrlAuthType` the URL enforces (`AWS_IAM` or `NONE`), as supplied.
     pub auth_type: String,
@@ -2636,7 +2638,8 @@ pub use event_source_mapping::{
     event_source_is_mappable_by_this_account, event_source_mapping_arn,
     event_source_mapping_transition_reason, event_source_vendor, is_kafka_source, is_shard_source,
     is_stream_source, metrics_config_refusal, mint_event_source_mapping_uuid, names_event_source,
-    queue_visibility_refusal, queue_visibility_timeout_seconds, scaling_config_sets_no_limit,
+    queue_visibility_refusal, queue_visibility_timeout_seconds, reported_date,
+    scaling_config_sets_no_limit,
     supports_at_timestamp, supports_starting_position, unsupported_starting_position_message,
     DEFAULT_BATCHING_WINDOW_SECONDS,
     DEFAULT_BATCH_SIZE_QUEUE, DEFAULT_BATCH_SIZE_STREAM, DEFAULT_PARALLELIZATION_FACTOR,
@@ -2983,7 +2986,7 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
         let authority = host.rsplit('@').next().unwrap_or(host);
         self.function_url_endpoints
             .values()
-            .any(|endpoint| endpoint.authority().eq_ignore_ascii_case(authority))
+            .any(|endpoint| endpoint.answers_at(authority))
     }
 
     /// RESERVE room for one more published function URL address, and report whether there IS

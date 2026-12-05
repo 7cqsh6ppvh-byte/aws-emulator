@@ -315,20 +315,21 @@ pub fn mint_event_source_mapping_uuid() -> String {
     ::uuid::Uuid::new_v4().to_string()
 }
 
-/// The instant an event source mapping's `LastModified` reports for `at`.
+/// The instant a `com.amazonaws.lambda#Date` member reports for `at`.
 ///
-/// `LastModified` is "The date that the event source mapping was last updated or that its
-/// state changed", and the model puts no `@timestampFormat` on
-/// `com.amazonaws.lambda#Date` (`smithy_query(query="shape",shape="Date")` reports a bare
-/// `timestamp`), so this member travels in the form this `restJson1` service's protocol
-/// gives a timestamp: the epoch-seconds NUMBER. What this adds is the RESOLUTION the
-/// service reports that date at — WHOLE seconds, which is what the recorded answers for a
-/// mapping carry — so the member is the date of the change and not a reading of the
-/// emulator's clock taken to the microsecond, which is a value no answer of the service
-/// has the precision to carry.
+/// Every timestamp member this service reports a DATE in targets that one shape — an event
+/// source mapping's `LastModified` ("The date that the event source mapping was last updated
+/// or that its state changed") and an asynchronous-invocation configuration's ("The date and
+/// time that the configuration was last updated") among them — and the model puts no
+/// `@timestampFormat` on it (`smithy_query(query="shape",shape="Date")` reports a bare
+/// `timestamp`), so the member travels in the form this `restJson1` service's protocol gives a
+/// timestamp: the epoch-seconds NUMBER. What this adds is the RESOLUTION the service reports
+/// such a date at — WHOLE seconds, which is what the recorded answers carry — so the member is
+/// the date of the change and not a reading of the emulator's clock taken to the microsecond,
+/// which is a value no answer of the service has the precision to carry.
 ///
 /// Truncating towards the epoch keeps the ORDER of two instants, so a client that compares
-/// the member across two reads, or across two mappings, still never sees it go backwards;
+/// the member across two reads, or across two resources, still never sees it go backwards;
 /// two changes inside one second report the same date, exactly as the service's own
 /// resolution makes them.
 #[must_use]

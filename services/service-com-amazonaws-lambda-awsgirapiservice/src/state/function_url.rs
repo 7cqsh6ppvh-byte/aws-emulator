@@ -16,15 +16,18 @@
 //!
 //! THREE addressings resolve, for the reason the shared data-plane reading states
 //! ([`service_common::data_plane_addressing`]): a client on the machine this emulator runs
-//! on resolves the published host nowhere, so it reaches the emulator's own endpoint and
-//! carries in the PATH what it cannot carry in the host.
+//! on resolves no host AWS serves, so what this service announces is that same host form in a
+//! zone leading back here ([`announced_function_url`]) — and a client that rewrote the
+//! announced value onto the emulator's own endpoint carries in the PATH what it then cannot
+//! carry in the host.
 //!
-//! * HOST-STYLE, the addressing `FunctionUrlConfig$FunctionUrl` documents: the host's
-//!   first label is the url id and the whole path is the request path.
+//! * HOST-STYLE, the addressing `FunctionUrlConfig$FunctionUrl` documents and this service
+//!   announces: the host's first label is the url id and the whole path is the request path.
+//!   It is read FIRST, because such a host identifies one function URL and nothing else.
 //! * LOCAL-ENDPOINT style, behind the reserved
 //!   [`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`] segment, read on
-//!   ANY host because the marker is explicit: `/_aws/lambda-url/<url-id>/<path>`, and the
-//!   endpoint HOST spelling `/_aws/<url-id>.lambda-url.<region>.on.aws/<path>`.
+//!   every other host because the marker is explicit: `/_aws/lambda-url/<url-id>/<path>`, and
+//!   the endpoint HOST spelling `/_aws/<url-id>.lambda-url.<region>.on.aws/<path>`.
 //! * PATH-STYLE: the url id is the FIRST PATH SEGMENT and the request path is what follows
 //!   it, read only on a host that names NO service (the emulator's own endpoint) or names
 //!   THIS one, so a first segment that happens to equal a url id cannot take a request away
@@ -40,7 +43,10 @@ use super::*;
 /// [`super::function_url`] spells it: `<url-id>.lambda-url.<region>.on.aws`.
 pub const FUNCTION_URL_LABEL: &str = FUNCTION_URL_HOST_SUFFIX;
 
-/// The domain a function URL host ends in, after the region label.
+/// The domain AWS serves a function URL host in, after the region label — the zone
+/// [`function_url_endpoint_host`] spells. What this emulator ANNOUNCES carries the zone it may
+/// announce a name of its own in instead ([`announced_function_url`]), because a name in this
+/// one resolves nowhere near this process.
 const FUNCTION_URL_DOMAIN: &str = "on.aws";
 
 /// The ceiling the model puts on `FunctionUrl`
@@ -104,13 +110,19 @@ impl<'r> AddressedFunctionUrl<'r> {
 }
 
 /// The url id and the region of `host` when `host` is a function URL endpoint this service
-/// publishes, or `None` when it is not one.
+/// PUBLISHES, or `None` when it is not one.
 ///
-/// The shape is the one [`super::function_url`] mints —
-/// `<url-id>.lambda-url.<region>.on.aws` — so a first label, then the
-/// [`FUNCTION_URL_LABEL`], then a non-empty region label, then
-/// [`FUNCTION_URL_DOMAIN`]. Any userinfo and port are stripped first, because a `Host`
-/// header may carry them.
+/// The shape is the one [`function_url_host_in_zone`] mints —
+/// `<url-id>.lambda-url.<region>.<zone>` — so a first label, then the
+/// [`FUNCTION_URL_LABEL`], then a non-empty region label, then one of the zones this service
+/// publishes a function URL in ([`published_in_zone`]). Any userinfo and port are stripped
+/// first, because a `Host` header may carry them.
+///
+/// The ZONE is checked rather than left open: this reading decides, off the HOST ALONE and
+/// before any store is touched, that a request is this plane's ([`named_endpoint`]), so a zone
+/// this service never announces in must not resolve here — a host under another AWS service's
+/// zone is that service's, and a name of an operator's own is read against the records this
+/// store HOLDS instead ([`published_function_url`]).
 #[must_use]
 pub fn function_url_host_parts(host: &str) -> Option<(&str, &str)> {
     let host = ::service_common::data_plane_addressing::host_only(host);
@@ -122,8 +134,24 @@ pub fn function_url_host_parts(host: &str) -> Option<(&str, &str)> {
     if label != FUNCTION_URL_LABEL {
         return None;
     }
-    let (region, domain) = rest.split_once('.')?;
-    (!region.is_empty() && domain == FUNCTION_URL_DOMAIN).then_some((url_id, region))
+    let (region, zone) = rest.split_once('.')?;
+    (!region.is_empty() && published_in_zone(zone)).then_some((url_id, region))
+}
+
+/// Whether `zone` is a zone this service publishes a function URL in: the domain AWS serves
+/// them in ([`FUNCTION_URL_DOMAIN`], the form [`super::function_url`] mints for a client that
+/// resolves AWS's own hosts) and the LOOPBACK zone, which is the zone this emulator announces
+/// its own names in wherever it is reached at an address rather than at a name of an
+/// operator's own (`service_common::data_plane_addressing::announced_zone_of_authority`) —
+/// between them, every zone [`announced_function_url`] composes without being told a name.
+///
+/// The loopback reading is the workspace's own
+/// (`service_common::data_plane_addressing::names_the_loopback_interface`, which covers
+/// `localhost` and the names RFC 6761 reserves under it), so this plane and the shared
+/// addressing cannot drift on which names lead back to this process.
+fn published_in_zone(zone: &str) -> bool {
+    zone.eq_ignore_ascii_case(FUNCTION_URL_DOMAIN)
+        || ::service_common::data_plane_addressing::names_the_loopback_interface(zone)
 }
 
 /// The url id of `host` when `host` is a function URL endpoint this service publishes; see
@@ -142,7 +170,19 @@ pub fn function_url_id_of_host(host: &str) -> Option<&str> {
 /// and the host it tells a handler about cannot drift.
 #[must_use]
 pub fn function_url_endpoint_host(region: &str, url_id: &str) -> String {
-    format!("{url_id}.{FUNCTION_URL_LABEL}.{region}.{FUNCTION_URL_DOMAIN}")
+    function_url_host_in_zone(region, url_id, FUNCTION_URL_DOMAIN)
+}
+
+/// `<url-id>.lambda-url.<region>.<zone>` — a function URL endpoint host in `zone`:
+/// the layout AWS publishes for one ([`function_url_endpoint_host`] is its case for the zone
+/// AWS serves them in), with the zone left open because this emulator announces that same
+/// layout in the zone it may announce a name of its own in ([`announced_function_url`]).
+///
+/// The ONE composer of such a host, so nothing spells its labels or their order a second way,
+/// and [`function_url_host_parts`] reads either back.
+#[must_use]
+pub fn function_url_host_in_zone(region: &str, url_id: &str, zone: &str) -> String {
+    format!("{url_id}.{FUNCTION_URL_LABEL}.{region}.{zone}")
 }
 
 /// The `FunctionUrl` this service ANNOUNCES for the function URL `url_id`, resolved once
@@ -150,26 +190,34 @@ pub fn function_url_endpoint_host(region: &str, url_id: &str) -> String {
 /// read of the same function URL reports the same endpoint.
 ///
 /// The member exists for a client to FETCH — "the HTTP URL endpoint for your function", "a
-/// dedicated HTTP(S) endpoint that you can use to invoke your function" — so the address
-/// announced has to be one this emulator itself answers on. `endpoint` is the `host:port` of
-/// the LISTENER opened for this URL ([`super::function_url_endpoint`]) when one could be
-/// opened, and that address is the one announced: it is the URL's OWN, so a consumer handed
-/// this endpoint resolves it from the authority alone and supplies its own path, exactly as
-/// it does for the documented host. Which address it is follows the addressings the module
-/// doc above states, in the same order the API Gateway V2 plane announces an api's endpoint
-/// in:
+/// dedicated HTTP(S) endpoint that you can use to invoke your function" — so the value has to
+/// be in the FORM AWS publishes a function URL in and has to lead back to this emulator. Both
+/// at once, which is what this composes:
 ///
-/// * the URL's own listener, when this engine vends one;
+/// * the FORM is the documented one, `https://<url-id>.lambda-url.<region>.<zone>/`: the url
+///   id is the first label of the HOST and the path is the endpoint's own root, because that
+///   is how every consumer of a published endpoint reads one — a client parsing the url id out
+///   of the host, a CloudFront `Origin$DomainName`, an integration's host, an operator's
+///   `curl https://<host>/<path>` — so an address whose identity sits in a path segment is
+///   usable by none of them;
+/// * the ADDRESS is this emulator's. The zone is the one this emulator may announce a name of
+///   its own in (`service_common::data_plane_addressing::announced_zone_of_authority`, the
+///   workspace's one reading of that question: the zone of the address it is reached at, and
+///   the loopback zone RFC 6761 reserves where that address is an IP literal or a host AWS
+///   publishes its own endpoints at), and the PORT is the one this emulator answers that
+///   address on — so the name resolves to the interface the core bound and the port is dialable.
+///   A name in the zone AWS serves function URLs in resolves nowhere near this process.
+///
+/// WHICH address this emulator is reached at follows the addressings the module doc above
+/// states, in the same order the API Gateway V2 plane announces an api's endpoint in:
+///
+/// * `endpoint`, the `host:port` of the LISTENER opened for this URL
+///   ([`super::function_url_endpoint`]), when this engine vends one: that port answers for
+///   this one function URL;
 /// * a request that addressed the EMULATOR'S OWN endpoint
 ///   ([`::service_common::data_plane_addressing::reached_emulator_endpoint`]) comes from a
-///   client that resolves nothing else, so the URL is announced on that same endpoint with
-///   its own id behind the reserved data-plane marker and the label that names this plane
-///   (`/_aws/lambda-url/<url-id>/`), the LOCAL-ENDPOINT addressing [`addressed_url`] serves.
-///   It is the SHORTER of the two spellings of that addressing, which is what keeps the
-///   announced value inside the modelled length however long the authority a client reaches
-///   this emulator at is; the endpoint's Region is not needed in the address, because the
-///   function a URL resolves to is the one the stored record names and the plane reports
-///   that record's own Region as the event's `requestContext.domainName`;
+///   client that resolves nothing else, so the URL is announced on that same endpoint, which
+///   this plane claims host-style;
 /// * a URL created through any other request on an emulator that IS served on a port
 ///   ([`::service_common::data_plane_addressing::served_endpoint_authority`]) is announced
 ///   on that port, the one address this process answers on, so a URL minted by an
@@ -177,16 +225,15 @@ pub fn function_url_endpoint_host(region: &str, url_id: &str) -> String {
 /// * a request that addressed one of AWS's own hosts on an emulator served on no port at
 ///   all comes from a client that resolves them, so the URL is announced as
 ///   [`super::function_url()`] mints it — the form `FunctionUrlConfig$FunctionUrl`
-///   documents, which this module claims host-style.
+///   documents, in the zone AWS serves.
 ///
-/// Every form stays inside the model's 40..100 `FunctionUrl` length constraint: the
-/// documented URL is 69 characters for a Region label of nine, and the local form is 58
-/// characters plus the authority it is served at — which is why the listener's own address
-/// carries that same marked path, rather than being announced bare and falling short of the
-/// member's own minimum. The authority comes off a caller-supplied `Host`, which a DNS name
-/// or a full IPv6 literal may make longer than that leaves room for, so an announced local
-/// form past [`FUNCTION_URL_MAX_LEN`] falls back to the documented one rather than answering
-/// a value the member's own constraint refuses.
+/// Every form stays inside the model's 40..100 `FunctionUrl` length constraint: the host is
+/// the 32-character url id, the two fixed labels, the Region and the zone, which is 69
+/// characters for the documented zone and a Region label of nine. The zone comes off a
+/// caller-supplied `Host`, which a long DNS name may make longer than the ceiling leaves room
+/// for, so a name past [`FUNCTION_URL_MAX_LEN`] is announced in the LOOPBACK zone instead —
+/// the shortest name that still leads back to this process — and the documented form is the
+/// last resort rather than answering a value the member's own constraint refuses.
 ///
 /// The scheme is `https` in every form rather than the one the endpoint base carries,
 /// because a function URL IS an HTTPS endpoint — `CreateFunctionUrlConfig` hands out "a
@@ -215,12 +262,26 @@ pub fn announced_function_url(
         });
     match served {
         Some(authority) => {
-            let announced = format!(
-                "https://{authority}/{marker}/{FUNCTION_URL_LABEL}/{url_id}/",
-                marker = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
-            );
-            if announced.len() <= FUNCTION_URL_MAX_LEN {
-                return announced;
+            // The port this emulator answers that name on: part of the address a client dials,
+            // and absent from a URL dialled on the scheme's own port.
+            let port =
+                ::service_common::data_plane_addressing::addressed_port(Some(&authority));
+            // The zone this emulator may announce a name of its own in, and then the LOOPBACK
+            // zone: an operator's own endpoint name can be long enough that the announced value
+            // would not fit the member's own ceiling, and the loopback zone is the shortest
+            // name that still leads back to this process.
+            for zone in [
+                ::service_common::data_plane_addressing::announced_zone_of_authority(&authority),
+                ::service_common::data_plane_addressing::LOOPBACK_ZONE.to_string(),
+            ] {
+                let host = function_url_host_in_zone(region, url_id, &zone);
+                let announced = match port {
+                    Some(port) => format!("https://{host}:{port}/"),
+                    None => format!("https://{host}/"),
+                };
+                if announced.len() <= FUNCTION_URL_MAX_LEN {
+                    return announced;
+                }
             }
             function_url(region, url_id)
         }
@@ -290,22 +351,31 @@ pub fn addressed_url<'r>(
 pub fn named_endpoint<'r>(
     addressed: &'r AddressedFunctionUrl<'r>,
 ) -> Option<AddressedUrl<'r>> {
-    // This service's own CONTROL-plane path space is never a function URL's, on any host: a
-    // request whose first segment is one of `crate::ROUTE_PATH_SEGMENTS` is a control-plane
-    // call wherever it arrives, and claiming it here would take `/2015-03-31/functions`
-    // away from the operations that serve it.
+    // The endpoint HOST decides FIRST, whatever the path spells: such a host names ONE
+    // function URL and names this service's control plane for nothing, so every path on it is
+    // a path WITHIN that URL — one spelled like a control-plane call of this service, like the
+    // local-endpoint addressing of another URL or like another service's object alike. It is
+    // the same reading [`published_function_url`] applies to an authority a URL was published
+    // on.
+    if let Some((url_id, region)) = addressed
+        .host
+        .as_deref()
+        .and_then(function_url_host_parts)
+    {
+        return named(url_id, addressed.path, Some(region));
+    }
+    // On every OTHER host, this service's own CONTROL-plane path space is never a function
+    // URL's: a request whose first segment is one of `crate::ROUTE_PATH_SEGMENTS` is a
+    // control-plane call, and claiming it here would take `/2015-03-31/functions` away from
+    // the operations that serve it.
     if names_control_plane(addressed.path) {
         return None;
     }
-    // LOCAL-ENDPOINT style first, because its marker is unambiguous on any host.
+    // LOCAL-ENDPOINT style, whose marker is unambiguous on every other host.
     if let Some((url_id, request_path, region)) = local_endpoint_path(addressed.path) {
         return named(url_id, request_path, region);
     }
-    let (url_id, region) = addressed
-        .host
-        .as_deref()
-        .and_then(function_url_host_parts)?;
-    named(url_id, addressed.path, Some(region))
+    None
 }
 
 /// Whether `path` is in this service's own control-plane path space.
@@ -380,13 +450,18 @@ pub struct FunctionUrlTarget {
 /// This is the addressing a CONSUMER of a published endpoint uses: it was handed the URL and
 /// carries its AUTHORITY, supplying a request path of its own — a CloudFront
 /// `Origin$DomainName`, an integration's host, an operator's `curl`. The address it names is
-/// the listener opened for one function URL ([`super::function_url_endpoint`]), so the whole
-/// request path is the path within that URL.
+/// one address one function URL was published at, so the whole request path is the path within
+/// that URL.
 ///
-/// Only an authority a configuration was PUBLISHED on resolves, read off the stored record's
-/// own `endpoint_authority`: the emulator's shared endpoint is nobody's function URL, so a
-/// URL announced there resolves by its path alone and this reading claims no request that
-/// arrives at the front door.
+/// TWO authorities of one configuration resolve, and both are read off the record this store
+/// HOLDS rather than off the host's shape: the `endpoint_authority` of the listener opened for
+/// it ([`super::function_url_endpoint`]) — the socket a client dialled by address — and the
+/// authority of the value it was ANNOUNCED at ([`announced_authority`]), which is the name a
+/// client was handed. The announced name resolves here as well as by its own shape
+/// ([`function_url_host_parts`]) because this reading is what carries a name in a zone that
+/// shape does not admit: an operator's own endpoint name, which this store knows only because
+/// it announced it. The emulator's shared endpoint is nobody's function URL, so no request
+/// arriving at the front door is claimed here.
 #[must_use]
 pub fn published_function_url<'r>(
     store: &ComAmazonawsLambdaAwsgirapiserviceState,
@@ -403,6 +478,8 @@ pub fn published_function_url<'r>(
                     .endpoint_authority
                     .as_ref()
                     .is_some_and(|published| published.eq_ignore_ascii_case(&authority))
+                    || announced_authority(&config.url, &function.region, &config.url_id)
+                        .eq_ignore_ascii_case(&authority)
             })
             .map(|(qualifier, config)| {
                 target_of_record(function, qualifier, config, addressed.path, None)
@@ -778,9 +855,12 @@ mod tests {
     }
 
     /// A host reads as a function URL endpoint exactly when it is shaped like the one this
-    /// service mints. The rows span what the reading generalises over: the minted form, a
-    /// host carrying a port and userinfo, the region label, and every way the shape can
-    /// fail.
+    /// service PUBLISHES: the url id, the plane's own label, the Region, and one of the zones
+    /// this service announces in — the one AWS serves function URLs in and the loopback zone.
+    /// The rows span what the reading generalises over: the minted form, a host carrying a
+    /// port and userinfo, the announced loopback form with and without a port, the region
+    /// label, and every way the shape can fail — including a host under another AWS service's
+    /// zone and one under a zone this service announces nothing in.
     #[test]
     fn a_function_url_host_names_its_url_id() {
         let minted = function_url(DEFAULT_REGION, "0123456789abcdef0123456789abcdef");
@@ -793,11 +873,15 @@ mod tests {
             ("abc.lambda-url.us-west-2.on.aws", Some("abc")),
             ("abc.lambda-url.us-west-2.on.aws:443", Some("abc")),
             ("user@abc.lambda-url.eu-west-3.on.aws", Some("abc")),
+            // The form this emulator announces for a client that resolves no AWS host.
+            ("abc.lambda-url.us-west-2.localhost", Some("abc")),
+            ("abc.lambda-url.us-west-2.localhost:39313", Some("abc")),
             // Not a function URL endpoint at all.
             ("abc.lambda-urlx.us-west-2.on.aws", None),
             ("lambda-url.us-west-2.on.aws", None),
             ("abc.lambda-url..on.aws", None),
             ("abc.lambda-url.us-west-2.amazonaws.com", None),
+            ("abc.lambda-url.us-west-2.example.test", None),
             ("lambda.us-east-1.amazonaws.com", None),
             ("127.0.0.1:9297", None),
         ];

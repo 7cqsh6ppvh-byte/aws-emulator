@@ -401,16 +401,20 @@ async fn given_signed_url(
 }
 
 /// The authority a published `FunctionUrl` is reached at, and the path that URL is the base of
-/// — a client appends its own path to the value it was handed.
+/// — a client appends its own path to the value it was handed, so the base of a URL announced
+/// at the endpoint's own root is EMPTY.
 fn published(case: &str, url: &str) -> (String, String) {
     let rest = url.strip_prefix("https://").unwrap_or_else(|| {
         panic!("case {case:?}: the published URL must carry a scheme, got {url:?}")
     });
     let (authority, base) = rest.split_once('/').unwrap_or((rest, ""));
-    (
-        authority.to_string(),
-        format!("/{}", base.trim_end_matches('/')),
-    )
+    let base = base.trim_end_matches('/');
+    let base = if base.is_empty() {
+        String::new()
+    } else {
+        format!("/{base}")
+    };
+    (authority.to_string(), base)
 }
 
 /// What one exchange on the published address observed.

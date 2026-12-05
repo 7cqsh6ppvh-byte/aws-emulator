@@ -125,9 +125,13 @@ pub const CLIENT_ORIGIN_HEADER: &str = "x-amz-emulator-function-url-origin";
 
 /// One function URL's published address, and the handle that keeps it open.
 pub struct FunctionUrlEndpoint {
-    /// The `host:port` a client dials, which is the authority of the announced
-    /// `FunctionUrlConfig$FunctionUrl`.
+    /// The `host:port` of the socket itself, which is the address this listener is dialable
+    /// at.
     authority: String,
+    /// The url id of the ONE function URL this listener was opened for, which is the first
+    /// label of every NAME that URL is announced under
+    /// (`crate::state::function_url::announced_function_url`).
+    url_id: String,
     /// The engine-wide record of which service answers at [`Self::authority`], withdrawn when
     /// this handle is dropped.
     published: Option<::service_common::published_data_planes::PublishedPlanes>,
@@ -158,10 +162,30 @@ impl ::std::fmt::Debug for FunctionUrlEndpoint {
 }
 
 impl FunctionUrlEndpoint {
-    /// The `host:port` a client reaches this function URL at.
+    /// The `host:port` of the socket opened for this function URL.
     #[must_use]
     pub fn authority(&self) -> &str {
         &self.authority
+    }
+
+    /// Whether `host` is one of the addresses this function URL is published at: the socket's
+    /// own `host:port`, and a function URL ENDPOINT HOST naming THIS url id
+    /// (`crate::state::function_url::function_url_id_of_host`, which admits only the zones this
+    /// service publishes in) — which is what every value
+    /// `crate::state::function_url::announced_function_url` composes for this URL is, whichever
+    /// of them a client was handed.
+    ///
+    /// Both are addresses of this emulator's own choosing rather than anything a client wrote:
+    /// the socket's host is the core's bind, and the name's first label is the url id this
+    /// service minted as 32 hexadecimal digits of a random UUID. The socket authority is
+    /// compared WHOLE and case-insensitively, exactly as the leg carries it on and as the plane
+    /// resolves the URL by: the port is part of an address, because one address per function
+    /// URL is the point of this listener.
+    #[must_use]
+    pub fn answers_at(&self, host: &str) -> bool {
+        self.authority.eq_ignore_ascii_case(host)
+            || crate::state::function_url::function_url_id_of_host(host)
+                .is_some_and(|url_id| url_id.eq_ignore_ascii_case(&self.url_id))
     }
 }
 
@@ -205,6 +229,7 @@ pub async fn open_function_url_endpoint<Eng: Send + Sync + 'static>(
     }
     Some(FunctionUrlEndpoint {
         authority,
+        url_id: url_id.to_string(),
         published,
         _listener: listener,
     })
@@ -526,14 +551,20 @@ fn addresses_within_this_url(path: &str) -> bool {
 
 /// The transport-safety refusals the core applies to its OWN HTTP listeners, applied here
 /// from the core's own predicates so this address and a core listener decide them alike: the
-/// `Host` allowlist (the DNS-rebinding guard a browser needs), the WebSocket refusal and the
-/// browser check. `None` lets the request through to the plane.
+/// WebSocket refusal and the browser check. `None` lets the request through to the plane.
 ///
-/// One refusal is this address's own, beside the core's: a request whose `Host` is not the
-/// ADDRESS this listener published its function URL at. The leg handed to the plane carries the
-/// request as the client sent it ([`forwarded`]), so the host is what resolves the function URL
-/// it reaches — a request naming any other host names no function URL of this service, and is
-/// refused here rather than handed on with its path left to decide what it reaches.
+/// The `Host` ALLOWLIST — the DNS-rebinding guard a browser needs — is this address's own, and
+/// tighter than a core listener's: the only hosts admitted are the addresses this listener's one
+/// function URL is published at ([`published_at`], over
+/// [`FunctionUrlEndpoint::answers_at`]) — each of them this emulator's own choosing rather than
+/// anything a client wrote: the socket's `host:port`, which the core's bind decided, and a
+/// function URL endpoint host naming THIS url id, in one of the zones this service publishes in
+/// (the zone AWS serves function URLs in and the loopback zone RFC 6761 reserves). The first
+/// label of such a name is the url id, minted as 32 hexadecimal digits of a random UUID, so it
+/// is not a name anything else arrives under by accident. The leg handed to the plane carries
+/// the request as the client sent it ([`forwarded`]), so the host is what resolves the function
+/// URL it reaches — a request naming any other host names no function URL of this service, and
+/// is refused here rather than handed on with its path left to decide what it reaches.
 ///
 /// The browser check runs against the origins the function URL's own `Cors$AllowOrigins`
 /// names, carried by the core's own [`RemoteOrigins::Exact`] — read from this service's own
@@ -544,12 +575,12 @@ fn addresses_within_this_url(path: &str) -> bool {
 /// data plane and nothing else: it invokes one function, never this emulator's control plane
 /// or its administrative endpoint, which is what that flag keeps a configured remote origin
 /// away from. That is what the two readings above between them enforce, now that the leg
-/// travels unmodified: the `Host` must be the authority this URL was PUBLISHED at, and a
-/// request to that authority is resolved by the plane from the authority itself
-/// ([`crate::state::function_url::published_function_url`]), which the service names the plane
-/// for ahead of its routing table — so every path on this address is a path within this
-/// function URL, whatever it spells, and no path can select an operation of this service's API
-/// or reach another service's surface.
+/// travels unmodified: the `Host` must be an authority this URL was PUBLISHED at, and a
+/// request to such an authority is resolved by the plane from the authority itself
+/// ([`crate::state::function_url`]), which the service names the plane for ahead of its
+/// routing table — so every path on this address is a path within this function URL, whatever
+/// it spells, and no path can select an operation of this service's API or reach another
+/// service's surface.
 fn refused_before_the_plane(
     parts: &::http::request::Parts,
     state: &::engine::ServiceState<ServiceState>,
@@ -563,9 +594,7 @@ fn refused_before_the_plane(
     let Some(host) = addressed_authority(parts) else {
         return Some(generated(MISDIRECTED_REQUEST, HOST_REQUIRED));
     };
-    if !::service_common::data_plane_addressing::host_names_the_bound_interface(host)
-        || !published_at(state, url_id, host)
-    {
+    if !published_at(state, url_id, host) {
         return Some(generated(MISDIRECTED_REQUEST, HOST_NOT_ALLOWED));
     }
     if ::emulator_server::is_websocket_upgrade(
@@ -586,13 +615,9 @@ fn refused_before_the_plane(
     None
 }
 
-/// Whether `host` is the ADDRESS this listener published the function URL `url_id` at, read
-/// off the handle this store holds open for it.
-///
-/// The authority is compared WHOLE, exactly as the leg carries it on ([`forwarded`]) and as the
-/// plane resolves the URL by: the port is part of it, because one address per function URL is
-/// the point of this listener, and a `Host` carrying anything else — userinfo, another name for
-/// the same interface — is not the address this URL was published at.
+/// Whether `host` is one of the ADDRESSES the function URL `url_id` is published at, read off
+/// the handle this store holds open for it ([`FunctionUrlEndpoint::answers_at`]): the socket's
+/// own `host:port` and an endpoint host naming that url id.
 fn published_at(
     state: &::engine::ServiceState<ServiceState>,
     url_id: &str,
@@ -602,7 +627,7 @@ fn published_at(
         .lock()
         .function_url_endpoints
         .get(url_id)
-        .is_some_and(|endpoint| endpoint.authority().eq_ignore_ascii_case(host))
+        .is_some_and(|endpoint| endpoint.answers_at(host))
 }
 
 /// The origins the function URL `url_id`'s own `Cors$AllowOrigins` admits, read out of this

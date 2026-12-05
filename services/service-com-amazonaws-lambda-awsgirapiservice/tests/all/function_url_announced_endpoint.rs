@@ -5,17 +5,16 @@
 //! The rule, one level above the recorded case that filed the issue (a function URL read
 //! back by a client pointed at the emulator's loopback endpoint):
 //!
-//! > The address this service announces for a function URL is one this emulator itself
-//! > answers on, so a client that follows `FunctionUrl` verbatim — "the HTTP URL endpoint
-//! > for your function" — reaches the function the URL is attached to. It is the URL's OWN
-//! > address: the `host:port` of the listener opened for it, carrying the url id behind the
-//! > reserved data-plane path, whatever endpoint the client that created it was configured
-//! > with — because a consumer handed that value addresses it by its AUTHORITY and supplies
-//! > a path of its own. The documented `<url-id>.lambda-url.<region>.on.aws` host is
-//! > announced only where this emulator can open no listener at all. Whichever form it is,
-//! > the value is resolved once at creation, so `CreateFunctionUrlConfig`,
-//! > `GetFunctionUrlConfig`, `ListFunctionUrlConfigs` and `UpdateFunctionUrlConfig` all
-//! > report the one announced address.
+//! > The address this service announces for a function URL is in the FORM AWS publishes one
+//! > in — `https://<url-id>.lambda-url.<region>.<zone>/`, the url id as the first label of the
+//! > HOST and the endpoint's own root as the path — AND is one this emulator itself answers
+//! > on, so a client that follows `FunctionUrl` verbatim reaches the function the URL is
+//! > attached to and a consumer that parses the url id out of the host, or routes on the
+//! > `lambda-url` label, can work with the value. The zone is one that leads back to this
+//! > emulator rather than one AWS serves, and the port is the one this emulator answers that
+//! > name on. Whichever address it is, the value is resolved once at creation, so
+//! > `CreateFunctionUrlConfig`, `GetFunctionUrlConfig`, `ListFunctionUrlConfigs` and
+//! > `UpdateFunctionUrlConfig` all report the one announced address.
 //!
 //! The rows span what the rule generalises over: the endpoint the control-plane request was
 //! addressed at (an IPv4 loopback literal with a port, a loopback NAME with a port, a
@@ -55,10 +54,10 @@ const SLACK: Duration = Duration::from_millis(200);
 const FUNCTION_URL_MIN_LEN: usize = 40;
 const FUNCTION_URL_MAX_LEN: usize = 100;
 
-/// The reserved data-plane path segment the emulator's own endpoint carries a plane behind
-/// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`), and the segment that
-/// names THIS plane behind it (the host label `FunctionUrlConfig$FunctionUrl` documents).
-const LOCAL_MARKER: &str = "/_aws/lambda-url";
+/// The label every function URL host carries after its url id, as
+/// `FunctionUrlConfig$FunctionUrl` documents the form
+/// (`https://<url-id>.lambda-url.<region>.on.aws`).
+const PLANE_LABEL: &str = "lambda-url";
 
 /// The front door's envelope for a request no service claimed. The defect this suite pins
 /// is an address nothing serves, so this is never a legitimate answer here.
@@ -321,10 +320,10 @@ fn announced_parts(announced: &str) -> (String, String) {
 /// Assert `announced` is the address this emulator published for this function URL, and
 /// answer the authority and the base path a client fetches it at.
 ///
-/// The URL's OWN address: a `host:port` on the interface this emulator is bound on — never
-/// a host under one of AWS's zones, which no client of this emulator resolves — carrying the
-/// url id behind the reserved data-plane path. A consumer handed this value addresses it by
-/// that authority, so the authority is what identifies the URL.
+/// The FORM is AWS's: the url id is the first label of the host, the `lambda-url` label and
+/// the Region follow it, and the path is the endpoint's own root. The ADDRESS is this
+/// emulator's: never a host under one of AWS's zones, which no client of this emulator
+/// resolves, and carrying the port this emulator answers that name on.
 fn assert_announced(row: &Row, reporter: &str, announced: &str) -> (String, String) {
     let case = row.case;
     assert!(
@@ -338,12 +337,14 @@ fn assert_announced(row: &Row, reporter: &str, announced: &str) -> (String, Stri
         "case {case:?}: {reporter} must announce an https endpoint, got {announced:?}"
     );
     let (authority, base_path) = announced_parts(announced);
-    assert!(
-        base_path.ends_with('/'),
-        "case {case:?}: {reporter} must announce the endpoint's own root, got {announced:?}"
+    assert_eq!(
+        base_path, "/",
+        "case {case:?}: {reporter} must announce the endpoint's own root as the path, got \
+         {announced:?}"
     );
+    let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
     assert!(
-        !authority.ends_with("on.aws") && !authority.ends_with("amazonaws.com"),
+        !host.ends_with("on.aws") && !host.ends_with("amazonaws.com"),
         "case {case:?}: {reporter} must not announce an AWS host no client of this \
          emulator resolves, got {announced:?}"
     );
@@ -351,18 +352,18 @@ fn assert_announced(row: &Row, reporter: &str, announced: &str) -> (String, Stri
         authority.rsplit_once(':').is_some_and(|(host, port)| {
             !host.is_empty() && port.parse::<u16>().is_ok()
         }),
-        "case {case:?}: {reporter} must announce the `host:port` a client dials this URL at, \
+        "case {case:?}: {reporter} must announce the port this emulator answers that name on, \
          got {announced:?}"
     );
-    let url_id = base_path
-        .strip_prefix(&format!("{LOCAL_MARKER}/"))
-        .and_then(|rest| rest.strip_suffix('/'))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: {reporter} must name the url id behind the reserved \
-                 data-plane path {LOCAL_MARKER}, got {announced:?}"
-            )
-        });
+    let mut labels = host.split('.');
+    let url_id = labels.next().unwrap_or_default();
+    assert_eq!(
+        (labels.next(), labels.next()),
+        (Some(PLANE_LABEL), Some(row.region)),
+        "case {case:?}: {reporter} must announce <url-id>.{PLANE_LABEL}.{}.<zone>, got \
+         {announced:?}",
+        row.region
+    );
     assert_opaque_url_id(case, reporter, url_id, announced);
     (authority, base_path)
 }

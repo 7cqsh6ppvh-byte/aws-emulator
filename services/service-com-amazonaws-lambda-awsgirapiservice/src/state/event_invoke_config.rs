@@ -207,10 +207,15 @@ impl EventInvokeConfigRecord {
     /// is how AWS answers a configuration whose on-success slot is unset ("DestinationConfig":
     /// {"OnSuccess": {}, "OnFailure": {"Destination": "..."}}), so a client reads the pair
     /// unconditionally.
+    ///
+    /// `LastModified` is reported at the resolution this service reports a `Date` at
+    /// ([`super::reported_date`]) rather than as a reading of the emulator's clock: the member
+    /// is the DATE of the last change, and the sub-second digits of the instant the change was
+    /// made are not part of it.
     #[must_use]
     pub fn reported(&self, function_arn: String) -> GetFunctionEventInvokeConfigOutput {
         GetFunctionEventInvokeConfigOutput {
-            last_modified: Some(::aws_smithy_types::DateTime::from(self.last_modified)),
+            last_modified: Some(super::reported_date(self.last_modified)),
             function_arn: Some(function_arn),
             maximum_retry_attempts: self.maximum_retry_attempts,
             maximum_event_age_in_seconds: self.maximum_event_age_in_seconds,

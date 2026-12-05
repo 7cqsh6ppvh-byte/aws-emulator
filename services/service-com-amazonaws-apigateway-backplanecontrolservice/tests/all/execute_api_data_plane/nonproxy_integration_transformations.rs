@@ -1177,15 +1177,21 @@ async fn an_iam_function_urls_refusal_of_an_unsigned_caller_is_what_a_proxy_forw
 
     // A request to the function URL ITSELF, carrying no signature: the front door refuses it
     // before the plane runs, and the function does not run.
-    let (host, path) = iam_url
-        .trim_start_matches("https://")
-        .split_once('/')
-        .expect("the published function URL carries a path");
+    //
+    // The announced endpoint is read as a consumer reads one: the authority it dials, and the
+    // path the value carries below it — which is the endpoint's own root for a function URL
+    // announced at one (`crate::state::function_url` in the Lambda crate mints
+    // `https://<url-id>.lambda-url.<region>.<zone>/`).
+    let addressed = iam_url.trim_start_matches("https://");
+    let (host, path) = match addressed.split_once('/') {
+        Some((host, within)) => (host, format!("/{within}")),
+        None => (addressed, "/".to_string()),
+    };
     let direct = dispatch(
         &authenticating,
         "POST",
         host,
-        &format!("/{path}"),
+        &path,
         &[("content-type", "application/json")],
         Bytes::from_static(b"{}"),
     )
