@@ -386,7 +386,7 @@ pub(crate) async fn topic_answer(
     topic_arn: &str,
     named: &str,
 ) -> TopicAnswer {
-    let answered = sns_client(ctx, region)
+    let answered = sns_client(ctx.callback(), region)
         .get_topic_attributes()
         .topic_arn(topic_arn)
         .send()
@@ -482,14 +482,18 @@ pub(crate) fn lambda_client(
 
 /// Amazon SNS's client for `region`, built exactly as [`lambda_client`] is and for the same
 /// reasons.
-fn sns_client(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+///
+/// The ONE construction of that hop for this service, so the pre-flight that reads a topic's
+/// access policy and the receive path that PUBLISHES to the topic
+/// ([`super::inbound_delivery`]) reach Amazon SNS the same way.
+pub(crate) fn sns_client(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
 ) -> ::aws_sdk_sns::Client {
     let config = ::aws_sdk_sns::Config::builder()
         .behavior_version(::aws_sdk_sns::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .http_client(callback.http_client())
+        .credentials_provider(callback.aws_credentials_provider())
         .region(::aws_sdk_sns::config::Region::new(region.to_string()))
         .endpoint_url(format!("https://sns.{region}.amazonaws.com"))
         .retry_config(::aws_sdk_sns::config::retry::RetryConfig::disabled())

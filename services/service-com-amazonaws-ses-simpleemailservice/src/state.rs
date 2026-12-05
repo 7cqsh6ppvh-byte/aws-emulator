@@ -101,9 +101,17 @@ pub mod received_scan;
 /// that saves it names a KMS key.
 pub mod s3_encryption_envelope;
 
+/// The `mail` and `receipt` objects EVERY Amazon SES receipt report is made of — the ONE
+/// reading of a received message every action that reports one to a destination makes.
+pub mod receipt_event;
+
 /// The event document the function a receipt rule's `LambdaAction` names is invoked with — the
 /// received message as a handler parses it.
 pub mod lambda_action_event;
+
+/// The notification a receipt rule's `SNSAction` publishes to the topic it names — the received
+/// message as a subscriber of that topic parses it.
+pub mod sns_action_notification;
 
 /// The bound a caller's MIME tree is held to BEFORE anything parses it — the ONE pre-parse
 /// reading of a raw message every path of this service that reads one applies.

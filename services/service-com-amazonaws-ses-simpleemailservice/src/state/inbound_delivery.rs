@@ -14,7 +14,7 @@
 //! ENABLED rule whose recipient conditions match carries out its actions, until a `StopAction`
 //! "terminates the evaluation of the receipt rule set".
 //!
-//! Of those actions this module carries out the two that act on the message itself:
+//! Of those actions this module carries out the ones that act on the message itself:
 //!
 //! * `S3Action` "saves the received message to an Amazon Simple Storage Service (Amazon S3)
 //!   bucket" — one object per matching rule, written at the action's `ObjectKeyPrefix`
@@ -35,6 +35,12 @@
 //!   documented Amazon SES receipt event as its payload
 //!   ([`super::lambda_action_event`]), so a handler is handed the message's own `mail`
 //!   envelope, the `receipt` of it and the action that called it.
+//! * `SNSAction` "publishes a notification to Amazon Simple Notification Service (Amazon
+//!   SNS). This action includes a complete copy of the email content in the Amazon SNS
+//!   notifications": the topic the action's `TopicArn` names is published to once for the
+//!   received message, with the message carried in the notification under the action's
+//!   `Encoding` ([`super::sns_action_notification`]), so everything subscribed to that topic —
+//!   a queue, a function, an endpoint — is handed the mail this account received.
 //! * `WorkmailAction` "calls Amazon WorkMail and, optionally, publishes a notification to
 //!   Amazon Simple Notification Service (Amazon SNS)": the received message is handed to the
 //!   WorkMail organization the action's `OrganizationArn` names, so it enters that
@@ -50,14 +56,14 @@
 //! ([`super::received_scan`]), so the actions of that rule act on a message carrying them.
 //!
 //! Every other action addresses a resource this module does not act on (a bounce sent back to
-//! the sender, an Amazon SNS notification, an Amazon Connect instance); nothing here reports
-//! one of them as carried out.
+//! the sender, an Amazon Connect instance); nothing here reports one of them as carried out.
 //!
 //! Each call is made the way the framework documents a handler reaching another emulated
 //! service ([`smithy_server_runtime::OperationContext::callback`]): the AWS SDK driven over
 //! the emulator's own in-process transport ([`::service_common::s3_client`],
-//! [`super::receipt_destinations::lambda_client`]), so nothing here opens a socket or leaves
-//! the host. The destination is a bucket NAME and an object key, or a function ARN, each
+//! [`super::receipt_destinations::lambda_client`], [`super::receipt_destinations::sns_client`]),
+//! so nothing here opens a socket or leaves the host. The destination is a bucket NAME and an
+//! object key, a function ARN, or a topic ARN, each
 //! resolved by this same emulator's own services, and the only part of the client's
 //! addressing a request contributes is the signing Region, which is a Region LABEL by the time
 //! it reaches here ([`super::region_from_request`]) — so no text of a request can steer where
@@ -130,6 +136,20 @@ pub enum ReceiptStep {
         topic_arn: Option<String>,
         /// The recipients of this message the invoking rule applied to, which is what the
         /// event's receipt reports as the matched recipients.
+        recipients: Vec<String>,
+        /// The verdicts of the checks made on this message, which that receipt carries.
+        verdicts: super::received_scan::Verdicts,
+    },
+    /// `SNSAction`: publish a notification carrying the received message to the Amazon SNS
+    /// topic the action names.
+    Notify {
+        /// `SNSAction$TopicArn`.
+        topic_arn: String,
+        /// `SNSAction$Encoding`, which a stored rule always carries
+        /// ([`super::DEFAULT_SNS_ACTION_ENCODING`] for an action that named none).
+        encoding: String,
+        /// The recipients of this message the publishing rule applied to, which is what the
+        /// notification's receipt reports as the matched recipients.
         recipients: Vec<String>,
         /// The verdicts of the checks made on this message, which that receipt carries.
         verdicts: super::received_scan::Verdicts,
@@ -453,6 +473,31 @@ pub fn receipt_steps(
                     verdicts: carried,
                 });
             }
+            if let Some(sns_action) = &action.sns_action {
+                // The notification carries the verdicts of the same checks an invocation's
+                // receipt does, read once per message for the same reason.
+                let carried = *verdicts.get_or_insert_with(|| {
+                    super::received_scan::verdicts(
+                        state,
+                        accepted.raw,
+                        accepted.envelope_from,
+                        accepted.from_domain,
+                    )
+                });
+                steps.push(ReceiptStep::Notify {
+                    topic_arn: sns_action.topic_arn.clone(),
+                    encoding: sns_action
+                        .encoding
+                        .clone()
+                        // A stored rule carries the member's documented default
+                        // ([`super::materialize_receipt_rule_defaults`]); a rule written
+                        // before that was materialised is published the same way rather than
+                        // with no encoding at all.
+                        .unwrap_or_else(|| super::DEFAULT_SNS_ACTION_ENCODING.to_string()),
+                    recipients: matched.clone(),
+                    verdicts: carried,
+                });
+            }
             if let Some(workmail_action) = &action.workmail_action {
                 steps.push(ReceiptStep::HandToWorkMail {
                     organization_arn: workmail_action.organization_arn.clone(),
@@ -698,10 +743,12 @@ async fn carry_out(
     steps: &[ReceiptStep],
 ) {
     let client = ::service_common::s3_client::s3_client(callback, region);
-    // The clients the steps address: the object store a saving action writes into, and Lambda,
-    // which a calling action's function is invoked through — both over the in-process callback
-    // and built once per message rather than once per step.
+    // The clients the steps address: the object store a saving action writes into, Lambda,
+    // which a calling action's function is invoked through, and Amazon SNS, which a publishing
+    // action's topic is notified through — each over the in-process callback and built once per
+    // message rather than once per step.
     let functions = super::receipt_destinations::lambda_client(callback, region);
+    let topics = super::receipt_destinations::sns_client(callback, region);
     let message_id = delivered.message_id.as_str();
     // The message as the steps taken so far leave it: the bytes a client submitted, plus the
     // headers an `AddHeaderAction` or a scan has added to it.
@@ -816,6 +863,52 @@ async fn carry_out(
                         invocation_type = ?invocation_type,
                         error = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
                         "a received message could not be handed to the receipt rule's function"
+                    );
+                }
+            }
+            ReceiptStep::Notify {
+                topic_arn,
+                encoding,
+                recipients,
+                verdicts,
+            } => {
+                // "This action publishes a notification to Amazon Simple Notification Service
+                // (Amazon SNS). This action includes a complete copy of the email content in
+                // the Amazon SNS notifications": the topic the action names is published to
+                // with the received message carried in the notification, so everything
+                // subscribed to that topic is handed the message this account received.
+                let notification = super::sns_action_notification::notification(
+                    &super::receipt_event::ReceivedMessage {
+                        message_id,
+                        raw: &message,
+                        recipients,
+                        envelope_from: &delivered.envelope_from,
+                        received_at: delivered.accepted_at,
+                        processing_time: processed_for(delivered.accepted_at),
+                        verdicts: *verdicts,
+                    },
+                    &super::sns_action_notification::NotifyingAction {
+                        topic_arn,
+                        encoding,
+                    },
+                );
+                // A message past the bytes this action publishes is published nowhere, and the
+                // module that reads that bound has already left the line that says so.
+                let Some(notification) = notification else {
+                    continue;
+                };
+                let published = topics
+                    .publish()
+                    .topic_arn(topic_arn)
+                    .message(notification.to_string())
+                    .send()
+                    .await;
+                if let Err(failure) = published {
+                    ::tracing::warn!(
+                        topic_arn = ?topic_arn,
+                        encoding = ?encoding,
+                        error = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
+                        "a received message could not be published to the receipt rule's topic"
                     );
                 }
             }
