@@ -206,7 +206,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
         // `Tags` carries neither a modelled `@length` nor a `@pattern`, on the map or on
@@ -320,6 +319,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        // The instant of this call's WRITE, read with nothing awaited between here and the
+        // lock below — which is what every instant this handler stamps or schedules has to be
+        // anchored to. The reference resolutions above are I/O of unbounded duration, so an
+        // instant taken before them is not the instant the record is written at: it would
+        // settle only what was due before them, schedule the connector's transition from a
+        // point already in the past (so a caller reading straight after the 202 could miss the
+        // transient status the span exists for) and stamp the record with an instant earlier
+        // than its own creation.
+        let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         store.settle(now);
 
