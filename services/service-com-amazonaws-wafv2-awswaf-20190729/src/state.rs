@@ -3178,8 +3178,47 @@ pub enum FormSegment {
     MintedPair,
 }
 
+/// Which of the two refusal classes `AssociateWebACL` models for a resource it
+/// cannot act on is answered when an ARN of a catalogued form names no resource the
+/// service that owns it holds.
+///
+/// Both are client errors at HTTP 400 and both are modelled on the operation, and
+/// their documented meanings differ: "WAF couldn’t perform the operation because your
+/// resource doesn't exist" against "WAF couldn’t retrieve a resource that you
+/// specified for this operation … you might just need to wait a few minutes … for
+/// changes to propagate"
+/// (`smithy_query(query="shape",shape="WAFNonexistentItemException,WAFUnavailableEntityException")`).
+/// WHICH of the two an unresolvable `ResourceArn` gets is not a property of the
+/// request: the recorded WAF refusals differ by the KIND of resource the ARN names,
+/// so the choice belongs to the catalogue of kinds
+/// ([`PROTECTED_RESOURCE_FORMS`]) and is carried per entry
+/// ([`ProtectedResourceForm::absent_resource`]) rather than decided in a handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbsentResource {
+    /// `WAFNonexistentItemException`, the terminal "your resource doesn't exist"
+    /// answer: the class the recorded refusal of an Application Load Balancer ARN
+    /// that names no load balancer carries.
+    Nonexistent,
+    /// `WAFUnavailableEntityException`, the propagation-aware "couldn't retrieve the
+    /// resource, retry" answer: the class the recorded refusal of an unresolvable
+    /// `ResourceArn` of every other catalogued kind carries.
+    Unretrievable,
+}
+
+impl AbsentResource {
+    /// The error code this class is answered under, which is also what the audit
+    /// record names.
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::Nonexistent => "WAFNonexistentItemException",
+            Self::Unretrievable => "WAFUnavailableEntityException",
+        }
+    }
+}
+
 /// One form of protected-resource ARN a web ACL can be put in front of, the
-/// `ResourceType` value that form names, and the `Scope` of the web ACL it takes.
+/// `ResourceType` value that form names, the `Scope` of the web ACL it takes, and the
+/// class an ARN of this form that names nothing is refused with.
 #[derive(Debug)]
 pub struct ProtectedResourceForm {
     /// The ARN's service-namespace segment (`elasticloadbalancing`, `appsync`, …).
@@ -3200,6 +3239,9 @@ pub struct ProtectedResourceForm {
     /// REGIONAL one, the scope that lives in that Region's namespace
     /// ([`namespace_region`]).
     pub scope: &'static str,
+    /// The class `AssociateWebACL` refuses an ARN of this form with when the service
+    /// that owns the resource holds none ([`AbsentResource`]).
+    pub absent_resource: AbsentResource,
 }
 
 impl ProtectedResourceForm {
@@ -3232,9 +3274,10 @@ impl ProtectedResourceForm {
 /// this table is those two lists joined — the catalogue of what a web ACL can
 /// protect, and the only place a protected resource's kind is decided. EVERY form
 /// that member documents is an entry here, carrying the `ResourceType` value naming
-/// it and the `Scope` the model states for it, so a form the model publishes is one
-/// this API binds, one a listing selects by kind, and one the malformed-ARN refusal
-/// does not reject.
+/// it, the `Scope` the model states for it and the class an ARN of this form that
+/// resolves to no resource is refused with ([`AbsentResource`]), so a form the model
+/// publishes is one this API binds, one a listing selects by kind, and one the
+/// malformed-ARN refusal does not reject.
 ///
 /// A CloudFront distribution is deliberately absent: it is bound to a web ACL
 /// through the distribution's own configuration, not through this API ("use this
@@ -3254,6 +3297,10 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         ],
         resource_type: "APPLICATION_LOAD_BALANCER",
         scope: SCOPE_REGIONAL,
+        // The recorded refusal of a well-formed load balancer ARN that names no load
+        // balancer is the terminal "your resource doesn't exist" class, not the
+        // retry-while-it-propagates one.
+        absent_resource: AbsentResource::Nonexistent,
     },
     ProtectedResourceForm {
         service: "elasticloadbalancing",
@@ -3263,6 +3310,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         segments: &[FormSegment::Literal("proxy"), FormSegment::MintedPair],
         resource_type: "ELB_PROXY",
         scope: SCOPE_REGIONAL,
+        absent_resource: AbsentResource::Unretrievable,
     },
     ProtectedResourceForm {
         service: "apigateway",
@@ -3276,6 +3324,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         ],
         resource_type: "API_GATEWAY",
         scope: SCOPE_REGIONAL,
+        absent_resource: AbsentResource::Unretrievable,
     },
     ProtectedResourceForm {
         service: "appsync",
@@ -3283,6 +3332,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         segments: &[FormSegment::Literal("apis"), FormSegment::Minted],
         resource_type: "APPSYNC",
         scope: SCOPE_REGIONAL,
+        absent_resource: AbsentResource::Unretrievable,
     },
     ProtectedResourceForm {
         service: "cognito-idp",
@@ -3290,6 +3340,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         segments: &[FormSegment::Literal("userpool"), FormSegment::Minted],
         resource_type: "COGNITO_USER_POOL",
         scope: SCOPE_REGIONAL,
+        absent_resource: AbsentResource::Unretrievable,
     },
     ProtectedResourceForm {
         service: "apprunner",
@@ -3301,6 +3352,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         ],
         resource_type: "APP_RUNNER_SERVICE",
         scope: SCOPE_REGIONAL,
+        absent_resource: AbsentResource::Unretrievable,
     },
     ProtectedResourceForm {
         service: "ec2",
@@ -3311,6 +3363,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         ],
         resource_type: "VERIFIED_ACCESS_INSTANCE",
         scope: SCOPE_REGIONAL,
+        absent_resource: AbsentResource::Unretrievable,
     },
     ProtectedResourceForm {
         service: "amplify",
@@ -3321,6 +3374,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // a web ACL of the global namespace: "for an Amplify application, use
         // CLOUDFRONT" (`Scope`'s own doc).
         scope: SCOPE_CLOUDFRONT,
+        absent_resource: AbsentResource::Unretrievable,
     },
     ProtectedResourceForm {
         service: "amplifygen3",
@@ -3332,6 +3386,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // Amazon Web Services Amplify Gen 3 application, use CLOUDFRONT" (`Scope`'s
         // own doc).
         scope: SCOPE_CLOUDFRONT,
+        absent_resource: AbsentResource::Unretrievable,
     },
     ProtectedResourceForm {
         service: "bedrock-agentcore",
@@ -3339,6 +3394,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         segments: &[FormSegment::Literal("gateway"), FormSegment::Minted],
         resource_type: "AGENTCORE_GATEWAY",
         scope: SCOPE_REGIONAL,
+        absent_resource: AbsentResource::Unretrievable,
     },
 ];
 

@@ -148,8 +148,10 @@ pub(crate) async fn web_acl_for_resource(waf: &Waf, resource_arn: &str) -> Optio
 
 /// WAF puts a web ACL in front of a resource it can RETRIEVE: a protected resource
 /// that the service which owns it does not hold is refused — as a resource WAF could
-/// not retrieve by the association write, and as a binding that does not exist by the
-/// reads addressed by the same ARN — and one it does hold is bound and read back.
+/// not retrieve by the association write, which is the class a user pool's kind
+/// carries in the catalogue of protected-resource forms, and as a binding that does
+/// not exist by the reads addressed by the same ARN — and one it does hold is bound
+/// and read back.
 ///
 /// The rule generalises over which service owns the resource; it is driven here
 /// through an Amazon Cognito user pool, one of the eight forms
@@ -171,7 +173,7 @@ async fn a_protected_resource_the_owning_service_does_not_hold_is_refused() {
     const NONEXISTENT_ITEM: &str =
         "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
     /// The sentence `WAFUnavailableEntityException` carries, as recorded — the refusal
-    /// of the ASSOCIATION, which is the call that has to retrieve the resource itself.
+    /// the ASSOCIATION answers for an unresolvable ARN of this resource kind.
     const UNAVAILABLE_ENTITY: &str =
         "AWS WAF couldn’t retrieve the resource that you requested. Retry your request.";
 

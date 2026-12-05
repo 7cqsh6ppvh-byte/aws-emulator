@@ -6,11 +6,13 @@
 //! RULE: **every WAFv2 operation addressed by a protected resource's ARN answers a
 //! well-formed ARN of a documented resource form whose owning service holds no such resource
 //! with HTTP 400 and that answer's one fixed sentence, and binds nothing — the ASSOCIATION
-//! (`AssociateWebACL`), which is the call that has to RETRIEVE the resource itself, with
-//! `WAFUnavailableEntityException` ("WAF couldn't retrieve a resource that you specified for
-//! this operation"), and the reads of a binding this service holds
-//! (`GetWebACLForResource`, `DisassociateWebACL`) with `WAFNonexistentItemException`, the
-//! binding being what does not exist for them.**
+//! (`AssociateWebACL`), which is the call that has to RETRIEVE the resource itself, in the
+//! class the KIND of resource is refused in (the catalogue of protected-resource forms
+//! carries it: `WAFNonexistentItemException` for a load balancer ARN that names no load
+//! balancer, `WAFUnavailableEntityException` for the other kinds), and the reads of a binding
+//! this service holds (`GetWebACLForResource`, `DisassociateWebACL`) with
+//! `WAFNonexistentItemException` for every kind, the binding being what does not exist for
+//! them.**
 //!
 //! The existence of a protected resource is the owning service's answer and nobody else's,
 //! so only a cross-service suite can pin this: the web ACL and the binding are WAFv2's
@@ -38,18 +40,18 @@ use crate::query_wire::element;
 
 /// The Region every call below is signed for, and the one the reused EC2/ELBv2 helpers
 /// address — so a resource ARN carries it and WAF asks its owner in it.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The error code and the whole message `WAFNonexistentItemException` carries: a fixed
 /// sentence with no variable part, as recorded from WAF, so the message is the requirement.
-const NONEXISTENT_ITEM: &str = "WAFNonexistentItemException";
-const NONEXISTENT_ITEM_SENTENCE: &str =
+pub(crate) const NONEXISTENT_ITEM: &str = "WAFNonexistentItemException";
+pub(crate) const NONEXISTENT_ITEM_SENTENCE: &str =
     "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
 
-/// The same, for `WAFUnavailableEntityException` — the class the ASSOCIATION answers for a
-/// resource it could not retrieve.
-const UNAVAILABLE_ENTITY: &str = "WAFUnavailableEntityException";
-const UNAVAILABLE_ENTITY_SENTENCE: &str =
+/// The same, for `WAFUnavailableEntityException` — the class the ASSOCIATION answers for an
+/// unresolvable ARN of every kind but a load balancer.
+pub(crate) const UNAVAILABLE_ENTITY: &str = "WAFUnavailableEntityException";
+pub(crate) const UNAVAILABLE_ENTITY_SENTENCE: &str =
     "AWS WAF couldn’t retrieve the resource that you requested. Retry your request.";
 
 /// The Availability Zones the load balancers below are placed across: "specify subnets from
@@ -59,7 +61,7 @@ const ZONES: [&str; 2] = ["us-west-2a", "us-west-2b"];
 /// One emulator carrying the services this rule spans over ONE shared engine: WAFv2, which
 /// holds the web ACL and the bindings, and the three services that own the protected
 /// resources — plus Amazon EC2, whose VPC and subnets a load balancer is placed in.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The suite exercises the services, not SigV4: every call carries a credential scope so
@@ -140,7 +142,7 @@ async fn dispatch(
 }
 
 /// One awsJson1_1 call of the service `signing_name`, answered with its status and body.
-async fn json_rpc(
+pub(crate) async fn json_rpc(
     router: &MultiServiceRouter,
     signing_name: &str,
     target: &str,
@@ -161,7 +163,7 @@ async fn json_rpc(
 }
 
 /// One WAFv2 call, answered with its status and parsed body.
-async fn waf(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+pub(crate) async fn waf(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
     json_rpc(
         router,
         "wafv2",
@@ -172,7 +174,7 @@ async fn waf(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16,
 }
 
 /// One WAFv2 call that has to succeed.
-async fn waf_ok(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
+pub(crate) async fn waf_ok(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
     let (status, parsed) = waf(router, operation, body).await;
     assert_eq!(
         status, 200,
@@ -194,7 +196,7 @@ fn error_code(body: &Value) -> String {
 
 /// A REGIONAL web ACL — the scope a resource that serves its traffic in one Region takes
 /// (`CreateWebACLRequest$Scope`) — answered with its ARN.
-async fn given_web_acl(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn given_web_acl(router: &MultiServiceRouter, name: &str) -> String {
     let created = waf_ok(
         router,
         "CreateWebACL",
@@ -219,7 +221,7 @@ async fn given_web_acl(router: &MultiServiceRouter, name: &str) -> String {
 
 /// An internal Application Load Balancer Elastic Load Balancing really holds, in a VPC of
 /// its own, answered with the ARN that service assigned it.
-async fn given_load_balancer(
+pub(crate) async fn given_load_balancer(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -242,7 +244,7 @@ async fn given_load_balancer(
 }
 
 /// An Amazon Cognito user pool that service really holds, answered with the ARN it assigned.
-async fn given_user_pool(router: &MultiServiceRouter, pool_name: &str) -> String {
+pub(crate) async fn given_user_pool(router: &MultiServiceRouter, pool_name: &str) -> String {
     let (status, created) = json_rpc(
         router,
         "cognito-idp",
@@ -287,7 +289,7 @@ async fn given_graphql_api(router: &MultiServiceRouter, name: &str) -> String {
 /// The ARN is taken apart at its last field, the only one that identifies the resource
 /// (`arn:<partition>:<service>:<region>:<account>:<resource>`), so neither the account nor
 /// the Region below is a value this suite made up: both are the owning service's.
-fn sibling_arn(arn: &str, resource: &str) -> String {
+pub(crate) fn sibling_arn(arn: &str, resource: &str) -> String {
     let (prefix, _) = arn
         .rsplit_once(':')
         .unwrap_or_else(|| panic!("{arn} must be an ARN with a resource field"));
@@ -318,6 +320,9 @@ struct Kind {
     case: &'static str,
     /// The `ResourceType` this kind is listed under (`ResourceType`'s own value set).
     resource_type: &'static str,
+    /// The class the ASSOCIATION refuses an unresolvable ARN of this kind with, which the
+    /// catalogue of protected-resource forms carries per kind.
+    absent_association: &'static str,
     /// A resource of this kind the service that owns it really holds.
     held: String,
     /// An ARN of the same kind, account and Region naming no resource at all.
@@ -326,17 +331,19 @@ struct Kind {
 
 /// Every operation of the association surface that is addressed by a protected resource's
 /// ARN, the request body it takes for one, and the refusal class it answers an ARN whose
-/// owner holds nothing with — the association write beside the two reads, so the classes are
-/// pinned across the surface rather than on one handler.
+/// owner holds nothing with — the association write, in the class `absent_association` names
+/// for this resource KIND, beside the two reads, which report the binding's absence for every
+/// kind alike, so the classes are pinned across the surface rather than on one handler.
 fn addressed_by_resource(
     web_acl_arn: &str,
     resource_arn: &str,
+    absent_association: &'static str,
 ) -> Vec<(&'static str, Value, &'static str)> {
     vec![
         (
             "AssociateWebACL",
             json!({ "ResourceArn": resource_arn, "WebACLArn": web_acl_arn }),
-            UNAVAILABLE_ENTITY,
+            absent_association,
         ),
         (
             "GetWebACLForResource",
@@ -353,7 +360,7 @@ fn addressed_by_resource(
 
 /// The resource ARNs the web ACL `web_acl_arn` is reported as being in front of, of
 /// `resource_type`.
-async fn listed_resources(
+pub(crate) async fn listed_resources(
     router: &MultiServiceRouter,
     web_acl_arn: &str,
     resource_type: &str,
@@ -378,7 +385,7 @@ async fn listed_resources(
 
 /// Assert that `operation` refuses `body` with the class `expected_code` and that class's own
 /// fixed sentence.
-async fn refused_as(
+pub(crate) async fn refused_as(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
@@ -408,8 +415,9 @@ async fn refused_as(
 
 /// Across three kinds of protected resource, each owned by a different service: the resource
 /// its owner holds is bound, and an ARN of the same kind naming no resource is refused by the
-/// association write as a resource WAF could not retrieve and by both reads as a binding that
-/// does not exist — leaving the web ACL in front of exactly the resources that were bound.
+/// association write in the class its KIND carries — the terminal nonexistent-resource one
+/// for a load balancer, the retrieval one for the other two — and by both reads as a binding
+/// that does not exist, leaving the web ACL in front of exactly the resources that were bound.
 #[tokio::test]
 async fn an_arn_no_owning_service_holds_is_refused_across_the_association_surface() {
     let router = emulator();
@@ -426,12 +434,14 @@ async fn an_arn_no_owning_service_holds_is_refused_across_the_association_surfac
         Kind {
             case: "an Application Load Balancer",
             resource_type: "APPLICATION_LOAD_BALANCER",
+            absent_association: NONEXISTENT_ITEM,
             ghost: sibling_arn(&load_balancer, "loadbalancer/app/ghost-alb/0123456789abcdef"),
             held: load_balancer,
         },
         Kind {
             case: "an Amazon Cognito user pool",
             resource_type: "COGNITO_USER_POOL",
+            absent_association: UNAVAILABLE_ENTITY,
             // A pool id of the layout Amazon Cognito mints them in — `<region>_<suffix>`,
             // which is also what `DescribeUserPool$UserPoolId` accepts — naming no pool.
             ghost: sibling_arn(&user_pool, &format!("userpool/{REGION}_ghostPool1")),
@@ -440,6 +450,7 @@ async fn an_arn_no_owning_service_holds_is_refused_across_the_association_surfac
         Kind {
             case: "an AppSync GraphQL API",
             resource_type: "APPSYNC",
+            absent_association: UNAVAILABLE_ENTITY,
             // An API id of the 26-character layout AppSync mints them in, naming no API.
             ghost: sibling_arn(&graphql_api, "apis/ghostapizzzzzzzzzzzzzzzzzz"),
             held: graphql_api,
@@ -483,7 +494,9 @@ async fn an_arn_no_owning_service_holds_is_refused_across_the_association_surfac
 
         // The ghost ARN: every operation addressed by a protected resource's ARN refuses it,
         // each in the class its own standpoint calls for.
-        for (operation, body, expected) in addressed_by_resource(&web_acl, &kind.ghost) {
+        for (operation, body, expected) in
+            addressed_by_resource(&web_acl, &kind.ghost, kind.absent_association)
+        {
             refused_as(&router, case, operation, body, expected).await;
         }
 
@@ -500,8 +513,8 @@ async fn an_arn_no_owning_service_holds_is_refused_across_the_association_surfac
 }
 
 /// Which identifier of the ARN names nothing does not change the answer: a load balancer ARN
-/// with an unused name, an unused id, or both is refused by the association as a resource WAF
-/// could not retrieve, and the load balancer that really exists keeps its binding across every
+/// with an unused name, an unused id, or both is refused by the association as a resource that
+/// does not exist, and the load balancer that really exists keeps its binding across every
 /// refusal.
 #[tokio::test]
 async fn any_unused_identifier_in_a_load_balancer_arn_is_refused_the_same_way() {
@@ -538,7 +551,7 @@ async fn any_unused_identifier_in_a_load_balancer_arn_is_refused_the_same_way() 
             row,
             "AssociateWebACL",
             json!({ "ResourceArn": &ghost, "WebACLArn": &web_acl }),
-            UNAVAILABLE_ENTITY,
+            NONEXISTENT_ITEM,
         )
         .await;
         // The refusal changed nothing: the binding the held load balancer carries is still
