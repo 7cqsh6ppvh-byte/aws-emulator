@@ -27,8 +27,8 @@
 use serde_json::{json, Value};
 
 use crate::road_graph_metrics::{
-    between_roads, on_a_carriageway_line, on_a_road, on_a_road_line, runs_along_one_road, POSITION_PRECISION,
-    ROAD_SPACING_DEG,
+    between_roads, on_a_carriageway_line, on_a_published_carriageway_line, on_a_road,
+    on_a_road_line, runs_along_one_published_road, POSITION_PRECISION, ROAD_SPACING_DEG,
 };
 use crate::routing::{
     great_circle_m, int, position, post, routes_service, MATRIX, OPTIMIZE, ROUTES, SNAP,
@@ -786,7 +786,8 @@ async fn a_match_is_scored_on_the_match_and_not_on_the_requested_radius() {
     // The meridian road nearest longitude -123.0945 is a street, so a point a metre east of
     // its carriageway sits at a crossing of two roads a car may travel. WHICH of the two
     // carried it is not what this value reports: the point lies on the network either way, so
-    // the match is as certain as any other on-road match.
+    // the match is as certain as any other on-road match — to the hundredth the score is
+    // published to.
     let at_a_crossing = confidence_of(
         &router,
         "at a crossing",
@@ -795,7 +796,7 @@ async fn a_match_is_scored_on_the_match_and_not_on_the_requested_radius() {
     )
     .await;
     assert!(
-        at_a_crossing > 0.9,
+        at_a_crossing >= 0.9,
         "a point at a crossing of two roads lies on the network whichever of them carried it, so \
          its match is certain, got {at_a_crossing} against {certain} for a point on one road"
     );
@@ -897,16 +898,17 @@ async fn the_snapped_geometry_runs_along_the_roads_the_trace_matched() {
         );
         for vertex in &line {
             assert!(
-                vertex.iter().copied().any(on_a_carriageway_line),
+                vertex.iter().copied().any(on_a_published_carriageway_line),
                 "case {case:?}: every vertex of the line is on a road of the network, got {vertex:?}"
             );
         }
         // One road of this network runs at a constant longitude or at a constant latitude,
-        // give or take the bow its carriageway runs with between its junctions, so a segment
-        // that follows one road holds one coordinate and moves the other.
+        // give or take the bow its carriageway runs with between its junctions and the grid
+        // this answer publishes a position on, so a segment that follows one road holds one
+        // coordinate and moves the other.
         for pair in line.windows(2) {
             assert!(
-                runs_along_one_road(pair[0], pair[1]),
+                runs_along_one_published_road(pair[0], pair[1]),
                 "case {case:?}: every segment of the line follows one road, so it moves in one \
                  coordinate only, got {pair:?}"
             );

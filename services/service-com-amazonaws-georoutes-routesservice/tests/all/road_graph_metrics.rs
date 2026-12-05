@@ -127,6 +127,15 @@ pub(crate) fn runs_along_one_road(from: [f64; 2], to: [f64; 2]) -> bool {
     (0..2).any(|axis| (from[axis] - to[axis]).abs() <= CARRIAGEWAY_BOW_DEG)
 }
 
+/// Whether the step from `from` to `to` runs ALONG one road of the network, as a road-snap
+/// answer PUBLISHES the two: [`runs_along_one_road`] widened by the grid the answer is
+/// published on, which can move each of the two coordinates across the road by half a step.
+pub(crate) fn runs_along_one_published_road(from: [f64; 2], to: [f64; 2]) -> bool {
+    (0..2).any(|axis| {
+        (from[axis] - to[axis]).abs() <= CARRIAGEWAY_BOW_DEG + PUBLISHED_SNAP_STEP_DEG
+    })
+}
+
 /// Posted speeds of the classes of road the network carries, in km/h, as `src/state.rs`
 /// holds them (`MOTORWAY_SPEED_KPH`, `TRUNK_SPEED_KPH`, `STREET_SPEED_KPH`,
 /// `FOOTPATH_SPEED_KPH`).
@@ -147,6 +156,45 @@ pub(crate) const POSITION_PRECISION: i32 = 7;
 /// position matched onto a road, a vertex of a road's shape — is carried to a millionth of a
 /// degree, about a tenth of a metre.
 pub(crate) const POLYLINE_PRECISION: i32 = 6;
+
+/// Decimal digits a ROAD-SNAP match is PUBLISHED to, as `src/state.rs` holds it
+/// (`SNAP_POSITION_PRECISION`): `SnapToRoads` reports each snapped trace point and each
+/// vertex of its snapped geometry to a hundred-thousandth of a degree, a grid of its own and
+/// coarser than the [`POSITION_PRECISION`] a routed place is reported on.
+pub(crate) const SNAP_POSITION_PRECISION: i32 = 5;
+
+/// Decimal places a match CONFIDENCE is published to, as `src/state.rs` holds it
+/// (`SNAP_CONFIDENCE_PRECISION`): `SnapToRoads` reports a match score to a hundredth.
+pub(crate) const SNAP_CONFIDENCE_PRECISION: i32 = 2;
+
+/// One step of the grid a road-snap match is published on, in degrees.
+pub(crate) const PUBLISHED_SNAP_STEP_DEG: f64 = 1e-5;
+
+/// The widest, in degrees, a published coordinate lies from the point of the carriageway it
+/// was read off: half a step of the grid it is published on.
+pub(crate) const PUBLISHED_SNAP_SLACK_DEG: f64 = PUBLISHED_SNAP_STEP_DEG / 2.0;
+
+/// One step of that grid in METRES, measured in latitude, where a degree is longest: the
+/// widest two published coordinates of one place can differ by.
+pub(crate) const PUBLISHED_SNAP_STEP_M: f64 = PUBLISHED_SNAP_STEP_DEG * METRES_PER_DEGREE_LAT;
+
+/// The widest, in metres, a published position lies from the point of the carriageway it was
+/// read off: half a step in each axis.
+pub(crate) const PUBLISHED_SNAP_SLACK_M: f64 = PUBLISHED_SNAP_STEP_M / 2.0 * std::f64::consts::SQRT_2;
+
+/// Whether `coordinate`, as a road-snap answer PUBLISHES it, is a coordinate of a CARRIAGEWAY
+/// of the network: [`on_a_carriageway_line`] widened by the grid the answer is published on
+/// ([`PUBLISHED_SNAP_SLACK_DEG`]), which is the most the publication can have moved it.
+pub(crate) fn on_a_published_carriageway_line(coordinate: f64) -> bool {
+    (coordinate - on_a_road(coordinate)).abs() <= CARRIAGEWAY_BOW_DEG + PUBLISHED_SNAP_SLACK_DEG
+}
+
+/// Whether `coordinate`, as a road-snap answer PUBLISHES it, is the GRID LINE of a road of
+/// the network: [`on_a_road_line`] widened by that same grid. A junction of the network is
+/// published as the nearest point of the grid to it, which is within half a step of the line.
+pub(crate) fn on_a_published_road_line(coordinate: f64) -> bool {
+    (coordinate - on_a_road(coordinate)).abs() <= PUBLISHED_SNAP_SLACK_DEG
+}
 
 /// Every [`FOOTPATH_EVERY`]th meridian road the numbered classes leave over is a footpath,
 /// as `src/state.rs` holds it (`FOOTPATH_EVERY`): pedestrians only, so no vehicle of this

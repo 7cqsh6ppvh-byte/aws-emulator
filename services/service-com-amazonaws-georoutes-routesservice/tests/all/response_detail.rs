@@ -25,12 +25,19 @@
 
 use serde_json::{json, Value};
 
-use crate::road_graph_metrics::{between_roads, on_a_carriageway_line, on_a_road};
+use crate::road_graph_metrics::{between_roads, on_a_carriageway_line, on_a_road, PUBLISHED_SNAP_SLACK_DEG};
 use crate::routing::{great_circle_m, int, position, post, routes_service, ROUTES, SNAP};
 
 /// Tolerance, in degrees, for reading a coordinate as sitting on a road of the network — the
 /// `POSITION_EPSILON` of `src/state.rs`, below which two positions are the same place.
 const GRID_EPSILON_DEG: f64 = 1e-7;
+
+/// Tolerance, in degrees, for reading a leg's `Place.Position` as the same match
+/// `SnapToRoads` reports: the leg's member is published on the grid this API expresses a
+/// position on and the snapped trace point on the coarser grid that operation publishes a
+/// match to ([`PUBLISHED_SNAP_SLACK_DEG`]), so one place read through the two differs by at
+/// most that.
+const SNAP_AGREEMENT_EPSILON_DEG: f64 = GRID_EPSILON_DEG + PUBLISHED_SNAP_SLACK_DEG;
 
 /// Whether `position` lies on a road of the network: a meridian road fixes its longitude and
 /// a parallel road its latitude, so one of its two coordinates is a coordinate of that
@@ -169,8 +176,8 @@ async fn the_places_of_a_leg_report_the_submitted_position_and_its_match() {
                 "case {case:?}: OriginalPosition is the position provided in the request, un-rounded, got {original:?}"
             );
             assert!(
-                (reported[0] - matched[0]).abs() <= GRID_EPSILON_DEG
-                    && (reported[1] - matched[1]).abs() <= GRID_EPSILON_DEG,
+                (reported[0] - matched[0]).abs() <= SNAP_AGREEMENT_EPSILON_DEG
+                    && (reported[1] - matched[1]).abs() <= SNAP_AGREEMENT_EPSILON_DEG,
                 "case {case:?}: Position must be the position matched onto the road network, \
                  which SnapToRoads reports as {matched:?}, got {reported:?}"
             );

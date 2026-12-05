@@ -54,10 +54,12 @@ use serde_json::{json, Value};
 // `all/road_graph_metrics.rs` keeps of `src/state.rs`, read from there rather than kept a
 // second time here.
 use crate::road_graph_metrics::{
-    at_the_networks_precision, between_roads, on_a_carriageway_line, on_a_road, on_a_road_line,
+    at_the_networks_precision, between_roads, on_a_carriageway_line,
+    on_a_published_carriageway_line, on_a_published_road_line, on_a_road, on_a_road_line,
     runs_along_one_road, BLOCK_M, CARRIAGEWAY_BOW_M, CARRIAGEWAY_VERTICES_PER_BLOCK, KPH_TO_MPS,
-    MAX_SHAPE_POINTS, METRES_PER_DEGREE_LAT, POSITION_PRECISION, ROAD_SPACING_DEG,
-    STREET_SPEED_KPH,
+    MAX_SHAPE_POINTS, METRES_PER_DEGREE_LAT, POSITION_PRECISION, PUBLISHED_SNAP_SLACK_DEG,
+    PUBLISHED_SNAP_SLACK_M, PUBLISHED_SNAP_STEP_DEG, PUBLISHED_SNAP_STEP_M, ROAD_SPACING_DEG,
+    SNAP_CONFIDENCE_PRECISION, SNAP_POSITION_PRECISION, STREET_SPEED_KPH,
 };
 use crate::routing::{
     decode_flexible_polyline, great_circle_m, int, position, post, routes_service, ISOLINES, MATRIX,
@@ -540,8 +542,10 @@ async fn a_match_is_scored_by_how_far_the_point_moved_wherever_it_is() {
                 by_offset.push((moved, confidence));
             }
             let (on_road_offset, certain) = by_offset[0];
+            // The point lies ON the carriageway, so the match left it where it was and only
+            // the grid the answer is published on moved it at all.
             assert!(
-                on_road_offset < 0.2 && certain >= 0.999,
+                on_road_offset < PUBLISHED_SNAP_SLACK_M && certain >= 0.999,
                 "case {case:?}: a point on a road was observed where the road is, so its match is \
                  certain, got {certain} for a match that moved it {on_road_offset:.3} m"
             );
@@ -625,8 +629,10 @@ async fn within_one_trace_the_point_nearer_its_road_is_the_more_certain_match() 
             }
 
             let (on_road_offset, certain) = scored[0];
+            // The point lies ON the carriageway, so the match left it where it was and only
+            // the grid the answer is published on moved it at all.
             assert!(
-                on_road_offset < 0.2 && certain >= 0.999,
+                on_road_offset < PUBLISHED_SNAP_SLACK_M && certain >= 0.999,
                 "case {case:?}: the point on the carriageway was observed where the road is, so \
                  its match is certain, got {certain} for a match that moved it \
                  {on_road_offset:.3} m"
@@ -1165,7 +1171,7 @@ async fn a_resolved_position_keeps_the_digits_of_the_coordinate_the_match_did_no
     ];
 
     for (case, submitted) in cases {
-        for (member, resolved) in resolved_positions(&router, submitted, case).await {
+        for (member, resolved, slack_deg) in resolved_positions(&router, submitted, case).await {
             let case = &format!("{case} / {member}");
             for coordinate in resolved {
                 assert_eq!(
@@ -1186,15 +1192,31 @@ async fn a_resolved_position_keeps_the_digits_of_the_coordinate_the_match_did_no
             );
             // One axis runs ACROSS the matched road and lands on its carriageway; the other
             // runs along the road, and the carriageway's own slope moves the point along it
-            // too — so neither axis is the submitted coordinate re-emitted, at this API's
+            // too — so the point is not the submitted position re-emitted, at this API's
             // precision or at the coarser one the geometry is encoded at.
-            for axis in 0..2 {
-                for (grid, quantized) in [
-                    ("this API's", at_the_apis_precision(submitted[axis])),
-                    ("the network's geometry", at_the_networks_precision(submitted[axis])),
-                ] {
+            //
+            // A member published on a grid COARSER than the decimals the caller wrote can
+            // land the coordinate it moved ALONG the road back on the submitted one, which is
+            // a step of its own grid and not an echo: for such a member the POINT is what
+            // must differ, and the axis that ran across the road is what differs. For a
+            // member published on this API's own grid neither axis may be the submitted one.
+            for (grid, quantize) in [
+                ("this API's", at_the_apis_precision as fn(f64) -> f64),
+                ("the network's geometry", at_the_networks_precision),
+            ] {
+                let quantized = [quantize(submitted[0]), quantize(submitted[1])];
+                if slack_deg > 0.0 {
                     assert_ne!(
-                        resolved[axis], quantized,
+                        resolved, quantized,
+                        "case {case:?}: a match lands the point on the carriageway, which runs \
+                         at an angle to the grid, so the point is not the submitted one at \
+                         {grid} precision, got {resolved:?} for {submitted:?}"
+                    );
+                    continue;
+                }
+                for axis in 0..2 {
+                    assert_ne!(
+                        resolved[axis], quantized[axis],
                         "case {case:?}: a match lands the point on the carriageway, which runs \
                          at an angle to the grid, so the coordinate at axis {axis} is not the \
                          submitted one at {grid} precision, got {resolved:?} for {submitted:?}"
@@ -1213,11 +1235,17 @@ async fn a_resolved_position_keeps_the_digits_of_the_coordinate_the_match_did_no
 /// Every position this service reports as the one it RESOLVED for `submitted`: a trace
 /// point's `SnappedPosition`, a leg's departure `Place.Position`, and the `SnappedOrigin` an
 /// isoline was measured from.
+///
+/// Each comes with the SLACK its own member is published with, in degrees: a routed place and
+/// an isoline anchor are reported on the grid this API expresses a position on, and a road
+/// snap on the coarser grid that operation publishes a match to
+/// ([`PUBLISHED_SNAP_SLACK_DEG`]). It is the member's own grid and not the network's, so a
+/// reader of this helper holds every member to the precision it reports in.
 async fn resolved_positions(
     router: &smithy_server_runtime::MultiServiceRouter,
     submitted: [f64; 2],
     case: &str,
-) -> Vec<(&'static str, [f64; 2])> {
+) -> Vec<(&'static str, [f64; 2], f64)> {
     // A second place a few hundred metres off, for the requests that need two.
     let other = [submitted[0] + 0.004, submitted[1] + 0.004];
 
@@ -1254,9 +1282,17 @@ async fn resolved_positions(
     let anchor = position(&isoline["SnappedOrigin"], case);
 
     vec![
-        ("SnappedTracePoints[0].SnappedPosition", snapped_position),
-        ("Legs[0].VehicleLegDetails.Departure.Place.Position", place),
-        ("SnappedOrigin", anchor),
+        (
+            "SnappedTracePoints[0].SnappedPosition",
+            snapped_position,
+            PUBLISHED_SNAP_SLACK_DEG,
+        ),
+        (
+            "Legs[0].VehicleLegDetails.Departure.Place.Position",
+            place,
+            0.0,
+        ),
+        ("SnappedOrigin", anchor, 0.0),
     ]
 }
 
@@ -1450,21 +1486,43 @@ async fn a_resolved_position_lies_on_a_carriageway_and_on_no_lattice_of_the_grid
             );
         }
         let resolved = resolved_positions(&router, submitted, case).await;
-        let first = resolved
-            .first()
-            .map(|(_, position)| *position)
+        // The reference is a member published on this API's own grid: it carries the point the
+        // network resolved with every digit this API expresses, so it is what the members
+        // published on a coarser grid of their own are held against.
+        let (reference_member, reference) = resolved
+            .iter()
+            .find(|(_, _, slack_deg)| *slack_deg == 0.0)
+            .map(|(member, position, _)| (*member, *position))
             .unwrap_or_else(|| panic!("case {case:?}: a resolved position is reported"));
-        for (member, resolved) in &resolved {
+        for (member, resolved, slack_deg) in &resolved {
             let case = &format!("{case} / {member}");
-            let resolved = *resolved;
-            for axis in 0..2 {
-                let moved_deg = (resolved[axis] - submitted[axis]).abs();
+            let (resolved, slack_deg) = (*resolved, *slack_deg);
+            // The match lands on a carriageway, which runs at an angle to the grid, so it
+            // moves the point across onto the road AND along it. A member published on a grid
+            // coarser than the decimals the caller wrote can land the coordinate it moved
+            // along the road back on the submitted one — a step of its own grid, not an echo —
+            // so what it must show is that the point moved further than that grid can account
+            // for; a member published on this API's grid shows it in both coordinates.
+            if slack_deg > 0.0 {
+                let moved_m = great_circle_m(submitted, resolved);
                 assert!(
-                    moved_deg > 1e-7,
-                    "case {case:?}: the match lands on a carriageway, which runs at an angle to \
-                     the grid, so the coordinate at axis {axis} is not the submitted one, got \
-                     {resolved:?} for {submitted:?}"
+                    moved_m > PUBLISHED_SNAP_SLACK_M,
+                    "case {case:?}: the match lands on a carriageway, so it moved the point \
+                     further than the grid it is published on accounts for, got {moved_m:.3} m \
+                     to {resolved:?} for {submitted:?}"
                 );
+            } else {
+                for axis in 0..2 {
+                    let moved_deg = (resolved[axis] - submitted[axis]).abs();
+                    assert!(
+                        moved_deg > 1e-7,
+                        "case {case:?}: the match lands on a carriageway, which runs at an angle \
+                         to the grid, so the coordinate at axis {axis} is not the submitted one, \
+                         got {resolved:?} for {submitted:?}"
+                    );
+                }
+            }
+            for axis in 0..2 {
                 assert!(
                     !on_a_road_line(resolved[axis]),
                     "case {case:?}: the coordinate at axis {axis} is read off the carriageway \
@@ -1478,26 +1536,27 @@ async fn a_resolved_position_lies_on_a_carriageway_and_on_no_lattice_of_the_grid
                  coordinates is a coordinate of that road's carriageway, got {resolved:?}"
             );
             // Every operation resolved the position against the one network, so every member
-            // reports the same point, down to the last digit this API carries.
+            // reports the same point — to the last digit this API carries where the member
+            // publishes it, and to the member's own grid where it publishes a coarser one.
             for axis in 0..2 {
                 assert!(
-                    (resolved[axis] - first[axis]).abs() <= 1e-7,
+                    (resolved[axis] - reference[axis]).abs() <= 1e-7 + slack_deg,
                     "case {case:?}: every member reports the point this one network resolved, \
-                     {first:?}, got {resolved:?}"
+                     which {reference_member} reports as {reference:?}, got {resolved:?}"
                 );
             }
         }
 
         // Submitted back, the resolved point is already on the carriageway: the match reports
         // it where it is.
-        for (member, again) in resolved_positions(&router, first, case).await {
+        for (member, again, slack_deg) in resolved_positions(&router, reference, case).await {
             let case = &format!("{case} / {member} re-submitted");
             for axis in 0..2 {
                 assert!(
-                    (again[axis] - first[axis]).abs() <= 1e-7,
-                    "case {case:?}: {first:?} is a point of a carriageway, so submitting it is \
-                     submitting a position already on a road and the match leaves it there, got \
-                     {again:?}"
+                    (again[axis] - reference[axis]).abs() <= 1e-7 + slack_deg,
+                    "case {case:?}: {reference:?} is a point of a carriageway, so submitting it \
+                     is submitting a position already on a road and the match leaves it there, \
+                     got {again:?}"
                 );
             }
         }
@@ -1670,8 +1729,9 @@ async fn a_reported_line_carries_the_alignment_of_the_road_it_follows() {
     let router = routes_service();
     // The alignment vertices of a road sit a quarter of a block apart, and a block is at most
     // BLOCK_M on the ground; the slack is the tenth of a metre the geometry's own
-    // precision carries.
-    let widest_step_m = BLOCK_M / CARRIAGEWAY_VERTICES_PER_BLOCK + 0.5;
+    // precision carries, plus the step of the grid this answer publishes a position on, which
+    // can move the two ends of one step apart by half of it each.
+    let widest_step_m = BLOCK_M / CARRIAGEWAY_VERTICES_PER_BLOCK + 0.5 + PUBLISHED_SNAP_STEP_M;
 
     for (case, first, last, blocks) in alignment_cases() {
         let (status, snap, _) = post(
@@ -1746,7 +1806,8 @@ async fn a_reported_line_carries_the_alignment_of_the_road_it_follows() {
             );
         }
         // How far the line bends off the road's grid line: the span of the coordinate ACROSS
-        // the road, which is the axis the line varies least in.
+        // the road, which is the axis the line varies least in. The line is published on a
+        // grid of its own, so the span comes back as a whole number of its steps.
         let span_m = |axis: usize| {
             let (low, high) = line.iter().fold((f64::MAX, f64::MIN), |(low, high), vertex| {
                 (low.min(vertex[axis]), high.max(vertex[axis]))
@@ -1757,7 +1818,10 @@ async fn a_reported_line_carries_the_alignment_of_the_road_it_follows() {
             great_circle_m(from, to)
         };
         let bend_m = span_m(0).min(span_m(1));
-        let (least_bend, most_bend) = (CARRIAGEWAY_BOW_M - 0.3, 2.0 * CARRIAGEWAY_BOW_M + 0.3);
+        let (least_bend, most_bend) = (
+            CARRIAGEWAY_BOW_M - 0.3 - PUBLISHED_SNAP_STEP_M,
+            2.0 * CARRIAGEWAY_BOW_M + 0.3 + PUBLISHED_SNAP_STEP_M,
+        );
         assert!(
             (least_bend..=most_bend).contains(&bend_m),
             "case {case:?}: the line follows a carriageway that bows {CARRIAGEWAY_BOW_M} m off \
@@ -1875,7 +1939,7 @@ async fn a_stretch_too_long_for_its_whole_alignment_is_reported_on_its_junctions
         // its own.
         for (index, vertex) in line[1..line.len() - 1].iter().enumerate() {
             assert!(
-                on_a_road_line(vertex[0]) && on_a_road_line(vertex[1]),
+                on_a_published_road_line(vertex[0]) && on_a_published_road_line(vertex[1]),
                 "case {case:?}: vertex {index} of a thinned line is a junction of the network, so \
                  both of its coordinates are road lines, got {vertex:?}"
             );
@@ -1897,3 +1961,249 @@ async fn a_stretch_too_long_for_its_whole_alignment_is_reported_on_its_junctions
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The grid a road snap is PUBLISHED on
+// ---------------------------------------------------------------------------
+
+/// Whether `value` is a whole number of the units a road-snap answer publishes a coordinate
+/// in ([`SNAP_POSITION_PRECISION`] decimal places): rounding it to that grid leaves it
+/// unchanged.
+fn on_the_published_snap_grid(value: f64) -> bool {
+    let scale = 10_f64.powi(SNAP_POSITION_PRECISION);
+    (value * scale).round() / scale == value
+}
+
+/// Whether `confidence` is a whole number of the units a match score is published in
+/// ([`SNAP_CONFIDENCE_PRECISION`] decimal places).
+fn on_the_published_confidence_grid(confidence: f64) -> bool {
+    let scale = 10_f64.powi(SNAP_CONFIDENCE_PRECISION);
+    (confidence * scale).round() / scale == confidence
+}
+
+/// Every number a road snap REPORTS is published on the grid the matcher publishes it on: a
+/// position to [`SNAP_POSITION_PRECISION`] decimal places of a degree — each snapped trace
+/// point and every vertex of the snapped geometry, in either format — and a match score to
+/// [`SNAP_CONFIDENCE_PRECISION`].
+///
+/// A match is the matcher's reading of where on the network an observed fix was made, and
+/// that reading is published on a grid of its own: it is not the arithmetic that located the
+/// point carried out to the last digit it happens to have. The grid belongs to THIS
+/// operation, so the two things it does not touch are checked in the same rows — the echo of
+/// the caller's own coordinate, which keeps every digit it was written with, and a routed
+/// place for the same position, which is published on the finer grid a `Position` member
+/// carries.
+///
+/// Rows span how many decimals the caller wrote (three to seven, and more than any grid
+/// here), the place and the hemisphere, the travel mode — which decides which roads are
+/// candidates — the radius the request allowed, how long the trace is, and which geometry
+/// format it asked for.
+#[tokio::test]
+async fn every_number_a_road_snap_reports_is_published_on_the_grid_of_its_own() {
+    let router = routes_service();
+    // name, the first position of the trace, the travel mode, the snap radius (0 leaves the
+    // documented default), the number of trace points, the geometry format.
+    type SnapCase = (&'static str, [f64; 2], &'static str, i64, usize, &'static str);
+    let cases: [SnapCase; 8] = [
+        ("three decimals, Vancouver, car, default radius", [-123.101, 49.282], "Car", 0, 2, "FlexiblePolyline"),
+        ("four decimals, Seattle, car, 50 m", [-122.3421, 47.6097], "Car", 50, 3, "FlexiblePolyline"),
+        ("five decimals, Seattle, truck, 300 m", [-122.342_15, 47.609_75], "Truck", 300, 4, "Simple"),
+        ("six decimals, Vancouver, pedestrian, 300 m", [-123.101_301, 49.282_101], "Pedestrian", 300, 2, "FlexiblePolyline"),
+        ("seven decimals, Sydney, car, 10 km", [151.209_931_7, -33.869_431_9], "Car", 10_000, 5, "FlexiblePolyline"),
+        ("seven decimals, Sydney, scooter, default radius", [151.209_931_7, -33.869_431_9], "Scooter", 0, 2, "Simple"),
+        ("more decimals than any grid here, Paris, car", [2.294_931_749, 48.858_431_749], "Car", 300, 3, "FlexiblePolyline"),
+        ("a position on a carriageway, Seattle, car", [on_a_road(-122.3421), on_a_road(47.6097)], "Car", 300, 2, "FlexiblePolyline"),
+    ];
+
+    for (case, first, mode, radius, count, format) in cases {
+        // The trace walks away from the first point by a fraction of the grid spacing per
+        // step, so its points are matched onto several roads of the network rather than all
+        // onto one.
+        let trace: Vec<[f64; 2]> = (0..count)
+            .map(|step| {
+                [
+                    first[0] + step as f64 * 1.7 * ROAD_SPACING_DEG,
+                    first[1] + step as f64 * 1.3 * ROAD_SPACING_DEG,
+                ]
+            })
+            .collect();
+        let snapped = snap_trace(&router, &trace, mode, radius, format, case).await;
+
+        let points = snapped["SnappedTracePoints"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: SnappedTracePoints is required, got {snapped:?}"))
+            .clone();
+        assert_eq!(
+            points.len(),
+            trace.len(),
+            "case {case:?}: one snapped point per trace point, got {points:?}"
+        );
+        // (how far the match moved the point, the score it was published with).
+        let mut scored: Vec<(f64, f64)> = Vec::new();
+        for (index, point) in points.iter().enumerate() {
+            let case = &format!("{case} / point {index}");
+            let published = position(&point["SnappedPosition"], case);
+            for coordinate in published {
+                assert!(
+                    on_the_published_snap_grid(coordinate),
+                    "case {case:?}: a snapped position is published to \
+                     {SNAP_POSITION_PRECISION} decimal places, so {coordinate} is a whole \
+                     number of them, got {published:?}"
+                );
+            }
+            assert!(
+                published.iter().copied().any(on_a_published_carriageway_line),
+                "case {case:?}: the published point is the matched point on the grid it is \
+                 published on, so one of its coordinates is a coordinate of the carriageway it \
+                 was matched onto, got {published:?}"
+            );
+            // The echo of the caller's own coordinate is not the matcher's reading and is not
+            // put on the matcher's grid: it carries every digit it was written with.
+            assert_eq!(
+                position(&point["OriginalPosition"], case),
+                trace[index],
+                "case {case:?}: OriginalPosition is the submitted position, verbatim, got {point:?}"
+            );
+            let confidence = point["Confidence"]
+                .as_f64()
+                .unwrap_or_else(|| panic!("case {case:?}: Confidence is required, got {point:?}"));
+            assert!(
+                (0.0..=1.0).contains(&confidence),
+                "case {case:?}: Confidence is in 0..1, got {confidence}"
+            );
+            assert!(
+                on_the_published_confidence_grid(confidence),
+                "case {case:?}: a match score is published to {SNAP_CONFIDENCE_PRECISION} \
+                 decimal places, so {confidence} is a whole number of them"
+            );
+            scored.push((great_circle_m(trace[index], published), confidence));
+        }
+
+        // The grid does not collapse the matches of one trace into one score: the rows walk
+        // across the network, so the matches differ in quality and the published scores differ
+        // with them. A score published on a grid still tells a client's threshold which
+        // matches to keep.
+        let distinct: std::collections::BTreeSet<i64> = scored
+            .iter()
+            .map(|(_, confidence)| (confidence * 1_000.0).round() as i64)
+            .collect();
+        assert!(
+            distinct.len() > 1 || scored.len() == 1,
+            "case {case:?}: the points of the trace lie differently against the network, so \
+             their published scores are not one value repeated, got {scored:?}"
+        );
+
+        // The geometry is published on the same grid as the points it runs through, in either
+        // format the request may ask for.
+        for vertex in published_geometry_vertices(&snapped, format, case) {
+            for coordinate in vertex {
+                assert!(
+                    on_the_published_snap_grid(coordinate),
+                    "case {case:?}: a vertex of the snapped geometry is published to \
+                     {SNAP_POSITION_PRECISION} decimal places, so {coordinate} is a whole \
+                     number of them, got {vertex:?}"
+                );
+            }
+            assert!(
+                vertex.iter().copied().any(on_a_published_carriageway_line),
+                "case {case:?}: every vertex of the snapped geometry is a point of a road of \
+                 the network, got {vertex:?}"
+            );
+        }
+
+        // Published, a snapped point is a point the matcher takes back: submitted again it is
+        // on the carriageway it names, so it is matched there and published at the same place
+        // the grid can express — within one step of it, which is the whole of what the grid
+        // distinguishes.
+        let first_published = position(&points[0]["SnappedPosition"], case);
+        let again = snap_trace(
+            &router,
+            &[first_published, trace[trace.len() - 1]],
+            mode,
+            radius,
+            format,
+            case,
+        )
+        .await;
+        let republished = position(&again["SnappedTracePoints"][0]["SnappedPosition"], case);
+        for axis in 0..2 {
+            assert!(
+                (republished[axis] - first_published[axis]).abs() <= PUBLISHED_SNAP_STEP_DEG + 1e-9,
+                "case {case:?}: {first_published:?} is a published match, so submitting it back \
+                 publishes the same place the grid can express, got {republished:?}"
+            );
+        }
+
+        // The grid is THIS operation's: the place a route resolves for the same position is
+        // published on the finer grid a `Position` member carries, so it does not land on the
+        // matcher's grid in both coordinates.
+        let (status, route, _) = post(
+            &router,
+            ROUTES,
+            &json!({
+                "Origin": trace[0],
+                "Destination": trace[trace.len() - 1],
+                "TravelMode": mode,
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {route:?}");
+        let leg = &route["Routes"][0]["Legs"][0];
+        let details = ["VehicleLegDetails", "PedestrianLegDetails"]
+            .into_iter()
+            .find(|member| leg[*member].is_object())
+            .unwrap_or_else(|| panic!("case {case:?}: the leg carries no details of its type: {leg:?}"));
+        let place = position(&leg[details]["Departure"]["Place"]["Position"], case);
+        assert!(
+            !place.iter().copied().all(on_the_published_snap_grid),
+            "case {case:?}: a routed place is published on the grid this API expresses a \
+             position on and not on the coarser one a road snap publishes to, got {place:?}"
+        );
+    }
+}
+
+/// One `SnapToRoads` answer for `trace`.
+async fn snap_trace(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    trace: &[[f64; 2]],
+    mode: &str,
+    radius: i64,
+    format: &str,
+    case: &str,
+) -> Value {
+    let mut body = json!({
+        "TracePoints": trace.iter().map(|point| json!({ "Position": point })).collect::<Vec<Value>>(),
+        "TravelMode": mode,
+        "SnappedGeometryFormat": format,
+    });
+    if radius > 0 {
+        body["SnapRadius"] = json!(radius);
+    }
+    let (status, answer, _) = post(router, SNAP, &body).await;
+    assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+    answer
+}
+
+/// The vertices of the snapped geometry of `answer`, read out of whichever format it carries:
+/// the `LineString` as it stands, and the `Polyline` through the independent decoder in
+/// `all/routing.rs`.
+fn published_geometry_vertices(answer: &Value, format: &str, case: &str) -> Vec<[f64; 2]> {
+    let geometry = &answer["SnappedGeometry"];
+    if format == "Simple" {
+        return geometry["LineString"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: the snapped line string is required, got {answer:?}"))
+            .iter()
+            .map(|vertex| position(vertex, case))
+            .collect();
+    }
+    let encoded = geometry["Polyline"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the snapped polyline is required, got {answer:?}"));
+    decode_flexible_polyline(encoded)
+        .unwrap_or_else(|| panic!("case {case:?}: the polyline must decode, got {encoded:?}"))
+        .into_iter()
+        .map(|(latitude, longitude)| [longitude, latitude])
+        .collect()
+}
+

@@ -1925,16 +1925,56 @@ pub fn at_api_precision(position: Position) -> Position {
     round_to_digits(position, POSITION_PRECISION)
 }
 
+/// Decimal digits of a coordinate the ROAD-SNAP matcher PUBLISHES, in degrees: a map match
+/// is reported to a hundred-thousandth of a degree — about a metre of ground.
+///
+/// A match is not a position the caller can ask for to any depth: it is the matcher's reading
+/// of where on the network an observed fix was made, and that reading is published on a grid
+/// of its own, coarser than the one a routed place is reported on ([`POSITION_PRECISION`]).
+/// Recorded behavior shows the grid: every coordinate of a snapped trace point and every
+/// vertex of the snapped geometry a `SnapToRoads` answer carries is a whole number of these
+/// units — the geometry's own encoding carries a finer step and uses none of it — while a
+/// leg's `Place.Position` in the same corpus carries the finer grid.
+pub const SNAP_POSITION_PRECISION: u32 = 5;
+
+/// Decimal places a match CONFIDENCE is published to: a hundredth.
+///
+/// `Confidence` is a reading of how good a match is, published on a grid of hundredths like
+/// the position beside it rather than with every digit of the arithmetic that scored it —
+/// recorded behavior carries no finer step on it. A client thresholds on the published
+/// value, so the grid is part of the contract: two matches the matcher cannot tell apart to
+/// a hundredth are published as equally good.
+pub const SNAP_CONFIDENCE_PRECISION: u32 = 2;
+
+/// `position` at the precision the road-snap matcher publishes a position at
+/// ([`SNAP_POSITION_PRECISION`]).
+pub fn at_snap_precision(position: Position) -> Position {
+    round_to_digits(position, SNAP_POSITION_PRECISION)
+}
+
+/// `confidence` at the precision the road-snap matcher publishes a match score at
+/// ([`SNAP_CONFIDENCE_PRECISION`]).
+pub fn at_snap_confidence_precision(confidence: f64) -> f64 {
+    round_coordinate_to_digits(confidence, SNAP_CONFIDENCE_PRECISION)
+}
+
 /// `position` with each coordinate rounded to `digits` decimal places.
 fn round_to_digits(position: Position, digits: u32) -> Position {
+    [
+        round_coordinate_to_digits(position[0], digits),
+        round_coordinate_to_digits(position[1], digits),
+    ]
+}
+
+/// One coordinate rounded to `digits` decimal places. A count of digits an `i32` cannot hold
+/// is no grid this service publishes on, so the value is answered unrounded rather than
+/// scaled by a cast that would not answer for itself.
+fn round_coordinate_to_digits(value: f64, digits: u32) -> f64 {
     let Ok(digits) = i32::try_from(digits) else {
-        return position;
+        return value;
     };
     let scale = 10_f64.powi(digits);
-    [
-        (position[0] * scale).round() / scale,
-        (position[1] * scale).round() / scale,
-    ]
+    (value * scale).round() / scale
 }
 
 /// The farthest, in metres at `latitude`, a position inside the network's coverage can lie

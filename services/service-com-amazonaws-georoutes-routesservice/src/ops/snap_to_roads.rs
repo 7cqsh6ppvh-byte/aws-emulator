@@ -11,6 +11,17 @@
 //! already on a road matches with the range's own maximum, and a point that could as well
 //! have been on the road beside it scores near the minimum however little it moved.
 //!
+//! What this operation PUBLISHES is coarser than what it computes, and deliberately so: a
+//! match is the matcher's reading of where on the network an observed fix was made, so every
+//! position in the answer — each `SnappedPosition` and every vertex of `SnappedGeometry` —
+//! is reported on the road-snap matcher's own grid ([`state::SNAP_POSITION_PRECISION`]) and
+//! each `Confidence` on its own ([`state::SNAP_CONFIDENCE_PRECISION`]), rather than with
+//! every digit of the projection and the score behind them. The grid is this operation's and
+//! not the service's: a routed place is reported on the finer grid a `Position` member
+//! carries ([`state::POSITION_PRECISION`]). The offsets the match and the score are computed
+//! from are the full-precision ones, so the grid is where the answer is read off and never
+//! where the matching is done.
+//!
 //! A trace is matched as a WHOLE, not as independent points. A point with no road of its
 //! own inside `SnapRadius` — one whose nearest usable road is further away than that, and
 //! one in the open sea, where [`crate::state`] materialises no road at all — is placed on
@@ -28,9 +39,10 @@
 //! and this service does not put on the wire.
 //!
 //! `SnappedGeometry` is the line along the ROADS the matched points were matched onto,
-//! from the first of them to the last ([`matched_geometry`]); a point with no road of its
-//! own contributes no vertex to it — it is placed ON that line rather than bending it — and
-//! a trace with fewer than two matched points reports no geometry at all.
+//! from the first of them to the last ([`matched_geometry`], published by
+//! [`published_geometry`]); a point with no road of its own contributes no vertex to it — it
+//! is placed ON that line rather than bending it — and a trace with fewer than two matched
+//! points reports no geometry at all.
 //!
 //! `TracePoints[].Timestamp`, `Speed` and `Heading` are read but have nothing to act on:
 //! the network carries no one-way or direction data for a heading to disambiguate and no
@@ -335,8 +347,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     offset_m,
                     runner_up_m,
                 } => (
-                    state::position_to_vec(on_road),
-                    match_confidence(*position, offset_m, runner_up_m),
+                    state::position_to_vec(state::at_snap_precision(on_road)),
+                    state::at_snap_confidence_precision(match_confidence(*position, offset_m, runner_up_m)),
                 ),
                 // A point the answer reports no road position for is reported where it was
                 // submitted — the request's own coordinate, carried as received — and
@@ -376,7 +388,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let snapped_geometry = snapped_geometry(&matched_geometry(&matched_path), &geometry_format)?;
+        let snapped_geometry = snapped_geometry(
+            &published_geometry(&matched_geometry(&matched_path)),
+            &geometry_format,
+        )?;
         Ok(SnapToRoadsOutput {
             notices,
             pricing_bucket,
@@ -589,6 +604,24 @@ fn matched_geometry(matched: &[state::SnappedPosition]) -> Vec<Position> {
         }
     }
     path
+}
+
+/// The matched line as this operation PUBLISHES it: every vertex on the grid the road-snap
+/// matcher publishes a position on ([`state::at_snap_precision`]), which is the grid each
+/// snapped trace point is reported on, so the line and the points it runs through are the
+/// same places.
+///
+/// Two vertices of the road geometry that fall on one point of that grid are one place, so
+/// the line carries it once: a repeated vertex would encode a step the traveller does not
+/// make.
+fn published_geometry(path: &[Position]) -> Vec<Position> {
+    let mut published: Vec<Position> = Vec::with_capacity(path.len());
+    for vertex in path.iter().copied().map(state::at_snap_precision) {
+        if published.last() != Some(&vertex) {
+            published.push(vertex);
+        }
+    }
+    published
 }
 
 /// The snapped geometry in the requested format. `None` when there is no line to draw — a
