@@ -1545,6 +1545,13 @@ pub fn context_path(context: Option<&ContextDefinition>) -> &'static str {
 /// ([`MAX_ENTITIES_PER_REQUEST`] for a single-request call,
 /// [`MAX_ENTITIES_PER_BATCH`] for a batch one), because that capacity is a
 /// property of the operation and not of this conversion.
+///
+/// What that capacity weighs is the entity STORE the request builds, never the
+/// number of elements the caller wrote: for the `entityList` arm the store is the
+/// set of DISTINCT identifiers the list names, so the elements a repeated
+/// identifier supersedes — a documented success path — are not charged against
+/// it, and the count a refusal reports is the number of entities the store would
+/// hold.
 pub fn entities_to_cedar_json(
     entities: Option<&EntitiesDefinition>,
     capacity: usize,
@@ -1561,8 +1568,6 @@ pub fn entities_to_cedar_json(
     let value = match entities {
         None => serde_json::Value::Array(Vec::new()),
         Some(EntitiesDefinition::entityList(items)) => {
-            let mut out: Vec<serde_json::Value> =
-                Vec::with_capacity(items.len().min(capacity + 1));
             // The list is keyed by `identifier`: repeating one identifier is a
             // SUCCESS path on which only the LAST entity given for it is processed
             // (`smithy_query(query="shape", shape="EntitiesDefinition")`, member
@@ -1570,23 +1575,39 @@ pub fn entities_to_cedar_json(
             // each identifier keeping the entity the request named for it last —
             // which is also what makes it a Cedar entity store, where one uid
             // carries one entity.
+            //
+            // The identifiers are collected FIRST, which is both what the capacity
+            // is weighed against and what bounds this conversion: the store it
+            // builds holds one entity per distinct identifier, so a list past the
+            // bound is refused for the number of entities it would hold, before any
+            // element is converted, and a list inside the bound converts into a
+            // store of at most `capacity` entities however many elements it took to
+            // write it.
             let mut at: HashMap<(&str, &str), usize> = HashMap::new();
-            for (index, item) in items.iter().take(capacity + 1).enumerate() {
-                let entity = entity_item_to_cedar_json(item, index)?;
+            for item in items {
+                let slot = at.len();
+                at.entry((
+                    item.identifier.entity_type.as_str(),
+                    item.identifier.entity_id.as_str(),
+                ))
+                .or_insert(slot);
+            }
+            if at.len() > capacity {
+                return Err(too_many(at.len()));
+            }
+            // One slot per identifier, in the order the list first names it, each
+            // filled by every element carrying that identifier in turn — so the
+            // element the request gave LAST is the one left standing.
+            let mut out: Vec<serde_json::Value> = vec![serde_json::Value::Null; at.len()];
+            for (index, item) in items.iter().enumerate() {
                 let identifier = (
                     item.identifier.entity_type.as_str(),
                     item.identifier.entity_id.as_str(),
                 );
-                match at.get(&identifier) {
-                    Some(&seen) => out[seen] = entity,
-                    None => {
-                        at.insert(identifier, out.len());
-                        out.push(entity);
-                    }
+                let entity = entity_item_to_cedar_json(item, index)?;
+                if let Some(slot) = at.get(&identifier).and_then(|&slot| out.get_mut(slot)) {
+                    *slot = entity;
                 }
-            }
-            if items.len() > capacity {
-                return Err(too_many(items.len()));
             }
             serde_json::Value::Array(out)
         }
@@ -1594,6 +1615,9 @@ pub fn entities_to_cedar_json(
             parse_cedar_json(text, paths::ENTITIES_CEDAR_JSON)?
         }
     };
+    // The entity store either arm built, weighed once: for the `cedarJson` arm it
+    // is the store as the caller wrote it, and for the list arm it is the store the
+    // collapse above already bounded.
     let count = value.as_array().map_or(0, Vec::len);
     if count > capacity {
         return Err(too_many(count));
