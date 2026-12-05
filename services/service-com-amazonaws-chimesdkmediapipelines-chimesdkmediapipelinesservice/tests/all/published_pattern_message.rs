@@ -10,11 +10,15 @@
 //! The RULE pinned here, one level above the recorded case (one member, one operation):
 //!
 //! > A clause of a boundary constraint refusal quotes the expression the SERVICE PUBLISHES
-//! > for the violated member's shape — the bare grammar, without either of the anchors the
-//! > model wraps it in, for the shapes this service publishes that way (its `GuidString`
-//! > identifier shape), and the model's own text for every other — with the rejected value
-//! > and the member's lowerCamel wire path taken from the request. A value breaking SEVERAL
-//! > constraints at once carries one clause per violation under AWS's plural envelope.
+//! > for the violated member's shape — reference data about the shape rather than the
+//! > modelled expression re-serialized, and not readable off the text, so where two shapes
+//! > of one model declare the SAME expression the form follows the member the value arrived
+//! > at: the bare grammar without either of the anchors the model wraps it in for this
+//! > service's `GuidString` identifier shape, that text less the anchor that CLOSES it for
+//! > its media-insights configuration name, and the model's own text for every other — with
+//! > the rejected value and the member's lowerCamel wire path taken from the request. A value
+//! > breaking SEVERAL constraints at once carries one clause per violation under AWS's plural
+//! > envelope.
 //!
 //! The tables span what the rule generalises over: the SHAPE whose expression is quoted, the
 //! OPERATION and the BINDING the value arrived in (a URI path label, a JSON body member),
@@ -30,10 +34,15 @@ use crate::kinesis_video_stream_pool_lifecycle::{encode_label, Emulator, Respons
 /// the shape has to be made of, without either anchor.
 const GUID_PATTERN: &str = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}";
 
-/// The expression this service publishes for the two name shapes
-/// (`MediaInsightsPipelineConfigurationNameString` and `KinesisVideoStreamPoolName`, both
-/// `^[0-9a-zA-Z._-]+$`): the model's own text, anchors and all.
-const NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+$";
+/// The expression this service publishes for `MediaInsightsPipelineConfigurationNameString`
+/// (declared `^[0-9a-zA-Z._-]+$`): the model's text less the anchor that CLOSES it.
+const CONFIGURATION_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+";
+
+/// The expression this service publishes for `KinesisVideoStreamPoolName`, which the model
+/// declares with the very SAME text (`smithy_query(query="shape",
+/// shape="MediaInsightsPipelineConfigurationNameString,KinesisVideoStreamPoolName")`, both
+/// `^[0-9a-zA-Z._-]+$`) and which is published as the model declares it, anchors and all.
+const POOL_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+$";
 
 /// The expression this service publishes for `Arn`
 /// (`smithy_query(query="shape",shape="Arn")`), quoted the same way.
@@ -248,10 +257,12 @@ async fn a_label_breaking_two_constraints_carries_both_clauses() {
 }
 
 /// RULE (the other half): a shape this service does NOT publish the bare grammar of is
-/// quoted exactly as the model declares it, anchors included — so one API quotes both forms
-/// and which one a member takes follows its shape, whatever binding carried the value.
+/// quoted in the form published for THAT shape — the model's text less its closing anchor for
+/// the configuration name, and the model's text as declared for every other — so one API
+/// quotes several forms, two shapes declaring one expression take different ones, and which
+/// form a member takes follows its shape whatever binding carried the value.
 #[tokio::test]
-async fn every_other_shape_is_quoted_as_the_model_declares_it() {
+async fn every_other_shape_is_quoted_in_the_form_published_for_it() {
     let emulator = Emulator::new();
 
     // A body member on one operation, and another operation's, both targeting a name shape.
@@ -276,9 +287,9 @@ async fn every_other_shape_is_quoted_as_the_model_declares_it() {
         envelope(&[pattern_clause(
             "bad@name",
             "mediaInsightsPipelineConfigurationName",
-            NAME_PATTERN,
+            CONFIGURATION_NAME_PATTERN,
         )]),
-        "case {case:?}: expected the model's own text, got {message:?}"
+        "case {case:?}: expected the form published for that shape, got {message:?}"
     );
 
     let refused = emulator
@@ -295,7 +306,7 @@ async fn every_other_shape_is_quoted_as_the_model_declares_it() {
     let message = boundary_message(case, &refused);
     assert_eq!(
         message,
-        envelope(&[pattern_clause("pool name", "poolName", NAME_PATTERN)]),
+        envelope(&[pattern_clause("pool name", "poolName", POOL_NAME_PATTERN)]),
         "case {case:?}: expected the model's own text, got {message:?}"
     );
 

@@ -211,21 +211,27 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // Only the `@pattern` RENDERING is chosen here: a clause quotes the expression this
         // service PUBLISHES for the violated member's shape, which is the model's own text
-        // for almost every shape of this model and the bare grammar — the text without
-        // either anchor — for the shapes it publishes that way. Which of the two a shape
-        // takes cannot be read off the text, so it is reference data kept in
-        // [`published_patterns`], whose drop is the shared
-        // `service_common::validation::unanchored`; the CHECK still runs the model's pattern
-        // as written. Everything else — which refusals are restated, the code, the envelope,
-        // the member paths and every other requirement — is the shared
+        // for almost every shape of this model, the bare grammar — the text without either
+        // anchor — for the shapes it publishes that way, and that text less its CLOSING
+        // anchor for the one member whose shape is published that way. Which form a shape
+        // takes cannot be read off the text, and two shapes of this model declare the SAME
+        // text in two different forms, so it is reference data kept in
+        // [`published_patterns`] — keyed by the member where the expression alone cannot
+        // name the shape — whose drops are the shared
+        // `service_common::validation::unanchored` and `unanchored_at_the_close`; the CHECK
+        // still runs the model's pattern as written. Because the form is decided per MEMBER,
+        // each violation is stated through [`published_patterns::quoting_published_patterns`]
+        // first and the shared envelope then quotes the expression it is handed. Everything
+        // else — which refusals are restated, the code, the envelope, the member paths and
+        // every other requirement — is the shared
         // `service_common::validation_message::aws_validation_refusal_with`'s and the
         // framework's, so this service cannot word one of them differently.
         //
         // An authentication refusal keeps the framework's wording: it is not an
         // input-constraint failure and is not this service's to restate.
         ::service_common::validation_message::aws_validation_refusal_with(
-            refusal,
-            published_patterns::published_pattern,
+            &published_patterns::quoting_published_patterns(refusal),
+            str::to_string,
         )
     }
 

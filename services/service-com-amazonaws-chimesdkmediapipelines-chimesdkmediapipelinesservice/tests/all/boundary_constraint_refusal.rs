@@ -35,14 +35,19 @@ use crate::media_insights_pipeline_configuration_lifecycle::{
 const CONFIGURATIONS: &str = "/media-insights-pipeline-configurations";
 const POOLS: &str = "/media-pipeline-kinesis-video-stream-pools";
 
-/// The `@pattern` of `MediaInsightsPipelineConfigurationNameString` and of
-/// `KinesisVideoStreamPoolName`, as this service QUOTES one back: the expression the model
-/// declares, anchors and all, which is the form this service publishes for every shape its
-/// `crate::service::published_patterns` table does not name. Source:
+/// The expression this service PUBLISHES for `MediaInsightsPipelineConfigurationNameString`:
+/// the model's text (`^[0-9a-zA-Z._-]+$`) less the anchor that CLOSES it, which is the form
+/// `crate::service::published_patterns` names that member's shape with. Source:
 /// `smithy_query(query="operation",
-/// operation="CreateMediaInsightsPipelineConfiguration,
-/// CreateMediaPipelineKinesisVideoStreamPool")`.
-const NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+$";
+/// operation="CreateMediaInsightsPipelineConfiguration")` for the declared text.
+const CONFIGURATION_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+";
+
+/// The expression this service publishes for `KinesisVideoStreamPoolName`, whose model text
+/// is the very SAME one (`smithy_query(query="operation",
+/// operation="CreateMediaPipelineKinesisVideoStreamPool")`) and which is published as the
+/// model declares it, anchors and all — the form every shape the published-pattern tables do
+/// not name takes.
+const POOL_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+$";
 
 /// The `@pattern` of the `Arn` shape `ResourceAccessRoleArn` targets, from the same query,
 /// quoted the same way.
@@ -118,9 +123,9 @@ fn assert_validation(case: &str, response: &Response, expected_message: &str) {
 }
 
 /// RULE: a `@pattern` violation is the boundary's `ValidationException`, with AWS's envelope
-/// over a clause that names the value, the member's wire path and the expression the model
-/// declares — for every member of this service a `@pattern` is declared on, wherever the
-/// value arrived.
+/// over a clause that names the value, the member's wire path and the expression this service
+/// PUBLISHES for the violated member's shape — for every member of this service a `@pattern`
+/// is declared on, wherever the value arrived.
 #[tokio::test]
 async fn a_pattern_violation_is_the_boundarys_validation_exception() {
     let emulator = Emulator::new();
@@ -141,7 +146,7 @@ async fn a_pattern_violation_is_the_boundarys_validation_exception() {
             &envelope(&[&pattern_clause(
                 bad,
                 "mediaInsightsPipelineConfigurationName",
-                NAME_PATTERN,
+                CONFIGURATION_NAME_PATTERN,
             )]),
         );
     }
@@ -160,7 +165,7 @@ async fn a_pattern_violation_is_the_boundarys_validation_exception() {
     assert_validation(
         "a PoolName the expression excludes",
         &refused,
-        &envelope(&[&pattern_clause("pool name", "poolName", NAME_PATTERN)]),
+        &envelope(&[&pattern_clause("pool name", "poolName", POOL_NAME_PATTERN)]),
     );
 
     // … and on an ARN member, whose expression is a different one and whose `@sensitive`
@@ -183,14 +188,14 @@ async fn a_pattern_violation_is_the_boundarys_validation_exception() {
         refused.body
     );
 
-    // The dialect itself: for these shapes the quoted expression is the model's text, both
-    // of the anchors it wraps the grammar in included.
+    // The dialect itself: the configuration name's shape is published with the anchor that
+    // OPENS the model's text kept and the one that closes it dropped.
     let refused = emulator.create(configuration("bad@name")).await;
     let message = message_of(&refused);
     assert!(
-        message.ends_with(NAME_PATTERN),
-        "case \"the quoted expression\": expected the clause to close with {NAME_PATTERN:?}, \
-         got {message:?}"
+        message.ends_with(CONFIGURATION_NAME_PATTERN),
+        "case \"the quoted expression\": expected the clause to close with \
+         {CONFIGURATION_NAME_PATTERN:?}, got {message:?}"
     );
     assert!(
         message.contains("pattern: ^"),
@@ -336,7 +341,7 @@ async fn several_violations_are_counted_in_one_envelope() {
         pattern_clause(
             "bad@name",
             "mediaInsightsPipelineConfigurationName",
-            NAME_PATTERN,
+            CONFIGURATION_NAME_PATTERN,
         ),
         withheld_pattern_clause("resourceAccessRoleArn", ARN_PATTERN),
     ] {
