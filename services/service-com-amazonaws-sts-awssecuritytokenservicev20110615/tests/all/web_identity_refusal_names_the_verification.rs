@@ -195,7 +195,11 @@ fn externally_signed_token(issuer: &str) -> String {
 }
 
 /// Deregister the provider `provider_arn` through IAM's own operation.
-async fn deregister_provider(
+///
+/// `pub(crate)` beside the suite that drives the inventory back and forth over one token's
+/// life (`web_identity_issuer_reregistration`), because a second copy of one wire call is a
+/// second place it can drift.
+pub(crate) async fn deregister_provider(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
     provider_arn: &str,
