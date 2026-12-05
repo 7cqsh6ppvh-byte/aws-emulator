@@ -5,8 +5,11 @@
 //! Removes the caller account's association with the private pricing contract its
 //! `contractArn` names: the record's own association moves to "not held", while the
 //! instant the account last took one is kept, because that association did happen.
-//! The removal is therefore repeatable — a contract the account does not hold
-//! associated is answered the same success, since nothing about it would change.
+//! The removal is therefore repeatable — a contract whose association the account
+//! took and has already given up is answered the same success, since nothing about
+//! it would change. A contract the account NEVER associated is refused instead: the
+//! modelled precondition states the account must have been associated with the
+//! contract previously, and such a call is no retry of one that succeeded.
 //!
 //! ## Shape of an operation
 //!
@@ -70,6 +73,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::ContractDisassociation;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -105,6 +109,38 @@ impl From<DisassociateContractErrorModeled> for DisassociateContractError {
     fn from(modeled: DisassociateContractErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
+}
+
+/// The input member a refusal decided from the contract the request named reports
+/// in its `fieldList` — the one member this operation takes.
+const CONTRACT_ARN_MEMBER: &str = "contractArn";
+
+/// The sentence that states the precondition this operation documents on the
+/// request: "The account must have been associated with the contract previously"
+/// (`smithy_query(query="doc", shape="DisassociateContract")`). FIXED text for the
+/// refusal class — the rule is about the contract the ARN names rather than about
+/// any value the caller sent, and which ARN it was decided from is reported by the
+/// `fieldList` member instead.
+const NEVER_ASSOCIATED_MESSAGE: &str =
+    "The account must have been associated with the contract previously.";
+
+/// The modeled 400 `ValidationException` for a contract this account has never
+/// associated: there is no association to remove, and the operation's documented
+/// idempotency covers a retry of a call that already succeeded, which a request
+/// against a never-associated contract is not.
+///
+/// `reason`/`fieldList` report `contractArn` as the member the decision was made
+/// from, as every other field-level `ValidationException` of this service does.
+fn never_associated() -> DisassociateContractError {
+    DisassociateContractErrorModeled::ValidationException(ValidationException {
+        message: NEVER_ASSOCIATED_MESSAGE.to_string(),
+        reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: CONTRACT_ARN_MEMBER.to_string(),
+            message: NEVER_ASSOCIATED_MESSAGE.to_string(),
+        }]),
+    })
+    .into()
 }
 
 /// The `DisassociateContract` operation.
@@ -173,10 +209,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the contract as one the account does not hold. An ARN this account holds
         // no contract under is the modeled 404 instead, with the sentence the model
         // documents for the error class and the ARN and resource type in the error's
-        // own members. A contract the account is not currently associated with is
-        // left exactly as it was and answered the same success, which is what makes
-        // repeating the removal safe.
-        let was_associated = state.clear_contract_association(&input.contract_arn).ok_or_else(
+        // own members.
+        let removal = state.clear_contract_association(&input.contract_arn).ok_or_else(
             || {
                 DisassociateContractErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -187,15 +221,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             },
         )?;
+        drop(state);
+
+        // What the record showed decides the answer: a contract whose association
+        // the account took is removed, and a repeat of that removal is answered the
+        // same success, since nothing about the record would change — that is what
+        // the documented idempotency covers. A contract the account never associated
+        // fails the documented precondition and is refused, the record having been
+        // left exactly as it was.
+        if removal == ContractDisassociation::NeverAssociated {
+            tracing::info!(
+                operation = Self::NAME,
+                account_id = %crate::state::caller_account_id(),
+                contract_arn = %input.contract_arn,
+                outcome = "never_associated",
+                "refused to remove an association the account never took"
+            );
+            return Err(never_associated());
+        }
 
         // The record of a state-changing call: whose association was removed from
-        // which contract, and whether the account held one at all. The id printed
-        // on the contract document is `@sensitive` and is recorded nowhere.
+        // which contract, and whether the account still held one when the call
+        // arrived. The id printed on the contract document is `@sensitive` and is
+        // recorded nowhere.
         tracing::info!(
             operation = Self::NAME,
             account_id = %crate::state::caller_account_id(),
             contract_arn = %input.contract_arn,
-            was_associated,
+            was_associated = removal == ContractDisassociation::Removed,
             outcome = "disassociated",
             "removed the account's association with a private pricing contract"
         );

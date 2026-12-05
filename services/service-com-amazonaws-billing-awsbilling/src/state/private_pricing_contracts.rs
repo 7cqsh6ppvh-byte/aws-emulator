@@ -385,6 +385,28 @@ pub fn provisioned_private_pricing_contracts(
         .collect()
 }
 
+/// What the record showed the account had done with a private pricing contract
+/// when a request asked for the account's association with it to be removed.
+///
+/// The three cases are what tells a repeat of a removal that DID happen apart
+/// from a request against a contract the account never associated: whether the
+/// account holds the association now is [`PrivatePricingContract::associated`],
+/// and whether it ever took one is
+/// [`PrivatePricingContract::last_associated_at`], which survives a removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractDisassociation {
+    /// The account held the association, and this call cleared it.
+    Removed,
+    /// The account took the association at some instant and no longer holds it,
+    /// so the removal this call asks for already happened and the record is
+    /// left exactly as it was.
+    AlreadyRemoved,
+    /// The account has NEVER associated the contract, so there is no
+    /// association for this call to remove and none it could be a retry of. The
+    /// record is left exactly as it was.
+    NeverAssociated,
+}
+
 impl ComAmazonawsBillingAwsbillingState {
     /// Persist one private pricing contract under its ARN, replacing the record
     /// stored for that ARN rather than duplicating it.
@@ -430,21 +452,30 @@ impl ComAmazonawsBillingAwsbillingState {
     }
 
     /// Clear the account's association with the private pricing contract stored
-    /// under `arn`, answering the association the record HELD — `Some(true)` for
-    /// one the account held, `Some(false)` for one it did not — or `None` when
-    /// this store holds no contract under that ARN.
+    /// under `arn`, answering what the record showed the account had done with
+    /// it ([`ContractDisassociation`]) — or `None` when this store holds no
+    /// contract under that ARN.
     ///
     /// Writes nothing for an ARN no contract is stored under, so a caller refuses
     /// that ARN as the resource it could not resolve rather than reporting a
     /// removal nothing backs. The instant the account last associated the
     /// contract ([`PrivatePricingContract::last_associated_at`]) SURVIVES the
     /// removal, because the association it dates did happen; only whether the
-    /// account holds one now moves. Clearing an association the account does not
-    /// hold leaves the record exactly as it was, which is what makes repeating
-    /// the removal safe.
-    pub fn clear_contract_association(&mut self, arn: &str) -> Option<bool> {
+    /// account holds one now moves. Clearing an association the account took and
+    /// has already given up leaves the record exactly as it was, which is what
+    /// makes repeating the removal safe — while a contract the account NEVER
+    /// associated is reported as such and left untouched, there being no
+    /// association such a call could remove and none it could be a retry of.
+    pub fn clear_contract_association(&mut self, arn: &str) -> Option<ContractDisassociation> {
         let contract = self.private_pricing_contracts.get_mut(arn)?;
-        Some(std::mem::replace(&mut contract.associated, false))
+        if std::mem::replace(&mut contract.associated, false) {
+            return Some(ContractDisassociation::Removed);
+        }
+        Some(if contract.last_associated_at.is_some() {
+            ContractDisassociation::AlreadyRemoved
+        } else {
+            ContractDisassociation::NeverAssociated
+        })
     }
 
     /// The private pricing contracts `account_id` is an eligible payer account

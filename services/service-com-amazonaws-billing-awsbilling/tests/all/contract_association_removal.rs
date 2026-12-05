@@ -7,10 +7,13 @@
 //! reporting the association, while the instant the account last took one is kept,
 //! because that association did happen — so a later read reports that contract as
 //! not associated and every other contract exactly as it was. It answers the same
-//! success however often it is repeated and whether or not the association is
-//! currently held, refuses an own-account ARN this store holds no contract under
-//! with the modeled 404, and refuses an ARN of another account before consulting
-//! the store at all.
+//! success however often it is repeated against a contract the account DID
+//! associate, refuses an own-account ARN this store holds no contract under with
+//! the modeled 404, and refuses an ARN of another account before consulting the
+//! store at all. A contract the account never associated is refused instead of
+//! answered a success; that precondition is the subject of
+//! `contract_association_precondition.rs`, and the rows here assert only that such
+//! a request is not a success and moves nothing.
 //!
 //! The reader is `ListContracts`, the implemented read of the very same records,
 //! so what the removal wrote is asserted through the API rather than through the
@@ -191,6 +194,24 @@ fn stored(row: &Row) -> PrivatePricingContract {
     contract
 }
 
+/// Whether the account ever took the association the row's record carries: the
+/// record holds one now, or it dates one the account took and has given up. It is
+/// what the operation's documented precondition ("the account must have been
+/// associated with the contract previously") is decided from, so it is what tells
+/// a removal this operation performs from a request it refuses.
+fn ever_associated(row: &Row) -> bool {
+    row.associated || row.last_associated_at.is_some()
+}
+
+/// Assert that a row the account never associated was refused, naming the case.
+fn assert_refused(case: &str, status: u16, body: &Value) {
+    assert_eq!(
+        (status, error_code(body).as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: a contract the account never associated is refused, got {status} {body}"
+    );
+}
+
 /// The status the read reports for a row before anything removed its association.
 fn status_before(row: &Row) -> &'static str {
     if row.associated {
@@ -214,8 +235,11 @@ async fn the_named_contract_stops_reporting_its_association_and_no_other_contrac
         let case = row.case;
         let arn = contract_arn(row.contract_id);
         let (status, body) = disassociate(&router, &arn).await;
-        assert_empty_success(case, status, &body);
-
+        if ever_associated(row) {
+            assert_empty_success(case, status, &body);
+        } else {
+            assert_refused(case, status, &body);
+        }
 
         assert_reported(
             &router,
@@ -251,7 +275,7 @@ async fn the_named_contract_stops_reporting_its_association_and_no_other_contrac
 }
 
 #[tokio::test]
-async fn repeating_the_removal_answers_the_same_success_and_changes_nothing_further() {
+async fn repeating_the_call_answers_what_the_first_answered_and_changes_nothing_further() {
     let (router, engine) = emulator();
     let rows = rows();
     record(&engine, &rows.iter().map(stored).collect::<Vec<_>>());
@@ -261,11 +285,16 @@ async fn repeating_the_removal_answers_the_same_success_and_changes_nothing_furt
         let mut answers: Vec<(u16, Value)> = Vec::new();
         // Three calls: the first may have an association to remove, the second and
         // third have none, which is the state a retry of a call that already
-        // succeeded finds.
+        // succeeded finds. A row the account never associated is refused on every
+        // attempt, there being no call for a retry to be a retry of.
         for attempt in 1..=3 {
             let case = format!("{}, attempt {attempt}", row.case);
             let (status, body) = disassociate(&router, &arn).await;
-            assert_empty_success(&case, status, &body);
+            if ever_associated(row) {
+                assert_empty_success(&case, status, &body);
+            } else {
+                assert_refused(&case, status, &body);
+            }
             answers.push((status, body));
             assert_reported(
                 &router,
