@@ -256,6 +256,10 @@ pub fn plan_attribute_update(
         if let Some(defect) = attribute_value_defect(&name, &value) {
             return Err(AttributeUpdateRefusal::Invalid(defect.to_string()));
         }
+        // The value this pool HOLDS for the attribute, which a pool that
+        // compares usernames without case folds for the values of its username
+        // namespace ([`UserPool::stored_attribute_value`]).
+        let value = pool.stored_attribute_value(&name, &value);
         if value.is_empty() {
             // A deleted email address or phone number leaves its verified flag
             // vouching for a value the user no longer holds, so the flag goes
@@ -626,16 +630,27 @@ pub fn verified_flag_needs_a_value_message(attribute: &str) -> Option<String> {
 pub const VERIFY_UNSET_ATTRIBUTE_MESSAGE: &str = "Cannot verify an attribute that is not set";
 
 /// The message a registration is refused with when the pool's pre-sign-up
-/// function asks for an attribute to be taken as verified that the registration
-/// stores no value for ("autoVerifyEmail" and "autoVerifyPhone" in that
-/// trigger's response).
+/// function asks for the attribute `attribute` to be taken as verified and the
+/// registration stores no value for it ("autoVerifyEmail" and "autoVerifyPhone"
+/// in that trigger's response), or `None` for an attribute no such member is
+/// about.
 ///
 /// The same rule as [`VERIFY_UNSET_ATTRIBUTE_MESSAGE`] for the verification the
-/// POOL performs itself, worded for that automatic verification: entirely fixed
-/// text, naming neither the attribute the function asked for nor the account the
-/// registration proposed.
-pub const AUTO_VERIFY_UNSET_ATTRIBUTE_MESSAGE: &str =
-    "Cannot auto verify an attribute that is not set";
+/// POOL performs itself, worded for the trigger reply that asked for it: Amazon
+/// Cognito states which flag the reply set and that the registration carried no
+/// value for it. Entirely fixed text per attribute — the sentence names the
+/// attribute's own wording and nothing the request or the stored state carries —
+/// so a registrant's submitted values are quoted nowhere in it.
+pub fn auto_verify_needs_a_value_message(attribute: &str) -> Option<String> {
+    let (flag, value) = match attribute {
+        EMAIL_ATTRIBUTE => ("Email", "email"),
+        PHONE_NUMBER_ATTRIBUTE => ("Phone number", "phone number"),
+        _ => return None,
+    };
+    Some(format!(
+        "{flag} auto verified was set to true, but no {value} was provided during signup."
+    ))
+}
 
 /// Why `value` is not a value the attribute `name` can hold, or `None` when the
 /// value has the form that attribute's values take.

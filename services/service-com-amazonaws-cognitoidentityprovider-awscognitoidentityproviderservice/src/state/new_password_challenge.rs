@@ -220,7 +220,10 @@ pub fn answer_new_password_challenge(
         // and takes a held value away ([`stored_text`]); a required attribute left
         // without one then leaves the challenge unanswered below.
         match stored_text(Some(value)) {
-            Some(value) => attributes.insert(name, value),
+            Some(value) => {
+                let stored = pool.stored_attribute_value(&name, &value);
+                attributes.insert(name, stored)
+            }
             None => attributes.remove(&name),
         };
     }

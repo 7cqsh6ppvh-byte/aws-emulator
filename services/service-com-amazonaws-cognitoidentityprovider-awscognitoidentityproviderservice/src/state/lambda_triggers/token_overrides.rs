@@ -46,9 +46,11 @@
 //!   token's identity is never the function's to rewrite;
 //! * `claimsToSuppress` takes every OTHER claim it names out of its token entirely — a
 //!   claim the user's profile contributed and one this service generated from the pool's
-//!   own state alike, the group claims included ([`GROUP_CONFIGURATION_CLAIMS`]), since a
+//!   own state alike, the group claims included ([`is_group_configuration_claim`]), since a
 //!   function suppresses a claim precisely to keep it out of a token it does not trust
-//!   with it;
+//!   with it; and a claim COMPUTED FROM a suppressed one goes with it
+//!   ([`MEMBERSHIP_DERIVED_CLAIMS`]), so a token stating none of the user's groups states
+//!   nothing those groups grant either;
 //! * a claim named in both `claimsToAddOrOverride` and `claimsToSuppress` is ADDED, so a
 //!   suppression that the same answer also gives a value for is ignored — and a group
 //!   claim, whose value is [`GROUP_OVERRIDE_DETAILS`]'s to state and not
@@ -122,7 +124,7 @@ const PREFERRED_ROLE: &str = "preferredRole";
 /// ([`is_overridable`]).
 ///
 /// The claims of this namespace a token carries are the user's own membership
-/// ([`GROUP_CONFIGURATION_CLAIMS`]) and the name the pool holds it under
+/// ([`is_group_configuration_claim`]) and the name the pool holds it under
 /// (`cognito:username`), each of which a relying party trusts as a statement of the pool's.
 const COGNITO_CLAIM_PREFIX: &str = "cognito:";
 
@@ -162,27 +164,43 @@ const RESERVED_CLAIMS: &[&str] = &[
     "scope",
 ];
 
-/// The claims whose VALUES [`GROUP_OVERRIDE_DETAILS`] states
+/// The claim that states the user's group MEMBERSHIP: "a user who is in a group … populates
+/// a `cognito:groups` claim to their access and identity tokens" (`AdminAddUserToGroup` in
+/// this service's model).
+const GROUPS_CLAIM: &str = "cognito:groups";
+
+/// The claims a pool computes FROM that membership: "Amazon Cognito ID tokens have a
+/// `cognito:preferred_role` claim that presents the highest-precedence group that a user
+/// belongs to. Both ID and access tokens also contain a `cognito:groups` claim"
+/// (`CreateGroup$RoleArn` in this service's model), so each of these states what the groups
+/// in that claim grant and neither says anything on its own.
+///
+/// A suppression of the membership claim therefore reaches them too
+/// ([`ClaimOverrides::read`]): a token that does not state which groups the user is in does
+/// not state what those groups grant either.
+const MEMBERSHIP_DERIVED_CLAIMS: &[&str] = &["cognito:preferred_role", "cognito:roles"];
+
+/// Whether `claim` is one whose VALUE [`GROUP_OVERRIDE_DETAILS`] states
 /// ([`TokenOverrides::group_claims`]): the group configuration is answered through that
-/// member, so a value `claimsToAddOrOverride` gives one of them is not read.
+/// member, so a value `claimsToAddOrOverride` gives one of them is not read. The membership
+/// claim and the claims computed from it, named once each ([`GROUPS_CLAIM`],
+/// [`MEMBERSHIP_DERIVED_CLAIMS`]) so the two readings cannot drift apart.
 ///
 /// Their presence is a different question from their value: a claim this service generated
 /// from the pool's own state is still a claim of the token, so an answer that names one for
 /// SUPPRESSION takes it out of that token like any other.
-const GROUP_CONFIGURATION_CLAIMS: &[&str] = &[
-    "cognito:groups",
-    "cognito:preferred_role",
-    "cognito:roles",
-];
+fn is_group_configuration_claim(claim: &str) -> bool {
+    claim == GROUPS_CLAIM || MEMBERSHIP_DERIVED_CLAIMS.contains(&claim)
+}
 
 /// Whether a function may give `claim` a value: every claim but the reserved ones
 /// ([`RESERVED_CLAIMS`]), the ones another member states the value of
-/// ([`GROUP_CONFIGURATION_CLAIMS`]) and every other claim of the namespace this service
+/// ([`is_group_configuration_claim`]) and every other claim of the namespace this service
 /// writes its own statements in ([`COGNITO_CLAIM_PREFIX`]) — a claim of that namespace is
 /// the pool's own statement about the user, so no answer invents one.
 fn is_overridable(claim: &str) -> bool {
     !RESERVED_CLAIMS.contains(&claim)
-        && !GROUP_CONFIGURATION_CLAIMS.contains(&claim)
+        && !is_group_configuration_claim(claim)
         && !claim.starts_with(COGNITO_CLAIM_PREFIX)
 }
 
@@ -211,6 +229,28 @@ const MAX_OVERRIDE_TEXT_BYTES: usize = 2048;
 /// stated it as. A claim is one statement about the user, and a token is a bearer credential
 /// a client carries in a header, so a larger value is not read.
 const MAX_CLAIM_VALUE_BYTES: usize = 4096;
+
+/// The longest a SCOPE is: `ScopeType` is "length min 1, max 256"
+/// (`smithy_query(query="shape",shape="ScopeType")`).
+const MAX_SCOPE_BYTES: usize = 256;
+
+/// Whether `stated` is a scope at all: `ScopeType`'s own form, which is
+/// `^[\x21\x23-\x5B\x5D-\x7E]+$` of length 1 to [`MAX_SCOPE_BYTES`]
+/// (`smithy_query(query="shape",shape="ScopeType")`) — every printable ASCII character but
+/// the space that SEPARATES two scopes in the claim that renders them ("a list of
+/// space-delimited, case-sensitive strings", RFC 6749 §3.3), the double quote and the
+/// backslash.
+///
+/// A value outside that form names no scope, so it reaches the access token's `scope` claim
+/// neither whole nor split into the parts it looks like: the claim would otherwise state
+/// scopes nobody authorized.
+fn is_scope(stated: &str) -> bool {
+    !stated.is_empty()
+        && stated.len() <= MAX_SCOPE_BYTES
+        && stated
+            .bytes()
+            .all(|byte| matches!(byte, 0x21 | 0x23..=0x5B | 0x5D..=0x7E))
+}
 
 /// How many bytes a claim value takes as the JSON the function answered it as.
 fn claim_value_bytes(value: &Value) -> usize {
@@ -313,10 +353,21 @@ impl ClaimOverrides {
                     .collect()
             })
             .unwrap_or_default();
-        let suppress = read_text_list(details.get(CLAIMS_TO_SUPPRESS))
+        let mut suppress: Vec<String> = read_text_list(details.get(CLAIMS_TO_SUPPRESS))
             .into_iter()
             .filter(|name| is_suppressible(name))
             .collect();
+        // A claim computed FROM the membership claim goes with it
+        // ([`MEMBERSHIP_DERIVED_CLAIMS`]): the roles a token reports are the roles the
+        // groups it reports grant, so suppressing the membership suppresses them as well,
+        // whether or not the answer named them too.
+        if suppress.iter().any(|name| name == GROUPS_CLAIM) {
+            for derived in MEMBERSHIP_DERIVED_CLAIMS {
+                if !suppress.iter().any(|name| name == derived) {
+                    suppress.push((*derived).to_string());
+                }
+            }
+        }
         Self {
             add_or_override,
             suppress,
@@ -528,10 +579,10 @@ impl TokenOverrides {
                 Self {
                     id_claims: ClaimOverrides::read(details.get(ID_TOKEN_GENERATION), contract),
                     access_claims: ClaimOverrides::read(access, contract),
-                    scopes_to_add: read_text_list(
+                    scopes_to_add: read_scope_list(
                         access.and_then(|access| access.get(SCOPES_TO_ADD)),
                     ),
-                    scopes_to_suppress: read_text_list(
+                    scopes_to_suppress: read_scope_list(
                         access.and_then(|access| access.get(SCOPES_TO_SUPPRESS)),
                     ),
                     access_aud: access.and_then(requested_access_aud),
@@ -665,6 +716,16 @@ fn group_override(details: &Value) -> Option<GroupOverride> {
             .filter(|role| !role.is_empty())
             .map(str::to_string),
     })
+}
+
+/// The SCOPES a member states as a list, in the order it stated them: the text values of
+/// that list ([`read_text_list`]) that are scopes at all ([`is_scope`]). An entry that is not
+/// one names no scope to add and none to suppress, so it contributes nothing.
+fn read_scope_list(stated: Option<&Value>) -> Vec<String> {
+    read_text_list(stated)
+        .into_iter()
+        .filter(|stated| is_scope(stated))
+        .collect()
 }
 
 /// The text values a member states as a list, in the order it stated them, bounded by
@@ -912,7 +973,15 @@ mod tests {
                     },
                     access_claims: ClaimOverrides {
                         add_or_override: Map::new(),
-                        suppress: texts(&["cognito:groups"]),
+                        // The membership claim's suppression cascades to the claims computed
+                        // from it ([`MEMBERSHIP_DERIVED_CLAIMS`]), which the identity token
+                        // is the one to carry — a token that does not state them loses
+                        // nothing by naming them.
+                        suppress: texts(&[
+                            "cognito:groups",
+                            "cognito:preferred_role",
+                            "cognito:roles",
+                        ]),
                     },
                     ..TokenOverrides::none()
                 },

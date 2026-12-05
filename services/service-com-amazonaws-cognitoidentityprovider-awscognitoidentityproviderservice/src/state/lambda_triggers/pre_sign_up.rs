@@ -339,28 +339,37 @@ impl Decision {
     /// A verified flag records whether the value of its own attribute was
     /// confirmed, so a function that asks for an attribute to be taken as
     /// verified asks the pool to vouch for a value — and there is none to vouch
-    /// for where the registration stores none, which is what the automatic
-    /// verification is refused with
-    /// ([`crate::state::AUTO_VERIFY_UNSET_ATTRIBUTE_MESSAGE`]). Asked only on
+    /// for where the registration stores none. The ANSWER is what asked for the
+    /// impossible, not the request: the registration it was invoked for carries
+    /// no such instruction, so this is a reply the registering operation cannot
+    /// act on and the failure is the trigger's own
+    /// ([`Failure::Unrecognized`]), stating which flag the reply set and that
+    /// the registration carried no value for it
+    /// ([`crate::state::auto_verify_needs_a_value_message`]). Asked only on
     /// the stage that honours what the function asked for
     /// ([`Registration::honours_asked_for`]): an administrative create drops the
     /// request, so there is nothing to refuse.
     ///
+    /// Reported for the FIRST such attribute in the order
+    /// [`AUTO_VERIFY_MEMBERS`] names them, so one reply asking for two unset
+    /// values states one of them rather than both.
+    ///
     /// Decided BEFORE [`Self::apply`] writes anything, so a registration refused
     /// by it stores no account at all.
     #[must_use]
-    pub fn refusal(&self, user: &User, registration: Registration) -> Option<&'static str> {
+    pub fn refusal(&self, user: &User, registration: Registration) -> Option<Failure> {
         if !registration.honours_asked_for() {
             return None;
         }
         self.verified_attributes
             .iter()
-            .any(|attribute| {
+            .find(|attribute| {
                 user.attributes
-                    .get(*attribute)
+                    .get(**attribute)
                     .is_none_or(|value| value.is_empty())
             })
-            .then_some(crate::state::AUTO_VERIFY_UNSET_ATTRIBUTE_MESSAGE)
+            .and_then(|attribute| crate::state::auto_verify_needs_a_value_message(attribute))
+            .map(Failure::Unrecognized)
     }
 }
 

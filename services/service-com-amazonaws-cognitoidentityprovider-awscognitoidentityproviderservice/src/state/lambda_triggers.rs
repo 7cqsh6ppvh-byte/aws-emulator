@@ -211,6 +211,11 @@ const LAMBDA_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 /// ([`invocation_failed_message`]): IAM's own authorization failure.
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 
+/// The class Lambda states for an invocation that failed inside the service itself: "the
+/// Lambda service encountered an internal error" (`ServiceException` in Lambda's model). What
+/// a refusal that carries no class of its own is reported as ([`error_class`]).
+const LAMBDA_SERVICE_EXCEPTION: &str = "ServiceException";
+
 /// Which completed confirmation fires a post-confirmation event, which is what the
 /// event's `triggerSource` reports: the trigger's name and the operation that reached it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -772,29 +777,42 @@ pub enum Verdict {
 }
 
 /// How Amazon Cognito states a user-pool trigger's failure: the trigger's name, then the
-/// error that trigger produced, terminated once — an error that already ends in a
-/// terminator keeps its own rather than being given a second.
+/// error that trigger produced, terminated once ([`terminated`]).
 #[must_use]
 fn failure_message(trigger: &str, error: &str) -> String {
+    format!("{trigger} failed with error {}", terminated(error))
+}
+
+/// An error as a trigger's sentence states it: trimmed, and terminated ONCE — an error that
+/// already ends in a terminator keeps its own rather than being given a second. The one place
+/// that is decided, so the two sentences below differ only in their own fixed text.
+#[must_use]
+fn terminated(error: &str) -> String {
     let error = error.trim();
-    if error.ends_with('.') {
-        format!("{trigger} failed with error {error}")
-    } else {
-        format!("{trigger} failed with error {error}.")
+    match error.ends_with('.') {
+        true => error.to_string(),
+        false => format!("{error}."),
     }
 }
 
-/// How Amazon Cognito states a trigger whose invocation could not be MADE at all: the
-/// trigger's name, then the CLASS of error the invocation was refused with.
+/// How Amazon Cognito states a trigger whose invocation produced NO ANSWER from the
+/// function: the trigger's name, then the error the invocation itself failed with.
 ///
 /// A different sentence from [`failure_message`], because it is about a different thing: that
-/// one reports what the function or Lambda said about an invocation that was issued, while
-/// this one reports that there was no invocation to say anything about. The fixed text is
-/// `" invocation failed due to error "` around the error class, terminated once; the variable
-/// parts are the trigger the pool configured and the class the refusal carried.
+/// one reports what a function that RAN said about the stage it was invoked for, while this
+/// one reports that there is no answer from the function to report at all — the invocation
+/// was refused, throttled, or given up on at [`TRIGGER_INVOCATION_BUDGET`]. The fixed text is
+/// `" invocation failed due to error "` around that error, terminated once; the variable
+/// parts are the trigger the pool configured and the error class Lambda refused the
+/// invocation with ([`error_class`]), or [`TRIGGER_TIMEOUT_ERROR`] for the deadline this
+/// service gave up at. Nothing of the pool's configuration is quoted into it: the function's
+/// own ARN is not part of the sentence.
 #[must_use]
 fn invocation_failed_message(trigger: &str, error_class: &str) -> String {
-    format!("{trigger} invocation failed due to error {error_class}.")
+    format!(
+        "{trigger} invocation failed due to error {}",
+        terminated(error_class)
+    )
 }
 
 /// Fire the pre-authentication trigger of a sign-in of `username` in `user_pool_id`, and
@@ -1054,7 +1072,7 @@ pub async fn invoke(
     // when it elapses is not waited for any longer, and the invocation it was given up on
     // produced no verdict.
     let Ok(answer) = ::tokio::time::timeout_at(deadline, invocation).await else {
-        return Err(Failure::NotInvokable(failure_message(
+        return Err(Failure::NotInvokable(invocation_failed_message(
             dispatch.trigger,
             TRIGGER_TIMEOUT_ERROR,
         )));
@@ -1064,9 +1082,9 @@ pub async fn invoke(
         // Lambda says this account holds no such function: the pool's trigger names a
         // function that cannot be invoked, which is the operation's failure to report.
         Err(error) if function_is_absent(&error) => {
-            return Err(Failure::NotInvokable(failure_message(
+            return Err(Failure::NotInvokable(invocation_failed_message(
                 dispatch.trigger,
-                &error_detail(&error),
+                &error_class(&error),
             )));
         }
         // Any other answer is this emulator failing to ASK, not Lambda reporting a
@@ -1086,9 +1104,9 @@ pub async fn invoke(
                 "a user pool Lambda trigger could not be invoked; the operation that \
                  fired it reports no verdict from the function"
             );
-            return Ok(Verdict::NoVerdict(failure_message(
+            return Ok(Verdict::NoVerdict(invocation_failed_message(
                 dispatch.trigger,
-                &error_detail(&error),
+                &error_class(&error),
             )));
         }
     };
@@ -1208,14 +1226,19 @@ fn function_is_absent(
         .is_some_and(::aws_sdk_lambda::operation::invoke::InvokeError::is_resource_not_found_exception)
 }
 
-/// The message a refused invocation carries, as Lambda itself worded it.
-fn error_detail<E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata>(
+/// The CLASS of error an invocation failed with, as the failure of a trigger names it
+/// ([`invocation_failed_message`]): the error code Lambda answered the invocation with, which
+/// is what tells one cause from another — a function the invocation is not authorized for, a
+/// throttled one, a function Lambda holds no record of.
+///
+/// A refusal carrying no code at all is this emulator failing to ASK rather than Lambda
+/// classifying anything, which is Lambda's own class for an invocation that failed inside the
+/// service ([`LAMBDA_SERVICE_EXCEPTION`]). Lambda's own prose is never quoted into the
+/// sentence: the class is what the message states.
+fn error_class<E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata>(
     error: &E,
 ) -> String {
-    error
-        .message()
-        .unwrap_or("the function could not be invoked")
-        .to_string()
+    error.code().unwrap_or(LAMBDA_SERVICE_EXCEPTION).to_string()
 }
 
 /// Lambda's client for `region`, over the in-process callback into this same emulator: a
@@ -1308,6 +1331,48 @@ mod tests {
         ];
         for (case, error, expected) in rows {
             let message = failure_message(POST_CONFIRMATION_TRIGGER, error);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// An invocation that produced no answer from the function states the trigger and the
+    /// error the invocation failed with, around that sentence's own fixed text, terminated
+    /// once whatever the error's own punctuation.
+    #[test]
+    fn an_invocation_failure_states_the_trigger_and_the_error_class() {
+        // (case, trigger, the error the invocation failed with, expected message)
+        let rows = [
+            (
+                "the class an unauthorized invocation is refused with",
+                POST_CONFIRMATION_TRIGGER,
+                ACCESS_DENIED_EXCEPTION,
+                "PostConfirmation invocation failed due to error AccessDeniedException.",
+            ),
+            (
+                "the deadline this service gives up at",
+                PRE_TOKEN_GENERATION_TRIGGER,
+                TRIGGER_TIMEOUT_ERROR,
+                "PreTokenGeneration invocation failed due to error Socket timeout while \
+                 invoking Lambda function.",
+            ),
+            (
+                "an error already carrying its own terminator",
+                PRE_AUTHENTICATION_TRIGGER,
+                "ServiceException.",
+                "PreAuthentication invocation failed due to error ServiceException.",
+            ),
+            (
+                "an error padded with whitespace",
+                PRE_AUTHENTICATION_TRIGGER,
+                "  TooManyRequestsException  ",
+                "PreAuthentication invocation failed due to error TooManyRequestsException.",
+            ),
+        ];
+        for (case, trigger, error, expected) in rows {
+            let message = invocation_failed_message(trigger, error);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected {expected:?}, got {message:?}"

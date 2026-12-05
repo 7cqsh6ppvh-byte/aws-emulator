@@ -300,6 +300,21 @@ impl RiskConfiguration {
 /// lookups and the server-side search cannot disagree about it.
 pub const CASE_INSENSITIVE_ALIAS_ATTRIBUTES: [&str; 2] = ["email", "preferred_username"];
 
+/// The attributes whose stored VALUE a pool that compares usernames without case
+/// FOLDS on the way in ([`UserPool::stored_attribute_value`]).
+///
+/// The values of the pool's own username namespace: such a pool "enables case
+/// insensitivity for all username input"
+/// (`UsernameConfigurationType.CaseSensitive` in this service's model), and the
+/// `preferred_username` alias is a NAME its holder signs in with
+/// ([`PREFERRED_USERNAME_ATTRIBUTE`]) — the username under another attribute —
+/// so it is held folded exactly as the username is ([`UserPool::user_key`]).
+/// The pool's other case-insensitive alias is an email ADDRESS, which a message
+/// is delivered to rather than signed in with, so it keeps the case it was
+/// written with and is merely COMPARED without case
+/// ([`UserPool::names_attribute_value`]).
+pub const CASE_FOLDED_ATTRIBUTES: [&str; 1] = [PREFERRED_USERNAME_ATTRIBUTE];
+
 /// The value `name` names, as a sentence that reports a submitted sign-in name
 /// of the wrong shape names it: an address for `email` and a phone number for
 /// `phone_number`, the two values `UsernameAttributeType` admits
@@ -777,6 +792,33 @@ impl UserPool {
         } else {
             username.to_lowercase()
         }
+    }
+
+    /// The value this pool STORES for the attribute `name` when a write submits
+    /// `submitted`.
+    ///
+    /// A pool that compares usernames WITHOUT case holds the values of its
+    /// username namespace folded, exactly as it holds the username itself
+    /// ([`UserPool::user_key`]): `UsernameConfiguration.CaseSensitive` set to
+    /// `false` "enables case insensitivity for all username input"
+    /// (`UsernameConfigurationType.CaseSensitive` in this service's model), and a
+    /// `preferred_username` is a NAME its holder signs in with rather than an
+    /// address ([`PREFERRED_USERNAME_ATTRIBUTE`]), so the stored value is the
+    /// folded one and every read of the account — and every trigger event built
+    /// from it — reports that. Every OTHER attribute keeps the case the write
+    /// submitted, an `email` and a `phone_number` included: those are addresses a
+    /// message is delivered to rather than names, and the pool compares them
+    /// without case without rewriting them
+    /// ([`UserPool::names_attribute_value`]).
+    ///
+    /// The ONE place that decision is taken, so a create
+    /// ([`crate::state::stored_attribute_values`]) stores what an update
+    /// ([`crate::state::plan_attribute_update`]) stores.
+    pub fn stored_attribute_value(&self, name: &str, submitted: &str) -> String {
+        if self.case_sensitive() || !CASE_FOLDED_ATTRIBUTES.contains(&name) {
+            return submitted.to_string();
+        }
+        submitted.to_lowercase()
     }
 
     /// Whether the value `stored` under this pool's sign-in or alias attribute

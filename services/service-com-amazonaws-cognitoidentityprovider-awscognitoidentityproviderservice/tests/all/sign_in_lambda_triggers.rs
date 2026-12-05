@@ -891,7 +891,7 @@ async fn a_sign_in_is_gated_by_the_trigger_the_pool_configures() {
                 );
                 let stated = message(&payload);
                 assert!(
-                    stated.starts_with(&format!("{trigger} failed with error ")),
+                    stated.starts_with(&format!("{trigger} invocation failed due to error ")),
                     "case {case:?}: expected the refusal to name the {trigger} trigger, got \
                      {stated:?}"
                 );
@@ -1031,7 +1031,7 @@ async fn every_token_minting_operation_is_gated_by_the_pre_token_generation_trig
         );
         let stated = message(&payload);
         assert!(
-            stated.starts_with("PreTokenGeneration failed with error "),
+            stated.starts_with("PreTokenGeneration invocation failed due to error "),
             "case {case:?}: expected the refusal to name the PreTokenGeneration trigger, got \
              {stated:?}"
         );
@@ -1155,7 +1155,8 @@ async fn a_trigger_that_outlives_the_budget_fails_the_sign_in() {
     );
     assert_eq!(
         message(&payload),
-        "PreTokenGeneration failed with error Socket timeout while invoking Lambda function.",
+        "PreTokenGeneration invocation failed due to error Socket timeout while invoking \
+         Lambda function.",
         "the refusal states the trigger and that the invocation was not answered, got {payload}"
     );
     assert!(

@@ -45,10 +45,6 @@ const ZIP_FILE: &str = "UEsDBAoAAAAAAAAAAAA=";
 /// The local name of Cognito's Smithy shape, which is the `X-Amz-Target` prefix.
 const COGNITO_TARGET_PREFIX: &str = "AWSCognitoIdentityProviderService";
 
-/// The version a SYNCHRONOUS invocation that names no qualifier resolves, which Lambda's own
-/// `ResourceNotFoundException` qualifies the resource it could not find by.
-const LATEST: &str = "$LATEST";
-
 /// A password satisfying a default pool's password policy.
 const GOOD_PASSWORD: &str = "Passw0rd!2024";
 
@@ -342,11 +338,6 @@ async fn a_confirmation_invokes_the_pools_post_confirmation_function() {
     for (index, (case, lambda_config, expected_status, expected_code)) in
         rows.into_iter().enumerate()
     {
-        let configured = lambda_config["LambdaConfig"]
-            .get("PostConfirmation")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
         let (user_pool_id, client_id) =
             pool_with_client(&router, &format!("triggered{index}"), lambda_config).await;
         let username = format!("user{index}");
@@ -366,19 +357,16 @@ async fn a_confirmation_invokes_the_pools_post_confirmation_function() {
             error_code(&answer)
         );
         if !expected_code.is_empty() {
-            // The refusal states the trigger and the error Lambda itself reported for the
-            // function the pool named — both taken from the request's own pool and from
-            // what Lambda answered. A trigger is invoked SYNCHRONOUSLY, and such an
-            // invocation's not-found refusal names the version it resolved, so the
-            // unpublished version's own label is what it carries.
+            // The refusal states the trigger and the CLASS Lambda refused the invocation
+            // with — the trigger taken from the request's own pool, the class from what
+            // Lambda answered about the invocation it did not complete. A function Lambda
+            // holds no record of is such a refusal, and the sentence quotes none of the
+            // pool's configuration: the function's own ARN is not part of it.
             assert_eq!(
                 message(&answer),
-                format!(
-                    "PostConfirmation failed with error Function not found: \
-                     {configured}:{LATEST}."
-                ),
-                "case {case:?}: expected the trigger failure to name the function Lambda could \
-                 not find, got {answer}"
+                "PostConfirmation invocation failed due to error ResourceNotFoundException.",
+                "case {case:?}: expected the trigger failure to name the class Lambda refused \
+                 the invocation with, got {answer}"
             );
         }
 
@@ -431,9 +419,9 @@ async fn every_confirming_operation_invokes_the_trigger() {
     );
     assert_eq!(
         message(&answer),
-        format!("PostConfirmation failed with error Function not found: {absent}:{LATEST}."),
+        "PostConfirmation invocation failed due to error ResourceNotFoundException.",
         "case \"ConfirmSignUp with an absent trigger function\": expected the failure to name \
-         the function, got {answer}"
+         the class Lambda refused the invocation with, got {answer}"
     );
     // The confirmation it fired from is still a confirmation.
     let stored = stored_status(&router, &user_pool_id, username).await;
@@ -486,9 +474,9 @@ async fn every_confirming_operation_invokes_the_trigger() {
     );
     assert_eq!(
         message(&answer),
-        format!("PostConfirmation failed with error Function not found: {absent}:{LATEST}."),
+        "PostConfirmation invocation failed due to error ResourceNotFoundException.",
         "case \"ConfirmForgotPassword with an absent trigger function\": expected the failure to \
-         name the function, got {answer}"
+         name the class Lambda refused the invocation with, got {answer}"
     );
     // The reset the trigger followed is settled too: its code is spent, so presenting it
     // again finds nothing outstanding.

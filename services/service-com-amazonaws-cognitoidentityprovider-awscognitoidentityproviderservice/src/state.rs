@@ -1420,8 +1420,9 @@ pub fn stored_text(submitted: Option<String>) -> Option<String> {
     submitted.filter(|value| !value.is_empty())
 }
 
-/// The attribute values `requested` writes onto a user, as this service stores
-/// them: one entry per named attribute, with every empty value dropped.
+/// The attribute values `requested` writes onto a user of `pool`, as this
+/// service stores them: one entry per named attribute, with every empty value
+/// dropped and every value the pool holds folded ([`UserPool::stored_attribute_value`]).
 ///
 /// "To delete an attribute from your user, submit the attribute in your API
 /// request with a blank value" (`AdminUpdateUserAttributes.UserAttributes` in
@@ -1431,11 +1432,19 @@ pub fn stored_text(submitted: Option<String>) -> Option<String> {
 /// values, so a create normalizes exactly as an update does
 /// ([`plan_attribute_update`]).
 #[must_use]
-pub fn stored_attribute_values(requested: &[AttributeType]) -> BTreeMap<String, String> {
+pub fn stored_attribute_values(
+    pool: &UserPool,
+    requested: &[AttributeType],
+) -> BTreeMap<String, String> {
     requested
         .iter()
         .filter_map(|attribute| {
-            stored_text(attribute.value.clone()).map(|value| (attribute.name.clone(), value))
+            stored_text(attribute.value.clone()).map(|value| {
+                (
+                    attribute.name.clone(),
+                    pool.stored_attribute_value(&attribute.name, &value),
+                )
+            })
         })
         .collect()
 }

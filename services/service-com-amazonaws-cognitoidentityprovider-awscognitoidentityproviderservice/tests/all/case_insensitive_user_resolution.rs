@@ -9,8 +9,10 @@
 //! so in such a pool a lookup resolves the user that holds the value in ANY
 //! capitalization, and that one value names ONE user however it is capitalized —
 //! while a pool that compares usernames case-sensitively resolves only the
-//! spelling it stored. The comparison alone folds case: a read still reports the
-//! value the write submitted.
+//! spelling it stored. What such a pool FOLDS ON THE WAY IN is its own username
+//! namespace — the username and the `preferred_username` that is a name under
+//! another attribute — so a contact value is compared without case and still read
+//! back in the spelling the write submitted.
 //!
 //! Each table row names the case it asserts.
 
@@ -379,17 +381,26 @@ async fn a_pool_resolves_its_aliases_the_way_its_case_setting_says() {
                     stored_username.get(*user_pool_id).map(String::as_str),
                     "case {case:?}: expected the stored username, got {payload}"
                 );
-                // The comparison folds case; the stored value does not.
+                // The contact values are COMPARED without case and stored as
+                // written; the pool's username namespace is folded on the way in,
+                // so the `preferred_username` a case-insensitive pool holds is the
+                // folded spelling (`UserPool::stored_attribute_value`).
                 let stored = attribute_map(&payload["UserAttributes"]);
-                for (name, submitted) in [
-                    ("email", EMAIL),
-                    ("preferred_username", PREFERRED_USERNAME),
-                    ("phone_number", PHONE_NUMBER),
+                let folded = *user_pool_id == &insensitive;
+                let expected_preferred = if folded {
+                    PREFERRED_USERNAME.to_lowercase()
+                } else {
+                    PREFERRED_USERNAME.to_string()
+                };
+                for (name, expected) in [
+                    ("email", EMAIL.to_string()),
+                    ("preferred_username", expected_preferred),
+                    ("phone_number", PHONE_NUMBER.to_string()),
                 ] {
                     assert_eq!(
                         stored.get(name).map(String::as_str),
-                        Some(submitted),
-                        "case {case:?}: expected {name} to keep the submitted spelling, \
+                        Some(expected.as_str()),
+                        "case {case:?}: expected {name} to be stored as {expected:?}, \
                          got {stored:?}"
                     );
                 }

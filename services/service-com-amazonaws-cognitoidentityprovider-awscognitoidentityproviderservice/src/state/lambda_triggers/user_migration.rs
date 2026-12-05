@@ -314,6 +314,15 @@ fn store_migrated_user(
         mut attributes,
         status,
     } = profile;
+    // A value of this pool's username namespace is held as the POOL holds it, however the
+    // answering function spelled it ([`UserPool::stored_attribute_value`]).
+    attributes = attributes
+        .into_iter()
+        .map(|(name, value)| {
+            let stored = pool.stored_attribute_value(&name, &value);
+            (name, stored)
+        })
+        .collect();
     // `sub` is the user's own id, not something the answering function may set.
     attributes.insert(SUB_ATTRIBUTE.to_string(), sub.clone());
     if let Some(attribute) = sign_in_attribute {

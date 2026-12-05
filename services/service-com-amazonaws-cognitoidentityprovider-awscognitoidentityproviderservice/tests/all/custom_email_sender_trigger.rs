@@ -801,9 +801,9 @@ async fn every_code_issuing_stage_invokes_the_pools_custom_sender() {
         );
         assert_eq!(
             message(&answer),
-            format!("CustomEmailSender failed with error Function not found: {absent}:$LATEST."),
-            "case {case:?}: expected the failure to name the trigger and what Lambda answered, \
-             got {answer}"
+            "CustomEmailSender invocation failed due to error ResourceNotFoundException.",
+            "case {case:?}: expected the failure to name the trigger and the class Lambda \
+             refused the invocation with, got {answer}"
         );
     }
 }

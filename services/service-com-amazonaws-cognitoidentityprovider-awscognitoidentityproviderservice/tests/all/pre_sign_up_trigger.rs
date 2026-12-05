@@ -1016,7 +1016,7 @@ async fn a_failing_pre_sign_up_function_registers_nobody() {
             &absent_client,
             vec![],
             "UnexpectedLambdaException",
-            format!("PreSignUp failed with error Function not found: {absent}:$LATEST."),
+            "PreSignUp invocation failed due to error ResourceNotFoundException.".to_string(),
         ),
     ];
 
@@ -1195,13 +1195,17 @@ async fn a_function_that_verifies_an_attribute_the_registration_leaves_unset_reg
             continue;
         }
         let (code, message) = refusal(&answered);
+        // Amazon Cognito states which flag the reply set and that the registration carried no
+        // value for it, in text fixed per attribute.
+        let expected_message = match attribute {
+            "email" => "Email auto verified was set to true, but no email was provided during \
+                        signup.",
+            _ => "Phone number auto verified was set to true, but no phone number was provided \
+                  during signup.",
+        };
         assert_eq!(
             (status, code.as_str(), message.as_str()),
-            (
-                400,
-                "InvalidParameterException",
-                "Cannot auto verify an attribute that is not set",
-            ),
+            (400, "InvalidLambdaResponseException", expected_message),
             "case {case:?}: expected the registration to be refused for the unset attribute, \
              got {status} ({answered})"
         );

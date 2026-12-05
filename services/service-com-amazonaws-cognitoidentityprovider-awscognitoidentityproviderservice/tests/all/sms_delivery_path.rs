@@ -62,9 +62,11 @@ fn absent_function(name: &str) -> String {
 }
 
 /// What Lambda answers for a function it does not hold, as this service's trigger failure
-/// states it: the trigger's name, then the error the invocation produced.
-fn trigger_failure(trigger: &str, function_arn: &str) -> String {
-    format!("{trigger} failed with error Function not found: {function_arn}:$LATEST.")
+/// states it: the trigger's name, then the CLASS the invocation was refused with, in the
+/// sentence an invocation that produced no answer from the function carries. The function's
+/// own ARN is not part of it.
+fn trigger_failure(trigger: &str) -> String {
+    format!("{trigger} invocation failed due to error ResourceNotFoundException.")
 }
 
 /// Create a symmetric key and return the ARN the key service minted for it.
@@ -387,7 +389,7 @@ async fn an_sms_delivery_needs_a_path_the_pool_configures() {
                 (
                     400,
                     "UnexpectedLambdaException",
-                    trigger_failure("CustomSMSSender", &absent).as_str()
+                    trigger_failure("CustomSMSSender").as_str()
                 ),
                 "case {case:?}: expected the custom SMS sender's own failure, got {status} \
                  with {payload}"
@@ -770,7 +772,7 @@ async fn every_sms_sending_stage_invokes_the_pools_custom_sms_sender() {
     )
     .await;
 
-    let expected = trigger_failure("CustomSMSSender", &absent);
+    let expected = trigger_failure("CustomSMSSender");
     for (index, stage) in EVERY_STAGE.into_iter().enumerate() {
         let case = stage.operation();
         let username = format!("smsstage{index}");

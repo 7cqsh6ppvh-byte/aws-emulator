@@ -609,9 +609,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
         ) {
             return Err(invalid_parameter(refusal));
         }
-        // An attribute submitted with an empty value is stored for no user
+        // An attribute submitted with an empty value is stored for no user, and a
+        // value of this pool's username namespace is stored as the pool holds it
         // (`crate::state::stored_attribute_values`).
-        let mut attributes = crate::state::stored_attribute_values(&requested_attributes);
+        let mut attributes = crate::state::stored_attribute_values(pool, &requested_attributes);
         let missing = pool.unset_required_attributes(&attributes);
         if let Some(name) = missing.first() {
             return Err(invalid_parameter(format!(
@@ -794,9 +795,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
         // user is what this response reports and what every later read of this pool reports.
         // A decision the account cannot carry — an attribute asked to be taken as verified
         // that the registration stores no value for — registers nobody at all
-        // ([`crate::state::lambda_triggers::pre_sign_up::Decision::refusal`]).
+        // ([`crate::state::lambda_triggers::pre_sign_up::Decision::refusal`]), and it is the
+        // trigger's reply that is refused rather than the request.
         if let Some(refusal) = decision.refusal(&user, registration) {
-            return Err(invalid_parameter(refusal.to_string()));
+            return Err(trigger_failed(refusal));
         }
         decision.apply(&mut user, registration);
 

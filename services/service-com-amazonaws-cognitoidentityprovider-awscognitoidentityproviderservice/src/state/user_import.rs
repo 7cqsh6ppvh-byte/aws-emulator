@@ -409,7 +409,7 @@ fn place_row(
         if !satisfies_schema_constraints(pool, column, &value) {
             return RowResult::Failed;
         }
-        attributes.insert(column.clone(), value);
+        attributes.insert(column.clone(), pool.stored_attribute_value(column, &value));
     }
     // This emulator holds a pool's users in memory, so the store is bounded: a row
     // arriving once the pool holds all the users it can is a user that could not be

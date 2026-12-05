@@ -779,9 +779,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
             )));
         }
 
-        // An attribute submitted with an empty value is stored for no user
+        // An attribute submitted with an empty value is stored for no user, and a
+        // value of this pool's username namespace is stored as the pool holds it
         // (`crate::state::stored_attribute_values`).
-        let mut attributes = crate::state::stored_attribute_values(&requested_attributes);
+        let mut attributes = crate::state::stored_attribute_values(pool, &requested_attributes);
         // `sub` is the user's own id, not something the caller may set.
         attributes.insert("sub".to_string(), sub.clone());
         // The sign-in name of a pool that mints its usernames is the value of the
