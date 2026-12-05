@@ -167,12 +167,16 @@ impl<Eng: Send + Sync + 'static> DocdbDefinition<Eng> {
     /// Whether the generated routing table can serve this request — the condition under
     /// which this service claims it for [`RequestIdEnvelopeOperation`].
     pub fn routes(&self, req: &RtRequest) -> bool {
-        self.entry
-            .protocol()
-            .routing_key(req)
-            .ok()
+        self.routing_key(req)
             .and_then(|key| self.entry.routing_table().get(key))
             .is_some()
+    }
+
+    /// The routing key this request resolves to under this service's protocol, or `None` when
+    /// it resolves to none — the same resolution the framework routes by. The key borrows from
+    /// the request it was read out of.
+    pub fn routing_key<'a>(&self, req: &'a RtRequest) -> Option<&'a str> {
+        self.entry.protocol().routing_key(req).ok()
     }
 }
 

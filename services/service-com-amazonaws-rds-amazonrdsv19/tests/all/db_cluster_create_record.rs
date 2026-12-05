@@ -17,6 +17,12 @@
 //!   endpoints, the resolved engine version, the defaults, the timestamps, the tags and the
 //!   zones) in one assertion, so a member computed at response time instead of being stored
 //!   fails here whether or not any suite names it.
+//! * Beside the record's own members, the shared front door renders ONE element on the record
+//!   a cluster READ reports and on no other answer: the cluster's activity-stream state
+//!   ([`READ_ONLY_DOOR_ELEMENT`], no member of this model). It is asserted in BOTH directions
+//!   on every envelope of every row — the state the cluster is in on the read, nothing on the
+//!   create — and the envelope comparison above is about the record's members, so it is left
+//!   out of that comparison rather than weakening it.
 //! * An identity RDS mints is the resource's own: the `DbClusterResourceId` is of its
 //!   published form, no two clusters share the coordinates a client dials them at, and no
 //!   later read changes either.
@@ -210,7 +216,8 @@ fn assert_named(case: &str, label: &str, cluster: &str, row: &RecordCase) {
     }
 }
 
-/// `cluster` with the members the CLOCK fills removed.
+/// `cluster` with the members this comparison asserts SEPARATELY removed: the ones the CLOCK
+/// fills, and the one element the front door renders on a cluster read alone.
 ///
 /// The point-in-time restore window is "the earliest and latest time a database can be
 /// restored to" AS OF the moment of the read, so it differs between any two reads of one
@@ -218,13 +225,16 @@ fn assert_named(case: &str, label: &str, cluster: &str, row: &RecordCase) {
 /// outstanding, which is why this comparison already splits at that member.
 /// `PendingModifiedValues` is the same kind of member: a cluster still being provisioned
 /// with a master credential has that credential pending, and the clock clears it when the
-/// cluster comes up.
-fn without_clock_derived_members(cluster: &str) -> String {
+/// cluster comes up. [`READ_ONLY_DOOR_ELEMENT`] is no member of this model at all, and is
+/// asserted in both directions by [`assert_the_read_only_door_element`] on every envelope of
+/// every row before it is removed here.
+fn without_members_asserted_separately(cluster: &str) -> String {
     let mut stripped = cluster.to_string();
     for member in [
         "EarliestRestorableTime",
         "LatestRestorableTime",
         "PendingModifiedValues",
+        READ_ONLY_DOOR_ELEMENT,
     ] {
         let close = format!("</{member}>");
         while let Some(start) = stripped.find(&format!("<{member}>")) {
@@ -240,13 +250,45 @@ fn without_clock_derived_members(cluster: &str) -> String {
     stripped
 }
 
+/// The one element of a cluster envelope that is no member of this model: the
+/// activity-stream state the shared front door renders on the record a cluster READ reports
+/// from the stored cluster and on no other answer
+/// (`service_common::rds_front_door_catalog_elements`, whose module documentation states the
+/// rule). It is asserted in BOTH directions by [`assert_the_read_only_door_element`] — on each
+/// envelope of every row — and then left out of the envelope comparison, which is about the
+/// record's own members.
+const READ_ONLY_DOOR_ELEMENT: &str = "DBActivityStreamStatus";
+
+/// What that element reports for a cluster on which no database activity stream was ever
+/// started, which is every cluster this suite creates.
+const STREAM_STOPPED: &str = "stopped";
+
+/// Assert the element above is reported exactly where the door renders it: on the record the
+/// cluster READ reports, carrying the cluster's own stream state, and on no answer of a call
+/// that changed the cluster.
+fn assert_the_read_only_door_element(case: &str, label: &str, cluster: &str, reported: bool) {
+    let found = texts(cluster, READ_ONLY_DOOR_ELEMENT);
+    let expected: Vec<String> = match reported {
+        true => vec![STREAM_STOPPED.to_string()],
+        false => Vec::new(),
+    };
+    assert_eq!(
+        found, expected,
+        "case {case:?} ({label}): the front door renders {READ_ONLY_DOOR_ELEMENT} on the record \
+         a cluster read reports and on no other answer, so this envelope must carry \
+         {expected:?}, got {found:?} in {cluster}"
+    );
+}
+
 #[tokio::test]
 async fn the_record_a_create_acknowledges_is_the_record_describe_reports() {
     let router = emulator();
 
     for row in RECORD_CASES {
         let created = expect_ok(row.case, create_case(&router, row).await);
-        let created = without_clock_derived_members(&the_cluster(row.case, &created));
+        let created = the_cluster(row.case, &created);
+        assert_the_read_only_door_element(row.case, "CreateDBCluster", &created, false);
+        let created = without_members_asserted_separately(&created);
         assert_named(row.case, "CreateDBCluster", &created, row);
         let (created_head, created_status, created_tail) = split_at_status(row.case, &created);
         assert_eq!(
@@ -258,9 +300,9 @@ async fn the_record_a_create_acknowledges_is_the_record_describe_reports() {
         // The same cluster, read back out of the store once the transition the clock owed
         // it has come due.
         wait_for_settle();
-        let read_back = without_clock_derived_members(
-            &describe_one(&router, row.case, row.identifier).await,
-        );
+        let read_back = describe_one(&router, row.case, row.identifier).await;
+        assert_the_read_only_door_element(row.case, "DescribeDBClusters", &read_back, true);
+        let read_back = without_members_asserted_separately(&read_back);
         assert_named(row.case, "DescribeDBClusters", &read_back, row);
         let (read_head, read_status, read_tail) = split_at_status(row.case, &read_back);
         assert_eq!(

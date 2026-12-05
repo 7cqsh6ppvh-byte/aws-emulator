@@ -18,11 +18,13 @@
 //! a record of the engine whose own control plane publishes the capability catalog they are
 //! read from. A name no projection publishes at all stays absent everywhere.
 //!
-//! The DB INSTANCE record is the one projection of a stored resource the door publishes such
-//! an element on: the Data API HTTP endpoint flag, which no model of the door declares on the
-//! instance shape and the recorded wire renders on every instance envelope. It is asserted
-//! here as present; what it reports is pinned by
-//! `db_instance_data_api_endpoint_element.rs`.
+//! The DB CLUSTER and DB INSTANCE records are the projections of a stored resource the door
+//! publishes such an element on: the Data API HTTP endpoint flag on an instance, which no
+//! model of the door declares on the instance shape and the recorded wire renders on every
+//! instance envelope; and on a cluster the analytics flag the recorded wire renders on every
+//! cluster envelope beside the activity-stream state it renders on the record a cluster READ
+//! reports and on no other answer. Each is asserted here in both directions; what the
+//! instance's flag reports is pinned by `db_instance_data_api_endpoint_element.rs`.
 //!
 //! The table spans what that rule generalises over: the six shapes whose declared member
 //! set this service projects from its own state or from its reference catalogue
@@ -90,6 +92,15 @@ const FRONT_DOOR_OPTION_ELEMENTS: &[&str] = &[
 /// every instance, because the endpoint is a DB cluster's — is pinned by
 /// `db_instance_data_api_endpoint_element.rs`.
 const FRONT_DOOR_INSTANCE_ELEMENTS: &[&str] = &["HttpEndpointEnabled"];
+
+/// The same, on a DB CLUSTER record: the analytics flag the door publishes on every cluster
+/// record of every engine, which no model of the door declares a member for.
+const FRONT_DOOR_CLUSTER_ELEMENTS: &[&str] = &["DocdbAnalyticsEnabled"];
+
+/// The same, on the cluster record a cluster READ reports from the stored cluster and on no
+/// other answer: the activity-stream state the door renders beside the modelled
+/// `ActivityStreamStatus` under its own internal name.
+const FRONT_DOOR_CLUSTER_READ_ELEMENTS: &[&str] = &["DBActivityStreamStatus"];
 
 /// `DBEngineVersion`: the identity and family of a version, and the capability flags a
 /// client gates on. The undeclared names are the ones no projection of this service
@@ -162,6 +173,11 @@ const ORDERABLE_OPTION: MemberSet = MemberSet {
 
 /// `DBCluster`: the cluster envelope every operation that answers with a cluster carries.
 ///
+/// The two names the door publishes on a cluster record rather than the model declaring them
+/// are asserted separately, in both directions ([`FRONT_DOOR_CLUSTER_ELEMENTS`],
+/// [`FRONT_DOOR_CLUSTER_READ_ELEMENTS`]); the undeclared name below is one neither the model
+/// nor the door carries on this shape.
+///
 /// Source: `smithy_query(query="shape", shape="DBCluster")`.
 const DB_CLUSTER: MemberSet = MemberSet {
     case: "a DB cluster envelope",
@@ -177,11 +193,7 @@ const DB_CLUSTER: MemberSet = MemberSet {
         "StorageEncryptionType",
         "CustomDataGroupPresent",
     ],
-    undeclared: &[
-        "DocdbAnalyticsEnabled",
-        "DBActivityStreamStatus",
-        "GlobalClusterResourceId",
-    ],
+    undeclared: &["GlobalClusterResourceId"],
 };
 
 /// `DBInstance`: the instance envelope every operation that answers with an instance
@@ -408,8 +420,34 @@ async fn a_cluster_an_instance_and_a_snapshot_name_only_the_members_the_model_de
         ),
     );
     assert_member_set(&format!("{case} (create)"), &DB_CLUSTER, &created);
+    assert_front_door_elements(
+        &format!("{case} (create)"),
+        FRONT_DOOR_CLUSTER_ELEMENTS,
+        true,
+        &created,
+    );
+    // The create answers with the record it has just written, which carries no stream state:
+    // the door renders that element on the cluster READ alone.
+    assert_front_door_elements(
+        &format!("{case} (create)"),
+        FRONT_DOOR_CLUSTER_READ_ELEMENTS,
+        false,
+        &created,
+    );
     let ready = cluster_once_available(&router, case, cluster).await;
     assert_member_set(&format!("{case} (describe)"), &DB_CLUSTER, &ready);
+    assert_front_door_elements(
+        &format!("{case} (describe)"),
+        FRONT_DOOR_CLUSTER_ELEMENTS,
+        true,
+        &ready,
+    );
+    assert_front_door_elements(
+        &format!("{case} (describe)"),
+        FRONT_DOOR_CLUSTER_READ_ELEMENTS,
+        true,
+        &ready,
+    );
 
     // A DB instance of an engine that owns its own storage, which is the envelope the Data
     // API member is NOT declared on.

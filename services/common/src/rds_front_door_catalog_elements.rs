@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The elements the shared `rds` Query front door publishes on a record it answers with —
-//! one of its engine-version and orderable-option catalogs, or one DB instance — that no
-//! view's model declares a member for.
+//! one of its engine-version and orderable-option catalogs, one DB instance or one DB
+//! cluster — that no view's model declares a member for.
 //!
 //! # The gap this closes
 //!
@@ -33,6 +33,25 @@
 //! reports it off ([`INSTANCE_HTTP_ENDPOINT_ENABLED`]) — a definite value, where absence
 //! leaves a client that gates a Data API call on the flag unable to tell "not enabled" from
 //! "not answered".
+//!
+//! The same gap is open on the door's DB CLUSTER record. The recorded wire renders
+//! `DocdbAnalyticsEnabled` and `CustomDataGroupPresent` on EVERY cluster record this door
+//! answers with, and `DBActivityStreamStatus` on the record a cluster READ answers with —
+//! the read reports the stream state the stored cluster carries, where a call that CHANGES a
+//! cluster answers from the record it has just written and renders no state for it.
+//! `smithy_query(query="shape",shape="DBCluster")` finds none of the three names on the
+//! cluster record of a document or graph view. Analytics is turned on by no input and no
+//! operation of this door, and a data group is one of the "data groups that you created"
+//! (`DBCluster$CustomDataGroupPresent`, the one view whose model declares a member for it),
+//! which a cluster of a view serving no operation that creates one holds none of — so both
+//! report off ([`CLUSTER_DOCDB_ANALYTICS_ENABLED`], [`CLUSTER_CUSTOM_DATA_GROUP_PRESENT`]).
+//! The stream state is the CLUSTER's own: the state the record itself reports where the
+//! view's model declares a member for it, and [`ACTIVITY_STREAM_STOPPED`] for a cluster on
+//! which no database activity stream was ever started.
+//!
+//! An element is published only where the record did not already write a member of that
+//! NAME: a view whose model does declare one keeps its own projection, so no record carries
+//! one name twice.
 //!
 //! For an engine whose own control plane publishes a capability catalog, every one of those
 //! elements is an engine-fixed fact that catalog already holds
@@ -114,6 +133,14 @@ impl PublishedElement {
         match self {
             Self::Flag(schema, value) => serializer.write_boolean(schema, *value),
             Self::Text(schema, value) => serializer.write_string(schema, value),
+        }
+    }
+
+    /// The name of the member this element is written as, which is what says whether the
+    /// record already carries one.
+    fn member_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Flag(schema, _) | Self::Text(schema, _) => schema.member_name(),
         }
     }
 }
@@ -240,8 +267,87 @@ element_schema!(
 /// per-instance state behind it to read, because no operation of this door writes one.
 const INSTANCE_HTTP_ENDPOINT_ENABLED: bool = false;
 
+// One DB cluster.
+element_schema!(
+    CLUSTER_DOCDB_ANALYTICS,
+    "DBCluster",
+    "DocdbAnalyticsEnabled",
+    ShapeType::Boolean,
+    0
+);
+element_schema!(
+    CLUSTER_CUSTOM_DATA_GROUP,
+    "DBCluster",
+    "CustomDataGroupPresent",
+    ShapeType::Boolean,
+    1
+);
+element_schema!(
+    CLUSTER_ACTIVITY_STREAM_STATUS,
+    "DBCluster",
+    "DBActivityStreamStatus",
+    ShapeType::String,
+    2
+);
+
+/// What the analytics element reports on a DB CLUSTER record: off, for every cluster of every
+/// engine this door serves.
+///
+/// No input of a create, a restore or a modify of this door turns the capability on and no
+/// operation of it addresses one, so there is no per-cluster state behind the element to read
+/// and no cluster it can be on for — it is published as the capability's own scope, exactly as
+/// the Data API endpoint flag of an instance record is.
+const CLUSTER_DOCDB_ANALYTICS_ENABLED: bool = false;
+
+/// What the data-group element reports on a DB CLUSTER record: the cluster contains none.
+///
+/// The element says whether the cluster "contains data groups that you created"
+/// (`DBCluster$CustomDataGroupPresent`, the one view of this door whose model declares a
+/// member for it). A view that serves no operation creating a data group has no cluster that
+/// contains one; a view that DOES declare the member keeps its own projection of it, which is
+/// what the name guard below leaves alone.
+const CLUSTER_CUSTOM_DATA_GROUP_PRESENT: bool = false;
+
+/// The database-activity-stream state of a cluster on which none was ever started, as the
+/// published value set of the state spells it (`ActivityStreamStatus`: `stopped`, `starting`,
+/// `started`, `stopping` — `smithy_query(query="shape",shape="ActivityStreamStatus")` on the
+/// view of this door that models the stream).
+const ACTIVITY_STREAM_STOPPED: &str = "stopped";
+
+/// The output shape of the cluster READ, whose records carry the activity-stream state: the
+/// paginated report `DescribeDBClusters` answers with in every view of this door
+/// (`smithy_query(query="operation",operation="DescribeDBClusters")` ->
+/// `output_shape: DBClusterMessage`). Every call that CHANGES a cluster answers with its own
+/// single-cluster result shape instead.
+const CLUSTER_REPORT_SHAPE: &str = "DBClusterMessage";
+
+/// Which answer of this door the record being written is part of — what tells the cluster
+/// record a READ reports from the cluster's stored state apart from the one a cluster-changing
+/// call answers with.
+///
+/// Read off the OUTPUT SHAPE and never off an operation's name ([`CLUSTER_REPORT_SHAPE`]), so
+/// a view that binds the read under another name is scoped the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordScope {
+    /// The report the cluster read answers with.
+    ClusterReport,
+    /// Every other answer this door serves a record in.
+    Answer,
+}
+
+impl RecordScope {
+    /// The scope of the records inside an output of shape `schema`.
+    fn of(schema: &Schema) -> Self {
+        if schema.shape_id().shape_name() == CLUSTER_REPORT_SHAPE {
+            Self::ClusterReport
+        } else {
+            Self::Answer
+        }
+    }
+}
+
 /// A record this front door publishes elements of its own on: one of its published catalogs,
-/// or one DB instance.
+/// one DB instance, or one DB cluster.
 ///
 /// Matched by SHAPE NAME: the three models of this one door declare these records under the
 /// same names in their own namespaces, so one rule serves whichever view answers.
@@ -255,6 +361,8 @@ enum DoorRecord {
     OrderableOption,
     /// `DBInstance` — one DB instance, whatever operation answers with it.
     DbInstance,
+    /// `DBCluster` — one DB cluster, whatever operation answers with it.
+    DbCluster,
 }
 
 impl DoorRecord {
@@ -265,6 +373,7 @@ impl DoorRecord {
             "UpgradeTarget" => Some(Self::UpgradeTarget),
             "OrderableDBInstanceOption" => Some(Self::OrderableOption),
             "DBInstance" => Some(Self::DbInstance),
+            "DBCluster" => Some(Self::DbCluster),
             _ => None,
         }
     }
@@ -287,13 +396,42 @@ impl DoorRecord {
     /// A DB INSTANCE record is answered first and from neither source: its one element is the
     /// published scope of the Data API HTTP endpoint itself
     /// ([`INSTANCE_HTTP_ENDPOINT_ENABLED`]), which no member of the record narrows, so every
-    /// instance of every engine carries it.
-    fn published_elements(self, identity: &RecordIdentity) -> Vec<PublishedElement> {
+    /// instance of every engine carries it. A DB CLUSTER record is answered the same way for
+    /// its two capability flags, and from the cluster's OWN stream state for the third — which
+    /// only the record a cluster READ answers with carries (see this module's header).
+    fn published_elements(
+        self,
+        identity: &RecordIdentity,
+        scope: RecordScope,
+    ) -> Vec<PublishedElement> {
         if self == Self::DbInstance {
             return vec![PublishedElement::Flag(
                 &INSTANCE_HTTP_ENDPOINT,
                 INSTANCE_HTTP_ENDPOINT_ENABLED,
             )];
+        }
+        if self == Self::DbCluster {
+            let mut published = vec![
+                PublishedElement::Flag(
+                    &CLUSTER_DOCDB_ANALYTICS,
+                    CLUSTER_DOCDB_ANALYTICS_ENABLED,
+                ),
+                PublishedElement::Flag(
+                    &CLUSTER_CUSTOM_DATA_GROUP,
+                    CLUSTER_CUSTOM_DATA_GROUP_PRESENT,
+                ),
+            ];
+            if scope == RecordScope::ClusterReport {
+                let state = identity
+                    .activity_stream_status
+                    .clone()
+                    .unwrap_or_else(|| ACTIVITY_STREAM_STOPPED.to_string());
+                published.push(PublishedElement::Text(
+                    &CLUSTER_ACTIVITY_STREAM_STATUS,
+                    state,
+                ));
+            }
+            return published;
         }
         let (Some(engine), Some(version)) = (
             identity.engine.as_deref(),
@@ -316,7 +454,7 @@ impl DoorRecord {
                     identity.db_instance_class.as_deref(),
                 ),
                 // Answered above, where a DB instance record leaves this function.
-                Self::DbInstance => Vec::new(),
+                Self::DbInstance | Self::DbCluster => Vec::new(),
             };
         };
         match self {
@@ -358,7 +496,7 @@ impl DoorRecord {
                 ),
             ],
             // Answered above, where a DB instance record leaves this function.
-            Self::DbInstance => Vec::new(),
+            Self::DbInstance | Self::DbCluster => Vec::new(),
         }
     }
 }
@@ -717,18 +855,72 @@ struct RecordIdentity {
     major_engine_version: Option<String>,
     /// `DBInstanceClass`, which only an orderable option carries.
     db_instance_class: Option<String>,
+    /// `ActivityStreamStatus`, the state of the record's own database activity stream, which
+    /// only a cluster record of the view that models the stream carries.
+    activity_stream_status: Option<String>,
+    /// The names of the members the record itself wrote, out of the ones this module can
+    /// publish ([`PUBLISHED_ELEMENTS`]) — what says an element is already the record's own.
+    /// Only those names are kept: a record writes dozens of members and a handful of them are
+    /// ever consulted.
+    written: std::collections::BTreeSet<&'static str>,
 }
 
+/// Every element schema this module can write, which is the whole set the name guard has to
+/// recognise on a record — the guard reads the names off these schemas rather than restating
+/// them, so an element added above cannot escape it.
+const PUBLISHED_ELEMENTS: [&Schema; 15] = [
+    &VERSION_MINOR,
+    &VERSION_RDS_PROXY,
+    &VERSION_CLUSTER,
+    &VERSION_ENHANCED_BINLOG,
+    &VERSION_CHANGE_DATA_CAPTURE_STREAMS,
+    &TARGET_MAJOR,
+    &TARGET_MINOR,
+    &TARGET_SNAPSHOT_UPGRADE,
+    &OPTION_OPTIMIZED_READS,
+    &OPTION_OPTIMIZED_WRITES,
+    &OPTION_CUSTOM_PROCESSOR_FEATURES,
+    &INSTANCE_HTTP_ENDPOINT,
+    &CLUSTER_DOCDB_ANALYTICS,
+    &CLUSTER_CUSTOM_DATA_GROUP,
+    &CLUSTER_ACTIVITY_STREAM_STATUS,
+];
+
 impl RecordIdentity {
-    /// Note `value` when `schema` is one of the members this identity is read from.
+    /// Note `value` when `schema` is one of the members this identity is read from, and note
+    /// the member's name when it is one this module could publish.
     fn note(&mut self, schema: &Schema, value: &str) {
         match schema.member_name() {
             Some("Engine") => self.engine = Some(value.to_string()),
             Some("EngineVersion") => self.engine_version = Some(value.to_string()),
             Some("MajorEngineVersion") => self.major_engine_version = Some(value.to_string()),
             Some("DBInstanceClass") => self.db_instance_class = Some(value.to_string()),
+            Some("ActivityStreamStatus") => self.activity_stream_status = Some(value.to_string()),
             _ => {}
         }
+        self.note_written(schema);
+    }
+
+    /// Note that `schema`'s member was written, when its name is one this module could
+    /// publish. A name it could not publish is not kept: nothing would ever ask about it.
+    fn note_written(&mut self, schema: &Schema) {
+        let Some(name) = schema.member_name() else {
+            return;
+        };
+        for element in PUBLISHED_ELEMENTS {
+            if element.member_name() == Some(name) {
+                if let Some(published) = element.member_name() {
+                    self.written.insert(published);
+                }
+                return;
+            }
+        }
+    }
+
+    /// Whether the record already wrote a member named `member` — in which case the view's own
+    /// projection owns that element and this module publishes none.
+    fn already_wrote(&self, member: Option<&str>) -> bool {
+        member.is_some_and(|name| self.written.contains(&name))
     }
 }
 
@@ -748,15 +940,18 @@ pub struct CatalogElements<T> {
 
 impl<T: SerializableStruct> SerializableStruct for CatalogElements<T> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        let scope = RecordScope::of(self.schema);
         match DoorRecord::of(self.schema) {
             Some(record) => PublishedDoorRecord {
                 record,
                 inner: &self.output,
+                scope,
             }
             .serialize_members(s),
             None => self.output.serialize_members(&mut CatalogSerializer {
                 inner: s,
                 noting: None,
+                scope,
             }),
         }
     }
@@ -768,28 +963,50 @@ impl<T: SerializableStruct> SerializableStruct for CatalogElements<T> {
 /// a catalog record is never the output's own shape (it sits inside a list of them, and an
 /// upgrade target inside a list inside one of those), and the codec walks a nested
 /// structure with its OWN serializer, so the wrapper re-enters at each level. A service
-/// that renders its whole protocol envelope itself reaches its output here too.
+/// that renders its whole protocol envelope itself reaches its output here too, and reaches
+/// it as an answer rather than as the cluster read's report ([`RecordScope`]).
 pub struct CatalogElementsRef<'a>(pub &'a dyn SerializableStruct);
 
 impl SerializableStruct for CatalogElementsRef<'_> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        self.0.serialize_members(&mut CatalogSerializer {
+        ScopedStruct {
+            inner: self.0,
+            scope: RecordScope::Answer,
+        }
+        .serialize_members(s)
+    }
+}
+
+/// One borrowed structure nested under a wrapped output, serialized with the same rule and
+/// with the scope of the output it is part of.
+struct ScopedStruct<'a> {
+    inner: &'a dyn SerializableStruct,
+    scope: RecordScope,
+}
+
+impl SerializableStruct for ScopedStruct<'_> {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        self.inner.serialize_members(&mut CatalogSerializer {
             inner: s,
             noting: None,
+            scope: self.scope,
         })
     }
 }
 
 /// One record this door publishes elements on, serialized as it publishes it: the record's
-/// own modelled members first, then the elements of [`DoorRecord::published_elements`].
+/// own modelled members first, then the elements of [`DoorRecord::published_elements`] the
+/// record does not already carry a member for.
 ///
-/// The record's `Engine` and `EngineVersion` are read as the record writes them, so the
-/// added elements are a function of the record itself.
+/// The record's `Engine`, `EngineVersion` and activity-stream state are read as the record
+/// writes them, so the added elements are a function of the record itself.
 struct PublishedDoorRecord<'a> {
     /// Which record this is.
     record: DoorRecord,
     /// The record as the handler built it.
     inner: &'a dyn SerializableStruct,
+    /// Which answer of this door the record is part of.
+    scope: RecordScope,
 }
 
 impl SerializableStruct for PublishedDoorRecord<'_> {
@@ -799,10 +1016,14 @@ impl SerializableStruct for PublishedDoorRecord<'_> {
             let mut noting = CatalogSerializer {
                 inner: &mut *s,
                 noting: Some(&mut identity),
+                scope: self.scope,
             };
             self.inner.serialize_members(&mut noting)?;
         }
-        for element in self.record.published_elements(&identity) {
+        for element in self.record.published_elements(&identity, self.scope) {
+            if identity.already_wrote(element.member_name()) {
+                continue;
+            }
             element.write(s)?;
         }
         Ok(())
@@ -817,6 +1038,8 @@ struct CatalogSerializer<'a, 'n> {
     /// Where the members written at THIS level are noted, while the level is a catalog
     /// record's own; `None` everywhere else, so a nested list or structure notes nothing.
     noting: Option<&'n mut RecordIdentity>,
+    /// Which answer of this door the records written through this serializer are part of.
+    scope: RecordScope,
 }
 
 impl ShapeSerializer for CatalogSerializer<'_, '_> {
@@ -826,10 +1049,21 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
         value: &dyn SerializableStruct,
     ) -> Result<(), SerdeError> {
         match DoorRecord::of(schema) {
-            Some(record) => self
-                .inner
-                .write_struct(schema, &PublishedDoorRecord { record, inner: value }),
-            None => self.inner.write_struct(schema, &CatalogElementsRef(value)),
+            Some(record) => self.inner.write_struct(
+                schema,
+                &PublishedDoorRecord {
+                    record,
+                    inner: value,
+                    scope: self.scope,
+                },
+            ),
+            None => self.inner.write_struct(
+                schema,
+                &ScopedStruct {
+                    inner: value,
+                    scope: self.scope,
+                },
+            ),
         }
     }
 
@@ -838,10 +1072,12 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
         schema: &Schema,
         write_elements: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
     ) -> Result<(), SerdeError> {
+        let scope = self.scope;
         self.inner.write_list(schema, &|inner| {
             write_elements(&mut CatalogSerializer {
                 inner,
                 noting: None,
+                scope,
             })
         })
     }
@@ -851,15 +1087,22 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
         schema: &Schema,
         write_entries: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
     ) -> Result<(), SerdeError> {
+        let scope = self.scope;
         self.inner.write_map(schema, &|inner| {
             write_entries(&mut CatalogSerializer {
                 inner,
                 noting: None,
+                scope,
             })
         })
     }
 
+    /// One of the two kinds of element this module publishes, so the member's NAME is noted:
+    /// an element the record already carries is the view's own ([`RecordIdentity`]).
     fn write_boolean(&mut self, schema: &Schema, value: bool) -> Result<(), SerdeError> {
+        if let Some(identity) = self.noting.as_deref_mut() {
+            identity.note_written(schema);
+        }
         self.inner.write_boolean(schema, value)
     }
 
@@ -896,7 +1139,9 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
     }
 
     /// The one read this serializer takes beside forwarding: the members a record names
-    /// itself by ([`RecordIdentity`]), which decide the elements written after its members.
+    /// itself by and the state it reports ([`RecordIdentity`]), which decide the elements
+    /// written after its members — and the member's own NAME, which decides whether the
+    /// record already carries one of them.
     fn write_string(&mut self, schema: &Schema, value: &str) -> Result<(), SerdeError> {
         if let Some(identity) = self.noting.as_deref_mut() {
             identity.note(schema, value);
@@ -916,7 +1161,12 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
         self.inner.write_document(schema, value)
     }
 
+    /// The member's own NAME is noted here too: a member the record rendered as an explicit
+    /// null is still the record's own, so an element of that name is not published beside it.
     fn write_null(&mut self, schema: &Schema) -> Result<(), SerdeError> {
+        if let Some(identity) = self.noting.as_deref_mut() {
+            identity.note_written(schema);
+        }
         self.inner.write_null(schema)
     }
 }
@@ -999,8 +1249,180 @@ mod tests {
         instance_class_family, instance_class_has_local_nvme_storage, instance_class_purpose,
         is_deployed_as_a_cluster, minor_release, offers_change_data_capture_streams,
         offers_enhanced_binlog, offers_optimized_reads, offers_optimized_writes,
-        offers_rds_proxy,
+        offers_rds_proxy, DoorRecord, PublishedElement, RecordIdentity, RecordScope,
+        ACTIVITY_STREAM_STOPPED,
     };
+
+    /// The elements `record` publishes for a record that wrote `written` and reports
+    /// `activity_stream_status`, each as (name, text) — the text being what the element's own
+    /// kind writes on the wire.
+    fn published(
+        record: DoorRecord,
+        scope: RecordScope,
+        activity_stream_status: Option<&str>,
+        written: &[&'static str],
+    ) -> Vec<(String, String)> {
+        let mut identity = RecordIdentity {
+            activity_stream_status: activity_stream_status.map(str::to_string),
+            ..RecordIdentity::default()
+        };
+        for name in written {
+            identity.written.insert(name);
+        }
+        record
+            .published_elements(&identity, scope)
+            .into_iter()
+            .filter(|element| !identity.already_wrote(element.member_name()))
+            .map(|element| {
+                let name = element.member_name().unwrap_or_default().to_string();
+                let text = match &element {
+                    PublishedElement::Flag(_, value) => value.to_string(),
+                    PublishedElement::Text(_, value) => value.clone(),
+                };
+                (name, text)
+            })
+            .collect()
+    }
+
+    /// RULE: the name guard recognises every element this module can write — it reads the
+    /// names off the element schemas themselves, so an element added to one record cannot be
+    /// published beside a member of that name on a view whose model declares it.
+    #[test]
+    fn the_name_guard_recognises_every_element_this_module_writes() {
+        for element in super::PUBLISHED_ELEMENTS {
+            let name = element
+                .member_name()
+                .expect("every element schema is a member schema and names its member");
+            let mut identity = RecordIdentity::default();
+            assert!(
+                !identity.already_wrote(Some(name)),
+                "case {name}: a record that wrote nothing has written no member of this name"
+            );
+            identity.note_written(element);
+            assert!(
+                identity.already_wrote(Some(name)),
+                "case {name}: a record that wrote this member must be seen to have written it, \
+                 or the element would be published twice"
+            );
+        }
+    }
+
+    /// RULE: a cluster record carries the two capability flags off, carries the cluster's own
+    /// activity-stream state exactly where a cluster READ reports it, and carries no element
+    /// whose name the record itself already wrote.
+    #[test]
+    fn a_cluster_record_publishes_the_elements_the_door_renders_on_it() {
+        for (case, scope, status, written, expected) in [
+            (
+                "the record a cluster read reports, no stream ever started",
+                RecordScope::ClusterReport,
+                None,
+                &[] as &[&str],
+                vec![
+                    ("DocdbAnalyticsEnabled", "false"),
+                    ("CustomDataGroupPresent", "false"),
+                    ("DBActivityStreamStatus", ACTIVITY_STREAM_STOPPED),
+                ],
+            ),
+            (
+                "the record a cluster read reports, a stream started on the cluster",
+                RecordScope::ClusterReport,
+                Some("started"),
+                &[],
+                vec![
+                    ("DocdbAnalyticsEnabled", "false"),
+                    ("CustomDataGroupPresent", "false"),
+                    ("DBActivityStreamStatus", "started"),
+                ],
+            ),
+            (
+                "the record a cluster-changing call answers with",
+                RecordScope::Answer,
+                None,
+                &[],
+                vec![
+                    ("DocdbAnalyticsEnabled", "false"),
+                    ("CustomDataGroupPresent", "false"),
+                ],
+            ),
+            (
+                "a view whose model declares the data-group member itself",
+                RecordScope::ClusterReport,
+                None,
+                &["CustomDataGroupPresent"],
+                vec![
+                    ("DocdbAnalyticsEnabled", "false"),
+                    ("DBActivityStreamStatus", ACTIVITY_STREAM_STOPPED),
+                ],
+            ),
+        ] {
+            let actual = published(DoorRecord::DbCluster, scope, status, written);
+            let expected: Vec<(String, String)> = expected
+                .into_iter()
+                .map(|(name, text)| (name.to_string(), text.to_string()))
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the cluster elements {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: an instance record carries the Data API endpoint flag off, whatever answer it is
+    /// part of, and the cluster read's scope changes nothing about it.
+    #[test]
+    fn an_instance_record_publishes_the_endpoint_flag_in_every_answer() {
+        for (case, scope) in [
+            ("the record a read reports", RecordScope::ClusterReport),
+            ("the record a create answers with", RecordScope::Answer),
+        ] {
+            let actual = published(DoorRecord::DbInstance, scope, None, &[]);
+            assert_eq!(
+                actual,
+                vec![("HttpEndpointEnabled".to_string(), "false".to_string())],
+                "case {case:?}: expected the instance's endpoint flag, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the records of the cluster READ's own output are the ones scoped as that report;
+    /// every other output this door answers with carries records of an answer.
+    #[test]
+    fn the_cluster_read_is_the_output_whose_records_report_stream_state() {
+        for (case, output, expected) in [
+            (
+                "the paginated cluster report",
+                "DBClusterMessage",
+                RecordScope::ClusterReport,
+            ),
+            (
+                "a create's single-cluster result",
+                "CreateDBClusterResult",
+                RecordScope::Answer,
+            ),
+            (
+                "the paginated instance report",
+                "DBInstanceMessage",
+                RecordScope::Answer,
+            ),
+        ] {
+            let schema = ::aws_smithy_schema::Schema::new_struct(
+                ::aws_smithy_schema::ShapeId::from_static(
+                    "com.amazonaws.rds#Output",
+                    "com.amazonaws.rds",
+                    output,
+                ),
+                ::aws_smithy_schema::ShapeType::Structure,
+                &[],
+            );
+            let actual = RecordScope::of(&schema);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the records of {output} to be scoped {expected:?}, \
+                 got {actual:?}"
+            );
+        }
+    }
 
     /// `MinorEngineVersion` is the release the record's own version names within its line,
     /// whichever form that engine writes a version in — and nothing at all for a version that

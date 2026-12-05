@@ -41,6 +41,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 pub mod query_error_envelope;
+pub mod published_record_elements;
 
 use query_error_envelope::{DocdbDefinition, RequestIdEnvelopeOperation};
 use service_common::query_boolean_values::QueryBooleanValues;
@@ -100,6 +101,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The envelope wrapper every routable request is served through. Held in a field,
     /// built once, because `override_operation` hands back a reference to it.
     envelope: RequestIdEnvelopeOperation,
+    /// The operations whose response carries a DB cluster or a DB instance record, each served
+    /// with the elements this front door publishes on that record (see
+    /// [`published_record_elements`]). Built from the SAME shared engine as the generated
+    /// table's own operations, and keyed by the SAME routing key, so what changes is only the
+    /// serializer the record is written with. Held on the service because
+    /// `override_operation` hands back a borrow of it.
+    records: smithy_server_runtime::OperationRoutingTable,
     /// The protocol this service reads a request with: the framework's `awsQuery`, reading a
     /// boolean member's text in the lexical space the Query wire carries one in
     /// (`service_common::query_boolean_values`). Held in a field for the same reason.
@@ -112,6 +120,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            records: published_record_elements::published_record_table(&engine),
             entry: DocdbDefinition::new(engine),
             envelope: RequestIdEnvelopeOperation,
             protocol: QueryBooleanValues::aws_query(XML_NAMESPACE),
@@ -149,7 +158,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Every request the generated routing table can serve is served through the
+        // An operation whose response carries a DB cluster or a DB instance record is served
+        // through its own entry, which writes the elements this front door publishes on that
+        // record and then the same `<RequestId>` envelope every other answer carries (see
+        // [`published_record_elements`]).
+        if let Some(operation) = self
+            .entry
+            .routing_key(req)
+            .and_then(|key| self.records.get(key))
+        {
+            return Some(operation);
+        }
+        // Every other request the generated routing table can serve is served through the
         // envelope wrapper, which delegates to that same table entry and then adds the
         // `<RequestId>` an awsQuery error envelope carries. The routing stays the
         // model's: a request whose `Action` names no modelled operation is declined here,
