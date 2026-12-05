@@ -20,23 +20,24 @@
 //!   lookup sentence, naming the id or not, as `campaign_not_found_message.rs` tables it.
 //!
 //! The campaign's `lastModifiedTime` is the same one rule read from the other side: it
-//! is the instant of the write that last changed the campaign's definition or its
-//! configuration, so every operation that writes one of those moves it, and a call that
-//! is refused or that writes nothing — a read, a lifecycle move, a tag write, a removal
-//! with nothing to remove, a rename onto the name the campaign already carries — leaves
-//! it exactly as it was. `UpdateCampaignName` and the two channel-subtype-config
-//! operations are writers of the campaign as well, so they are driven here beside the
-//! operations the state rule above covers.
+//! is the instant of the write that last changed a part of the campaign a reader
+//! projects — its definition, its configuration or its tag map — so every operation
+//! that writes one of those moves it, and a call that is refused or that writes nothing
+//! — a read, a lifecycle move, a removal with nothing to remove, a rename onto the name
+//! the campaign already carries, a tag write leaving the map the campaign already held —
+//! leaves it exactly as it was. `UpdateCampaignName`, the two channel-subtype-config
+//! operations and the two tagging operations are writers of the campaign as well, so
+//! they are driven here beside the operations the state rule above covers.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    campaign_id_not_found_message, CAMPAIGN_NOT_FOUND_MESSAGE,
+    campaign_id_not_found_message, CAMPAIGN_NOT_FOUND_MESSAGE, TAG_KEY_MAX_LENGTH,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::common::{
     call, campaign_state, create_campaign_with, describe_campaign, drive_lifecycle, error_code,
-    instant, last_modified_time, router, Harness,
+    instant, last_modified_time, router, tag_path, Harness,
 };
 
 /// One campaign-configuration operation: the request the model binds it to, relative
@@ -822,14 +823,16 @@ async fn every_writer_of_a_campaign_moves_its_last_modified_stamp() {
     }
 }
 
-/// A call that writes nothing about the campaign's definition or configuration leaves
-/// its `lastModifiedTime` exactly where it was.
+/// A call that changes no part of the campaign a reader projects leaves its
+/// `lastModifiedTime` exactly where it was.
 ///
 /// The rows span what the rule generalises over: a refused configuration change, a
 /// removal with nothing left to remove, a rename onto the name the campaign already
-/// carries, the reads, the lifecycle moves and the tag writes — the last three being
-/// calls that write the campaign's STATE or its TAGS, which are neither its definition
-/// nor its configuration.
+/// carries, the reads and the lifecycle moves — the last writing the campaign's STATE,
+/// which no member of `Campaign` or `CampaignSummary` projects. The tag calls that
+/// write nothing are the rows of
+/// [`a_tag_call_that_changes_nothing_leaves_the_last_modified_stamp`], which needs a
+/// campaign already holding the tags such a call names.
 #[tokio::test]
 async fn a_call_that_writes_no_configuration_leaves_the_last_modified_stamp() {
     let region = "eu-west-1";
@@ -924,7 +927,7 @@ async fn a_call_that_writes_no_configuration_leaves_the_last_modified_stamp() {
         .as_str()
         .expect("a campaign projects its ARN")
         .to_string();
-    let tag_path = format!("/v2/tags/{}", arn.replace(':', "%3A").replace('/', "%2F"));
+    let arn_path = tag_path(&arn);
     let before = stamp_of(&router, region, &id, case).await;
 
     // (what the call is, its method, its path, its body, the status it answers)
@@ -946,7 +949,7 @@ async fn a_call_that_writes_no_configuration_leaves_the_last_modified_stamp() {
         (
             "ListTagsForResource",
             "GET",
-            tag_path.clone(),
+            arn_path,
             Value::Null,
             200,
         ),
@@ -978,20 +981,6 @@ async fn a_call_that_writes_no_configuration_leaves_the_last_modified_stamp() {
             Value::Null,
             200,
         ),
-        (
-            "TagResource",
-            "POST",
-            tag_path.clone(),
-            json!({"tags": {"owner": "stamp"}}),
-            200,
-        ),
-        (
-            "UntagResource",
-            "DELETE",
-            format!("{tag_path}?tagKeys=owner"),
-            Value::Null,
-            200,
-        ),
     ];
 
     for (what, method, path, body, expected_status) in &quiet {
@@ -1007,4 +996,291 @@ async fn a_call_that_writes_no_configuration_leaves_the_last_modified_stamp() {
             "case {case:?}: expected {what} to leave the stamp at {before:?}, got {after:?}"
         );
     }
+}
+
+/// The tags a campaign of the tag cases is created holding, so a case has a key to
+/// overwrite, a key to remove and a map to ask for again unchanged.
+fn created_tags() -> Value {
+    json!({"owner": "campaigns", "env": "test", "tier": "gold"})
+}
+
+/// One call on `/v2/tags/{arn}`: the method it arrives by, the query string it carries
+/// (`UntagResource` binds its keys there) and the body it sends.
+struct TagCall {
+    method: &'static str,
+    query: &'static str,
+    body: Value,
+}
+
+impl TagCall {
+    /// `TagResource` merging `tags` into the resource's map.
+    fn merge(tags: Value) -> Self {
+        Self {
+            method: "POST",
+            query: "",
+            body: json!({"tags": tags}),
+        }
+    }
+
+    /// `UntagResource` removing the keys `query` names, as `?tagKeys=…` repeated once
+    /// per key.
+    fn remove(query: &'static str) -> Self {
+        Self {
+            method: "DELETE",
+            query,
+            body: Value::Null,
+        }
+    }
+
+    /// `ListTagsForResource`, the read of the same map.
+    fn read() -> Self {
+        Self {
+            method: "GET",
+            query: "",
+            body: Value::Null,
+        }
+    }
+}
+
+/// One tag write, as the pair of calls a case repeats: `prepare` puts the campaign's map
+/// back into the state the write needs (a key the write adds taken out again, a value it
+/// overwrites put back), and `write` is the call under test, given the attempt number so
+/// a write that is a write only while the VALUE changes can carry a new one each time.
+struct TagWriter {
+    case: &'static str,
+    prepare: fn() -> Vec<TagCall>,
+    write: fn(usize) -> TagCall,
+}
+
+/// Every form a tag write takes that leaves the map different from the one it found.
+///
+/// The rows differ along what the rule generalises over: which operation the write
+/// arrives through and by which method, whether the map gains a key, loses one or keeps
+/// a key under a new value, how many keys one call carries, and whether every key it
+/// names is one the campaign holds.
+fn tag_writers() -> Vec<TagWriter> {
+    vec![
+        TagWriter {
+            case: "TagResource adding a key the campaign does not hold",
+            prepare: || vec![TagCall::remove("?tagKeys=added")],
+            write: |_| TagCall::merge(json!({"added": "yes"})),
+        },
+        TagWriter {
+            case: "TagResource adding several keys in one call",
+            prepare: || vec![TagCall::remove("?tagKeys=first&tagKeys=second")],
+            write: |_| TagCall::merge(json!({"first": "1", "second": "2"})),
+        },
+        TagWriter {
+            case: "TagResource overwriting the value of a key the campaign holds",
+            // Back to the value the create gave it, so the write below changes the value
+            // whatever the attempt before it left.
+            prepare: || vec![TagCall::merge(json!({"owner": "campaigns"}))],
+            write: |attempt| TagCall::merge(json!({"owner": format!("owner-{attempt}")})),
+        },
+        TagWriter {
+            case: "UntagResource removing a key the campaign holds",
+            prepare: || vec![TagCall::merge(json!({"tier": "gold"}))],
+            write: |_| TagCall::remove("?tagKeys=tier"),
+        },
+        TagWriter {
+            case: "UntagResource naming several keys, one of which the campaign holds",
+            prepare: || vec![TagCall::merge(json!({"env": "test"}))],
+            write: |_| TagCall::remove("?tagKeys=env&tagKeys=never-held"),
+        },
+    ]
+}
+
+/// Drive one [`TagCall`] against `arn`.
+async fn tag_request(
+    router: &Harness,
+    region: &str,
+    arn: &str,
+    request: &TagCall,
+) -> (u16, Value) {
+    let path = format!("{}{}", tag_path(arn), request.query);
+    call(router, region, request.method, &path, &request.body).await
+}
+
+/// A campaign carrying [`created_configuration`] and [`created_tags`], with the ARN the
+/// tagging operations address it by.
+async fn tagged_campaign(
+    router: &Harness,
+    region: &str,
+    instance: &str,
+    name: &str,
+    case: &str,
+) -> (String, String) {
+    let mut extra = created_configuration();
+    extra["tags"] = created_tags();
+    let id = create_campaign_with(router, region, instance, name, extra).await;
+    let arn = describe_campaign(router, region, &id, case).await["arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected the campaign to project its ARN"))
+        .to_string();
+    (id, arn)
+}
+
+/// A tag write that leaves the campaign's tag map different from the one it found moves
+/// the campaign's `lastModifiedTime`.
+///
+/// `tags` is a member of the `Campaign` shape, projected beside `lastModifiedTime` out of
+/// the one record, so a tag a reader comes to see — or stops seeing — is a modification
+/// to the campaign, and the stamp is the instant of the most recent one.
+#[tokio::test]
+async fn every_tag_write_moves_the_last_modified_stamp() {
+    let region = "us-west-2";
+    let instance = "configuration-stamp-tag-writers";
+    let router = router();
+
+    for (index, writer) in tag_writers().into_iter().enumerate() {
+        let case = writer.case;
+        let (id, arn) = tagged_campaign(
+            &router,
+            region,
+            instance,
+            &format!("tag-stamp-{index}"),
+            case,
+        )
+        .await;
+
+        // The create stamped the record, and reading the map does not move it: the read
+        // of the tags and both projections of the stamp report the same instant twice.
+        let created = stamp_of(&router, region, &id, case).await;
+        let (status, listed) = tag_request(&router, region, &arn, &TagCall::read()).await;
+        assert_eq!(
+            (status, listed["tags"].clone()),
+            (200, created_tags()),
+            "case {case:?}: expected the tag map the create gave, got {status} {listed}"
+        );
+        let read_again = stamp_of(&router, region, &id, case).await;
+        assert_eq!(
+            read_again, created,
+            "case {case:?}: expected reading the campaign to leave the stamp at \
+             {created:?}, got {read_again:?}"
+        );
+
+        let mut previous = created;
+        let mut moved = None;
+        for attempt in 0..STAMP_ATTEMPTS {
+            for step in (writer.prepare)() {
+                let (status, body) = tag_request(&router, region, &arn, &step).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: putting the map back expected 200, got {status} {body}"
+                );
+            }
+            // The prepare is a write of its own whenever it changed the map, so the
+            // write below has to move the stamp past the one IT left.
+            previous = described_stamp(&router, region, &id, case).await;
+            let step = (writer.write)(attempt);
+            let (status, body) = tag_request(&router, region, &arn, &step).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200 on attempt {attempt}, got {status} {body}"
+            );
+            // One projection per attempt, as the configuration writers above: the store
+            // keeps a `date-time` to the millisecond, so an attempt landing inside one
+            // millisecond of the prepare looks again rather than waiting out the clock.
+            let after = described_stamp(&router, region, &id, case).await;
+            assert!(
+                after >= previous,
+                "case {case:?}: a stamp never moves back, got {after:?} after {previous:?}"
+            );
+            if after > previous {
+                moved = Some(after);
+                break;
+            }
+        }
+        assert!(
+            moved.is_some(),
+            "case {case:?}: expected the tag write to move the stamp past {previous:?} \
+             within {STAMP_ATTEMPTS} attempts, got {moved:?}"
+        );
+        // And the moved stamp is the one BOTH projections report, as the one before the
+        // loop was.
+        let listed = stamp_of(&router, region, &id, case).await;
+        assert_eq!(
+            Some(listed),
+            moved,
+            "case {case:?}: expected both projections to report {moved:?}, got {listed:?}"
+        );
+    }
+}
+
+/// A tag call that leaves the campaign's tag map exactly as it found it changes nothing
+/// a reader projects, so it leaves the `lastModifiedTime` where it was.
+///
+/// The rows span the forms such a call takes: the read, a merge of a tag the campaign
+/// already holds, a merge of its whole map, a removal naming keys it holds none of, and
+/// a merge refused outright — the stamp moves with the write, not with the call.
+#[tokio::test]
+async fn a_tag_call_that_changes_nothing_leaves_the_last_modified_stamp() {
+    let region = "eu-west-1";
+    let instance = "configuration-stamp-quiet-tags";
+    let router = router();
+    let case = "the tag calls that write nothing";
+    let (id, arn) = tagged_campaign(&router, region, instance, "tag-stamp-quiet", case).await;
+    let before = stamp_of(&router, region, &id, case).await;
+
+    // A key one character past the bound the key shape sets, so the merge is refused
+    // before anything is written. Source: `TagKey`'s `@length` 1..128, which this
+    // crate's `TAG_KEY_MAX_LENGTH` is.
+    let mut refused = serde_json::Map::new();
+    refused.insert(
+        "k".repeat(TAG_KEY_MAX_LENGTH + 1),
+        Value::String("value".to_string()),
+    );
+
+    // (what the call is, the call, the status it answers)
+    let quiet: Vec<(&str, TagCall, u16)> = vec![
+        ("ListTagsForResource", TagCall::read(), 200),
+        (
+            "TagResource carrying a tag the campaign already holds",
+            TagCall::merge(json!({"owner": "campaigns"})),
+            200,
+        ),
+        (
+            "TagResource carrying every tag the campaign already holds",
+            TagCall::merge(created_tags()),
+            200,
+        ),
+        (
+            "UntagResource naming a key the campaign does not hold",
+            TagCall::remove("?tagKeys=never-held"),
+            200,
+        ),
+        (
+            "UntagResource naming several keys the campaign holds none of",
+            TagCall::remove("?tagKeys=never-held&tagKeys=nor-this"),
+            200,
+        ),
+        (
+            "TagResource refused for a key past the bound the key shape sets",
+            TagCall::merge(Value::Object(refused)),
+            400,
+        ),
+    ];
+
+    for (what, request, expected_status) in &quiet {
+        let (status, answer) = tag_request(&router, region, &arn, request).await;
+        assert_eq!(
+            status, *expected_status,
+            "case {case:?}: expected {what} to answer HTTP {expected_status}, \
+             got {status} {answer}"
+        );
+        let after = stamp_of(&router, region, &id, case).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: expected {what} to leave the stamp at {before:?}, got {after:?}"
+        );
+    }
+
+    // And those calls left the map itself as the create gave it, so the stamp stayed
+    // because nothing changed rather than because the map stopped being projected.
+    let (status, listed) = tag_request(&router, region, &arn, &TagCall::read()).await;
+    assert_eq!(
+        (status, listed["tags"].clone()),
+        (200, created_tags()),
+        "case {case:?}: expected the tag map the create gave, got {status} {listed}"
+    );
 }

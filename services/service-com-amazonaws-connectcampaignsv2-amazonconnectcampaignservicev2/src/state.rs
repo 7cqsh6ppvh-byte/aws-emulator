@@ -1354,15 +1354,15 @@ pub struct StoredCampaign {
     /// When this campaign was created. Part of the record, not of any response:
     /// no modelled member in this slice carries it.
     pub created_at: std::time::SystemTime,
-    /// When this campaign's definition or configuration was last WRITTEN, which
+    /// When a part of this campaign a reader projects — its definition, its
+    /// configuration or its tag map — was last WRITTEN, which
     /// `Campaign$lastModifiedTime` and `CampaignSummary$lastModifiedTime` both
     /// project (through [`Self::last_modified_time_for_response`]).
     ///
     /// It starts at [`Self::created_at`] — the create is the write that put this
-    /// campaign's definition and configuration in the store — and moves only when a
-    /// later call actually writes one of them, through the one writer of it,
-    /// [`Self::mark_modified`]. A refused call, and a call that writes nothing, leave
-    /// it exactly as it was.
+    /// campaign in the store — and moves only when a later call actually changes one
+    /// of those, through the one writer of it, [`Self::mark_modified`]. A refused
+    /// call, and a call that writes nothing, leave it exactly as it was.
     pub last_modified_time: std::time::SystemTime,
     /// The outbound requests this campaign has pending, keyed by the `clientToken`
     /// each was submitted under — the idempotency token `PutOutboundRequestBatch`
@@ -1487,8 +1487,8 @@ pub enum OutboundRequestOutcome {
 }
 
 impl StoredCampaign {
-    /// Record that the call running now has written this campaign's definition or its
-    /// configuration, at `now`.
+    /// Record that the call running now has changed a part of this campaign a reader
+    /// projects — its definition, its configuration or its tag map — at `now`.
     ///
     /// The ONE writer of [`Self::last_modified_time`], so every operation that changes
     /// what a reader projects stamps the record the same way and no two of them can
@@ -1496,11 +1496,10 @@ impl StoredCampaign {
     /// writers below, which is what keeps a refusal, and a call that writes nothing,
     /// from stamping anything: the stamp moves with the write, not with the call.
     ///
-    /// The campaign's lifecycle state, its tag map and its outbound-request buffers are
-    /// neither its definition nor its configuration — the state is what
-    /// `GetCampaignState` reports and the lifecycle calls move, the tags are written by
-    /// the tagging operations, and the buffers hold submitted work — so none of their
-    /// writers comes through here.
+    /// The campaign's lifecycle state and its outbound-request buffers are projected by
+    /// no member of `Campaign` or `CampaignSummary` — the state is what
+    /// `GetCampaignState` reports and the lifecycle calls move, and the buffers hold
+    /// submitted work — so none of their writers comes through here.
     pub fn mark_modified(&mut self, now: SystemTime) {
         self.last_modified_time = now;
     }
@@ -1529,6 +1528,47 @@ impl StoredCampaign {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             )
+        }
+    }
+
+    /// Replace this campaign's tag map with `tags`, stamping the record when that
+    /// leaves a map differing from the one it found.
+    ///
+    /// The merge a tagging call carries is resolved by the caller, which is where the
+    /// limit on how many tags one resource holds is judged, so what arrives here is the
+    /// whole map the resource is to hold. `tags` is a member of the `Campaign` shape,
+    /// projected beside `lastModifiedTime` out of this one record
+    /// ([`Self::to_campaign`]), so a tag the map comes to carry or lose is a
+    /// modification to the campaign and moves the stamp — and writing the map the
+    /// campaign already holds changes nothing a reader sees, so it leaves the stamp
+    /// exactly as it was, the way every other writer of this record treats a write of
+    /// the value already held.
+    pub fn set_tags(&mut self, tags: BTreeMap<String, String>, now: SystemTime) {
+        if self.tags == tags {
+            return;
+        }
+        self.tags = tags;
+        self.mark_modified(now);
+    }
+
+    /// Remove the tags `keys` names from this campaign's map, stamping the record when
+    /// any of them was held.
+    ///
+    /// Removal is by key: a key the campaign holds goes whatever value it carried, and a
+    /// key it does not hold leaves the map as it was — which is what makes the removal
+    /// idempotent. Only a removal is a change a reader sees, so a call that found none of
+    /// its keys leaves the record, the stamp included, exactly as it was.
+    pub fn remove_tags<'key>(
+        &mut self,
+        keys: impl IntoIterator<Item = &'key str>,
+        now: SystemTime,
+    ) {
+        let mut removed = false;
+        for key in keys {
+            removed |= self.tags.remove(key).is_some();
+        }
+        if removed {
+            self.mark_modified(now);
         }
     }
 

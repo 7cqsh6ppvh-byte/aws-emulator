@@ -381,8 +381,8 @@ pub fn stored_config(config: &Value) -> Value {
 /// WHICH members one write touched.
 ///
 /// The stamp is left out of that comparison because it is not one of the campaign's
-/// configuration members: it is the record's own, and every accepted write of the
-/// campaign's definition or configuration moves it, which
+/// configuration members: it is the record's own, and every accepted write of a part of
+/// the campaign a reader projects moves it, which
 /// `campaign_configuration_is_one_rule.rs` pins on its own. The one place a suite
 /// drops it, so the suites of the write paths cannot disagree about what "every other
 /// member" means.
@@ -471,6 +471,16 @@ pub fn instant(offset_secs: f64) -> String {
     ::aws_smithy_types::DateTime::from_secs_f64(now + offset_secs)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .expect("a formattable instant")
+}
+
+/// The `/v2/tags/{arn}` request `arn` arrives at: the `{arn}` label is ONE path segment,
+/// so the ARN's own colons and slashes are percent-encoded into it.
+///
+/// Here rather than in a suite of its own so a suite that needs the path asks for it: the
+/// tag suites still carry their own `encoded` helpers spelling the same two
+/// substitutions, and each is theirs to point here in its own change.
+pub fn tag_path(arn: &str) -> String {
+    format!("/v2/tags/{}", arn.replace(':', "%3A").replace('/', "%2F"))
 }
 
 /// An ARN of exactly `len` characters: `head` — which must already be a well-formed

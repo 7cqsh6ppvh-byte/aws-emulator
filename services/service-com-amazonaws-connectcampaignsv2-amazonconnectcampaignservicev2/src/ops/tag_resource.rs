@@ -14,7 +14,9 @@
 //! `crate::state::TAG_NOT_FOUND_CODE` and `crate::scaffolded::WireCoded`.
 //!
 //! The tags land in the campaign record `ListTagsForResource` / `DescribeCampaign`
-//! read back, so there is one tag map per resource. Every key is checked against the
+//! read back, so there is one tag map per resource, and a merge that leaves that map
+//! different from the one it found moves the campaign's `lastModifiedTime` with it
+//! (`crate::state::StoredCampaign::set_tags`). Every key is checked against the
 //! key shape's modelled bounds and the merged map against the per-resource tag
 //! ceiling, both shared with `CreateCampaign` (`crate::state::tag_keys_violation` /
 //! `crate::state::tag_count_violation`), and both refused as the modelled
@@ -227,7 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        campaign.tags = merged;
+        // The tag map is a member of the `Campaign` shape, projected beside that
+        // campaign's `lastModifiedTime` out of the one record, so a merge that changes
+        // it is a modification to the campaign and stamps the record; a merge that
+        // leaves the map the campaign already held writes nothing at all.
+        campaign.set_tags(merged, ::std::time::SystemTime::now());
 
         Ok(TagResourceOutput)
     }

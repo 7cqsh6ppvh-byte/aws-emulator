@@ -18,7 +18,9 @@
 //! says: a key the resource holds goes whatever value it carried, a key it does not hold
 //! leaves the map as it was, and the keys the request does not name are untouched. The
 //! map written here is the one `ListTagsForResource` / `DescribeCampaign` read back, so
-//! there is one tag map per resource and no reader reports a tag this call removed.
+//! there is one tag map per resource and no reader reports a tag this call removed — and
+//! a removal that took a tag out moves the campaign's `lastModifiedTime` with it
+//! (`crate::state::StoredCampaign::remove_tags`).
 //!
 //! ## Shape of an operation
 //!
@@ -212,10 +214,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Removal is by key: a key the campaign holds goes whatever value it carried, a
         // key it does not hold leaves the map as it was — the operation is idempotent —
-        // and a key the request does not name is left alone.
-        for key in &input.tag_keys {
-            campaign.tags.remove(key);
-        }
+        // and a key the request does not name is left alone. The tag map is a member of
+        // the `Campaign` shape, projected beside that campaign's `lastModifiedTime` out
+        // of the one record, so a removal that takes a tag out is a modification to the
+        // campaign and stamps the record; a call that removed nothing writes nothing at
+        // all.
+        campaign.remove_tags(
+            input.tag_keys.iter().map(String::as_str),
+            ::std::time::SystemTime::now(),
+        );
 
         Ok(UntagResourceOutput)
     }
