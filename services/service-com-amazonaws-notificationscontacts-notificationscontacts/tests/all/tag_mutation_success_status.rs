@@ -463,7 +463,10 @@ async fn both_serialization_paths_take_the_one_no_content_framing() {
 }
 
 /// This service's Smithy namespace, which prefixes every shape id in the shipped model.
-const NAMESPACE: &str = "com.amazonaws.notificationscontacts#";
+///
+/// `pub(crate)` for the same reason [`model`] is: a sibling suite reading the shipped model
+/// reads it through these, rather than growing a second copy of the loader.
+pub(crate) const NAMESPACE: &str = "com.amazonaws.notificationscontacts#";
 
 /// The success status an operation whose model states no `@http` code would answer by the
 /// protocol alone: the trait's `code` member defaults to 200, which is what the model
@@ -474,7 +477,10 @@ const DEFAULTED_SUCCESS_STATUS: u16 = 200;
 /// from are READ from the model here rather than copied into a table beside it, so the
 /// rule is asserted against the model's own words, for every operation the service binds
 /// rather than for a chosen few.
-fn model() -> &'static Value {
+///
+/// `pub(crate)` so a sibling suite whose rule is also stated over the shipped model reads it
+/// through this one loader.
+pub(crate) fn model() -> &'static Value {
     static MODEL: OnceLock<Value> = OnceLock::new();
     MODEL.get_or_init(|| {
         let path: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join(
@@ -489,7 +495,7 @@ fn model() -> &'static Value {
 /// The short name of every operation the service shape BINDS — directly, through a
 /// resource lifecycle, or through a resource's own operations — so no operation of this
 /// service escapes the rule by being left out of a hand-written list.
-fn bound_operations() -> Vec<String> {
+pub(crate) fn bound_operations() -> Vec<String> {
     let service = model()["shapes"]
         .as_object()
         .expect("the model's shape map")

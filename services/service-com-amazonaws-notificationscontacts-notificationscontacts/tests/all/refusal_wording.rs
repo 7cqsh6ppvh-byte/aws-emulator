@@ -31,6 +31,15 @@
 //! Each expectation is TRANSCRIBED here rather than rendered by the code under test, so
 //! the suite states AWS's wording independently of what produces it.
 
+/// The refusal each ARN-addressed operation's own module header STATES, asserted against the
+/// refusal that operation answers on the wire — the same two planes this suite's tag-plane
+/// rules are about, read from the handler modules' prose. A child module of this suite rather
+/// than a suite of its own, because it is the same rule about the same refusals seen from the
+/// handler files. The `#[path]` is what points it into `tests/all/refusal_wording/`: this file
+/// is itself reached through a `#[path]`, so a bare `mod` would resolve to a sibling of it.
+#[path = "refusal_wording/header_states_the_refusal_it_answers.rs"]
+mod header_states_the_refusal_it_answers;
+
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};

@@ -5,7 +5,12 @@
 //! Reports the tags persisted on the email contact the `arn` label names. This is a
 //! REPORTING operation (`@readonly` in the model), so it only reads the store: the
 //! tag set it answers with is whatever is on the record — what `CreateEmailContact`
-//! stored at creation, as later changed by `TagResource` and `UntagResource`.
+//! stored at creation, as later changed by `TagResource` and `UntagResource`. A
+//! well-formed ARN naming no stored contact is refused by the shared tagging frontend in
+//! front of this service, under ITS own unmodelled `NotFoundException` at 404 — NOT this
+//! operation's modelled `ResourceNotFoundException` (see
+//! `crate::state::tagged_resource_not_found`, which words that refusal for every
+//! ARN-addressed tag operation).
 //!
 //! ## Shape of an operation
 //!
