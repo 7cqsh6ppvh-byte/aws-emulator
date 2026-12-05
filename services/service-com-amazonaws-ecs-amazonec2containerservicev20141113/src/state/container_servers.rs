@@ -275,6 +275,14 @@ pub struct StartingServer {
     /// directory holds: the interpreter's own HTTP server module does, and a web server image
     /// does not — both ship with that setting as it is here.
     pub lists_directories: bool,
+    /// Whether the invocation that starts it is the SMALL server's rather than the full server
+    /// the catalog's package names: the multi-call binary's applet of the same name, told apart
+    /// by the operand form its own options take ([`SERVED_PORT_OPTION`],
+    /// [`SERVED_DIRECTORY_OPTION`]).
+    ///
+    /// The two differ in what they WRITE as they start — the full server logs its startup
+    /// notices and the applet logs none — which is what this decides ([`startup_output`]).
+    pub small_server: bool,
 }
 
 impl StartingServer {
@@ -337,6 +345,7 @@ pub fn server_started_by(
             // The module LISTS a directory that holds no index document, which is what
             // `SimpleHTTPRequestHandler` answers such a request with.
             lists_directories: true,
+            small_server: false,
         });
     }
     let image = IMAGE_WEB_SERVERS
@@ -366,6 +375,10 @@ pub fn server_started_by(
             |root| vec![root],
         ),
         lists_directories: false,
+        // An invocation carrying one of the applet's own operands is the applet's, which is the
+        // one reading this module has of the two servers that share a name (see
+        // [`SERVED_DIRECTORY_OPTION`]).
+        small_server: named_port(arguments).is_some() || named_directory(arguments).is_some(),
     })
 }
 
@@ -509,6 +522,14 @@ impl ContainerServing {
         }
     }
 
+    /// Where the servers of this container are REACHED: the address of the interface the task
+    /// was allocated, which is also the address a server with no name of its own falls back to
+    /// as it starts ([`startup_output`]).
+    #[must_use]
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
     /// This serving accounting the bytes its servers move into `accounting` — the accounting of
     /// the container's run ([`super::container_consumption`]).
     #[must_use]
@@ -632,6 +653,21 @@ impl ServesHttp for ContainerStaticServer {
 /// [`IMAGE_WEB_SERVERS`] names the package each image ships.
 const NGINX_SERVER: &str = "nginx";
 
+/// The OTHER server of that catalog, under the name it carries there — the Apache HTTP Server,
+/// whose own startup notice is below.
+const APACHE_SERVER: &str = "httpd";
+
+/// The notice the Apache HTTP Server logs as it starts under a configuration that names no
+/// `ServerName`: it has no name of its own to serve under, so it falls back to the address its
+/// host resolves to and says which one. The official image's shipped configuration names none
+/// and routes the error log this notice goes to onto the container's standard error, so the
+/// notice is one event of that container's log stream.
+///
+/// The text is the server's own, with its message id and the program that logged it; what the
+/// emulator fills in is the ADDRESS the server fell back to, which for a task is the address of
+/// the interface the task was allocated.
+const APACHE_SERVER_NAME_FALLBACK_ID: &str = "AH00558";
+
 /// The LEVEL the nginx master's startup notice is logged at, and the notice itself: once the
 /// worker processes the master forked are up it logs `start worker processes`, which is the
 /// point that server is serving from.
@@ -673,14 +709,26 @@ pub struct StartupLine {
 ///   <pid>#<tid>: <message>`, and that image routes the error log to the container's standard
 ///   error — so the notice it logs once its workers are up ([`NGINX_WORKERS_STARTED`]) is one
 ///   event of the container's stream;
+/// * the Apache HTTP Server, which has no `ServerName` in the configuration its image ships,
+///   logs the notice naming the address it fell back to instead
+///   ([`APACHE_SERVER_NAME_FALLBACK_ID`]) — to the same error log, which that image routes to
+///   the container's standard error too;
 /// * the interpreter's own HTTP server module PRINTS the address and the port it is serving on,
 ///   which is the one line that invocation writes, on its standard output;
 /// * a server whose startup output this emulator does not hold writes nothing here, so a stream
-///   holding none is a container whose program wrote none.
+///   holding none is a container whose program wrote none. The small server sharing the Apache
+///   HTTP Server's name is such a server: it logs nothing as it starts, so an invocation that is
+///   the applet's ([`StartingServer::small_server`]) writes none of the full server's notices.
 ///
-/// `at` is the instant the server started, which is what the line that carries one reports.
+/// `at` is the instant the server started, which is what the line that carries one reports, and
+/// `address` is where the server is reached — the address of the interface the task was
+/// allocated, which is the one a server with no name of its own falls back to.
 #[must_use]
-pub fn startup_output(starting: &StartingServer, at: ::std::time::SystemTime) -> Vec<StartupLine> {
+pub fn startup_output(
+    starting: &StartingServer,
+    at: ::std::time::SystemTime,
+    address: &str,
+) -> Vec<StartupLine> {
     if starting.program == NGINX_SERVER {
         let instant = ::chrono::DateTime::<::chrono::Utc>::from(at)
             .format(NGINX_LOG_INSTANT)
@@ -689,6 +737,16 @@ pub fn startup_output(starting: &StartingServer, at: ::std::time::SystemTime) ->
             text: format!(
                 "{instant} [{NGINX_NOTICE_LEVEL}] {CONTAINER_MAIN_PROCESS}#\
                  {CONTAINER_MAIN_PROCESS}: {NGINX_WORKERS_STARTED}"
+            ),
+            to_error: true,
+        }];
+    }
+    if starting.program == APACHE_SERVER && !starting.small_server {
+        return vec![StartupLine {
+            text: format!(
+                "{APACHE_SERVER_NAME_FALLBACK_ID}: {APACHE_SERVER}: Could not reliably \
+                 determine the server's fully qualified domain name, using {address}. Set the \
+                 'ServerName' directive globally to suppress this message"
             ),
             to_error: true,
         }];
@@ -977,5 +1035,103 @@ mod tests {
                 "case {case:?}: expected the page to be read {wanted}, got {files:?}"
             );
         }
+    }
+
+    /// One row of the reading below: the case, the command's name, its arguments, and the lines
+    /// that command's server writes as it starts with the stream each goes to.
+    type StartupRow = (&'static str, &'static str, Vec<String>, Vec<(String, bool)>);
+
+    /// RULE: a server that starts writes its OWN startup output, so each server this emulator
+    /// holds the output of writes its own lines and every other invocation writes none.
+    ///
+    /// The rows span what the reading generalises over: both servers of the catalog, each under
+    /// the foreground command its image declares and under its own program name, the small
+    /// server that shares one of those names (told apart by the operands its own options take),
+    /// the interpreter's module with and without a port of its own, and an invocation that
+    /// starts no server at all.
+    #[test]
+    fn a_started_server_writes_its_own_startup_output() {
+        let argv = |words: &[&str]| -> Vec<String> {
+            words.iter().map(|word| (*word).to_string()).collect()
+        };
+        let address = "10.0.0.17";
+        let apache = format!(
+            "AH00558: httpd: Could not reliably determine the server's fully qualified domain \
+             name, using {address}. Set the 'ServerName' directive globally to suppress this \
+             message"
+        );
+        let rows: &[StartupRow] = &[
+            (
+                "the Apache HTTP Server image's foreground command",
+                "httpd-foreground",
+                argv(&[]),
+                vec![(apache.clone(), true)],
+            ),
+            (
+                "the same server under the Debian family's wrapper name",
+                "apache2-foreground",
+                argv(&[]),
+                vec![(apache.clone(), true)],
+            ),
+            (
+                "the same server named by its own program",
+                "httpd",
+                argv(&[]),
+                vec![(apache.clone(), true)],
+            ),
+            (
+                "the small server sharing that name, which writes none of its notices",
+                "httpd",
+                argv(&["-f", "-p", "8080", "-h", "/www"]),
+                Vec::new(),
+            ),
+            (
+                "the interpreter's module, which prints where it is serving",
+                "python3",
+                argv(&["-m", "http.server"]),
+                vec![(
+                    "Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ...".to_string(),
+                    false,
+                )],
+            ),
+            (
+                "the same module on a port of its own",
+                "python3",
+                argv(&["-m", "http.server", "8080"]),
+                vec![(
+                    "Serving HTTP on 0.0.0.0 port 8080 (http://0.0.0.0:8080/) ...".to_string(),
+                    false,
+                )],
+            ),
+        ];
+        let at = ::std::time::SystemTime::now();
+        for (case, name, arguments, expected) in rows {
+            let starting = server_started_by(name, arguments, "/work").unwrap_or_else(|| {
+                panic!("case {case:?}: the catalog must hold the server {name:?} starts")
+            });
+            let written = startup_output(&starting, at, address);
+            let read: Vec<(String, bool)> = written
+                .iter()
+                .map(|line| (line.text.clone(), line.to_error))
+                .collect();
+            assert_eq!(
+                read, *expected,
+                "case {case:?}: expected {expected:?}, got {read:?}"
+            );
+        }
+
+        // The nginx master's notice carries the INSTANT it was logged at, which is this run's
+        // own, so it is read as the tail of a line that begins with one.
+        let nginx = server_started_by("nginx", &argv(&["-g", "daemon off;"]), "/work")
+            .expect("the catalog holds the nginx image's command");
+        let written = startup_output(&nginx, at, address);
+        let tail = format!(": {NGINX_WORKERS_STARTED}");
+        assert!(
+            written.len() == 1
+                && written[0].to_error
+                && written[0].text.ends_with(&tail)
+                && written[0].text.len() > tail.len(),
+            "expected one standard-error line ending in {tail:?}, got {written:?}"
+        );
     }
 }

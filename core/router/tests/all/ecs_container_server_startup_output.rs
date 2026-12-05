@@ -9,10 +9,14 @@
 //! created — and a program that starts a server in the foreground writes what that server
 //! writes as it begins serving, before any request is made to it. What is delivered is each
 //! server's OWN output: the nginx master logs the notice it writes once its workers are up to
-//! its error log, which that image routes to the container's standard error, and the
-//! interpreter's own HTTP server module prints the address and port it is serving on. A server
-//! whose startup output this emulator does not hold writes nothing, and a container that starts
-//! no server at all has only the lines its own program wrote: no event is invented for either.
+//! its error log, which that image routes to the container's standard error; the Apache HTTP
+//! Server, started under the configuration its image ships, has no `ServerName` to serve under
+//! and logs the notice naming the address it fell back to instead — the address of the interface
+//! its own task was allocated — to the same error log, which that image routes to the
+//! container's standard error too; and the interpreter's own HTTP server module prints the
+//! address and port it is serving on. A server whose startup output this emulator does not hold
+//! writes nothing, and a container that starts no server at all has only the lines its own
+//! program wrote: no event is invented for either.
 //!
 //! The grounds. `TaskDefinition$containerDefinitions` carries the `command` — "the command
 //! that's passed to the container" — and a web server image's documented command is an
@@ -30,9 +34,10 @@
 //!
 //! The rows differ along what the rule generalises over: which server the command starts (the
 //! `nginx` image's own command, the same server behind a program that writes its page first,
-//! the Apache HTTP Server image's foreground wrapper, the interpreter's HTTP server module),
-//! whether the invocation names the port that module listens on, whether the program writes
-//! lines of its own beside the server's, and a program that starts no server at all.
+//! the Apache HTTP Server image's foreground wrapper, the small server that shares that
+//! server's name, the interpreter's HTTP server module), whether the invocation names the port
+//! that module listens on, whether the program writes lines of its own beside the server's, and
+//! a program that starts no server at all.
 //!
 //! Every clock-owed move — the interface the task is allocated, the task's own start, the
 //! driver's stream and the delivery into it — is POLLED for until it holds, never slept for,
@@ -105,6 +110,16 @@ const NGINX_NOTICE_TAIL: &str = "[notice] 1#1: start worker processes";
 /// and the time of day that log spells, separated by one space.
 const NGINX_INSTANT_CHARS: usize = 19;
 
+/// What the Apache HTTP Server's own startup notice carries either side of the ADDRESS it fell
+/// back to: it has no `ServerName` in the configuration its image ships, so it serves under the
+/// address its host resolves to and logs which one. Spelled out here rather than imported, so a
+/// wrong notice in the implementation cannot make this suite pass.
+const APACHE_NOTICE_HEAD: &str =
+    "AH00558: httpd: Could not reliably determine the server's fully qualified domain name, \
+     using ";
+const APACHE_NOTICE_TAIL: &str =
+    ". Set the 'ServerName' directive globally to suppress this message";
+
 /// What one row expects one event of its container's stream to be.
 #[derive(Debug, Clone, Copy)]
 enum Expected {
@@ -113,6 +128,9 @@ enum Expected {
     /// The notice the nginx master logs once its workers are up, whose instant is this run's
     /// own and so is read by its SHAPE ([`is_nginx_notice`]).
     NginxStartupNotice,
+    /// The notice the Apache HTTP Server logs for the `ServerName` it has none of, which names
+    /// the address of the interface this row's own task was allocated.
+    ApacheServerNameNotice,
 }
 
 /// One row: the program the container runs, where its output is delivered, and the events that
@@ -184,12 +202,25 @@ const ROWS: &[Row] = &[
         )],
     },
     Row {
-        // A server of the catalog whose startup output this emulator does not hold: the
-        // container's own line is delivered and NOTHING is invented for the server.
-        case: "a server whose startup output this emulator does not hold",
+        // A server of the catalog whose own startup notice names the address it is serving
+        // under: the container's line comes first, then the server's.
+        case: "the Apache HTTP Server image's foreground wrapper",
         command: &["sh", "-c", "echo starting; httpd-foreground"],
         prefix: "httpd",
         family: "server-startup-httpd",
+        expected: &[
+            Expected::Line("starting"),
+            Expected::ApacheServerNameNotice,
+        ],
+    },
+    Row {
+        // The SMALL server that shares that server's name, told apart by the operands its own
+        // options take: its startup output is one this emulator does not hold, so the
+        // container's own line is delivered and NOTHING is invented for the server.
+        case: "a server whose startup output this emulator does not hold",
+        command: &["sh", "-c", "echo starting; httpd -f -p 8080 -h /www"],
+        prefix: "httpd-applet",
+        family: "server-startup-httpd-applet",
         expected: &[Expected::Line("starting")],
     },
     Row {
@@ -230,12 +261,31 @@ fn is_nginx_notice(message: &str) -> bool {
     shaped && tail == NGINX_NOTICE_TAIL
 }
 
-/// Whether `message` is what `expected` describes.
-fn matches(expected: Expected, message: &str) -> bool {
+/// Whether `message` is what `expected` describes, for a container whose task was allocated the
+/// interface at `address`.
+fn matches(expected: Expected, message: &str, address: &str) -> bool {
     match expected {
         Expected::Line(line) => message == line,
         Expected::NginxStartupNotice => is_nginx_notice(message),
+        Expected::ApacheServerNameNotice => {
+            message == format!("{APACHE_NOTICE_HEAD}{address}{APACHE_NOTICE_TAIL}")
+        }
     }
+}
+
+/// The `privateIPv4Address` the attachments of `task` report: the address of the interface its
+/// `awsvpc` placement was allocated, which is where its server is reached and the one a server
+/// with no name of its own serves under.
+fn task_address(task: &Value) -> String {
+    task["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|attachment| attachment["details"].as_array().into_iter().flatten())
+        .find(|detail| detail["name"].as_str() == Some("privateIPv4Address"))
+        .and_then(|detail| detail["value"].as_str())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The emulator with the services this suite exercises, mounted on ONE engine exactly as
@@ -582,6 +632,11 @@ async fn a_container_delivers_the_startup_output_of_the_server_its_program_start
             "case {case:?}: the task whose container wrote must be running, got {task}"
         );
         let stream = stream_of(row, task_arn);
+        let address = task_address(&task);
+        assert!(
+            !address.is_empty(),
+            "case {case:?}: the task's interface must report an address, got {task}"
+        );
         let messages = settled_messages(&router, row, &stream).await;
         assert_eq!(
             messages.len(),
@@ -591,7 +646,7 @@ async fn a_container_delivers_the_startup_output_of_the_server_its_program_start
         );
         for (expected, message) in row.expected.iter().zip(&messages) {
             assert!(
-                matches(*expected, message),
+                matches(*expected, message, &address),
                 "case {case:?}: expected {expected:?} in {stream}, got {message:?} among \
                  {messages:?}"
             );

@@ -2252,9 +2252,13 @@ impl ContainerShell {
             );
             self.listening.push(handle);
             // The server is up, which is what it writes about: the instant it says so is this
-            // one, the instant it started listening.
-            for line in container_servers::startup_output(starting, ::std::time::SystemTime::now())
-            {
+            // one, the instant it started listening, and the address it is reached at is the one
+            // a server with no name of its own names instead.
+            for line in container_servers::startup_output(
+                starting,
+                ::std::time::SystemTime::now(),
+                serving.address(),
+            ) {
                 let written = format!("{}\n", line.text);
                 let _ = if line.to_error {
                     self.write_stderr(&written, redirections).await
