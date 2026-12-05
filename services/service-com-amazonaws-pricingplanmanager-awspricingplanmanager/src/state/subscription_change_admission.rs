@@ -12,7 +12,10 @@
 //! deleted immediately without scheduling"
 //! (`smithy_query(query="doc", shape="CancelSubscription")`), "Approves a subscription that
 //! is in `PENDING_APPROVAL` status, activating it and starting billing"
-//! (`smithy_query(query="doc", shape="ApprovePaidSubscription")`) — and it documents the
+//! (`smithy_query(query="doc", shape="ApprovePaidSubscription")`), "Changes the plan tier of
+//! an existing subscription. Upgrades take effect immediately. Downgrades are scheduled and
+//! the current tier remains unchanged until the end of the billing cycle (calendar month)"
+//! (`smithy_query(query="doc", shape="UpdateSubscription")`) — and it documents the
 //! status a caller has to wait out before asking for anything else: "`SYNC_IN_PROGRESS` — A
 //! change is being applied to the subscription. Wait for the operation to complete before
 //! making additional changes." (`smithy_query(query="doc", shape="Status")`).
@@ -60,6 +63,8 @@ pub enum SubscriptionChange {
     Cancellation,
     /// The subscription's entry into service (`ApprovePaidSubscription`).
     Approval,
+    /// The subscription's plan tier (`UpdateSubscription`).
+    PlanTier,
 }
 
 impl SubscriptionChange {
@@ -80,6 +85,14 @@ impl SubscriptionChange {
             // (`smithy_query(query="doc", shape="ApprovePaidSubscription")`) — there is
             // nothing to approve in a subscription that is not waiting for approval.
             Self::Approval => &[Status::PendingApproval],
+            // One documented branch, about a subscription already in service and already
+            // billed, in either direction the new tier can take it: "Upgrades take effect
+            // immediately. Downgrades are scheduled and the current tier remains unchanged
+            // until the end of the billing cycle (calendar month)"
+            // (`smithy_query(query="doc", shape="UpdateSubscription")`) — there is no
+            // billing cycle to move a tier at for a subscription that is not yet active, and
+            // no second branch for one still applying a change.
+            Self::PlanTier => &[CHANGE_ADMITTING_STATUS],
         }
     }
 
@@ -89,6 +102,7 @@ impl SubscriptionChange {
             Self::Resources => "change the resources of",
             Self::Cancellation => "cancel",
             Self::Approval => "approve",
+            Self::PlanTier => "change the plan tier of",
         }
     }
 
@@ -99,6 +113,7 @@ impl SubscriptionChange {
             Self::Resources => "its resources can be changed",
             Self::Cancellation => "it can be cancelled",
             Self::Approval => "it can be approved",
+            Self::PlanTier => "its plan tier can be changed",
         }
     }
 }
@@ -219,6 +234,26 @@ mod tests {
                 status: Status::Failed,
                 admitted: false,
             },
+            Case {
+                change: SubscriptionChange::PlanTier,
+                status: Status::Active,
+                admitted: true,
+            },
+            Case {
+                change: SubscriptionChange::PlanTier,
+                status: Status::PendingApproval,
+                admitted: false,
+            },
+            Case {
+                change: SubscriptionChange::PlanTier,
+                status: Status::SyncInProgress,
+                admitted: false,
+            },
+            Case {
+                change: SubscriptionChange::PlanTier,
+                status: Status::Failed,
+                admitted: false,
+            },
         ];
 
         for case in cases {
@@ -279,6 +314,22 @@ mod tests {
                 format!(
                     "Cannot approve subscription {ARN}: the subscription is FAILED; it can be \
                      approved only while it is PENDING_APPROVAL."
+                ),
+            ),
+            (
+                SubscriptionChange::PlanTier,
+                Status::SyncInProgress,
+                format!(
+                    "Cannot change the plan tier of subscription {ARN}: the subscription is \
+                     SYNC_IN_PROGRESS; its plan tier can be changed only while it is ACTIVE."
+                ),
+            ),
+            (
+                SubscriptionChange::PlanTier,
+                Status::PendingApproval,
+                format!(
+                    "Cannot change the plan tier of subscription {ARN}: the subscription is \
+                     PENDING_APPROVAL; its plan tier can be changed only while it is ACTIVE."
                 ),
             ),
         ];

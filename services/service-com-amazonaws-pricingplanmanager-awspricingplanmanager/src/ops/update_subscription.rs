@@ -214,6 +214,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // A change is made from a state this operation acts on: the model documents one
+        // branch, about a subscription already in service and already billed — "Upgrades
+        // take effect immediately. Downgrades are scheduled and the current tier remains
+        // unchanged until the end of the billing cycle (calendar month)" — and documents
+        // that a subscription applying a change is one to wait out: "SYNC_IN_PROGRESS — A
+        // change is being applied to the subscription. Wait for the operation to complete
+        // before making additional changes." So the status is weighed before anything is
+        // written, by the same rule every other mutator of a subscription asks.
+        if !crate::state::status_admits_change(
+            crate::state::SubscriptionChange::PlanTier,
+            record.status,
+        ) {
+            return Err(UpdateSubscriptionErrorModeled::ValidationException(
+                crate::state::status_admission_refusal(
+                    crate::state::SubscriptionChange::PlanTier,
+                    &arn,
+                    record.status,
+                ),
+            )
+            .into());
+        }
+
         // The tier a subscription moves to has to be one the plan it is on OFFERS: the
         // new tier is a plain string, so the boundary validator cannot have narrowed it,
         // and a tier the plan does not sell is the same business rule failure

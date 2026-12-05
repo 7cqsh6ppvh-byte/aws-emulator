@@ -294,8 +294,25 @@ async fn the_minted_arn_is_what_every_reader_reports_and_what_a_writer_accepts()
 
         // A writer that takes a subscription ARN accepts it too, under the token the read
         // published: re-applying the tier the subscription already has is a write in place,
-        // so the row's outcome is about the ARN and not about the tier ladder.
-        let etag = read.require_etag(label);
+        // so the row's outcome is about the ARN and not about the tier ladder. A row still
+        // held for approval is put into service first, because a tier change acts on a
+        // subscription that is in service.
+        let mut etag = read.require_etag(label);
+        if read.string("status") == "PENDING_APPROVAL" {
+            let approved = call(
+                &router,
+                "ApprovePaidSubscription",
+                json!({"arn": arn.clone()}),
+                Some(&etag),
+            )
+            .await;
+            assert_eq!(
+                approved.status, 200,
+                "case {label}: a subscription held for approval must be approvable, got {} {:?}",
+                approved.status, approved.body
+            );
+            etag = approved.require_etag(label);
+        }
         let written = call(
             &router,
             "UpdateSubscription",

@@ -105,6 +105,25 @@ async fn a_cancel_of_a_change_the_clock_or_the_catalog_removed_is_a_validation_f
         // Bring the rows that need it to the state where the change they had is one the
         // clock has already applied, with no call of anybody's making it happen.
         if let Some(target) = case.applied_downgrade_to {
+            // A tier change acts on a subscription that is in service, so a row created
+            // under manual approval is approved first — the row's own variation is which
+            // approval mode the subject was created under, which this keeps.
+            if created.string("status") == "PENDING_APPROVAL" {
+                let approved = call(
+                    &router,
+                    "ApprovePaidSubscription",
+                    json!({"arn": arn.clone()}),
+                    Some(&etag),
+                )
+                .await;
+                assert_eq!(
+                    approved.status, 200,
+                    "case {label}: a subscription held for approval must be approvable, got {} \
+                     {:?}",
+                    approved.status, approved.body
+                );
+                etag = approved.require_etag(&label);
+            }
             let scheduled = call(
                 &router,
                 "UpdateSubscription",

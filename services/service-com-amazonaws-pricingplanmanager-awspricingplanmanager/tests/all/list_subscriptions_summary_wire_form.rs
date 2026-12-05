@@ -219,6 +219,32 @@ async fn stock(router: &MultiServiceRouter, row: &Row) -> (String, u64) {
          {token:?}"
     );
 
+    // A tier change acts on a subscription that is in service, so a row that is held for
+    // approval AND asks for mutations is put into service first — itself a write, which
+    // advances the record's revision like any other. A row that asks for none is left
+    // waiting, so a summary of a record in that state is still covered.
+    if !activated_by_the_create && row.mutations > 0 {
+        let approved = call(
+            router,
+            "ApprovePaidSubscription",
+            json!({"arn": arn.clone()}),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(
+            approved.status, 200,
+            "case {label}: a subscription held for approval must be approvable, got {} {:?}",
+            approved.status, approved.body
+        );
+        token = approved.require_etag(label);
+        revision += 1;
+        assert_eq!(
+            revision_of(label, &token),
+            revision,
+            "case {label}: the approval must advance the revision by one, got {token:?}"
+        );
+    }
+
     for step in 0..row.mutations {
         // Re-applying the tier the subscription already has is an in-place update: equal
         // rank is not a downgrade, so it schedules nothing and stays repeatable, which is
