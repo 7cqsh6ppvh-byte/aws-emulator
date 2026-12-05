@@ -283,27 +283,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created, so the same token never yields a second subscription — but only when it
         // IS a replay of that call: a token reused for a request asking for a different
         // subscription is the modelled conflict, because answering it with the stored one
-        // would hand the caller a subscription it did not ask for. Neither path writes
-        // anything. The guard is taken and DROPPED here: the eligibility gate below asks
-        // another service, and no lock of this store may be held across that call.
+        // would hand the caller a subscription it did not ask for. Which request the token
+        // stands for is the one recorded at the mint, so a retry is still a retry once the
+        // subscription has moved on ([`crate::state::ComAmazonawsPricingplanmanagerAwspricingplanmanagerState::client_token_replay`]).
+        // Neither path writes anything. The guard is taken and DROPPED here: the
+        // eligibility gate below asks another service, and no lock of this store may be
+        // held across that call.
         {
             let mut store = state.lock();
             store.apply_due_changes(now);
-            if let Some(existing) = client_token
-                .as_deref()
-                .and_then(|token| store.idempotency.get(token))
-                .and_then(|arn| store.subscriptions.get(arn))
-            {
-                if !requested.matches(existing) {
-                    return Err(CreateSubscriptionErrorModeled::ConflictException(
-                        crate::state::client_token_parameters_differ(&existing.arn),
-                    )
-                    .into());
-                }
-                return Ok(CreateSubscriptionOutput {
-                    subscription: existing.to_subscription(),
-                    e_tag: existing.etag(),
-                });
+            if let Some(answer) = replay_answer(&store, client_token.as_deref(), &requested) {
+                return answer;
             }
         }
 
@@ -333,6 +323,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // subscription whose cancellation has taken effect neither fills the account's quota
         // nor covers its resources any more.
         store.apply_due_changes(crate::state::now());
+
+        // The token is resolved AGAIN, inside the guard this call mints under: the read
+        // above ran before the gate and this store was open to other calls throughout it,
+        // so a retry that overtook the call it retries would otherwise be weighed against a
+        // store that did not hold the first call's subscription yet — and would be refused
+        // over the resources that call had just taken, or mint a second subscription under
+        // the one token. Every mint happens under this guard, so resolving the token here is
+        // what makes one token one subscription.
+        if let Some(answer) = replay_answer(&store, client_token.as_deref(), &requested) {
+            return answer;
+        }
 
         // The account holds a bounded number of subscriptions, which is what the
         // modelled 402 reports: "You have reached the maximum number of subscriptions
@@ -378,6 +379,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let sequence = store.next_subscription_sequence();
         let arn = crate::state::mint_subscription_arn(sequence, now);
+        // What the token this call carries will stand for from here on: the request as it
+        // was asked, taken before the members are moved onto the record whose own fields a
+        // later change may rewrite.
+        let minted_for = requested.to_minted_request();
         let mut record = crate::state::SubscriptionRecord {
             arn,
             plan_family,
@@ -403,7 +408,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             subscription: record.to_subscription(),
             e_tag: record.etag(),
         };
-        store.insert_subscription(record);
+        store.insert_subscription(record, minted_for);
         Ok(output)
+    }
+}
+
+/// The answer a `CreateSubscription` call carrying a `clientToken` the store has already
+/// minted for earns, or `None` when the token is new to the store and this call is the mint.
+///
+/// One function so the two places this operation resolves a token — before the eligibility
+/// gate, and inside the guard it mints under — answer it the same way.
+fn replay_answer(
+    store: &crate::state::ComAmazonawsPricingplanmanagerAwspricingplanmanagerState,
+    client_token: Option<&str>,
+    requested: &crate::state::SubscriptionIdentity<'_>,
+) -> Option<Result<CreateSubscriptionOutput, CreateSubscriptionError>> {
+    match store.client_token_replay(client_token, requested)? {
+        // The subscription as the store holds it NOW: that is the subscription the token
+        // minted, and its `ETag` is the one the caller's next call has to carry.
+        crate::state::TokenReplay::Original(record) => Some(Ok(CreateSubscriptionOutput {
+            subscription: record.to_subscription(),
+            e_tag: record.etag(),
+        })),
+        crate::state::TokenReplay::OtherRequest(refusal) => Some(Err(
+            CreateSubscriptionErrorModeled::ConflictException(refusal).into(),
+        )),
     }
 }

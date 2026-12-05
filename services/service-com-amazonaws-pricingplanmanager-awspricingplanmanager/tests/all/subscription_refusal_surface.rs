@@ -706,11 +706,14 @@ async fn a_plan_the_service_does_not_offer_is_refused() {
 
 /// The modelled business-rule refusal and the modelled conflict.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
-const CONFLICT_EXCEPTION: &str = "ConflictException";
+/// Visible to the sibling suites of this test crate, so the modelled conflict is named once.
+pub(crate) const CONFLICT_EXCEPTION: &str = "ConflictException";
 
 /// The whole sentence a `clientToken` replayed with different parameters is refused with:
 /// fixed text, carrying no value from the request and none from the store.
-const TOKEN_PARAMETERS_DIFFER: &str =
+///
+/// Visible to the sibling suites of this test crate, so the sentence is written once.
+pub(crate) const TOKEN_PARAMETERS_DIFFER: &str =
     "The clientToken matches a previous request but the request parameters differ. Reuse a \
      clientToken only for an identical request.";
 

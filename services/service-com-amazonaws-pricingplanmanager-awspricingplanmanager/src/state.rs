@@ -71,7 +71,9 @@ pub use subscription_resources::{
     CoveredResource, ResourceChangeError, ResourceChangeRefusal, RESOURCE_CHANGE_STATUS,
 };
 
-pub use subscription_identity::{client_token_parameters_differ, SubscriptionIdentity};
+pub use subscription_identity::{
+    client_token_parameters_differ, MintedRequest, MintedToken, SubscriptionIdentity, TokenReplay,
+};
 
 pub use subscription_change_admission::{
     admits as status_admits_change, refusal as status_admission_refusal, SubscriptionChange,
@@ -396,9 +398,7 @@ pub struct SubscriptionRecord {
     pub client_token: Option<String>,
     /// The approval mode the `CreateSubscription` call that minted this subscription asked
     /// for, after that operation's own default was applied. Never on the wire: it is held
-    /// because it is one of the members that say WHICH subscription a request asks for, so
-    /// a replay of this record's `clientToken` can be told apart from a request for a
-    /// different subscription ([`subscription_identity`]).
+    /// because it is what that call decided the subscription's initial status by.
     pub approval_mode: ApprovalMode,
     /// This record's revision: how many times the record has been written, counting the
     /// writes the `CreateSubscription` call itself made. It IS the concurrency token
@@ -613,10 +613,11 @@ pub struct ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
     /// `ListSubscriptions` enumerates in one stable order its `nextToken` can
     /// resume from.
     pub subscriptions: BTreeMap<String, SubscriptionRecord>,
-    /// `clientToken` -> the ARN the `CreateSubscription` call carrying it minted,
-    /// so an `@idempotencyToken` replay returns the original subscription instead
-    /// of creating a second one.
-    pub idempotency: HashMap<String, String>,
+    /// `clientToken` -> what that token stands for: the subscription the
+    /// `CreateSubscription` call carrying it minted, and the request that call made, so an
+    /// `@idempotencyToken` replay returns the original subscription instead of creating a
+    /// second one, and a different request carrying the same token is told apart from it.
+    pub idempotency: HashMap<String, MintedToken>,
     /// The next sequence number [`Self::next_subscription_sequence`] hands out. Never on
     /// the wire: it only guarantees that two subscriptions minted in the same instant
     /// still get different ARNs.
@@ -643,13 +644,51 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
 
     /// Store `record`, together with the idempotency entry for its `clientToken`.
     ///
+    /// `minted_for` is the request this call asked for, which is what the token stands for
+    /// from here on: the record's own fields move as the subscription is updated, resources
+    /// join or leave it and scheduled changes fall due, so they cannot say which request a
+    /// later call carrying the token is a retry of.
+    ///
     /// The caller must have checked [`Self::at_capacity`] first; this is the one place a
     /// subscription enters the store, so the two maps cannot drift apart.
-    pub fn insert_subscription(&mut self, record: SubscriptionRecord) {
+    pub fn insert_subscription(&mut self, record: SubscriptionRecord, minted_for: MintedRequest) {
         if let Some(token) = record.client_token.clone() {
-            self.idempotency.insert(token, record.arn.clone());
+            self.idempotency.insert(
+                token,
+                MintedToken {
+                    arn: record.arn.clone(),
+                    request: minted_for,
+                },
+            );
         }
         self.subscriptions.insert(record.arn.clone(), record);
+    }
+
+    /// How a `CreateSubscription` request carrying `client_token` is answered out of the
+    /// tokens this store has already minted for, or `None` when the token is new to it and
+    /// the call is the mint.
+    ///
+    /// The request a token stands for is the one recorded at the mint, never the subscription
+    /// as it stands now: a retry of the original call is a retry however far the subscription
+    /// it minted has moved on since, and a request the caller never made under that token is
+    /// a different request even when the subscription has since been moved to match it.
+    ///
+    /// A token whose subscription is gone is a token the store no longer holds anything for
+    /// ([`Self::remove_subscription`] drops the pair together), so the call is the mint.
+    pub fn client_token_replay<'store>(
+        &'store self,
+        client_token: Option<&str>,
+        requested: &SubscriptionIdentity<'_>,
+    ) -> Option<TokenReplay<'store>> {
+        let minted = self.idempotency.get(client_token?)?;
+        let record = self.subscriptions.get(&minted.arn)?;
+        if requested.matches(&minted.request) {
+            Some(TokenReplay::Original(record))
+        } else {
+            Some(TokenReplay::OtherRequest(client_token_parameters_differ(
+                &minted.arn,
+            )))
+        }
     }
 
     /// Remove the subscription `arn` names, together with its idempotency entry.
