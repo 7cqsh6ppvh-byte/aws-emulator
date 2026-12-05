@@ -492,6 +492,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 parameters,
                 date_created: crate::state::iso8601(::std::time::SystemTime::now()),
                 tags: input.tags.map(crate::state::into_ordered_tags),
+                // The opaque identifier the service assigns the build version it is
+                // creating: minted once, here, so every later read of this build version
+                // reports the same one.
+                internal_id: crate::state::new_uuid(),
             },
             &client_token,
             fingerprint,

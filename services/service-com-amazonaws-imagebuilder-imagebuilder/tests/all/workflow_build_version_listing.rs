@@ -355,7 +355,6 @@ async fn every_entry_reports_what_a_read_of_that_build_reports() {
             "type",
             "owner",
             "dateCreated",
-            "tags",
         ] {
             let listed = entry.get(member).cloned();
             let reported = workflow.get(member).cloned();
@@ -365,6 +364,32 @@ async fn every_entry_reports_what_a_read_of_that_build_reports() {
                  ({reported:?}), got {listed:?}"
             );
         }
+        // `tags` is the one member a listed entry states more about than a read of the same
+        // build: the tags the read reports, plus this listing's statement of the entry's own
+        // identity — its ARN, and the identifier the service assigned it (the rule itself is
+        // `workflow_summary_identity_tags.rs`).
+        let mut expected = workflow["tags"]
+            .as_object()
+            .cloned()
+            .unwrap_or_else(|| panic!("case {arn:?}: expected the read to report a tag map"));
+        expected.insert("resourceArn".to_string(), json!(arn));
+        let internal_id = entry
+            .pointer("/tags/internalId")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("case {arn:?}: expected the entry to state an internalId, got {entry}")
+            });
+        assert!(
+            !internal_id.is_empty(),
+            "case {arn:?}: expected a non-empty internalId, got {internal_id:?}"
+        );
+        expected.insert("internalId".to_string(), json!(internal_id));
+        let listed = entry["tags"].as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            listed, expected,
+            "case {arn:?}: expected the entry's tags to be the read's tags plus the entry's \
+             own identity ({expected:?}), got {listed:?}"
+        );
     }
 }
 

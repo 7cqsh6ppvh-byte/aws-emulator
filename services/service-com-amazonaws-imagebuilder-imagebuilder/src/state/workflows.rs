@@ -49,6 +49,17 @@ pub const WORKFLOW_DATA_MEMBER: &str = "data";
 /// The member a workflow document's location rides in, as the API spells it.
 pub const WORKFLOW_URI_MEMBER: &str = "uri";
 
+/// The tag key a listed workflow build version's own ARN travels under.
+///
+/// A build-version listing states each entry's identity in the entry's own tag map: this key
+/// carries the ARN of the very build version the entry stands for, so a client can resolve a
+/// listed entry from its tags alone. See [`WorkflowRecord::summary_tags`].
+pub const WORKFLOW_RESOURCE_ARN_TAG: &str = "resourceArn";
+
+/// The tag key the opaque identifier this service assigned a listed build version travels
+/// under. See [`WorkflowRecord::internal_id`] and [`WorkflowRecord::summary_tags`].
+pub const WORKFLOW_INTERNAL_ID_TAG: &str = "internalId";
+
 /// The document key a workflow document lists its input parameters under.
 const WORKFLOW_PARAMETERS_KEY: &str = "parameters";
 
@@ -234,6 +245,14 @@ pub struct WorkflowRecord {
     /// When it was created, as the modelled string `DateTime` carries an instant.
     pub date_created: String,
     pub tags: Option<BTreeMap<String, String>>,
+    /// The opaque identifier this service assigned this build version when it was created.
+    ///
+    /// It belongs to the RESOURCE, not to a call: it is minted once, at create time, and
+    /// every later read of that build version reports the same value, so a client that keys
+    /// its bookkeeping on it reads one id per build version. It is what a build-version
+    /// listing reports in each entry's [`WORKFLOW_INTERNAL_ID_TAG`] entry
+    /// ([`WorkflowRecord::summary_tags`]).
+    pub internal_id: String,
 }
 
 impl WorkflowRecord {
@@ -832,6 +851,11 @@ impl WorkflowRecord {
     /// `GetWorkflow` reports for it. `state` stays empty for the same reason a read's does:
     /// the modelled `WorkflowState` carries only `DEPRECATED`, and this build is not
     /// deprecated.
+    ///
+    /// `tags` is the ONE member a listed entry reports differently from a read of the same
+    /// build: a listing states the identity of the entry it carries in the entry's own tag map
+    /// ([`Self::summary_tags`]), which a read of a single workflow, whose identity the request
+    /// already named, does not.
     #[must_use]
     pub fn build_summary(&self) -> crate::ops::types::WorkflowSummary {
         crate::ops::types::WorkflowSummary {
@@ -844,8 +868,32 @@ impl WorkflowRecord {
             owner: Some(self.owner.clone()),
             state: None,
             date_created: Some(self.date_created.clone()),
-            tags: Some(reported_tags(self.tags.as_ref())),
+            tags: Some(self.summary_tags()),
         }
+    }
+
+    /// The tag map a BUILD VERSION listing reports for this record: the tags the create
+    /// carried, plus the two entries this service states the listed resource's own identity
+    /// in — [`WORKFLOW_RESOURCE_ARN_TAG`], which carries that entry's own build version ARN,
+    /// and [`WORKFLOW_INTERNAL_ID_TAG`], which carries the opaque identifier the service
+    /// assigned the build version when it was created ([`Self::internal_id`]).
+    ///
+    /// Both are the service's OWN statement about the entry rather than anything the caller
+    /// supplied, so a caller's tag of the same key cannot stand in for them: they are written
+    /// last and the listing's account of the resource's identity is the one it reports. Both
+    /// keys are values the modelled `TagKey` admits (`len 1..128`, pattern
+    /// `^(?!aws:)[a-zA-Z0-9\s_.:/=+\-@]*$` —
+    /// `smithy_query(query="shape",shape="TagKey")`), which is why the service can state them
+    /// in the same map a caller's tags travel in.
+    #[must_use]
+    fn summary_tags(&self) -> ::std::collections::HashMap<String, String> {
+        let mut reported = reported_tags(self.tags.as_ref());
+        reported.insert(WORKFLOW_RESOURCE_ARN_TAG.to_string(), self.arn.clone());
+        reported.insert(
+            WORKFLOW_INTERNAL_ID_TAG.to_string(),
+            self.internal_id.clone(),
+        );
+        reported
     }
 
     /// The value of the member `filter_name` filters on, or `None` when this record reports
@@ -975,6 +1023,7 @@ mod tests {
             parameters: None,
             date_created: "2024-01-01T00:00:00.000Z".to_string(),
             tags: None,
+            internal_id: crate::state::new_uuid(),
         }
     }
 
