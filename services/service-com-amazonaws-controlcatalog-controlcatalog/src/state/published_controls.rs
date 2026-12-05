@@ -323,9 +323,11 @@ const NO_GOVERNED_RESOURCES: &[&str] = &[];
 // while a prose title is one surface's wording of it. The edition is whichever form that
 // framework issues its editions in: a version (`NIST-CSF-v1.1`, `PCI-DSS-v4.0`), a
 // revision (`FedRAMP-r4`), a level (`CMMC-Level2`), the part of a wider standard the
-// edition is read at (`ISO-IEC-27001:2022-Annex-A`) or the publication date of the
-// edition, for a framework that issues dated editions rather than numbered ones
-// (`SSAE-18-SOC-2-Oct-2023`).
+// edition is read at (`ISO-IEC-27001:2013-Annex-A`, `ISO-IEC-27001:2022-Annex-A`), the
+// publication date of the edition, for a framework that issues dated editions rather
+// than numbered ones (`SSAE-18-SOC-2-Oct-2023`), or the profile the edition is issued as
+// with that profile's date, for a framework published as a dated profile of a wider
+// catalogue (`CCCS-Medium-Cloud-Control-May-2019`, `ACSC-ISM-02-Mar-2023`).
 //
 // The catalog cross-walks a requirement into EVERY edition of a framework it publishes,
 // each under its own designator, because a client reads its compliance obligation at the
@@ -350,13 +352,15 @@ pub(super) const CIS_CONTROLS_V7_1: &str = "CIS-v7.1";
 pub(super) const CIS_GCP_BENCHMARK_V2_0: &str = "CIS-GCP-Benchmark-v2.0";
 pub(super) const FEDRAMP_R4: &str = "FedRAMP-r4";
 pub(super) const FEDRAMP_R5: &str = "FedRAMP-r5";
-pub(super) const ISO_IEC_27001: &str = "ISO-IEC-27001";
+pub(super) const ISO_IEC_27001_2013_ANNEX_A: &str = "ISO-IEC-27001:2013-Annex-A";
 pub(super) const ISO_IEC_27001_2022_ANNEX_A: &str = "ISO-IEC-27001:2022-Annex-A";
 pub(super) const CRI_PROFILE_V2_2: &str = "CRI-Profile-v2.2";
 pub(super) const CMMC_LEVEL_2: &str = "CMMC-Level2";
 pub(super) const SSAE_18_SOC_2: &str = "SSAE-18-SOC-2";
 pub(super) const SSAE_18_SOC_2_OCT_2023: &str = "SSAE-18-SOC-2-Oct-2023";
 pub(super) const AWS_WAF_V10: &str = "AWS-WAF-v10";
+pub(super) const CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019: &str = "CCCS-Medium-Cloud-Control-May-2019";
+pub(super) const ACSC_ISM_02_MAR_2023: &str = "ACSC-ISM-02-Mar-2023";
 
 /// Every framework designator the catalog publishes, which is also the set a
 /// FRAMEWORK mapping's `Name` is drawn from.
@@ -372,13 +376,15 @@ pub(super) const PUBLISHED_FRAMEWORKS: &[&str] = &[
     CIS_GCP_BENCHMARK_V2_0,
     FEDRAMP_R4,
     FEDRAMP_R5,
-    ISO_IEC_27001,
+    ISO_IEC_27001_2013_ANNEX_A,
     ISO_IEC_27001_2022_ANNEX_A,
     CRI_PROFILE_V2_2,
     CMMC_LEVEL_2,
     SSAE_18_SOC_2,
     SSAE_18_SOC_2_OCT_2023,
     AWS_WAF_V10,
+    CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019,
+    ACSC_ISM_02_MAR_2023,
 ];
 
 /// One framework requirement: `(the framework's designator, that framework's own
@@ -3888,7 +3894,7 @@ pub(super) fn framework_mappings(seed: &ControlSeed) -> Vec<(&'static str, Strin
                 .unwrap_or_default(),
             ISO_IEC_27001_2022_ANNEX_A => annex_a_2013_controls(item)
                 .iter()
-                .map(|control| (ISO_IEC_27001, (*control).to_string()))
+                .map(|control| (ISO_IEC_27001_2013_ANNEX_A, (*control).to_string()))
                 .collect(),
             SSAE_18_SOC_2 => vec![(SSAE_18_SOC_2_OCT_2023, item.to_string())],
             _ => Vec::new(),

@@ -13,6 +13,18 @@ Issue-Commit: bdfa7191688240d895a61e757eeaf0376dff1f1b
 
 > _Note: this issue was identified against the code base at commit `bdfa7191688240d895a61e757eeaf0376dff1f1b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution: the substitution and ordering causes are closed — the published rows this
+> crate holds for the three controls the catalog publishes (causes 1, 2 and 3) are now
+> served at the places the publication gives them, the 2013 Annex A edition of ISO/IEC
+> 27001 is named under the designator the catalog publishes that edition under, and the
+> CCCS cloud-control and ACSC ISM profiles the published rows name are published
+> designators. What is NOT closed is still filed, under the same replay key, as
+> `issues/things-that-do-not-work/20261205T000000Z-controlcatalog-listcontrolmappings-still-truncates-the-published-mapping-set.md`:
+> the tail of each of those three sets past the rows this crate holds, and causes 4 to 9,
+> whose ARNs name no control the catalog's control table publishes (that table is what
+> `issues/things-that-do-not-work/20261130T100517Z-controlcatalog-getcontrol-returns-404-resourcenotfoundexception-for-every-published.md`
+> covers). Read that report, not this one, for what remains._
+
 ## Operation
 ListControlMappings
 

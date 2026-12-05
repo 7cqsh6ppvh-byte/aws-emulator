@@ -53,7 +53,7 @@ const NIST_SP_800_171_R2: &str = "NIST-SP-800-171-r2";
 const FEDRAMP_R4: &str = "FedRAMP-r4";
 const FEDRAMP_R5: &str = "FedRAMP-r5";
 const CMMC_LEVEL_2: &str = "CMMC-Level2";
-const ISO_IEC_27001: &str = "ISO-IEC-27001";
+const ISO_IEC_27001_2013_ANNEX_A: &str = "ISO-IEC-27001:2013-Annex-A";
 const ISO_IEC_27001_2022_ANNEX_A: &str = "ISO-IEC-27001:2022-Annex-A";
 const SSAE_18_SOC_2: &str = "SSAE-18-SOC-2";
 const SSAE_18_SOC_2_OCT_2023: &str = "SSAE-18-SOC-2-Oct-2023";
@@ -337,12 +337,12 @@ async fn a_restating_framework_reports_the_requirements_it_restates() {
             })
             .collect();
         assert_eq!(
-            of(ISO_IEC_27001),
+            of(ISO_IEC_27001_2013_ANNEX_A),
             expected_2013,
-            "case control {}: expected {ISO_IEC_27001} to state the 2013 controls the \
-             clauses {annex_a_2022:?} consolidated, got {:?}",
+            "case control {}: expected {ISO_IEC_27001_2013_ANNEX_A} to state the 2013 \
+             controls the clauses {annex_a_2022:?} consolidated, got {:?}",
             control.arn,
-            of(ISO_IEC_27001)
+            of(ISO_IEC_27001_2013_ANNEX_A)
         );
 
         // The trust services criteria are numbered the same in each edition of SOC 2,
@@ -456,7 +456,7 @@ async fn the_asset_inventory_control_reports_its_whole_cross_walk() {
         ("NIST-CSF-v1.1", "ID.AM-1"),
         ("CIS-v8.0", "1.1"),
         (ISO_IEC_27001_2022_ANNEX_A, "5.9"),
-        (ISO_IEC_27001, "A.8.1.1"),
+        (ISO_IEC_27001_2013_ANNEX_A, "A.8.1.1"),
         (NIST_SP_800_171_R2, "3.4.1"),
         (CMMC_LEVEL_2, "CM.L2-3.4.1"),
     ];
@@ -498,15 +498,34 @@ struct FrameworkForm {
 }
 
 /// A requirement identified by a control family and a number within it (`CM-8`,
-/// `AC-12`): the numbering NIST SP 800-53 and the FedRAMP baselines composed of it use.
+/// `AC-12`): the numbering NIST SP 800-53 and the baselines and profiles composed of it
+/// use. A control ENHANCEMENT carries the enhancement's number in parentheses after the
+/// control it enhances, which is how the publication numbers them — written against the
+/// control identifier (`CP-10(2)`) in the control catalogue's own tables and with a
+/// space before the parenthesis (`SC-7 (5)`) in a baseline that lists them, so both
+/// spellings are the publication's.
 fn control_identifier(item: &str) -> bool {
     let Some((family, number)) = item.split_once('-') else {
         return false;
     };
+    let (number, enhancement) = match number.split_once('(') {
+        Some((number, enhancement)) => (number, enhancement.strip_suffix(')')),
+        None => (number, None),
+    };
+    let digits =
+        |value: &str| !value.is_empty() && value.chars().all(|character| character.is_ascii_digit());
     family.len() == 2
         && family.chars().all(|character| character.is_ascii_uppercase())
-        && !number.is_empty()
-        && number.chars().all(|character| character.is_ascii_digit())
+        && digits(number.strip_suffix(' ').unwrap_or(number))
+        && enhancement.is_none_or(digits)
+}
+
+/// A requirement identified as a numbered ISM control (`ISM-1182`): the numbering the
+/// Information Security Manual gives its controls.
+fn ism_control(item: &str) -> bool {
+    item.strip_prefix("ISM-").is_some_and(|number| {
+        !number.is_empty() && number.chars().all(|character| character.is_ascii_digit())
+    })
 }
 
 /// A requirement identified by a dotted number (`8.22`, `11.5.1`, `3.14.6`): the
@@ -708,12 +727,13 @@ const FRAMEWORK_FORMS: &[FrameworkForm] = &[
         item_is_well_formed: control_identifier,
         item_form: "a control identifier such as SC-7",
     },
-    // ISO/IEC 27001:2013 read at Annex A: that edition numbers its Annex A controls
-    // with the annex letter and a clause number (A.9.4.1).
+    // ISO/IEC 27001:2013 read at Annex A: the designator names the edition and the
+    // annex, and that edition numbers its Annex A controls with the annex letter and a
+    // clause number (A.9.4.1).
     FrameworkForm {
-        designator: "ISO-IEC-27001",
+        designator: "ISO-IEC-27001:2013-Annex-A",
         abbreviation: "ISO-IEC-27001",
-        edition: "",
+        edition: "2013-Annex-A",
         item_is_well_formed: annex_a_2013_control,
         item_form: "a 2013 Annex A control such as A.9.4.1",
     },
@@ -771,6 +791,25 @@ const FRAMEWORK_FORMS: &[FrameworkForm] = &[
         edition: "v10",
         item_is_well_formed: best_practice_identifier,
         item_form: "a best practice such as SEC08-BP04",
+    },
+    // The Canadian Centre for Cyber Security's cloud medium control profile of May 2019:
+    // the profile is composed of control-catalogue controls and names each by the
+    // identifier that catalogue gives it, as a FedRAMP baseline does.
+    FrameworkForm {
+        designator: "CCCS-Medium-Cloud-Control-May-2019",
+        abbreviation: "CCCS",
+        edition: "Medium-Cloud-Control-May-2019",
+        item_is_well_formed: control_identifier,
+        item_form: "a control identifier such as AC-12",
+    },
+    // The Australian Cyber Security Centre's Information Security Manual, issue 02 of
+    // March 2023: a requirement is a numbered ISM control.
+    FrameworkForm {
+        designator: "ACSC-ISM-02-Mar-2023",
+        abbreviation: "ACSC-ISM",
+        edition: "02-Mar-2023",
+        item_is_well_formed: ism_control,
+        item_form: "an ISM control such as ISM-1182",
     },
 ];
 
@@ -960,7 +999,8 @@ async fn each_published_edition_of_a_framework_carries_its_own_numbering() {
     // other. Where two editions number a requirement identically (the SOC 2 trust
     // services criteria, a FedRAMP control identifier) they SHARE the item, which is
     // what the restatement test above pins.
-    let renumbered: [(&str, &str); 1] = [("ISO-IEC-27001", "ISO-IEC-27001:2022-Annex-A")];
+    let renumbered: [(&str, &str); 1] =
+        [("ISO-IEC-27001:2013-Annex-A", "ISO-IEC-27001:2022-Annex-A")];
     for (earlier, later) in renumbered {
         let earlier_items = served.get(earlier).cloned().unwrap_or_default();
         let later_items = served.get(later).cloned().unwrap_or_default();

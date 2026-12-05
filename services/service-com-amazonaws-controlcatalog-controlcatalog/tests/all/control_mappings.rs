@@ -23,7 +23,7 @@
 //! hand from the published mapping table, so a set regenerated from something else fails
 //! them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_controlcatalog_controlcatalog::state::{
@@ -403,10 +403,14 @@ enum PublishedRow {
 /// served sequence is compared against the publication rather than against the table the
 /// service reads it from, and spanning the forms a client joins on: a framework read at a
 /// current edition and at the edition before it (`PCI-DSS-v4.0` 8.2.1 and `PCI-DSS-v3.2.1`
-/// 8.6), a designator carrying no edition at all (`ISO-IEC-27001`), two requirements of
-/// one framework (`FedRAMP-r4` AC-12 and AC-3), one framework stating three requirements
-/// for one control (`CRI-Profile-v2.2`), and the COMMON_CONTROL row in the place it is
-/// published rather than grouped with its kind.
+/// 8.6), the same standard read at two parts of itself (`ISO-IEC-27001:2013-Annex-A`
+/// A.9.4.1 and `ISO-IEC-27001:2022-Annex-A` 8.15), two publications composed of one
+/// control catalogue naming the same control (`FedRAMP-r4` and
+/// `CCCS-Medium-Cloud-Control-May-2019`, both AC-12), two requirements of one framework
+/// (`FedRAMP-r4` AC-12 and AC-3), a control enhancement in the numbering the publication
+/// gives its enhancements (`NIST-SP-800-53-r5` SC-7(3)), one framework stating three
+/// requirements for one control (`CRI-Profile-v2.2`), and the COMMON_CONTROL row in the
+/// place it is published rather than grouped with its kind.
 const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
     (
         "CONFIG.COGNITO-IDP.DT.1",
@@ -417,8 +421,14 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("PCI-DSS-v4.0", "8.2.1"),
             PublishedRow::Framework("PCI-DSS-v3.2.1", "8.6"),
             PublishedRow::Framework("FedRAMP-r4", "AC-12"),
+            PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "AC-12"),
             PublishedRow::Framework("FedRAMP-r4", "AC-3"),
-            PublishedRow::Framework("ISO-IEC-27001", "A.9.4.1"),
+            PublishedRow::Framework("ISO-IEC-27001:2013-Annex-A", "A.9.4.1"),
+            PublishedRow::Framework("NIST-SP-800-171-r2", "3.1.2"),
+            PublishedRow::Framework("CIS-v7.1", "14.6"),
+            PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "AC-3"),
+            PublishedRow::Framework("PCI-DSS-v4.0", "8.3.3"),
+            PublishedRow::Framework("FedRAMP-r5", "AC-12"),
             PublishedRow::CommonControl,
         ],
     ),
@@ -429,8 +439,14 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.AA-03.02"),
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.22"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "SC-7"),
-            PublishedRow::CommonControl,
             PublishedRow::Framework("CIS-v8.0", "3.3"),
+            PublishedRow::CommonControl,
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.DS-01.02"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.DS-01.01"),
+            PublishedRow::Framework("NIST-SP-800-53-r5", "SC-7(3)"),
+            PublishedRow::Framework("AWS-WAF-v10", "SEC05-BP02"),
+            PublishedRow::Framework("CMMC-Level2", "AC.L2-3.1.3"),
+            PublishedRow::Framework("ACSC-ISM-02-Mar-2023", "ISM-1182"),
         ],
     ),
     (
@@ -440,9 +456,10 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.9"),
             PublishedRow::Framework("PCI-DSS-v4.0", "10.4.2"),
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.PS-04.02"),
-            PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.15"),
             PublishedRow::Framework("CRI-Profile-v2.2", "DE.AE-03.01"),
             PublishedRow::CommonControl,
+            PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.15"),
+            PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.16"),
         ],
     ),
 ];
@@ -630,4 +647,141 @@ async fn a_control_the_published_table_does_not_record_keeps_its_objective_cross
          the catalog records a published mapping set for all {} of them",
         catalog.controls.len()
     );
+}
+
+/// A control's mapping set narrowed by `MappingTypes` reports the rows of that kind, in
+/// the order the catalog publishes them, HOWEVER the caller pages through them —
+/// narrowing selects from the published sequence, it never re-orders it, substitutes a
+/// row of another kind for one of the kind asked for, or drops its tail.
+///
+/// `mapping_type_agreement.rs` pins the narrowed read against the unnarrowed one at the
+/// default page size and checks what each row names; this test is the two facts that
+/// leaves open — the narrowed sequence under a page size that cuts it in the middle, and
+/// the narrowed rows of a control whose published set the catalog records being the
+/// publication's own rows of that kind, in publication order. The table spans every
+/// control whose published set the catalog records, every control the catalog records a
+/// relation for (a published set records none, so this is what gives the RELATED_CONTROL
+/// arm rows to page through), every value the modeled `MappingType` enum declares, and
+/// page sizes of one row, two rows and the whole page: an order that only holds inside
+/// one page is not an order. Every kind has to be reported by some row of the table,
+/// which is what keeps an arm of it from passing on an empty answer.
+#[tokio::test]
+async fn narrowing_a_published_set_by_mapping_type_keeps_the_published_rows_in_order() {
+    let emulator = Emulator::new();
+    let catalog = Catalog::default();
+
+    // The controls the table narrows over: the ones whose published mapping set the
+    // catalog records, each with the publication its rows are compared against, and then
+    // the ones the catalog records a relation for, whose rows come from the pair the
+    // relation holds between rather than from a published set.
+    let mut cases: Vec<(String, Option<&[PublishedRow]>)> = Vec::new();
+    for (designator, published) in PUBLISHED_MAPPING_SETS {
+        let control = catalog
+            .controls
+            .values()
+            .find(|control| control.aliases.iter().any(|alias| alias == designator))
+            .unwrap_or_else(|| panic!("case {designator}: the catalog publishes this control"));
+        cases.push((control.arn.clone(), Some(*published)));
+    }
+    for record in catalog.control_mappings.values() {
+        let related = matches!(record.mapping, MappingDetails::RelatedControl { .. });
+        if related && !cases.iter().any(|(arn, _)| *arn == record.control_arn) {
+            cases.push((record.control_arn.clone(), None));
+        }
+    }
+
+    // How many rows of each kind the table reported, so an arm that answered nothing
+    // anywhere is caught rather than passing.
+    let mut reported_rows: BTreeMap<&str, usize> = BTreeMap::new();
+    for (control_arn, published) in &cases {
+        // The whole set first: the sequence every narrowed read has to select from.
+        let whole = drain(
+            &emulator,
+            MAPPINGS_PATH,
+            MAPPINGS_KEY,
+            None,
+            &format!(r#"{{"Filter":{{"ControlArns":["{control_arn}"]}}}}"#),
+        )
+        .await;
+        assert!(
+            !whole.is_empty(),
+            "case control {control_arn}: expected the catalog's mapping set for the \
+             control, got none"
+        );
+
+        for mapping_type in MAPPING_TYPES {
+            let from_whole: Vec<&Value> = whole
+                .iter()
+                .filter(|mapping| mapping["MappingType"] == mapping_type)
+                .collect();
+            *reported_rows.entry(mapping_type).or_default() += from_whole.len();
+
+            // For a control whose published set the catalog records, those rows are the
+            // publication's rows of this kind, in publication order: a FRAMEWORK row by
+            // the designator and item the publication gives it, a COMMON_CONTROL row by
+            // its kind and place (the ARN naming a common control is one the catalog
+            // assigns, and `mapping_type_agreement.rs` reads it back through
+            // `ListCommonControls`). A relation is recorded with the pair it holds
+            // between rather than in a published set, so a recorded set reports none.
+            if let Some(published) = published {
+                let expected: Vec<Option<(&str, &str)>> = published
+                    .iter()
+                    .filter_map(|row| match (row, mapping_type) {
+                        (PublishedRow::Framework(name, item), "FRAMEWORK") => {
+                            Some(Some((*name, *item)))
+                        }
+                        (PublishedRow::CommonControl, "COMMON_CONTROL") => Some(None),
+                        _ => None,
+                    })
+                    .collect();
+                let served: Vec<Option<(&str, &str)>> = from_whole
+                    .iter()
+                    .map(|mapping| {
+                        mapping["Mapping"]["Framework"]["Name"].as_str().map(|name| {
+                            (
+                                name,
+                                mapping["Mapping"]["Framework"]["Item"]
+                                    .as_str()
+                                    .unwrap_or_default(),
+                            )
+                        })
+                    })
+                    .collect();
+                assert_eq!(
+                    served, expected,
+                    "case control {control_arn} {mapping_type}: expected the {} published \
+                     row(s) of this kind, in publication order, got {from_whole:?}",
+                    expected.len()
+                );
+            }
+
+            let body = format!(
+                r#"{{"Filter":{{"ControlArns":["{control_arn}"],"MappingTypes":["{mapping_type}"]}}}}"#
+            );
+            for page_size in [None, Some(1u32), Some(2)] {
+                let narrowed = drain(&emulator, MAPPINGS_PATH, MAPPINGS_KEY, page_size, &body).await;
+                let case = format!("control {control_arn} {mapping_type} maxResults={page_size:?}");
+                // Narrowing selects from the published sequence: the same rows, in the
+                // same order, as the kind's rows in the whole set, whatever page size
+                // the caller walks them with.
+                let narrowed_rows: Vec<&Value> = narrowed.iter().collect();
+                assert_eq!(
+                    narrowed_rows, from_whole,
+                    "case {case}: expected the {} row(s) of this kind the whole set \
+                     reports, in that order, got {narrowed:?}",
+                    from_whole.len()
+                );
+            }
+        }
+    }
+
+    // Every kind the model declares was reported by some row of the table, so no arm of
+    // it passed on an answer that carried nothing.
+    for mapping_type in MAPPING_TYPES {
+        assert!(
+            reported_rows.get(mapping_type).copied().unwrap_or_default() > 0,
+            "case mapping type {mapping_type}: the table must narrow to rows of every \
+             kind the model declares, reported {reported_rows:?}"
+        );
+    }
 }
