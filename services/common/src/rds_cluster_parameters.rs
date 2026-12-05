@@ -164,9 +164,9 @@ impl ClusterParameterSpec {
     }
 
     /// Whether this parameter admits `value`, reading [`Self::allowed_values`] the way
-    /// [`Self::data_type`] says: a comma-separated enumeration is matched exactly, and a
-    /// `<low>-<high>` range ([`Self::range`]) is parsed as the numeric type and
-    /// bounds-checked inclusively.
+    /// [`Self::data_type`] says: a comma-separated enumeration is matched WITHOUT REGARD TO
+    /// CASE ([`value_matches_published`]), and a `<low>-<high>` range ([`Self::range`]) is
+    /// parsed as the numeric type and bounds-checked inclusively.
     ///
     /// An integer bound is read as a WIDE integer, because an engine's published domain can
     /// reach past the largest signed 64-bit value: a cache size in bytes on a 64-bit build is
@@ -186,7 +186,7 @@ impl ClusterParameterSpec {
                 .allowed_values
                 .split(',')
                 .map(str::trim)
-                .any(|allowed| allowed == value);
+                .any(|allowed| value_matches_published(allowed, value));
         }
         match self.range() {
             Some((low, high)) if self.data_type == "integer" => {
@@ -209,9 +209,33 @@ impl ClusterParameterSpec {
                     _ => false,
                 }
             }
-            _ => self.allowed_values == value,
+            _ => value_matches_published(self.allowed_values, value),
         }
     }
+}
+
+/// Whether the value a request carries IS the published value `allowed`: the two spellings
+/// compared without regard to CASE.
+///
+/// A published `AllowedValues` entry names one of an engine setting's words, and an engine
+/// setting's word is case-insensitive — the words of one engine's settings are published in
+/// lower case and those of another's in upper case, for the same concept and even for two
+/// settings of one family — so what a request spells differently in case names the same
+/// published value rather than a value outside the domain. Nothing in the model says
+/// otherwise: `Parameter$ParameterValue` carries no case constraint, and neither does the
+/// `Parameters` member of either modify.
+///
+/// Only the COMPARISON folds case. What a group stores is the spelling the request carried,
+/// verbatim, which is what a report of the parameter then carries back — this answers whether
+/// a value is admitted and never what is kept.
+///
+/// Recorded behaviour: a parameter group of a family whose published domain for a setting is
+/// in lower case takes that setting in upper case and reports it back as submitted (in the
+/// behavioral corpus `simparity-behavioral-aws-v1`, checks
+/// `rds.modify-db-parameter-group-binlog-row-image-casing-preserved` and
+/// `cloudformation__rds.deploy-cfn-rds-db-parameter-group-binlog-row-image-casing-preserved`).
+fn value_matches_published(allowed: &str, value: &str) -> bool {
+    allowed.eq_ignore_ascii_case(value)
 }
 
 /// The prefix of every Amazon DocumentDB cluster parameter group family (`docdb3.6`,
@@ -791,19 +815,27 @@ mod tests {
         }
     }
 
-    /// Every published parameter admits exactly what its own `AllowedValues` names.
+    /// Every published parameter admits exactly what its own `AllowedValues` names, in any
+    /// case ([`value_matches_published`]).
     #[test]
     fn a_parameter_admits_exactly_its_published_values() {
         for spec in DOCDB_CLUSTER_PARAMETERS {
             if spec.allowed_values.contains(',') {
                 for value in spec.allowed_values.split(',') {
-                    assert!(
-                        spec.admits(value.trim()),
-                        "case {}: {value:?} is published for it, so it must be admitted",
-                        spec.name
-                    );
+                    for spelling in [
+                        value.trim().to_string(),
+                        value.trim().to_ascii_uppercase(),
+                        value.trim().to_ascii_lowercase(),
+                    ] {
+                        assert!(
+                            spec.admits(&spelling),
+                            "case {}: {spelling:?} names the published value {value:?}, so it \
+                             must be admitted",
+                            spec.name
+                        );
+                    }
                 }
-                for value in ["", "not-a-published-value", "ENABLED"] {
+                for value in ["", "not-a-published-value", "enabledd"] {
                     assert!(
                         !spec.admits(value),
                         "case {}: {value:?} is not published for it, so it must be refused",
