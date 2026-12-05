@@ -2240,88 +2240,49 @@ async fn a_listing_filter_value_outside_its_declared_set_is_the_constraint_refus
 }
 
 /// THE RULE: a pagination token the service cannot resume from is refused as an invalid
-/// pagination token — the class every paginated operation of this service models — while a
-/// token past the length the MODEL declares for one broke a rule the model states about the
-/// member, so it is the constraint refusal stating that member and bound.
+/// pagination token — the class every paginated operation of this service models — whatever
+/// its length: a continuation token is opaque to the client, so the length its shape declares
+/// describes the tokens the service ISSUES rather than a rule a caller can break.
 ///
-/// The rows run over every operation that pages, over both sides of the published ceiling,
-/// and over a token that is well sized but names nothing.
+/// The rows run over every operation that pages, over both sides of the published ceiling and
+/// the published floor, and over a token that is well sized but names nothing.
 #[tokio::test]
 async fn a_pagination_token_the_service_cannot_resume_from_is_an_invalid_token() {
     let router = emulator();
     create(&router, "tokens", "setup").await;
     let name_filter = json!([{"Key": "name", "Values": ["tokens"]}]);
-    let past_the_ceiling = run("Q", NEXT_TOKEN_MAX + 1);
-    let at_the_ceiling = run("Q", NEXT_TOKEN_MAX);
-    // The clause a token past the declared maximum earns: the member path the boundary walk
-    // reports it at, the bound it broke, and the value cut to the bytes this service echoes.
-    let token_clause = one_violation(&format!(
-        "Value '{}{ELISION}' at 'nextToken' failed to satisfy constraint: Member must have \
-         length less than or equal to {NEXT_TOKEN_MAX}",
-        run("Q", ECHO_BOUND)
-    ));
-    // (case, operation, body, the code it is refused under, the sentence it carries)
-    let rows: Vec<(String, &str, Value, &str, String)> = vec![
-        (
-            format!("the batched read with a {}-character token", NEXT_TOKEN_MAX + 1),
-            "BatchGetSecretValue",
-            json!({"Filters": name_filter.clone(), "NextToken": past_the_ceiling.clone()}),
-            CONSTRAINT,
-            token_clause.clone(),
-        ),
-        (
-            format!("the batched read with a {NEXT_TOKEN_MAX}-character token"),
-            "BatchGetSecretValue",
-            json!({"Filters": name_filter.clone(), "NextToken": at_the_ceiling.clone()}),
-            INVALID_TOKEN,
-            INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-        ),
-        (
-            format!("the listing with a {}-character token", NEXT_TOKEN_MAX + 1),
-            "ListSecrets",
-            json!({"NextToken": past_the_ceiling.clone()}),
-            CONSTRAINT,
-            token_clause.clone(),
-        ),
-        (
-            format!("the listing with a {NEXT_TOKEN_MAX}-character token"),
-            "ListSecrets",
-            json!({"NextToken": at_the_ceiling.clone()}),
-            INVALID_TOKEN,
-            INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-        ),
-        (
-            format!("the version listing with a {}-character token", NEXT_TOKEN_MAX + 1),
-            "ListSecretVersionIds",
-            json!({"SecretId": "tokens", "NextToken": past_the_ceiling}),
-            CONSTRAINT,
-            token_clause.clone(),
-        ),
-        (
-            format!("the version listing with a {NEXT_TOKEN_MAX}-character token"),
-            "ListSecretVersionIds",
-            json!({"SecretId": "tokens", "NextToken": at_the_ceiling.clone()}),
-            INVALID_TOKEN,
-            INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-        ),
-        (
-            format!("the policy listing with a {}-character token", NEXT_TOKEN_MAX + 1),
-            "ListResourcePolicies",
-            json!({"SecretId": "tokens", "NextToken": run("Q", NEXT_TOKEN_MAX + 1)}),
-            CONSTRAINT,
-            token_clause,
-        ),
-        (
-            format!("the policy listing with a {NEXT_TOKEN_MAX}-character token"),
-            "ListResourcePolicies",
-            json!({"SecretId": "tokens", "NextToken": at_the_ceiling}),
-            INVALID_TOKEN,
-            INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-        ),
+    // The lengths a fabricated token is sent at: inside the published bound, exactly at it,
+    // one past it, far past it, and the empty value below the published floor.
+    let lengths: Vec<usize> = vec![
+        1,
+        NEXT_TOKEN_MAX / 2,
+        NEXT_TOKEN_MAX,
+        NEXT_TOKEN_MAX + 1,
+        NEXT_TOKEN_MAX * 2,
+        0,
     ];
-    for (case, operation, body, code, message) in rows {
-        let answered = err(&router, operation, body, &case).await;
-        refused(&case, answered, code, &message);
+    // (the operation, the members it carries beside the token)
+    let paginated: &[(&str, Value)] = &[
+        ("BatchGetSecretValue", json!({"Filters": name_filter})),
+        ("ListSecrets", json!({})),
+        ("ListSecretVersionIds", json!({"SecretId": "tokens"})),
+        ("ListResourcePolicies", json!({"SecretId": "tokens"})),
+    ];
+    for (operation, members) in paginated {
+        for length in &lengths {
+            let case = format!("{operation} with a {length}-character token");
+            let mut body = members.clone();
+            body.as_object_mut()
+                .expect("a request body is an object")
+                .insert("NextToken".to_string(), json!(run("Q", *length)));
+            let answered = err(&router, operation, body, &case).await;
+            refused(
+                &case,
+                answered,
+                INVALID_TOKEN,
+                INVALID_NEXT_TOKEN_MESSAGE,
+            );
+        }
     }
 }
 
