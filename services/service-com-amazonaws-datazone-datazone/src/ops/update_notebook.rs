@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateNotebook
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateNotebook`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateNotebook::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: a PATCH of one stored notebook of a project. The members the request
+//! carries replace the stored ones, the members it omits are left as they are, and the
+//! answer is rendered from the store — so the next `GetNotebook` reports exactly what this
+//! call wrote, and the notebook's `updatedBy`/`updatedAt` record who changed it.
 //!
 //! ## Shape of an operation
 //!
@@ -190,20 +185,141 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateNotebook` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateNotebookErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateNotebook"))
+        use crate::state::{caller_user_id, now_ms, stored_notebook_map, NotebookPatch, ResourceKind};
+
+        // `status` and `type` target enum SHAPES, whose member sets the request walk does
+        // not check, so the members the model declares are checked here rather than taken:
+        // a status or type no notebook can be in is bad input, and this operation models
+        // `ValidationException` for exactly that.
+        for (member, named, values) in [
+            ("status", input.status.as_deref(), NOTEBOOK_STATUS_VALUES),
+            ("type", input.r#type.as_deref(), NOTEBOOK_TYPE_VALUES),
+        ] {
+            if let Some(named) = named {
+                if !values.contains(&named) {
+                    return Err(UpdateNotebookErrorModeled::ValidationException(
+                        ValidationException {
+                            message: format!("{member} must be one of {}", values.join(", ")),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+
+        // What this call asks to change, read off the request once: a member it omits is
+        // absent here, so it leaves the stored value untouched.
+        let patch = NotebookPatch {
+            name: input.name,
+            description: input.description,
+            status: input.status,
+            notebook_type: input.r#type,
+            cell_order: input.cell_order,
+            metadata: stored_notebook_map(input.metadata),
+            parameters: stored_notebook_map(input.parameters),
+            environment_configuration: input.environment_configuration,
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateNotebookErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // update is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateNotebookErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The prerequisites, read under one lock before anything is written: a domain
+        // already on its way out holds no notebook to update, and a notebook this domain
+        // does not hold is as absent as one nothing created — this operation DOES model
+        // `ResourceNotFoundException` (smithy_query operation="UpdateNotebook"), so that is
+        // the refusal, naming only the kind.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            UpdateNotebookErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::Domain.not_found_message(),
+            })
+        })?;
+        if !domain.notebooks.contains_key(&input.identifier) {
+            return Err(UpdateNotebookErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Notebook.not_found_message(),
+                },
+            )
+            .into());
+        }
+
+        // Derived from the caller's own credential scope, never from the request body.
+        let principal = caller_user_id();
+        // The notebook was found under this same lock just above, so it is still there; an
+        // impossible disappearance is reported as a server fault rather than answered as
+        // though the update had been applied.
+        let notebook = store
+            .domains
+            .get_mut(&input.domain_identifier)
+            .and_then(|domain| domain.notebooks.get_mut(&input.identifier))
+            .ok_or_else(|| {
+                UpdateNotebookErrorModeled::InternalServerException(InternalServerException {
+                    message: "the notebook disappeared while it was being updated".to_string(),
+                })
+            })?;
+
+        // The update is what sets `updatedBy`/`updatedAt`, which a read reports as absent
+        // until something updates the notebook. The operation is `@idempotent` and takes an
+        // `@idempotencyToken`, but a repeat of the same patch reaches the same stored state
+        // — there is no second resource for a retry to leave behind — so the token needs no
+        // record here.
+        notebook.apply_patch(patch, principal, now);
+
+        // Rendered from the record this call just wrote, so the answer and the next read
+        // cannot describe one notebook differently.
+        Ok(notebook_output(notebook))
+    }
+}
+
+/// The stored notebook, as this operation reports it.
+///
+/// Every member is read off the stored record. The members a notebook only has once
+/// something else acts on it stay absent while nothing has: nobody holds an editing lock
+/// (`lockedBy`, `lockedAt`, `lockExpiresAt`), no compute is attached (`computeId`), nothing
+/// has synced it to Git (`gitMetadata`) and nothing has failed (`error`). Each becomes
+/// reportable with the operation that produces it (`StartNotebookSync`, `StartNotebookRun`),
+/// which are scaffolds with issues of their own.
+fn notebook_output(notebook: &crate::state::Notebook) -> UpdateNotebookOutput {
+    UpdateNotebookOutput {
+        id: notebook.id.clone(),
+        domain_id: notebook.domain_id.clone(),
+        owning_project_id: notebook.owning_project_id.clone(),
+        name: notebook.name.clone(),
+        description: notebook.description.clone(),
+        r#type: notebook.notebook_type.clone(),
+        cell_order: notebook.cell_order(),
+        status: notebook.status.clone(),
+        metadata: notebook.metadata_output(),
+        parameters: notebook.parameters_output(),
+        environment_configuration: notebook.environment_configuration(),
+        created_at: Some(notebook.created_at()),
+        created_by: Some(notebook.created_by.clone()),
+        updated_at: notebook.updated_at(),
+        updated_by: notebook.updated_by.clone(),
+        locked_by: None,
+        locked_at: None,
+        lock_expires_at: None,
+        compute_id: None,
+        error: None,
+        git_metadata: None,
     }
 }

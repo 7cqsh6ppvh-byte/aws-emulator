@@ -13,7 +13,9 @@
 //!
 //! `NotebookStatus` is ACTIVE | ARCHIVED | SYNC_IN_PROGRESS | SYNC_FAILED (smithy_query
 //! shape="NotebookStatus") and none of those members is a creation step, so a created
-//! notebook is settled at once and owes the clock no transition.
+//! notebook is settled at once and owes the clock no transition. An update naming another
+//! member moves the stored notebook to it ([`Notebook::apply_patch`]), which is the only
+//! way one leaves `ACTIVE`.
 
 use super::date_time;
 use std::collections::{BTreeMap, HashMap};
@@ -21,9 +23,9 @@ use std::collections::{BTreeMap, HashMap};
 /// The `NotebookStatus` a notebook this emulator creates carries: the usable member of
 /// that enum, which is what a notebook is in as soon as it exists.
 ///
-/// `ARCHIVED` is reached by an update, and the two `SYNC_` members describe a Git sync of
-/// a notebook; nothing in this emulator puts a stored notebook in any of them yet, so
-/// none is named here.
+/// The other members — `ARCHIVED`, and the two `SYNC_` ones that describe a Git sync — are
+/// reached by an update naming one, so none of them is a status a create settles a
+/// notebook in.
 pub const NOTEBOOK_STATUS_ACTIVE: &str = "ACTIVE";
 
 /// How many notebooks this emulator stores in ONE domain.
@@ -56,6 +58,27 @@ pub struct NotebookRequest {
     pub parameters: Option<BTreeMap<String, String>>,
 }
 
+/// What ONE `UpdateNotebook` asks to change about a stored notebook: the members that
+/// call may patch, each `Some` only when the request carried it.
+///
+/// A value of its own so the patch is read off the request in one place and applied in one
+/// place ([`Notebook::apply_patch`]): a member the request omits is `None` here and leaves
+/// the stored value untouched, which is what makes the call a PATCH rather than a replace.
+#[derive(Debug, Clone, Default)]
+pub struct NotebookPatch {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// The `NotebookStatus` the request named, checked against that enum's members before
+    /// the patch is built.
+    pub status: Option<String>,
+    /// The `NotebookType` the request named, checked the same way.
+    pub notebook_type: Option<String>,
+    pub cell_order: Option<Vec<crate::ops::types::CellInformation>>,
+    pub metadata: Option<BTreeMap<String, String>>,
+    pub parameters: Option<BTreeMap<String, String>>,
+    pub environment_configuration: Option<crate::ops::types::EnvironmentConfig>,
+}
+
 /// A modelled `Metadata`/`Parameters` map in stored form: ordered by key, so a stored
 /// record renders in one order and two maps carrying the same entries compare equal
 /// whatever order they arrived in.
@@ -81,6 +104,9 @@ pub struct Notebook {
     pub notebook_type: Option<String>,
     pub metadata: Option<BTreeMap<String, String>>,
     pub parameters: Option<BTreeMap<String, String>>,
+    /// The environment the notebook runs in (`environmentConfiguration`) — absent until a
+    /// call carrying one sets it, since a create takes none.
+    pub environment_configuration: Option<crate::ops::types::EnvironmentConfig>,
     /// The notebook's cells, in the order they are reported in (`cellOrder`). A notebook
     /// is created EMPTY — a create carries no cells (smithy_query
     /// operation="CreateNotebook") — and `cellOrder` is a REQUIRED output of length 0..200,
@@ -135,6 +161,50 @@ impl Notebook {
         self.cell_order.clone()
     }
 
+    /// The notebook's environment, as the modelled `environmentConfiguration` a response
+    /// carries — absent while nothing has set one.
+    #[must_use]
+    pub fn environment_configuration(&self) -> Option<crate::ops::types::EnvironmentConfig> {
+        self.environment_configuration.clone()
+    }
+
+    /// Apply one `UpdateNotebook` patch to this record, recording who changed it and when.
+    ///
+    /// PATCH semantics: a member the patch carries replaces the stored value, a member it
+    /// omits leaves the stored value as it is. The one place a stored notebook is changed,
+    /// so no later path can shape the change differently; `owningProjectId`, `createdBy`
+    /// and `createdAt` belong to the create and no patch member reaches them. A `status`
+    /// or `type` the patch carries is stored as it stands — both are checked against the
+    /// member set their enum declares before this is reached.
+    pub fn apply_patch(&mut self, patch: NotebookPatch, updated_by: String, now: i64) {
+        if let Some(name) = patch.name {
+            self.name = name;
+        }
+        if let Some(description) = patch.description {
+            self.description = Some(description);
+        }
+        if let Some(status) = patch.status {
+            self.status = status;
+        }
+        if let Some(notebook_type) = patch.notebook_type {
+            self.notebook_type = Some(notebook_type);
+        }
+        if let Some(cell_order) = patch.cell_order {
+            self.cell_order = cell_order;
+        }
+        if let Some(metadata) = patch.metadata {
+            self.metadata = Some(metadata);
+        }
+        if let Some(parameters) = patch.parameters {
+            self.parameters = Some(parameters);
+        }
+        if let Some(environment_configuration) = patch.environment_configuration {
+            self.environment_configuration = Some(environment_configuration);
+        }
+        self.updated_by = Some(updated_by);
+        self.updated_at_ms = Some(now);
+    }
+
     /// Whether this notebook IS the one `request` asks for: an `@idempotencyToken`
     /// identifies ONE request, so a repeat asking for exactly what the create that minted
     /// this notebook asked for is that same request, and a repeat asking for anything
@@ -177,6 +247,9 @@ pub fn created_notebook(
         notebook_type: request.notebook_type.clone(),
         metadata: request.metadata.clone(),
         parameters: request.parameters.clone(),
+        // A create takes no environment configuration (smithy_query
+        // operation="CreateNotebook"), so the notebook starts without one.
+        environment_configuration: None,
         // A create carries no cells, so the notebook starts with none.
         cell_order: Vec::new(),
         status: NOTEBOOK_STATUS_ACTIVE.to_string(),

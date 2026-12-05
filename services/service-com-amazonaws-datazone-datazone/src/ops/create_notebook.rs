@@ -397,8 +397,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// (`environmentConfiguration`), one nobody is editing is not locked (`lockedBy`,
 /// `lockedAt`, `lockExpiresAt`), one nothing has synced to Git has no `gitMetadata`, and
 /// one whose create succeeded has no `error`. Each becomes reportable with the operation
-/// that produces it (`StartNotebookSync`, `UpdateNotebook`), which are scaffolds with
-/// issues of their own.
+/// that produces it (`UpdateNotebook` sets the environment, `StartNotebookSync` the Git
+/// metadata).
 fn notebook_output(notebook: &crate::state::Notebook) -> CreateNotebookOutput {
     CreateNotebookOutput {
         id: notebook.id.clone(),
@@ -419,7 +419,7 @@ fn notebook_output(notebook: &crate::state::Notebook) -> CreateNotebookOutput {
         locked_at: None,
         lock_expires_at: None,
         compute_id: None,
-        environment_configuration: None,
+        environment_configuration: notebook.environment_configuration(),
         error: None,
         git_metadata: None,
     }

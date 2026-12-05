@@ -211,14 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // Every member is read off the stored record, so this read and the create that
+        // Every member is read off the stored record, so this read and the write that
         // persisted it cannot describe one notebook differently. The members a notebook
         // only has once something else acts on it stay absent while nothing has: no
-        // compute is attached (`computeId`, `environmentConfiguration`), nobody holds a
-        // lock (`lockedBy`, `lockedAt`, `lockExpiresAt`), nothing has synced it to Git
-        // (`gitMetadata`) and nothing has failed (`error`). Each becomes reportable with
-        // the operation that produces it (`StartNotebookSync`, `UpdateNotebook`), which
-        // are scaffolds with issues of their own.
+        // compute is attached (`computeId`), nobody holds a lock (`lockedBy`, `lockedAt`,
+        // `lockExpiresAt`), nothing has synced it to Git (`gitMetadata`) and nothing has
+        // failed (`error`). Each becomes reportable with the operation that produces it
+        // (`StartNotebookSync`, `StartNotebookRun`), which are scaffolds with issues of
+        // their own.
         Ok(GetNotebookOutput {
             id: notebook.id.clone(),
             domain_id: notebook.domain_id.clone(),
@@ -238,7 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             locked_at: None,
             lock_expires_at: None,
             compute_id: None,
-            environment_configuration: None,
+            environment_configuration: notebook.environment_configuration(),
             error: None,
             git_metadata: None,
         })
