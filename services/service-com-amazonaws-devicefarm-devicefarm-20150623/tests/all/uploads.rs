@@ -537,7 +537,11 @@ async fn upload_requests_the_service_cannot_serve_are_refused() {
                 "name": "orphan.zip",
                 "type": "EXTERNAL_DATA"
             }),
-            "NotFoundException",
+            // Registering an upload judges its `projectArn` as an argument, which
+            // [`create_upload_refuses_an_unresolvable_project_as_a_bad_argument`] pins over
+            // the whole class; the project READ operations are the ones that report a
+            // project missing.
+            "ArgumentException",
         ),
         (
             "CreateUpload given an upload ARN as the project".to_string(),
@@ -1025,7 +1029,9 @@ async fn registered_upload(
 /// `ListUploads` reports the uploads the store holds for the project its `arn` names — all
 /// of them in ARN order, exactly as `GetUpload` reports each one, narrowed to one `type`
 /// when the request names one, never another project's, and still after the project that
-/// held them has been released.
+/// held them has been released; an `arn` the store holds no upload for reports the empty
+/// page it has, whether the project holds none, its uploads have been released, its record
+/// has been released with them, or the account never held one at all.
 #[tokio::test]
 async fn list_uploads_reports_the_uploads_of_the_project_it_names() {
     let emu = Emulator::new();
@@ -1159,6 +1165,47 @@ async fn list_uploads_reports_the_uploads_of_the_project_it_names() {
              it, got {kept}"
         );
     }
+
+    // Releasing the uploads themselves leaves the project ARN holding nothing, and a report
+    // of what the store holds for an ARN it holds no upload for is the empty page it has:
+    // the same answer for a project whose record was released with its uploads and for an
+    // ARN this account never held a project of.
+    for arn in &all {
+        let (status, response) = emu
+            .call("DeleteUpload", REGION, &json!({ "arn": arn }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case releasing the upload {arn:?}: expected 200, got {status:?} with {response}"
+        );
+    }
+    for (case, arn) in [
+        (
+            "a released project whose uploads were released too",
+            project_arn.clone(),
+        ),
+        (
+            "a project ARN this account never held",
+            foreign_arn("project"),
+        ),
+    ] {
+        let (uploads, token) = listed_uploads(&emu, &json!({ "arn": arn })).await;
+        assert!(
+            uploads.is_empty() && token.is_none(),
+            "case {case}: expected an empty page with no nextToken, got {uploads:?} and \
+             {token:?}"
+        );
+    }
+
+    // None of it touched the neighbouring project's own upload.
+    let (uploads, _token) = listed_uploads(&emu, &json!({ "arn": other_arn })).await;
+    let listed: Vec<String> = uploads.iter().map(arn_of).collect();
+    assert_eq!(
+        listed,
+        vec![neighbour],
+        "case the neighbouring project after every release: expected only its own upload, got \
+         {listed:?}"
+    );
 }
 
 /// `ListUploads` answers one page at a time: a truncated page hands back the upload ARN the
@@ -1236,9 +1283,11 @@ async fn list_uploads_pages_a_project_in_arn_order() {
 }
 
 /// Every way a `ListUploads` request can name something it cannot report is refused with
-/// the modelled HTTP 400 — an ARN that is not a project's as a bad argument, a project ARN
-/// that resolves to nothing as not found, and a token this operation never issued as a bad
-/// argument rather than a page read from an arbitrary point in the store.
+/// the modelled HTTP 400 — an ARN that is not a project's as a bad argument, and a token
+/// this operation never issued as a bad argument rather than a page read from an arbitrary
+/// point in the store. A well-formed project ARN the store holds no upload for is not one of
+/// them: that is the empty page [`list_uploads_reports_the_uploads_of_the_project_it_names`]
+/// pins.
 #[tokio::test]
 async fn list_uploads_requests_the_service_cannot_serve_are_refused() {
     let emu = Emulator::new();
@@ -1285,30 +1334,6 @@ async fn list_uploads_requests_the_service_cannot_serve_are_refused() {
             response["message"]
         );
     }
-
-    // A well-formed project ARN that names nothing this account holds — no project and no
-    // upload of its own — resolves to nothing.
-    let absent = foreign_arn("project");
-    let (status, response) = emu
-        .call("ListUploads", REGION, &json!({ "arn": absent }))
-        .await;
-    assert_eq!(
-        status, 400,
-        "case a project ARN no project has: expected a 400 refusal, got {status:?} with \
-         {response}"
-    );
-    assert_eq!(
-        error_code(&response),
-        "NotFoundException",
-        "case a project ARN no project has: expected NotFoundException, got {response}"
-    );
-    let expected = format!("No project was found for arn {absent}");
-    assert_eq!(
-        response["message"].as_str(),
-        Some(expected.as_str()),
-        "case a project ARN no project has: expected the message {expected:?}, got {:?}",
-        response["message"]
-    );
 
     // The rows differ along the FORM of the token. The model constrains `PaginationToken` to
     // length 4..1024, so every row is at least four characters and therefore reaches the
@@ -1375,5 +1400,223 @@ async fn list_uploads_requests_the_service_cannot_serve_are_refused() {
     assert_eq!(
         token, None,
         "case the project after every refusal: expected no nextToken, got {token:?}"
+    );
+}
+
+/// The modelled bounds on `CreateUploadInput$projectArn`, from
+/// `smithy_query(query="operation", operation="CreateUpload")`: the member targets
+/// `AmazonResourceName`, `@length` min 32 max 1011, `@pattern ^arn:aws:devicefarm:.+$`. An
+/// ARN at either bound satisfies the model and therefore reaches the handler, so both are
+/// rows below.
+const PROJECT_ARN_MIN_LENGTH: usize = 32;
+
+/// The other end of that range.
+const PROJECT_ARN_MAX_LENGTH: usize = 1011;
+
+/// Device Farm's `ArgumentException` message for a `CreateUpload` whose `projectArn` answers
+/// to no project. Spelled out here as a literal, deliberately: this suite is what pins the
+/// wording, so it may not ask the implementation (or a helper the implementation shares)
+/// what it is.
+fn expected_invalid_project_arn_message(arn: &str) -> String {
+    format!("Invalid Project arn: {arn}.")
+}
+
+/// A well-formed Device Farm project ARN — the resource id of a project stands alone — in
+/// `region` under `account`.
+fn project_arn_of(region: &str, account: &str, id: &str) -> String {
+    format!("arn:aws:devicefarm:{region}:{account}:project:{id}")
+}
+
+/// The file names and types the rows cycle through, so no single upload type or file name is
+/// what the refusal is keyed to. Each pair is one `CreateUpload` would accept for a project
+/// that IS there.
+const ACCEPTED_NAME_TYPES: [(&str, &str); 5] = [
+    ("orphan.zip", "EXTERNAL_DATA"),
+    ("demo.apk", "ANDROID_APP"),
+    ("demo.ipa", "IOS_APP"),
+    ("spec.yaml", "APPIUM_PYTHON_TEST_SPEC"),
+    ("suite.zip", "APPIUM_PYTHON_TEST_PACKAGE"),
+];
+
+/// RULE: `CreateUpload` judges its `projectArn` as an ARGUMENT — a well-formed project ARN
+/// that answers to no project this emulator holds is refused with HTTP 400
+/// `ArgumentException` and the message `Invalid Project arn: <arn>.`, the ARN echoed byte for
+/// byte from the request's own member — whatever form that ARN takes and however it came to
+/// resolve to nothing, while the operations that address a project RECORD keep reporting its
+/// absence as `NotFoundException`.
+///
+/// The rows differ along what the rule generalises over: how the ARN came to resolve to
+/// nothing (a project this emulator minted and then released, and one it never held), the
+/// ARN's Region, account, and the shape, case and length of its resource id (both ends of
+/// the modelled length range), and the file name and type the refused create names.
+#[tokio::test]
+async fn create_upload_refuses_an_unresolvable_project_as_a_bad_argument() {
+    let emu = Emulator::new();
+    let account = engine::EMULATOR_ACCOUNT_ID;
+    let region = REGION.expect("the suite's calls name a Region");
+
+    // A live project holding an upload, so no refusal below can be a refusal of an empty
+    // store, and so the state the refusals must leave alone is there to check.
+    let live_project = arn_of(&emu.create(&json!({ "name": "upload-into-a-live-project" })).await);
+    let live_upload = registered_upload(&emu, &live_project, "present.zip", "EXTERNAL_DATA").await;
+
+    // A project this emulator really minted, then released: its ARN is the emulator's own
+    // text rather than this suite's, and the upload registered under it outlives it.
+    let released_project = arn_of(&emu.create(&json!({ "name": "released-project" })).await);
+    let survivor =
+        registered_upload(&emu, &released_project, "survivor.zip", "EXTERNAL_DATA").await;
+    let (status, response) = emu
+        .call("DeleteProject", REGION, &json!({ "arn": released_project }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case releasing the project: expected DeleteProject to answer 200, got {status:?} with \
+         {response}"
+    );
+
+    // Well-formed project ARNs that answer to no project, one row per form the rule
+    // generalises over.
+    let frame = project_arn_of(region, account, "").len();
+    // An ARN exactly at the modelled MINIMUM length: the frame this emulator's own Region and
+    // account give an ARN is already longer than 32, so the row shortens both tokens — the
+    // model constrains the member by length and by `^arn:aws:devicefarm:.+$` only, so an ARN
+    // with short tokens reaches the handler just the same.
+    let short_frame = project_arn_of("u", "1", "");
+    let shortest = project_arn_of(
+        "u",
+        "1",
+        &"a".repeat(
+            PROJECT_ARN_MIN_LENGTH
+                .saturating_sub(short_frame.len())
+                .max(1),
+        ),
+    );
+    assert_eq!(
+        shortest.len(),
+        PROJECT_ARN_MIN_LENGTH,
+        "case the minimum-length row: expected an ARN of exactly {PROJECT_ARN_MIN_LENGTH} \
+         characters, got {shortest:?}"
+    );
+    let mut arns: Vec<(String, String)> = vec![
+        (
+            "a project this emulator minted and then released".to_string(),
+            released_project.clone(),
+        ),
+        (
+            "a uuid-shaped id in the request's own Region".to_string(),
+            project_arn_of(region, account, "11111111-2222-3333-4444-555555555555"),
+        ),
+        (
+            "another Region".to_string(),
+            project_arn_of("eu-central-1", account, "0123456789abcdef-absent"),
+        ),
+        (
+            "another account".to_string(),
+            project_arn_of(region, "210987654321", "0123456789abcdef-absent"),
+        ),
+        (
+            "an UPPER-CASE id, which no normalisation may fold".to_string(),
+            project_arn_of(region, account, "ABCDEF0123456789-ABSENT"),
+        ),
+        (
+            "an id of the shape this emulator's own minting gives it".to_string(),
+            project_arn_of(region, account, "000000000000000f-absent"),
+        ),
+        (
+            format!("an ARN exactly at the modelled minimum length of {PROJECT_ARN_MIN_LENGTH}"),
+            shortest,
+        ),
+        (
+            format!("an ARN exactly at the modelled maximum length of {PROJECT_ARN_MAX_LENGTH}"),
+            project_arn_of(region, account, &"b".repeat(PROJECT_ARN_MAX_LENGTH - frame)),
+        ),
+    ];
+    // One more absence: a project ARN whose id is the LIVE project's with another suffix, so
+    // a prefix match on a project that IS there cannot serve it.
+    arns.push((
+        "the live project's id with a suffix of its own".to_string(),
+        format!("{live_project}-not-the-live-one"),
+    ));
+
+    for (row, (form, arn)) in arns.iter().enumerate() {
+        let (name, upload_type) = ACCEPTED_NAME_TYPES[row % ACCEPTED_NAME_TYPES.len()];
+        let case = format!("CreateUpload of a {upload_type} named {name:?} against {form}");
+
+        let (status, response) = emu
+            .call(
+                "CreateUpload",
+                REGION,
+                &json!({ "projectArn": arn, "name": name, "type": upload_type }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status:?} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ArgumentException",
+            "case {case:?}: expected ArgumentException, got {response}"
+        );
+        let expected = expected_invalid_project_arn_message(arn);
+        assert_eq!(
+            response["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            response["message"]
+        );
+        assert!(
+            response["upload"].is_null(),
+            "case {case:?}: expected no upload in the refusal, got {response}"
+        );
+    }
+
+    // The contrasting wording the same ARN gets from the operation that addresses the project
+    // RECORD: its absence, not a bad argument.
+    let (status, response) = emu
+        .call("GetProject", REGION, &json!({ "arn": released_project }))
+        .await;
+    assert_eq!(
+        status, 400,
+        "case GetProject on the released project: expected HTTP 400, got {status:?} with \
+         {response}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "NotFoundException",
+        "case GetProject on the released project: expected NotFoundException, got {response}"
+    );
+    let expected = format!("No project was found for arn {released_project}");
+    assert_eq!(
+        response["message"].as_str(),
+        Some(expected.as_str()),
+        "case GetProject on the released project: expected the message {expected:?}, got {:?}",
+        response["message"]
+    );
+
+    // No refused create left an upload behind: the released project still holds exactly the
+    // upload registered before it was released, that upload still reads back, and the live
+    // project still holds exactly its own.
+    for (case, project, expected_arn) in [
+        ("the released project", &released_project, &survivor),
+        ("the live project", &live_project, &live_upload),
+    ] {
+        let (uploads, token) = listed_uploads(&emu, &json!({ "arn": project })).await;
+        let listed: Vec<String> = uploads.iter().map(arn_of).collect();
+        assert_eq!(
+            listed,
+            vec![expected_arn.clone()],
+            "case {case} after every refusal: expected only {expected_arn:?}, got {listed:?}"
+        );
+        assert_eq!(
+            token, None,
+            "case {case} after every refusal: expected no nextToken, got {token:?}"
+        );
+    }
+    let read_back = upload_of(&emu, "GetUpload", &json!({ "arn": survivor })).await;
+    assert_eq!(
+        read_back["arn"].as_str(),
+        Some(survivor.as_str()),
+        "case the surviving upload after every refusal: expected arn {survivor:?}, got {read_back}"
     );
 }

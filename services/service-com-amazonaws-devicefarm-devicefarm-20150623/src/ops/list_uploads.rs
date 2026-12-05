@@ -8,9 +8,14 @@
 //! page stopped, and `type` narrows the report to the uploads registered under that type.
 //!
 //! An upload is held by its own ARN and OUTLIVES the project it was minted under (which is
-//! all `DeleteProject` releases), so the report is of the uploads the store holds for that
-//! project ARN: it is refused as not found only when the ARN names nothing this account
-//! holds — no project record and no upload of it.
+//! all `DeleteProject` releases), so the report is keyed by the project ARN alone: it names
+//! the uploads the store holds for it, and an ARN the store holds no upload for is reported
+//! as the empty page it is — the project record does not have to be there for its uploads,
+//! or the absence of them, to be reported. AWS serves this report for a project whose record
+//! and whose uploads have BOTH been released, which is a state indistinguishable from an ARN
+//! no project of this account was ever minted under, so the empty page is the answer for
+//! every ARN the store holds no upload for. An ARN that is not a project's at all is still a
+//! bad argument.
 //!
 //! ## Shape of an operation
 //!
@@ -204,26 +209,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             let store = state.lock();
 
-            // An upload is held by its own ARN and outlives the project it was minted under,
-            // so an ARN whose uploads the store still holds names something this account
-            // has. Only an ARN with neither a project record nor an upload of its own
-            // resolves to nothing.
-            if !store.projects.contains_key(&input.arn)
-                && !store
-                    .uploads
-                    .values()
-                    .any(|record| record.project_arn == input.arn)
-            {
-                return Err(ListUploadsErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::project_not_found_message(&input.arn)),
-                })
-                .into());
-            }
-
-            // One page of the ARN-ordered uploads of this project, SEEKING to the token's
-            // ARN when one was handed back rather than scanning from the front. `nextToken`
-            // is emitted ONLY when a further upload of this project remains, and `type`
-            // selects the uploads registered under exactly that type.
+            // One page of the ARN-ordered uploads the store holds for the project ARN the
+            // request names — no project record has to answer to it for its uploads, or the
+            // absence of them, to be reported — SEEKING to the token's ARN when one was
+            // handed back rather than scanning from the front. `nextToken` is emitted ONLY
+            // when a further upload of this project remains, and `type` selects the uploads
+            // registered under exactly that type.
             for (arn, record) in store.uploads.range(resume_from..) {
                 if record.project_arn != input.arn {
                     continue;

@@ -613,6 +613,19 @@ pub fn invalid_arn_message(arn: &str) -> String {
     format!("Invalid arn {arn}")
 }
 
+/// The message a Device Farm `ArgumentException` carries when `CreateUpload`'s own
+/// `projectArn` names no project the store holds.
+///
+/// Registering an upload judges that member as an ARGUMENT rather than as a reference to an
+/// entity the caller should re-resolve, so the refusal is worded `Invalid Project arn:
+/// <arn>.`: the text before the ARN and the trailing `.` are fixed, and the ARN is echoed
+/// verbatim from the request's own member rather than re-derived from the store or
+/// normalised. The operations that address a project RECORD report its absence instead
+/// ([`project_not_found_message`]), which is why that wording is not reused here.
+pub fn invalid_project_arn_message(arn: &str) -> String {
+    format!("Invalid Project arn: {arn}.")
+}
+
 /// The message a Device Farm `NotFoundException` carries for an ARN that resolves to no
 /// project.
 ///

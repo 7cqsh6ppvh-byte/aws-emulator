@@ -15,7 +15,11 @@
 //!
 //! The upload starts INITIALIZED: the name and type are registered before any content
 //! exists for them. A name that is not a usable file name for the type it is registered
-//! under is refused as a bad argument ([`crate::state::upload_name_refusal`]).
+//! under is refused as a bad argument ([`crate::state::upload_name_refusal`]), and so is a
+//! `projectArn` that answers to no project this emulator holds — registering an upload
+//! judges the project its request names as an ARGUMENT
+//! ([`crate::state::invalid_project_arn_message`]), not as an entity the caller should
+//! re-resolve.
 //!
 //! ## Shape of an operation
 //!
@@ -199,11 +203,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let created = crate::state::now();
         let minted = {
             let mut store = state.lock();
-            // An upload lives inside a project, so one cannot be registered for a project
-            // the store does not hold.
+            // An upload lives inside a project, and this operation judges the project its
+            // request names as an ARGUMENT: a well-formed project ARN that answers to no
+            // project the store holds is a bad argument on the create, not an entity the
+            // caller is told to re-resolve.
             if !store.projects.contains_key(&input.project_arn) {
-                return Err(CreateUploadErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::project_not_found_message(&input.project_arn)),
+                return Err(CreateUploadErrorModeled::ArgumentException(ArgumentException {
+                    message: Some(crate::state::invalid_project_arn_message(
+                        &input.project_arn,
+                    )),
                 })
                 .into());
             }
