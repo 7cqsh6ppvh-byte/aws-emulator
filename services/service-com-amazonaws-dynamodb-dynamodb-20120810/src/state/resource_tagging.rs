@@ -141,8 +141,9 @@ pub fn resource_arn_not_found(resource_arn: &str) -> RequestError {
 ///   caller that sent a bare resource name is told what the member takes;
 /// * an ARN that is well formed but addresses no resource of this endpoint (another
 ///   service, partition, account or region, or a sub-resource no tag set is held for) is
-///   refused by the member it was sent in, because the value IS an ARN and the rule it
-///   broke is which resource it names.
+///   refused as the ARN it is not — a value this surface can read no addressable DynamoDB
+///   resource out of — because the value IS an ARN and the rule it broke is which resource
+///   it names.
 pub fn invalid_resource_arn(resource_arn: &str) -> RequestError {
     RequestError::Validation(invalid_resource_arn_message(resource_arn))
 }
@@ -151,9 +152,15 @@ pub fn invalid_resource_arn(resource_arn: &str) -> RequestError {
 /// member's own bounds are declared by the model, so the validating walk can reach the
 /// value before any handler does, and `src/service.rs` restates the refusal from here
 /// rather than letting the walk's clause stand (see its `SELF_CHECKED_MEMBER_OPERATIONS`).
+///
+/// A value that IS spelled as an ARN is refused by the sentence this service states for a
+/// `ResourceArn` it cannot read a DynamoDB resource out of
+/// ([`not_a_dynamodb_resource_arn_message`]), which is the sentence the resource-POLICY
+/// surface states for the same class — the two ARN-addressed surfaces word that rule from
+/// one place rather than two.
 pub fn invalid_resource_arn_message(resource_arn: &str) -> String {
     if resource_arn.starts_with(ARN_PREFIX) {
-        format!("{INVALID_TABLE_ARN}: Invalid ResourceArn provided as input {resource_arn}")
+        not_a_dynamodb_resource_arn_message(resource_arn)
     } else {
         format!(
             "One or more parameter values were invalid: ARNs must start with '{ARN_PREFIX}': \

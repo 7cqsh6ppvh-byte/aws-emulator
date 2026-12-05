@@ -255,7 +255,10 @@ async fn a_stream_arn_naming_no_stream_of_this_endpoint_is_a_missing_resource() 
             (
                 400,
                 "ValidationException",
-                format!("Invalid TableArn: Invalid ResourceArn provided as input {index_arn}")
+                format!(
+                    "One or more parameter values were invalid: Provided Arn is not a \
+                     DynamoDB resource arn: {index_arn}"
+                )
             ),
             "case an index sub-resource ARN on {operation}: expected the input refusal, got \
              {status} with {answered}"

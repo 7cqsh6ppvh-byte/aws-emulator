@@ -21,9 +21,9 @@
 //!   which the rows vary by carrying different subsets of both sides on both readers.
 //!
 //! Which FORM a refusal takes follows the OPERATION that carried the member: the two READS
-//! and the single-item DELETE state the clause about `ConditionalOperator` BARE — outside
-//! the `<N> validation error(s) detected: ` envelope — while the other two single-item
-//! writes count it in that envelope, and the DELETE is also the one operation whose clause
+//! state the clause about `ConditionalOperator` BARE — outside the
+//! `<N> validation error(s) detected: ` envelope — while the three single-item writes count
+//! it in that envelope, and the single-item DELETE is also the one operation whose clause
 //! names the member path and the rejected value where the rest state the requirement alone.
 //! The operand-count sentence a write earns about the map beside it carries the envelope.
 //! Everything is driven over the wire, so nothing is asserted that a client could not
@@ -40,12 +40,11 @@ const TABLE: &str = "LegacyConditions";
 /// The envelope a write's refusal carries, and a read's does not.
 const ENVELOPE: &str = "1 validation error detected: ";
 
-/// The set the service states for `ConditionalOperator`.
-///
-/// It is the SERVICE's own set, not the model's: the model declares `AND OR`
-/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`)
-/// while the refusal states `ALL` for the value `AND` spells.
-const CONDITIONAL_OPERATOR_SET: &str = "[ALL, OR]";
+/// The set the service states for `ConditionalOperator`: the values the model declares for
+/// the member's own enum
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
+/// `AND OR`), in that order.
+const CONDITIONAL_OPERATOR_SET: &str = "[AND, OR]";
 
 /// The clause the single-item DELETE's refusal of that member states: the member path and
 /// the value the request carried, so a caller can read out of the message which value of
@@ -111,9 +110,10 @@ fn read_refusal(_value: &str) -> String {
     requirement_alone()
 }
 
-/// The message the single-item DELETE states: the member path and the value, bare.
+/// The message the single-item DELETE states: the member path and the value, counted in the
+/// envelope.
 fn delete_refusal(value: &str) -> String {
-    requirement_clause(value)
+    format!("{ENVELOPE}{}", requirement_clause(value))
 }
 
 /// The message the other two single-item writes state: the requirement alone, counted in

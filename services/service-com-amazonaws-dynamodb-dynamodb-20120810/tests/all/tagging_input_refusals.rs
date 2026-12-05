@@ -46,6 +46,11 @@ const INVALID_TABLE_ARN: &str = "Invalid TableArn";
 /// The sentence a value that is no ARN at all earns, up to the value it names.
 const NOT_AN_ARN: &str = "One or more parameter values were invalid: ARNs must start with 'arn:': ";
 
+/// The sentence a value that IS spelled as an ARN and names no addressable DynamoDB resource
+/// earns, up to the value it names.
+const NOT_A_RESOURCE_ARN: &str =
+    "One or more parameter values were invalid: Provided Arn is not a DynamoDB resource arn: ";
+
 /// Every operation of the tagging surface, each with a body that carries `resource_arn` and
 /// is otherwise valid — the members the model marks required on that input.
 fn tagging_requests(resource_arn: &str) -> Vec<(&'static str, Value)> {
@@ -285,7 +290,7 @@ async fn a_resource_arn_outside_the_members_modelled_length_bound_is_refused_by_
         (
             "at the declared maximum length",
             at_maximum.clone(),
-            format!("{INVALID_TABLE_ARN}: Invalid ResourceArn provided as input {at_maximum}"),
+            format!("{NOT_A_RESOURCE_ARN}{at_maximum}"),
         ),
     ];
 
@@ -316,8 +321,7 @@ async fn a_resource_arn_outside_the_members_modelled_length_bound_is_refused_by_
             "case \"one past the declared maximum length\" ({operation}): expected a \
              ValidationException, got {code} with {stated:?}"
         );
-        let names_the_rule =
-            format!("{INVALID_TABLE_ARN}: Invalid ResourceArn provided as input arn:");
+        let names_the_rule = format!("{NOT_A_RESOURCE_ARN}arn:");
         assert!(
             stated.starts_with(&names_the_rule),
             "case \"one past the declared maximum length\" ({operation}): expected the ARN \

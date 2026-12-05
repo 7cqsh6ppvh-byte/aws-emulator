@@ -204,8 +204,10 @@ async fn the_operand_clause_does_not_depend_on_the_surface_that_carried_the_expr
     );
 }
 
-/// The set this service publishes for the legacy combining member.
-const CONDITIONAL_OPERATOR_SET: &str = "[ALL, OR]";
+/// The set this service publishes for the legacy combining member: the values the model
+/// declares for its enum
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`).
+const CONDITIONAL_OPERATOR_SET: &str = "[AND, OR]";
 
 /// The set it publishes for the legacy comparator.
 const COMPARISON_OPERATOR_SET: &str = "[IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, \
@@ -328,8 +330,8 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
                    "ConditionalOperator": "XOR",
                    "Expected": {"a": {"Exists": false}, "b": {"Exists": false}}}),
             format!(
-                "Value 'XOR' at 'conditionalOperator' failed to satisfy constraint: Member must \
-                 satisfy enum value set: {CONDITIONAL_OPERATOR_SET}"
+                "{ENVELOPE}Value 'XOR' at 'conditionalOperator' failed to satisfy constraint: \
+                 Member must satisfy enum value set: {CONDITIONAL_OPERATOR_SET}"
             ),
         ),
     ];

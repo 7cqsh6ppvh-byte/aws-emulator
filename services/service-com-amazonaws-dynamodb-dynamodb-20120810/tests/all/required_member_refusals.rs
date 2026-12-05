@@ -779,10 +779,10 @@ async fn a_resource_arn_that_is_not_an_arn_is_refused_by_that_rule() {
     }
 
     // A value that IS an ARN and still addresses no resource of this endpoint is refused
-    // by the member it was sent in: the rule it broke is which resource it names. Each
-    // surface words that over the resources IT addresses — a table for the tagging
-    // surface, "a table or stream" (the `PutResourcePolicy` doc) for the policy surface —
-    // so the two sentences are asserted side by side.
+    // by the rule its ARN broke. Each surface words that over the resources IT addresses —
+    // a table for the tagging surface, which states one sentence for every such value, and
+    // "a table or stream" (the `PutResourcePolicy` doc) for the policy surface, which says
+    // which of its three rules was broken — so the two sentences are asserted side by side.
     let arn_shaped = [
         (
             "an ARN of another service",
@@ -816,7 +816,10 @@ async fn a_resource_arn_that_is_not_an_arn_is_refused_by_that_rule() {
             let expected = if operation.ends_with("ResourcePolicy") {
                 policy_refusal.clone()
             } else {
-                format!("Invalid TableArn: Invalid ResourceArn provided as input {value}")
+                format!(
+                    "One or more parameter values were invalid: Provided Arn is not a \
+                     DynamoDB resource arn: {value}"
+                )
             };
             assert_eq!(
                 (code.as_str(), stated.as_str()),

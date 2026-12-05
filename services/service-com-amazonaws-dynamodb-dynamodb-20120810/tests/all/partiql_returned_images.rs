@@ -797,14 +797,20 @@ async fn a_transactional_delete_of_a_key_that_holds_no_item_does_not_cancel() {
     );
 }
 
-/// The requirement clause AWS states for a value on this member that is spelled as an
-/// ARN and is not a well-formed one: the ARN's own fields AND the resource name inside
-/// it, since an ARN is accepted wherever a table name is.
+/// The requirement clause AWS states for a value on this member that cannot be read as an
+/// ARN at all — a field missing or empty, a field count that is not an ARN's: the ARN's own
+/// template AND the form a resource name must take, since an ARN is accepted wherever a
+/// table name is.
 const ARN_FORM: &str =
     "Valid ARN format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/\
      resourceName', where Resource name must have length less than or equal to 255, \
      Resource name must have length greater than or equal to 3, Resource name must \
      satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+
+/// The requirement clause a well-formed table ARN whose own TABLE NAME breaks that form
+/// earns: the rule that name broke, stated over the table name of the ARN.
+const ARN_TABLE_NAME_PATTERN: &str =
+    "Table name of ARN must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
 
 /// The requirement clause an ARN of this service naming a resource of another kind
 /// fails.
@@ -853,10 +859,10 @@ async fn a_table_reference_neither_a_name_nor_an_arn_reports_the_constraint_it_b
         (
             // The resource NAME of a table's ARN is the table name, so a name spelled as
             // a PATH addresses something deeper than the table and breaks the form that
-            // name must take — which the ARN-form clause states.
+            // name must take — which the clause states over the table name of the ARN.
             "an ARN of this service naming a table's index",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{PAIRED}/index/by-note"),
-            ARN_FORM,
+            ARN_TABLE_NAME_PATTERN,
         ),
         (
             "an ARN of this service with a mis-cased resource type",

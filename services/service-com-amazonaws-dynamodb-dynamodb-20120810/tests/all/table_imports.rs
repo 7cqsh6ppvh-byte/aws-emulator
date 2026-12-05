@@ -1080,8 +1080,8 @@ async fn a_reader_answers_only_for_an_import_this_endpoint_holds() {
         );
         assert_eq!(
             message(&answered),
-            format!("Invalid ImportArn: Invalid ImportArn provided as input {value}"),
-            "case {case:?}: the refusal states the member and echoes the value sent"
+            "Invalid Import ARN",
+            "case {case:?}: the refusal states the kind of ARN the member takes, got {answered}"
         );
     }
 }

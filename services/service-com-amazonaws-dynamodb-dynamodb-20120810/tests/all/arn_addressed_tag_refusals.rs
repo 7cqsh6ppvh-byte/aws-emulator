@@ -171,12 +171,13 @@ async fn a_resource_arn_outside_this_endpoint_s_scope_is_an_input_refusal_naming
     // region). A value that is no ARN at all breaks a different rule and states that one;
     // `tests/all/required_member_refusals.rs` drives it.
     //
-    // The two surfaces address different resources, so each words its own refusal: the
-    // TAGGING surface takes a table ARN and nothing deeper, while the resource-POLICY
-    // surface takes "a table or stream" (the `PutResourcePolicy` doc) and says which of
-    // the three rules the value broke — no DynamoDB resource can be read from it at all, it
-    // names a DynamoDB resource this surface does not attach policies to, or it is not a
-    // resource of this endpoint.
+    // The two surfaces address different resources, so each says which of its own rules the
+    // value broke: the TAGGING surface takes a table ARN and nothing deeper, and states one
+    // sentence — the value is not a DynamoDB resource ARN it can address — while the
+    // resource-POLICY surface takes "a table or stream" (the `PutResourcePolicy` doc) and
+    // says which of three rules the value broke: no DynamoDB resource can be read from it at
+    // all, it names a DynamoDB resource this surface does not attach policies to, or it is
+    // not a resource of this endpoint.
     let unreadable = |arn: &str| {
         format!(
             "One or more parameter values were invalid: Provided Arn is not a DynamoDB \
@@ -278,7 +279,7 @@ async fn a_resource_arn_outside_this_endpoint_s_scope_is_an_input_refusal_naming
             );
             assert_eq!(
                 message(&answered),
-                format!("Invalid TableArn: Invalid ResourceArn provided as input {resource_arn}"),
+                unreadable(resource_arn),
                 "case {case:?} on {operation}: the refusal names the submitted value, got {}",
                 message(&answered)
             );

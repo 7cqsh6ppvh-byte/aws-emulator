@@ -7,15 +7,11 @@
 //!
 //! * a value outside an enumerated member's set is refused `ValidationException` with the
 //!   clause naming the member path and the rejected value, and the clause is stated BARE —
-//!   outside the `<N> validation error(s) detected: ` counting envelope — for the members an
-//!   operation reads inside a declaration it was handed (the projection type of an index
-//! * a value outside an enumerated member's set is refused `ValidationException` with the
-//!   clause naming the member path and the rejected value, and the clause is stated BARE —
-//!   outside the `<N> validation error(s) detected: ` counting envelope — for the members an
-//!   operation reads inside a declaration it was handed (the projection type of an index
-//!   declaration, a vector index's distance function, and the comparator of a legacy
-//!   condition entry on the two READS that narrow their result with one), while a member of
-//!   the input ITSELF is counted in that envelope;
+//!   outside the `<N> validation error(s) detected: ` counting envelope — for the comparator
+//!   and the combining operator of a legacy condition entry on the two READS that narrow
+//!   their result with one, while every other member — a member of the input ITSELF, and the
+//!   members a TABLE DECLARATION carries inside one of its index declarations — is counted in
+//!   that envelope;
 //! * the admissible set the clause ends with is stated in the order THIS SERVICE states it
 //!   in, which is a property of the enum and not of its declaration order.
 //!
@@ -67,8 +63,9 @@ fn create_body(name: &str, extra: Value) -> Value {
 
 /// The rows: the members stated BARE, each reached through a different carrier — the
 /// comparator of a legacy condition entry on the two reads that narrow their result with one
-/// among them — with the members of an input itself, and the comparator on the single-item
-/// writes, counted in the envelope beside them ([`enveloped_rows`]).
+/// — with the members of an input itself, the members an index declaration carries, and the
+/// comparator on the single-item writes, counted in the envelope beside them
+/// ([`enveloped_rows`]).
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -97,6 +94,15 @@ fn rows() -> Vec<Row> {
                        BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, \
                        CONTAINS]",
         },
+    ]
+}
+
+/// The rows the envelope COUNTS — the input's own members, the members an index declaration
+/// carries, and the comparator a legacy condition entry carries on a single-item write — the
+/// boundary of the rule above, so the envelope is visible as a difference rather than
+/// asserted nowhere.
+fn enveloped_rows() -> Vec<Row> {
+    vec![
         Row {
             case: "the projection type of a LOCAL index declaration",
             operation: "CreateTable",
@@ -118,7 +124,7 @@ fn rows() -> Vec<Row> {
             expected: "Value 'KEYS' at \
                        'localSecondaryIndexes.1.member.projection.projectionType' failed to \
                        satisfy constraint: Member must satisfy enum value set: [ALL, \
-                       KEYS_ONLY, INCLUDE]",
+                       INCLUDE, KEYS_ONLY]",
         },
         Row {
             case: "the projection type of a GLOBAL index declaration",
@@ -138,7 +144,7 @@ fn rows() -> Vec<Row> {
             expected: "Value 'EVERYTHING' at \
                        'globalSecondaryIndexes.1.member.projection.projectionType' failed to \
                        satisfy constraint: Member must satisfy enum value set: [ALL, \
-                       KEYS_ONLY, INCLUDE]",
+                       INCLUDE, KEYS_ONLY]",
         },
         Row {
             case: "the distance function of a vector index declaration",
@@ -161,14 +167,6 @@ fn rows() -> Vec<Row> {
                        to satisfy constraint: Member must satisfy enum value set: \
                        [DOT_PRODUCT, COSINE, EUCLIDEAN]",
         },
-    ]
-}
-
-/// The rows the envelope COUNTS — the input's own members, and the comparator a legacy
-/// condition entry carries on a single-item write — the boundary of the rule above, so the
-/// envelope is visible as a difference rather than asserted nowhere.
-fn enveloped_rows() -> Vec<Row> {
-    vec![
         Row {
             case: "the comparator of a legacy put expectation",
             operation: "PutItem",

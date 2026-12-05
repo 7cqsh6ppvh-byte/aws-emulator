@@ -1251,13 +1251,10 @@ async fn a_table_is_addressed_by_its_arn_wherever_a_name_does() {
             stated,
             format!(
                 "1 validation error detected: Value '{case}' at 'tableName' failed to satisfy \
-                 constraint: Valid ARN format is \
-                 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', \
-                 where Resource name must have length less than or equal to 255, Resource name \
-                 must have length greater than or equal to 3, Resource name must satisfy \
-                 regular expression pattern: [a-zA-Z0-9_.-]+"
+                 constraint: Table name of ARN must satisfy regular expression pattern: \
+                 [a-zA-Z0-9_.-]+"
             ),
-            "case {case:?}: expected the ARN-format clause over the resource name, got {stated:?}"
+            "case {case:?}: expected the clause over the ARN's table name, got {stated:?}"
         );
     }
 }

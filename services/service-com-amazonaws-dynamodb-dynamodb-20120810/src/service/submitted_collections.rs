@@ -43,7 +43,9 @@ use super::{upper_camel, COLLECTION_STEP};
 /// The largest body this reader keeps a copy of.
 ///
 /// What a clause quotes is ONE MEMBER, and the longest member any clause of this service
-/// quotes is far below this: the widest selector the model declares is 1283 bytes
+/// quotes is far below this: the widest string member the model declares is the PartiQL page
+/// cursor at 32768 bytes (`smithy_query(query="operation", operation="ExecuteStatement")`),
+/// the widest selector is 1283 bytes
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ResourceArnString")`) and the
 /// widest collection a clause states is a twenty-element projection list
 /// (`…#NonKeyAttributeNameList`). A request whose body is larger than this is carrying ITEM
@@ -68,7 +70,14 @@ const MAX_RESOLVED_PATHS: usize = 4;
 /// shape of bound `service_common::validation` states for the same restoration. A value
 /// past it is declined rather than truncated, so no clause ever quotes a value no caller
 /// sent.
-const MAX_QUOTED_VALUE_BYTES: usize = 16 * 1024;
+///
+/// The figure is the widest value a clause of THIS service has to quote: a clause quotes
+/// the value that broke a declared bound, and the widest `@length` maximum this model
+/// declares on a string member is the PartiQL page cursor's 32768
+/// (`smithy_query(query="operation", operation="ExecuteStatement")` gives `NextToken`
+/// targeting `PartiQLNextToken`, `@length` 1..32768), so a value just past the widest
+/// bound a clause can report still falls inside this ceiling with room to spare.
+const MAX_QUOTED_VALUE_BYTES: usize = 64 * 1024;
 
 /// The body of one request, kept for the clauses of its refusal that quote a collection or a
 /// value it carried.

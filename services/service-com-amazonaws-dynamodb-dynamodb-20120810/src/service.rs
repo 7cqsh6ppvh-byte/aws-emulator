@@ -385,9 +385,10 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ReturnValue")` gives
 ///   `NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`) in a different order and spells
 ///   `UPDATED_NEW` as `UPDATE_NEW`;
-/// * `conditionalOperator` states `[ALL, OR]` where the model's `ConditionalOperator`
+/// * `conditionalOperator` states the values its own `ConditionalOperator` declares
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
-///   gives `AND OR`) declares `AND` for the value `ALL` stands in for.
+///   gives `AND OR`), in that order — a set the clause names is a set the API accepts, so
+///   no value outside the member's enum is ever listed as admissible.
 ///
 /// Every difference is the service's and is reproduced rather than normalised, because a
 /// client matching the message has to read the same text from the emulator and from
@@ -401,7 +402,7 @@ const SERVICE_CHECKED_ENUMS: &[(&str, &[&str], CheckedEnumClause)] = &[
     ),
     (
         "conditionalOperator",
-        &["ALL", "OR"],
+        &["AND", "OR"],
         CheckedEnumClause::RequirementAlone,
     ),
 ];
@@ -585,13 +586,15 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 ///
 /// What the rows hold, so the shape of the recorded evidence is visible:
 ///
-/// * the members an operation reads INSIDE a declaration it was handed — the combining
-///   operator of a legacy condition map, the projection type of an index declaration, the
-///   distance function of a vector index — the first two of them recorded bare on the READS
-///   that narrow their result with one and inside the envelope on the single-item WRITES that
+/// * the members an operation reads INSIDE a declaration it was handed — the comparator and
+///   the combining operator of a legacy condition map — recorded bare on the READS that
+///   narrow their result with one and inside the envelope on the single-item WRITES that
 ///   state their intent through one, which is the same split this service states everywhere
 ///   else about the two generations of condition members ([`ENVELOPED_SENTENCE_OPERATIONS`],
-///   [`BARE_CLAUSE_OPERATIONS`]);
+///   [`BARE_CLAUSE_OPERATIONS`]). The members a TABLE DECLARATION carries inside one of its
+///   index declarations — a projection type, a vector index's distance function — are NOT
+///   among them: their recorded refusals carry the counting envelope on the declaring
+///   operations, as a member of an input itself does;
 /// * a member of the operation's OWN input: the capacity-report member, recorded bare on the
 ///   single-item UPDATE and on the VECTOR search and inside the envelope on every other
 ///   operation that carries it. Every other member of an input (`select`, `billingMode`, …) is
@@ -604,9 +607,7 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 /// difference is visible rather than silent.
 const BARE_ENUM_MEMBERS: &[(&str, &[&str])] = &[
     ("comparisonOperator", &["Query", "Scan"]),
-    ("conditionalOperator", &["DeleteItem", "Query", "Scan"]),
-    ("distanceFunction", EVERY_OPERATION),
-    ("projectionType", EVERY_OPERATION),
+    ("conditionalOperator", &["Query", "Scan"]),
     // The member a request names the capacity report it wants under, stated bare by the
     // single-item UPDATE and by the VECTOR search, while the single-item PUT and DELETE, the
     // reads, the batched surfaces and the transactional ones state it inside the envelope
@@ -616,9 +617,6 @@ const BARE_ENUM_MEMBERS: &[(&str, &[&str])] = &[
     // transaction, and `tests/all/self_worded_parameter_refusals.rs` reads both sides back).
     ("returnConsumedCapacity", &["SearchVectors", "UpdateItem"]),
 ];
-
-/// The operation list of a member stated bare whichever operation carried it.
-const EVERY_OPERATION: &[&str] = &[];
 
 /// The members `operation` states bare ([`BARE_ENUM_MEMBERS`]).
 fn bare_enum_members(operation: &str) -> Vec<&'static str> {
@@ -975,6 +973,17 @@ const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#VectorDistanceFunction")`),
     // while the service's refusals state the same three in this one.
     &["DOT_PRODUCT", "COSINE", "EUCLIDEAN"],
+    // `Projection$ProjectionType`, the projection one index declaration of a table states,
+    // which the model declares as `ALL KEYS_ONLY INCLUDE`
+    // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ProjectionType")`), while
+    // the service's refusals state the same three in this one. The order is the one the
+    // RECORDED refusal of that member states: the declaration order was what this service
+    // served before, and the recorded refusal of an index declaration's projection type
+    // turns it down exactly as it turns down the same clause stated outside the counting
+    // envelope — two halves of one message, which is why neither alone answered it.
+    // `tests/all/enum_refusal_envelope.rs` and `tests/all/enum_value_set_order.rs` read the
+    // set and the envelope back together over a local and a global index declaration.
+    &["ALL", "INCLUDE", "KEYS_ONLY"],
 ];
 
 /// The admissible set `allowed` is STATED in: the order this service publishes for that
@@ -2377,7 +2386,7 @@ impl SelfWordedMember {
         match self {
             Self::BackupArn => Some(crate::state::INVALID_BACKUP_ARN_MESSAGE.to_string()),
             Self::ExportArn => Some(crate::state::INVALID_EXPORT_ARN_MESSAGE.to_string()),
-            Self::ImportArn => Some(crate::state::invalid_import_arn_message(submitted)),
+            Self::ImportArn => Some(crate::state::INVALID_IMPORT_ARN_MESSAGE.to_string()),
             Self::TableArn => Some(crate::state::invalid_table_arn_message()),
             Self::TagValue => Some(crate::state::invalid_tag_value_message(submitted)),
             Self::TagKey => Some(crate::state::invalid_tag_key_message(submitted)),

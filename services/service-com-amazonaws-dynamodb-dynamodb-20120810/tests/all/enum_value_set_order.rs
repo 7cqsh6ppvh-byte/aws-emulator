@@ -51,9 +51,8 @@ fn expected_clause(value: &str, path: &str, set: &[&str], envelope: &str) -> Str
 /// The envelope a refusal of a member of the input itself carries.
 const ENVELOPE: &str = "1 validation error detected: ";
 
-/// The envelope a refusal of one of the BARE members carries, which is none: the projection
-/// type of an index declaration and a vector index's distance function are each stated as the
-/// clause alone.
+/// The envelope a refusal of one of the BARE members carries, which is none: the comparator
+/// of a legacy condition entry on the two reads is stated as the clause alone.
 const BARE: &str = "";
 
 /// The members whose enum refusal DynamoDB states bare, each named by the member the clause
@@ -64,11 +63,7 @@ const BARE: &str = "";
 /// their result with one and counted in the envelope by the single-item WRITES that state
 /// their intent through one; an empty operation list is a member stated bare whichever
 /// operation carried it.
-const BARE_MEMBERS: &[(&str, &[&str])] = &[
-    ("comparisonOperator", &["Query", "Scan"]),
-    ("distanceFunction", &[]),
-    ("projectionType", &[]),
-];
+const BARE_MEMBERS: &[(&str, &[&str])] = &[("comparisonOperator", &["Query", "Scan"])];
 
 /// The envelope the refusal of the member at `path` carries on `operation`.
 ///
@@ -118,12 +113,12 @@ struct Row {
 }
 
 /// The sets stated for the members below, each named where it comes from.
-/// `ReturnConsumedCapacity` (`INDEXES TOTAL NONE`), `ProjectionType` (`ALL KEYS_ONLY
-/// INCLUDE`) and `TableClass` (`STANDARD STANDARD_INFREQUENT_ACCESS`) are stated in their
-/// model-declared order (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#…")`) —
-/// the BOUNDARY for the rule, since an enum the service is not observed to reorder keeps the
-/// order the model declares; `StreamViewType` is stated in [`STREAM_VIEW_TYPE_SET`] and
-/// `Select` in [`SELECT_SET`].
+/// `ReturnConsumedCapacity` (`INDEXES TOTAL NONE`) and `TableClass` (`STANDARD
+/// STANDARD_INFREQUENT_ACCESS`) are stated in their model-declared order
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#…")`) — the BOUNDARY for the
+/// rule, since an enum the service is not observed to reorder keeps the order the model
+/// declares; `StreamViewType` is stated in [`STREAM_VIEW_TYPE_SET`], `Select` in
+/// [`SELECT_SET`] and `ProjectionType` in [`PROJECTION_TYPE_SET`].
 const CONSUMED_CAPACITY_SET: &[&str] = &["INDEXES", "TOTAL", "NONE"];
 
 /// The order DynamoDB states `Select`'s admissible set in — the SERVICE's order again: the
@@ -140,7 +135,11 @@ pub(crate) const SELECT_SET: &[&str] = &[
     "ALL_ATTRIBUTES",
     "ALL_PROJECTED_ATTRIBUTES",
 ];
-const PROJECTION_TYPE_SET: &[&str] = &["ALL", "KEYS_ONLY", "INCLUDE"];
+/// The order DynamoDB states `ProjectionType`'s admissible set in — the SERVICE's order
+/// again: the model declares the three values as `ALL KEYS_ONLY INCLUDE`
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ProjectionType")`), while the
+/// service's refusals state them in this one.
+const PROJECTION_TYPE_SET: &[&str] = &["ALL", "INCLUDE", "KEYS_ONLY"];
 const TABLE_CLASS_SET: &[&str] = &["STANDARD", "STANDARD_INFREQUENT_ACCESS"];
 
 /// The order DynamoDB states `IncrementalExportSpecification$ExportViewType`'s admissible
