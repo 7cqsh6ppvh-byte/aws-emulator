@@ -159,66 +159,36 @@ impl From<SearchTextErrorModeled> for SearchTextError {
 /// member whose presence the rule is stated about.
 const QUERY_GROUP: [&str; 2] = ["QueryId", "QueryText"];
 
-/// The members a request that resumes a Suggest query may not carry beside its
-/// `QueryId`, in the order `SearchTextRequest` declares them.
-///
-/// A `QueryId` carries a query Suggest already shaped, so every member that would
-/// re-shape it is excluded: the query itself (`QueryText`), its page size
-/// (`MaxResults`) and its search area. The area is a whole group
-/// ([`crate::state::AREA_GROUP`]) because the model declares its three members as
-/// interchangeable ways of saying the same thing, so excluding one excludes all of
-/// them.
-const QUERY_ID_CONFLICTS: [&str; 5] = [
-    "QueryText",
-    "MaxResults",
-    "BiasPosition",
-    "Filter.BoundingBox",
-    "Filter.Circle",
-];
+/// The ONE member the model excludes from accompanying a `QueryId`: "Exactly one
+/// of the following fields must be set: QueryText or QueryId"
+/// (`SearchTextRequest$QueryId`) is the only exclusivity stated for the id, so
+/// every other member of the request keeps the meaning its own documentation
+/// gives it — the page size, the search area and the result-shaping members
+/// included.
+const QUERY_ID_CONFLICT: &str = "QueryText";
 
-/// [`QUERY_ID_CONFLICTS`] with `QueryId` itself in the position
-/// `SearchTextRequest` declares it, which is the order the `FieldList` of a
-/// `QueryId` refusal reports its entries in.
-const QUERY_ID_FIELDS: [&str; 6] = [
-    "QueryText",
-    "QueryId",
-    "MaxResults",
-    "BiasPosition",
-    "Filter.BoundingBox",
-    "Filter.Circle",
-];
-
-/// The refusal of a `QueryId` the request combined with members that re-shape the
-/// query it resumes.
+/// The refusal of a request that named its query BOTH ways, and of the id itself
+/// when this service never issued the one it was handed.
 ///
-/// Each conflict is stated as its OWN pair — `QueryId` against that one member —
-/// rather than as one sentence over the whole set, so a caller is told about every
-/// member it has to drop and not only the first. The top-level `Message` is the
-/// first of those pairs. `invalid_id` adds the entry for `QueryId` itself, for an
-/// id this service never issued: a resumed query is refused on both counts at once
-/// when both hold.
-fn query_id_exception(conflicts: &[&str], invalid_id: bool) -> ValidationException {
-    let field_list: Vec<ValidationExceptionField> = QUERY_ID_FIELDS
-        .iter()
-        .filter_map(|member| {
-            let message = if *member == "QueryId" {
-                invalid_id.then(|| crate::state::must_be_valid_id("QueryId"))
-            } else {
-                conflicts
-                    .contains(member)
-                    .then(|| crate::state::only_one_of(&["QueryId", member]))
-            }?;
-            Some(ValidationExceptionField {
-                name: (*member).to_string(),
-                message,
-            })
-        })
-        .collect();
+/// The `FieldList` reports the two members in the order `SearchTextRequest`
+/// declares them (`QueryText`, then `QueryId`), and the top-level `Message` is the
+/// exclusivity the pair breaks. `invalid_id` adds the entry for `QueryId` itself,
+/// for an id this service never issued: such a request is refused on both counts
+/// at once when both hold.
+fn query_id_exception(invalid_id: bool) -> ValidationException {
+    let conflict = crate::state::only_one_of(&["QueryId", QUERY_ID_CONFLICT]);
+    let mut field_list = vec![ValidationExceptionField {
+        name: QUERY_ID_CONFLICT.to_string(),
+        message: conflict.clone(),
+    }];
+    if invalid_id {
+        field_list.push(ValidationExceptionField {
+            name: "QueryId".to_string(),
+            message: crate::state::must_be_valid_id("QueryId"),
+        });
+    }
     ValidationException {
-        message: conflicts
-            .first()
-            .map(|member| crate::state::only_one_of(&["QueryId", member]))
-            .unwrap_or_else(|| crate::state::must_be_valid_id("QueryId")),
+        message: conflict,
         reason: crate::state::REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list,
     }
@@ -296,10 +266,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // minted by Suggest for a query TERM — a category or a business chain — and
         // carries that term, so resolving one searches for the term it names. An id
         // this service never minted names no query.
-        //
-        // The search area is read before the query, because a `QueryId` resumes a
-        // query Suggest already shaped and so may not be accompanied by a member
-        // that would re-shape it — the area members among them.
         let filter = input.filter.as_ref();
         let bounding_box = filter.and_then(|filter| filter.bounding_box.as_deref());
         let circle = filter.and_then(|filter| filter.circle.as_ref());
@@ -324,19 +290,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             (_, Some(query_id)) => {
                 let resolved = crate::state::decode_query_id(query_id.trim());
-                let conflicts = crate::state::members_present(
-                    &QUERY_ID_CONFLICTS,
-                    &[
-                        input.query_text.is_some(),
-                        input.max_results.is_some(),
-                        areas_set[0],
-                        areas_set[1],
-                        areas_set[2],
-                    ],
-                );
-                if !conflicts.is_empty() {
+                // The one exclusivity the model states for the id
+                // ([`QUERY_ID_CONFLICT`]): naming the query both ways at once is
+                // refused, and the id itself is reported beside that refusal when
+                // this service never issued it.
+                if input.query_text.is_some() {
                     return Err(SearchTextErrorModeled::ValidationException(
-                        query_id_exception(&conflicts, resolved.is_none()),
+                        query_id_exception(resolved.is_none()),
                     )
                     .into());
                 }
@@ -354,25 +314,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
-            (Some(text), None) => {
-                // "Exactly one of the following fields must be set: BiasPosition,
-                // Filter.BoundingBox, or Filter.Circle"
-                // (`SearchTextRequest$BiasPosition`): for SearchText the group is
-                // REQUIRED as well as exclusive, so a request that names no search
-                // area at all is as far outside the contract as one that names two.
-                if present_areas.len() != 1 {
-                    return Err(SearchTextErrorModeled::ValidationException(
-                        crate::state::exactly_one_of_exception(
-                            &crate::state::AREA_GROUP,
-                            &present_areas,
-                        ),
-                    )
-                    .into());
-                }
-                text.to_string()
-            }
+            (Some(text), None) => text.to_string(),
         };
         let query_text = query_text.as_str();
+
+        // "Exactly one of the following fields must be set: BiasPosition,
+        // Filter.BoundingBox, or Filter.Circle"
+        // (`SearchTextRequest$BiasPosition`): for SearchText the group is REQUIRED
+        // as well as exclusive, so a request that names no search area at all is as
+        // far outside the contract as one that names two. The model states the rule
+        // for the REQUEST and not for one way of naming the query, so it is read
+        // the same way however the query was named.
+        if present_areas.len() != 1 {
+            return Err(SearchTextErrorModeled::ValidationException(
+                crate::state::exactly_one_of_exception(&crate::state::AREA_GROUP, &present_areas),
+            )
+            .into());
+        }
 
         // A bias that is not a WGS 84 two-element position is refused, not ignored.
         let bias = match input.bias_position.as_deref() {

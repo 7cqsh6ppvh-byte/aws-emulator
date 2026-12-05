@@ -1259,14 +1259,14 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// (its value set is the crate's generated `VALIDATION_EXCEPTION_REASON_VALUES`).
 const REASON_MISSING: &str = "Missing";
 /// See [`REASON_MISSING`].
-const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
+pub(crate) const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 
 /// A whole-world `Filter.BoundingBox`: a search area that excludes nothing.
 const WORLD_BOX: [f64; 4] = [-180.0, -90.0, 180.0, 90.0];
 
 /// A `Filter.Circle` big enough to exclude nothing, for a row that only has to
 /// SET the member.
-fn any_circle() -> Value {
+pub(crate) fn any_circle() -> Value {
     json!({"Center": [0.0, 0.0], "Radius": 21_000_000_i64})
 }
 
@@ -1292,7 +1292,7 @@ fn field_list(call: &Call) -> Vec<(String, String)> {
 
 /// Assert the whole refusal envelope of one case: status, error code (header and
 /// body), message, reason, and the `FieldList` as `(name, message)` pairs.
-fn assert_refusal(
+pub(crate) fn assert_refusal(
     case: &str,
     call: &Call,
     expected_reason: &str,
@@ -1978,20 +1978,22 @@ struct QueryIdRow {
     fields: Vec<(String, String)>,
 }
 
-/// A `QueryId` resumes a query Suggest already shaped, so a request that sets one
-/// may carry no member that would re-shape it: each such member is reported as its
-/// OWN pair with `QueryId`, so a caller learns about every field it has to drop —
-/// and the id itself is reported beside them when this service never issued it.
+/// "Exactly one of the following fields must be set: QueryText or QueryId"
+/// (`SearchTextRequest$QueryId`) is the ONLY exclusivity the model states for a
+/// resumed query's id: a request that names its query BOTH ways is refused on that
+/// pair — and the id itself is reported beside the pair when this service never
+/// issued it.
 ///
-/// The rows differ along WHICH members accompany the id (one, several, each kind of
-/// search area), along whether the id is one this service minted, and along the
-/// request that sets neither member of the `QueryId`/`QueryText` group.
+/// The rows differ along which search area accompanies the pair (each kind, and
+/// none at all) and along whether the id is one this service minted, none of which
+/// changes the pair that is at fault. What a `QueryId` request MAY carry beside the
+/// id is the subject of `search_text_resumed_query`.
 #[tokio::test]
-async fn a_query_id_is_refused_pairwise_with_every_member_a_resumed_query_cannot_carry() {
+async fn a_query_id_is_refused_against_the_query_text_the_model_excludes_it_from() {
     let emulator = Emulator::new();
 
     // A `QueryId` the service really issued, so the rows below are refused on the
-    // members beside it rather than on the id.
+    // pair rather than on the id.
     let suggested = emulator
         .post_ok("mint", "/v2/suggest", &json!({"QueryText": "coffee shop"}))
         .await;
@@ -2001,89 +2003,67 @@ async fn a_query_id_is_refused_pairwise_with_every_member_a_resumed_query_cannot
         .find(|id| !id.is_empty())
         .expect("Suggest mints a QueryId for a query suggestion");
 
-    // The resumed query on its own is answered, and needs no search area: the
-    // query it resumes already carries one.
-    let resumed = emulator
-        .post_ok("query-id-alone", "/v2/search-text", &json!({"QueryId": minted}))
-        .await;
-    assert!(
-        !items(&resumed).is_empty(),
-        "case query-id-alone: expected the resumed query to answer with places"
-    );
-
-    let pair = |member: &str| {
-        format!("Only one of the following fields may be set: 'QueryId', '{member}'.")
-    };
+    let pair = "Only one of the following fields may be set: 'QueryId', 'QueryText'.".to_string();
     let invalid_id = "'QueryId' must be a valid ID.".to_string();
     let rows: Vec<QueryIdRow> = vec![
         QueryIdRow {
-            case: "query-id-with-query-text",
-            body: json!({"QueryId": minted, "QueryText": "coffee"}),
-            fields: vec![("QueryText".to_string(), pair("QueryText"))],
-        },
-        QueryIdRow {
-            case: "query-id-with-max-results",
-            body: json!({"QueryId": minted, "MaxResults": 5}),
-            fields: vec![("MaxResults".to_string(), pair("MaxResults"))],
-        },
-        QueryIdRow {
-            case: "query-id-with-bias-position",
-            body: json!({"QueryId": minted, "BiasPosition": [-122.3493, 47.6205]}),
-            fields: vec![("BiasPosition".to_string(), pair("BiasPosition"))],
-        },
-        QueryIdRow {
-            case: "query-id-with-bounding-box",
-            body: json!({"QueryId": minted, "Filter": {"BoundingBox": WORLD_BOX}}),
-            fields: vec![("Filter.BoundingBox".to_string(), pair("Filter.BoundingBox"))],
-        },
-        QueryIdRow {
-            case: "query-id-with-circle",
-            body: json!({"QueryId": minted, "Filter": {"Circle": any_circle()}}),
-            fields: vec![("Filter.Circle".to_string(), pair("Filter.Circle"))],
-        },
-        QueryIdRow {
-            // Every member at once: one entry each, in the order
-            // `SearchTextRequest` declares them.
-            case: "query-id-with-query-text-max-results-and-bias",
+            case: "query-id-and-query-text-with-a-bias",
             body: json!({
                 "QueryId": minted,
                 "QueryText": "coffee",
-                "MaxResults": 5,
                 "BiasPosition": [-122.3493, 47.6205],
             }),
-            fields: vec![
-                ("QueryText".to_string(), pair("QueryText")),
-                ("MaxResults".to_string(), pair("MaxResults")),
-                ("BiasPosition".to_string(), pair("BiasPosition")),
-            ],
+            fields: vec![("QueryText".to_string(), pair.clone())],
+        },
+        QueryIdRow {
+            case: "query-id-and-query-text-with-a-box",
+            body: json!({
+                "QueryId": minted,
+                "QueryText": "coffee",
+                "Filter": {"BoundingBox": WORLD_BOX},
+            }),
+            fields: vec![("QueryText".to_string(), pair.clone())],
+        },
+        QueryIdRow {
+            case: "query-id-and-query-text-with-a-circle",
+            body: json!({
+                "QueryId": minted,
+                "QueryText": "coffee",
+                "Filter": {"Circle": any_circle()},
+            }),
+            fields: vec![("QueryText".to_string(), pair.clone())],
+        },
+        QueryIdRow {
+            // The query named both ways is at fault whatever else the request
+            // carries, so the pair is reported before the search area is read.
+            case: "query-id-and-query-text-with-no-area",
+            body: json!({"QueryId": minted, "QueryText": "coffee", "MaxResults": 5}),
+            fields: vec![("QueryText".to_string(), pair.clone())],
         },
         QueryIdRow {
             // An id this service never issued, reported BESIDE the conflict: the
-            // request is wrong on both counts and is told both.
-            case: "unissued-query-id-with-max-results",
-            body: json!({"QueryId": "NOTANIDTHISSERVICEEVERISSUED", "MaxResults": 5}),
+            // request is wrong on both counts and is told both, in the order
+            // `SearchTextRequest` declares the two members.
+            case: "unissued-query-id-and-query-text",
+            body: json!({
+                "QueryId": "NOTANIDTHISSERVICEEVERISSUED",
+                "QueryText": "coffee",
+                "Filter": {"BoundingBox": WORLD_BOX},
+            }),
             fields: vec![
+                ("QueryText".to_string(), pair.clone()),
                 ("QueryId".to_string(), invalid_id.clone()),
-                ("MaxResults".to_string(), pair("MaxResults")),
             ],
         },
     ];
 
     for row in rows {
         let call = emulator.post("/v2/search-text", &row.body).await;
-        // The top-level message is the first of the pairs, in the order
-        // `SearchTextRequest` declares the members.
-        let first_conflict = row
-            .fields
-            .iter()
-            .find(|(name, _)| name != "QueryId")
-            .map(|(_, message)| message.clone())
-            .expect("every row conflicts on at least one member");
         assert_refusal(
             row.case,
             &call,
             REASON_FIELD_VALIDATION_FAILED,
-            &first_conflict,
+            &pair,
             &row.fields,
         );
     }
