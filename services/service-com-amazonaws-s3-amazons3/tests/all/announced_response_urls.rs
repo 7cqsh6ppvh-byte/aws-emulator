@@ -32,7 +32,6 @@
 //! addressed (the served endpoint itself, another address of it, one of AWS's own regional
 //! hosts, and the bucket's own virtual-hosted address), and the shape of the key the URL
 //! carries.
-
 use std::sync::Arc;
 
 use service_com_amazonaws_s3_amazons3::EmulatedService;
@@ -232,7 +231,7 @@ type EndpointRow<'a> = (&'a str, Option<&'a str>, &'a str, bool);
 
 /// `root` with `bucket` put in front of its host as a label — the VIRTUAL-HOSTED address of
 /// that bucket on the same endpoint, which is the root
-/// `CompleteMultipartUploadOutput$Location` carries.
+/// `CompleteMultipartUploadOutput$Location` carries wherever that host is a name.
 ///
 /// `pub(crate)`: the ONE reading of that root in this test crate — every suite that asserts a
 /// completion's `Location` ([`super::multipart_upload_completion`],

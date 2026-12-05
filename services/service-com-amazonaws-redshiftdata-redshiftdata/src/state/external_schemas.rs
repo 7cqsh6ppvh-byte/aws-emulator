@@ -179,7 +179,11 @@ fn catalog_id() -> String {
 /// DATABASE IF NOT EXISTS` asks.
 ///
 /// Written through the catalog's own store on this engine, so what this creates
-/// is what Glue's `GetDatabase` and `GetTables` then report.
+/// is what Glue's `GetDatabase` and `GetTables` then report. The record goes into
+/// the catalog of the REGION the submission was addressed in
+/// ([`super::StatementFacts::region`]): the Glue Data Catalog is regional, so a
+/// database belongs to the catalog the account's own Glue endpoint in that Region
+/// reads, which is the endpoint a client of this warehouse reads it back through.
 fn create_external_database(plane: &DataPlane, database: &str) -> Result<(), String> {
     let Some(catalog) = plane.catalog.as_ref() else {
         return Ok(());
@@ -202,9 +206,10 @@ fn create_external_database(plane: &DataPlane, database: &str) -> Result<(), Str
         ::std::time::SystemTime::now(),
     );
     let folded = ::service_com_amazonaws_glue_awsglue::state::fold_name(database);
+    let region = plane.facts.region.clone();
     let Some(held) = store
         .catalog_mut_for_create(&catalog_id)
-        .and_then(::service_com_amazonaws_glue_awsglue::state::Catalog::databases_in_any_region_mut)
+        .and_then(|catalog| catalog.databases_in_mut(&region))
     else {
         return Err(format!(
             "ERROR: the AWS Glue Data Catalog would not take the external database \"{database}\""

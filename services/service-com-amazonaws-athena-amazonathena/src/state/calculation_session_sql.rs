@@ -64,6 +64,11 @@ pub struct CalculationSessionSql<Eng> {
     engine: ::std::sync::Arc<Eng>,
     /// The calculation this engine answers for.
     calculation_execution_id: String,
+    /// The Region the calculation's session was started in, which is the Region whose Data
+    /// Catalog a catalog statement of a cell writes: the Data Catalog is regional, so what a
+    /// cell registers is a record of the catalog the account's Glue endpoint in that Region
+    /// reads.
+    region: String,
 }
 
 /// Written by hand rather than derived: the seam requires it and the shared engine carries
@@ -84,10 +89,12 @@ impl<Eng> ::std::fmt::Debug for CalculationSessionSql<Eng> {
 pub fn calculation_session_sql<Eng: Send + Sync + 'static>(
     engine: ::std::sync::Arc<Eng>,
     calculation_execution_id: &str,
+    region: &str,
 ) -> CalculationSessionSql<Eng> {
     CalculationSessionSql {
         engine,
         calculation_execution_id: calculation_execution_id.to_string(),
+        region: region.to_string(),
     }
 }
 
@@ -177,6 +184,10 @@ impl<Eng: Send + Sync + 'static> CalculationSessionSql<Eng> {
                 // so nothing narrows the read (`crate::state::lake_formation`).
                 access: &lake_formation::DataLakeAccess::default(),
                 now: SystemTime::now(),
+                // The Region the session was started in: a catalog statement a cell runs
+                // writes the Data Catalog of that Region, the one the account's own Glue
+                // endpoint there reads.
+                region: &self.region,
                 // No workgroup cutoff applies to a cell's own statement: the bound a
                 // workgroup sets is on a QUERY it runs
                 // (`WorkGroupConfiguration$BytesScannedCutoffPerQuery`).

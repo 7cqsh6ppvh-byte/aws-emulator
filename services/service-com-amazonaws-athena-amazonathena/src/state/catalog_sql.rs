@@ -1012,6 +1012,12 @@ pub struct Submission<'r> {
     pub access: &'r DataLakeAccess,
     /// When the submission was made, which is what a catalog write it performs records.
     pub now: SystemTime,
+    /// The Region the submission was SERVED in, which is the Region whose Data Catalog a
+    /// catalog write the statement performs is a record of: the Glue Data Catalog is
+    /// regional, so a database the statement registers belongs to the catalog the client's
+    /// own Glue endpoint in that Region reads
+    /// (`crate::state::authorization::region_from_request`).
+    pub region: &'r str,
     /// How many bytes of data this ONE query may scan, where the workgroup it runs in sets a
     /// cutoff: a query that would scan past it is aborted at the cutoff rather than run to
     /// an end (`WorkGroupConfiguration$BytesScannedCutoffPerQuery`).
@@ -2041,7 +2047,14 @@ fn written_table<Eng: Send + Sync + 'static>(
     let mut store = state.lock();
     // A `CREATE TABLE … AS <query>` writes the rows as the objects at the table's location,
     // so the table it registers is a HIVE table and mints no open-table-format metadata.
-    ddl::create_external_table(&mut store, &catalog_id, &definition, None, now)?;
+    ddl::create_external_table(
+        &mut store,
+        &catalog_id,
+        submission.region,
+        &definition,
+        None,
+        now,
+    )?;
     ddl::register_partitions(&mut store, &catalog_id, &table.target, &directories, now)?;
     Ok(written)
 }
@@ -2326,7 +2339,7 @@ fn perform<Eng: Send + Sync + 'static>(
     let mut store = state.lock();
     match statement {
         CatalogStatement::CreateDatabase(database) => {
-            ddl::create_database(&mut store, &catalog_id, database, now)
+            ddl::create_database(&mut store, &catalog_id, submission.region, database, now)
         }
         CatalogStatement::DropDatabase {
             target,
@@ -2352,7 +2365,7 @@ fn perform<Eng: Send + Sync + 'static>(
             ))
         }
         CatalogStatement::CreateView(view) => {
-            ddl::create_view(&mut store, &catalog_id, view, now)
+            ddl::create_view(&mut store, &catalog_id, submission.region, view, now)
         }
         CatalogStatement::DropTable { target, if_exists } => {
             let dropped = ddl::drop_table(&mut store, &catalog_id, target, *if_exists)?;
@@ -2439,6 +2452,7 @@ fn create_table<Eng: Send + Sync + 'static>(
         ddl::create_external_table(
             &mut store,
             catalog_id,
+            submission.region,
             table,
             minted.as_ref().map(|minted| &minted.marker),
             submission.now,

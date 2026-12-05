@@ -211,9 +211,34 @@ impl Catalog {
         self.databases_in_any_region_mut()?.get_mut(&folded)
     }
 
+    /// REMOVE the database `name` from the Region's catalog that holds it, and answer the
+    /// entry that went — `None` when no Region holds one of that name.
+    ///
+    /// The write counterpart of [`Self::database_in_any_region`], for the in-process caller
+    /// that resolved a database through it: the record removed is the one that read found, so a
+    /// drop performed through a query engine and a read of the same catalog cannot disagree
+    /// about which database is still there. A database the catalog HAS rather than one a create
+    /// wrote ([`Self::initial_databases`]) is removed from the Region's own map, which is where
+    /// that Region's view of the catalog is kept.
+    pub fn remove_database_in_any_region(&mut self, name: &str) -> Option<DatabaseEntry> {
+        let folded = fold_name(name);
+        let holding = self
+            .databases
+            .iter()
+            .find(|(_, held)| held.contains_key(&folded))
+            .map(|(region, _)| region.clone());
+        if let Some(region) = holding {
+            return self.databases.get_mut(&region)?.remove(&folded);
+        }
+        if !self.initial_databases.contains_key(&folded) {
+            return None;
+        }
+        self.databases_in_any_region_mut()?.remove(&folded)
+    }
+
     /// The databases an UNSCOPED write lands among: those of the Region this catalog has
     /// been addressed through, where it has been addressed through exactly one, and those of
-    /// [`UNSCOPED_REGION`] otherwise.
+    /// [`UNSCOPED_REGION`] otherwise ([`Self::unscoped_region`]).
     ///
     /// The write counterpart of [`Self::databases_in_any_region`], for an in-process caller
     /// that has no Region to write under — a `CREATE DATABASE` run through a query engine,
@@ -224,11 +249,24 @@ impl Catalog {
     pub fn databases_in_any_region_mut(
         &mut self,
     ) -> Option<&mut HashMap<String, DatabaseEntry>> {
-        let region = match self.databases.keys().next() {
+        let region = self.unscoped_region();
+        self.databases_in_mut(&region)
+    }
+
+    /// The Region an UNSCOPED write of this catalog lands in: the one Region it has been
+    /// addressed through where it has been addressed through exactly one, and
+    /// [`UNSCOPED_REGION`] otherwise.
+    ///
+    /// ONE reading, so the admission check an unscoped write passes
+    /// ([`Self::can_store_database_unscoped`]) and the map that write lands in
+    /// ([`Self::databases_in_any_region_mut`]) are asked about the SAME Region: a check that
+    /// counted another Region's databases would admit a write into a map that is already full,
+    /// which is the per-catalog ceiling bypassed rather than enforced.
+    fn unscoped_region(&self) -> String {
+        match self.databases.keys().next() {
             Some(region) if self.databases.len() == 1 => region.clone(),
             _ => UNSCOPED_REGION.to_string(),
-        };
-        self.databases_in_mut(&region)
+        }
     }
 
     /// The databases stored in `region` ordered by folded name — the deterministic order
@@ -254,9 +292,11 @@ impl Catalog {
         self.databases_in(region).len() < MAX_DATABASES_PER_CATALOG
     }
 
-    /// The same question for an unscoped write ([`Self::databases_in_any_region_mut`]).
+    /// The same question for an unscoped write, asked about the Region that write lands in
+    /// ([`Self::unscoped_region`], which [`Self::databases_in_any_region_mut`] resolves the
+    /// same way) rather than about a Region it would not touch.
     pub fn can_store_database_unscoped(&self) -> bool {
-        self.can_store_database(UNSCOPED_REGION)
+        self.can_store_database(&self.unscoped_region())
     }
 
     /// Whether this catalog can hold another connection, i.e. is below

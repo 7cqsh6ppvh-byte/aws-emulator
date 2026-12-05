@@ -4707,7 +4707,9 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // `Content-Range` carries PART of the object, which HTTP answers with 206, while a
         // retrieval one operation INITIATED is the 202 its documentation states. A
         // timestamp header the model binds in the `date-time` format is re-rendered in it.
-        // An output that binds nothing to the body answers with no body at all.
+        // An output that binds nothing to the body answers with no body at all, and describes
+        // no media type unless the operation is a HEAD, whose answer carries the header
+        // fields of the matching GET.
         let served = without_unbound_body(
             with_date_time_timestamp_headers(with_accepted_status(
                 with_partial_content_status(with_second_resolution_timestamps(

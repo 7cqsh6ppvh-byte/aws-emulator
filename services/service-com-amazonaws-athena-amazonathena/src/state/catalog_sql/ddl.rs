@@ -161,12 +161,20 @@ const DATABASE_NAME_COLUMN: &str = "database_name";
 /// the database parameters — the same entry `AWSGlue.CreateDatabase` writes, because
 /// `AwsDataCatalog` is that one catalog.
 ///
+/// It is written into the catalog of `region` — the Region the submission that ran the
+/// statement was served in. The Glue Data Catalog is REGIONAL: a database is a record of the
+/// catalog of ONE Region and is reachable through that Region's endpoint
+/// ([`glue_state::Catalog`]), so a statement Athena ran in a Region writes the record Glue's
+/// own reads in that same Region report. Placing it anywhere else leaves a database the
+/// statement reported as created that no client of the account's catalog can see.
+///
 /// `IF NOT EXISTS` over a database that is already there changes NOTHING and succeeds;
 /// without it, an existing database is the metastore's own already-exists refusal and the
 /// stored entry is left exactly as it was.
 pub fn create_database(
     store: &mut glue_state::ComAmazonawsGlueAwsglueState,
     catalog_id: &str,
+    region: &str,
     statement: &statement::DatabaseStatement,
     now: SystemTime,
 ) -> Result<StoredResultSet, Failure> {
@@ -180,7 +188,7 @@ pub fn create_database(
     let catalog_can_hold_another = store
         .catalogs
         .get(catalog_id)
-        .is_none_or(glue_state::Catalog::can_store_database_unscoped);
+        .is_none_or(|catalog| catalog.can_store_database(region));
     if !store.can_store_database() || !catalog_can_hold_another {
         return Err(Failure::emulator(format!(
             "the Data Catalog already holds the maximum of {} databases, so {database} \
@@ -214,7 +222,7 @@ pub fn create_database(
              {database} cannot be registered"
         )));
     };
-    let Some(databases) = catalog.databases_in_any_region_mut() else {
+    let Some(databases) = catalog.databases_in_mut(region) else {
         return Err(Failure::emulator(format!(
             "the Data Catalog {catalog_id} holds databases in the maximum number of Regions, \
              so {database} cannot be registered"
@@ -254,12 +262,13 @@ pub fn drop_database(
         return Err(Failure::database_not_empty(&target.database));
     }
     // Removing the entry removes the tables it owns with it: they are stored inside it,
-    // which is the cascade the catalog's own delete performs.
-    let removed = store.catalogs.get_mut(catalog_id).and_then(|catalog| {
-        catalog
-            .databases_in_any_region_mut()?
-            .remove(&glue_state::fold_name(&target.database))
-    });
+    // which is the cascade the catalog's own delete performs. The record removed is the one
+    // the resolution above found, in the Region's catalog holding it, so the drop and the
+    // read cannot disagree about which database went.
+    let removed = store
+        .catalogs
+        .get_mut(catalog_id)
+        .and_then(|catalog| catalog.remove_database_in_any_region(&target.database));
     Ok(removed
         .into_iter()
         .flat_map(|database| database.tables.into_values())
@@ -343,12 +352,14 @@ pub fn show_databases(
 /// ([`super::served_without_record`]) is there for a statement that defines a table or a
 /// view in it, and what such a statement registers has to be held where every reader of the
 /// catalog finds it — the catalog entry Glue's own reads report — so the record is written
-/// here before the object goes into it. Nothing is materialised for a database the catalog
+/// here before the object goes into it, in the catalog of `region` for the reason
+/// [`create_database`] writes there. Nothing is materialised for a database the catalog
 /// does not serve, nor for one whose record it already holds, and nothing is written past
 /// the bounds the catalog holds its own writes to.
 fn registered_in<'s>(
     store: &'s mut glue_state::ComAmazonawsGlueAwsglueState,
     catalog_id: &str,
+    region: &str,
     database: &str,
     now: SystemTime,
 ) -> Option<&'s mut glue_state::DatabaseEntry> {
@@ -359,7 +370,7 @@ fn registered_in<'s>(
         let catalog_can_hold_another = store
             .catalogs
             .get(catalog_id)
-            .is_none_or(glue_state::Catalog::can_store_database_unscoped);
+            .is_none_or(|catalog| catalog.can_store_database(region));
         if !store.can_store_database() || !catalog_can_hold_another {
             return None;
         }
@@ -370,7 +381,7 @@ fn registered_in<'s>(
         let entry = glue_state::DatabaseEntry::from_input(&input, catalog_id, None, now);
         store
             .catalog_mut_for_create(catalog_id)?
-            .databases_in_any_region_mut()?
+            .databases_in_mut(region)?
             .insert(glue_state::fold_name(database), entry);
     }
     store.database_in_any_region_mut(catalog_id, database)
@@ -404,12 +415,14 @@ fn registered_in<'s>(
 pub fn create_external_table(
     store: &mut glue_state::ComAmazonawsGlueAwsglueState,
     catalog_id: &str,
+    region: &str,
     table: &ExternalTable,
     iceberg: Option<&glue_state::IcebergTableMarker>,
     now: SystemTime,
 ) -> Result<bool, Failure> {
     let store_can_hold_another = store.can_store_table();
-    let Some(database) = registered_in(store, catalog_id, &table.target.database, now) else {
+    let Some(database) = registered_in(store, catalog_id, region, &table.target.database, now)
+    else {
         // The statement is one the Hive DDL engine performs, so a database it cannot
         // resolve is that engine's own semantic error.
         return Err(Failure::hive_database_not_found(&table.target.database));
@@ -788,12 +801,14 @@ const SCHEME_SEPARATOR: &str = "://";
 pub fn create_view(
     store: &mut glue_state::ComAmazonawsGlueAwsglueState,
     catalog_id: &str,
+    region: &str,
     view: &ViewStatement,
     now: SystemTime,
 ) -> Result<StoredResultSet, Failure> {
     let columns = view_columns(store, catalog_id, view)?;
     let store_can_hold_another = store.can_store_table();
-    let Some(database) = registered_in(store, catalog_id, &view.target.database, now) else {
+    let Some(database) = registered_in(store, catalog_id, region, &view.target.database, now)
+    else {
         return Err(Failure::schema_not_found(&view.target));
     };
     match database.tables.get(&view.target.table) {

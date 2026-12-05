@@ -418,6 +418,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::calculation_session_sql(
                         ::std::sync::Arc::clone(&self.engine),
                         &calculation_execution_id,
+                        &region,
                     ),
                 )))
             });

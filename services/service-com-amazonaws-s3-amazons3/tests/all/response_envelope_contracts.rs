@@ -279,8 +279,9 @@ const LOCATION_BUCKET: &str = "location-contract-bucket";
 
 /// The root every `Location` of [`LOCATION_BUCKET`] carries: the bucket as a label of the
 /// host of the endpoint serving the request, which for this harness is the base an emulator
-/// served on no port reports (`smithy_server_runtime::UNSERVED_URL_BASE`). Built through the
-/// crate's one reading of that root ([`super::announced_response_urls::virtual_hosted_root`]).
+/// served on no port reports (`smithy_server_runtime::UNSERVED_URL_BASE`, a NAME, so the bucket
+/// is a label of it). Built through the crate's one reading of that root
+/// ([`super::announced_response_urls::virtual_hosted_root`]).
 fn virtual_hosted_root(bucket: &str) -> String {
     super::announced_response_urls::virtual_hosted_root(
         smithy_server_runtime::UNSERVED_URL_BASE,

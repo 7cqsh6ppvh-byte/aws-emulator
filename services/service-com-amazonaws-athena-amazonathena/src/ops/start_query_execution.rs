@@ -598,6 +598,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that results location. Taken before the record below is built out of them.
         let execution_id = id.clone();
         let resolved_output_location = result_configuration.output_location.clone();
+        // And the Region this submission was signed for, which is the Region whose Data
+        // Catalog a catalog statement the run performs writes: the Data Catalog is regional,
+        // so a database or a table the statement registers is a record of the catalog the
+        // caller's own Glue endpoint in this Region reads. Read off the request HERE, because
+        // the run below carries no request context of its own.
+        let submission_region = crate::state::authorization::region_from_request(ctx.parts());
 
         // Everything that reads or writes the registry happens here, and the lock is
         // released before the engine is asked to run anything: a query running on one
@@ -816,6 +822,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 parameters: &parameters,
                                 access: &access,
                                 now: SystemTime::now(),
+                                region: &submission_region,
                                 scan_cutoff,
                                 output_location: resolved_output_location.as_deref(),
                                 encryption: &encryption,

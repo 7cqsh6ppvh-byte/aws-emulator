@@ -2224,8 +2224,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// resolves anything ([`Self::id_was_issued`]), so a value that is merely IN the printed
     /// form — the `ami-0123456789abcdef0` shape documentation examples and hand-written
     /// probes reach for — is no AMI id at all and is answered `InvalidAMIID.Malformed`
-    /// without being looked up. The ids this service could have issued are the ones its mints
-    /// have reached ([`Self::image_identifier_ceiling`]), which includes every image it still
+    /// without being looked up. The ids this service could have issued are the ones inside its
+    /// mints' runs of the identifier space
+    /// ([`Self::image_identifier_was_never_issued`]), which includes every image it still
     /// holds and every image it has let go of: an AMI that has been deprecated or
     /// deregistered keeps its id, so a question ABOUT that id is still a question the service
     /// can read.
@@ -2239,30 +2240,27 @@ impl ComAmazonawsEc2Amazonec2State {
             && !self.image_identifier_was_never_issued(image_id)
     }
 
-    /// The highest identifier this store's mints have REACHED, counting the AMI mint's own run
-    /// of the identifier space beside the counter every other kind of resource is numbered
-    /// from.
+    /// The top of the AMI mint's own RUN of the identifier space: the end of the block it last
+    /// allotted from, or `0` for a store that has allotted none.
     ///
     /// An AMI is allotted an identifier of its own ([`Self::mint_image_id`]) rather than the
-    /// next value of [`Self::next_id`]'s counter, so an AMI's identifier sits ABOVE that
-    /// counter: what this service may have issued is everything at or below the higher of the
-    /// two, which is what the readings of an AMI id ask about
-    /// ([`Self::image_identifier_was_never_issued`]).
+    /// next value of [`Self::next_id`]'s counter, so an AMI's identifier sits far ABOVE that
+    /// counter — the run starts at [`FIRST_IMAGE_IDENTIFIER`] — and the two runs are what the
+    /// readings of an AMI id ask about ([`Self::image_identifier_was_never_issued`]).
     ///
-    /// The AMI run reaches the END of the block it last allotted from
+    /// The run reaches the END of the block it last allotted from
     /// ([`IMAGE_IDENTIFIER_SPACING`]): the mint takes one identifier per block, so every value
     /// of a block it has reached is a value an AMI id of this account could have carried — a
     /// value there that no AMI carries is an image that is not there rather than an id this
     /// service cannot read, which is the conservative direction every reader of an id takes
     /// ([`Self::id_was_issued`]).
-    fn image_identifier_ceiling(&self) -> u64 {
-        let block_top = match self.highest_issued_image_identifier() {
+    fn image_identifier_block_top(&self) -> u64 {
+        match self.highest_issued_image_identifier() {
             0 => 0,
             highest => highest
                 .saturating_sub(highest % IMAGE_IDENTIFIER_SPACING)
                 .saturating_add(IMAGE_IDENTIFIER_SPACING - 1),
-        };
-        self.id_counter.max(block_top)
+        }
     }
 
     /// The highest identifier this store has spent on an AMI, or `0` for a store that has
@@ -2321,19 +2319,44 @@ impl ComAmazonawsEc2Amazonec2State {
     /// Whether `id` carries a LONG-form identifier this service has issued to NOTHING — a
     /// value it cannot decode back to any AMI it could ever have held.
     ///
-    /// The AMI reading of [`Self::long_form_id_was_never_issued`], asked against the
-    /// identifiers the AMI mint has reached as well as the counter every other kind is
-    /// numbered from ([`Self::image_identifier_ceiling`]): an AMI draws its identifier from
-    /// its own run of the space, so a value at or below the higher of the two is one this
-    /// service could have issued and is looked up, while one above it was issued to nothing at
-    /// all and is no AMI id, however well the printed form reads.
+    /// The AMI reading of [`Self::long_form_id_was_never_issued`], asked against the RUNS of
+    /// the identifier space this store's mints cover: the counter every other kind of resource
+    /// is numbered from, which climbs from one ([`Self::next_id`]), and the AMI mint's own run,
+    /// which starts at [`FIRST_IMAGE_IDENTIFIER`] and reaches the top of the block it last
+    /// allotted from ([`Self::image_identifier_block_top`]). An identifier inside either run is
+    /// one this service could have issued, so it is looked up and a readable id the account can
+    /// see no image for is reported absent. One OUTSIDE both — above the AMI run's top, or in
+    /// the gap between the counter and the first identifier the AMI mint ever allots — was
+    /// issued to nothing at all and is no AMI id, however well the printed form reads: the
+    /// `ami-0123456789abcdef0` shape documentation examples reach for sits above the run, and a
+    /// hand-written value whose leading digits are zeros sits in that gap, and neither names an
+    /// AMI this service could ever have held.
+    ///
+    /// An id the store HOLDS an image under, holds a recycled image under, or REMEMBERS having
+    /// spent on an AMI is one it issued whatever the runs look like now, so those are read
+    /// first: a store seeded with an image of a chosen id answers about that image rather than
+    /// about where its identifier sits.
     ///
     /// The SHORT form carries no identifier to decode, and neither does a value outside the
-    /// printed long form, so this answers `false` for both: it adds the decode clause to an id
-    /// reader rather than replacing that reader's own question about the printed form.
+    /// printed long form or the all-zero identifier, so this answers `false` for each: it adds
+    /// the decode clause to an id reader rather than replacing that reader's own question about
+    /// the printed form.
     pub fn image_identifier_was_never_issued(&self, id: &str) -> bool {
-        long_form_identifier(id)
-            .is_some_and(|identifier| identifier > u128::from(self.image_identifier_ceiling()))
+        if self.images.contains_key(id) || self.images_in_recycle_bin.contains_key(id) {
+            return false;
+        }
+        let Some(identifier) = long_form_identifier(id) else {
+            return false;
+        };
+        if u64::try_from(identifier)
+            .is_ok_and(|spent| self.issued_image_identifiers.contains(&spent))
+        {
+            return false;
+        }
+        let counted = identifier <= u128::from(self.id_counter);
+        let minted = identifier >= u128::from(FIRST_IMAGE_IDENTIFIER)
+            && identifier <= u128::from(self.image_identifier_block_top());
+        !counted && !minted
     }
 
     /// Whether `image_id` is a long-form id whose identifier names a resource this service
