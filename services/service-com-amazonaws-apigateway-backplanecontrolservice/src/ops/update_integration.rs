@@ -171,6 +171,13 @@ use crate::state::{
     PatchFailure, PatchOpKind, MAX_COLLECTION_ENTRIES, MAX_STRING_CHARS,
 };
 
+/// Whether the integration `entry` is of a type that carries the connection members at
+/// all; the rule itself is [`super::put_integration::carries_connection_members`], which
+/// every path that writes an integration reads the same way.
+fn entry_carries_connection_members(entry: &GetIntegrationOutput) -> bool {
+    super::put_integration::carries_connection_members(entry.r#type.as_deref().unwrap_or_default())
+}
+
 // The `path` values `UpdateIntegration` accepts are the ones `apply_patch` below has an
 // arm for: one per updateable member of the `Integration` shape, the `tlsConfig`
 // sub-member included.
@@ -219,11 +226,21 @@ fn apply_patch(entry: &mut GetIntegrationOutput, patch: &Patch) -> Result<(), Pa
         "integrationTarget" => {
             patch_optional_string(&mut entry.integration_target, patch, MAX_STRING_CHARS)
         }
+        // The connection members belong to an integration whose type describes a network
+        // hop to the endpoint; on one whose type describes none they are not members of
+        // the record at all, so a well-formed patch naming either is applied to nothing
+        // and the integration keeps the view its type has
+        // ([`super::put_integration::carries_connection_members`]). The POINTER is still
+        // read: one reaching INTO the member names no member of any integration.
+        "connectionId" | "connectionType" if !entry_carries_connection_members(entry) => {
+            patch.require_single_valued()
+        }
         "connectionId" => patch_optional_string(&mut entry.connection_id, patch, MAX_STRING_CHARS),
         // A patch `value` is a bare string on the wire, so an enum-typed member's value
-        // set is checked here rather than by the boundary validator. `connectionType` is
-        // one the service always fills in ("The default value is INTERNET"), so like the
-        // other service-filled members it is set from its value set and never cleared.
+        // set is checked here rather than by the boundary validator. On a record that
+        // carries the member the service always reports one for it ("The default value is
+        // INTERNET"), so like the other service-filled members it is set from its value
+        // set and never cleared.
         "connectionType" => {
             if matches!(patch.op, PatchOpKind::Add | PatchOpKind::Replace) {
                 patch.require_single_valued()?;

@@ -397,11 +397,21 @@ async fn an_imported_integration_reports_the_connection_type_its_definition_decl
 async fn an_integration_set_up_by_a_call_that_names_no_connection_type_reports_the_documented_default()
 {
     // The contrast to the import: `connectionType`'s "The default value is INTERNET" is
-    // documented on the member a `PutIntegration` carries, so the call fills it in.
+    // documented on the member a `PutIntegration` carries, so the call fills it in — for
+    // an integration whose type describes a network hop to the endpoint. The type that
+    // describes none carries no connection member at all, which the sibling
+    // `mock_integration_connection_members` suite tables.
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "integration-connection-default").await;
     let resource = resource_with_a_method(&gateway, &api, &root, "pets", "GET", json!({})).await;
-    let created = put_integration(&gateway, &api, &resource, "GET", json!({ "type": "MOCK" })).await;
+    let created = put_integration(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        json!({ "type": "HTTP", "httpMethod": "GET", "uri": "https://example.com/pets" }),
+    )
+    .await;
     assert_eq!(
         created.body["connectionType"].as_str(),
         Some(DEFAULT_CONNECTION_TYPE),

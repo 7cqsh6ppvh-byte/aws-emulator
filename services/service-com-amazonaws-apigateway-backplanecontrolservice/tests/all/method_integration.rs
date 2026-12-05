@@ -178,6 +178,9 @@ async fn an_integration_put_on_a_method_is_persisted_and_read_back_member_for_me
     // expected body carries `"cacheNamespace": null` where the service fills the member
     // in from the resource id, which the loop substitutes, and every row carries the
     // `responseTransferMode` the service reports on an integration that asked for none.
+    // The `MOCK` rows carry NO connection member: that type reaches no endpoint, so the
+    // service describes no connection for it (the sibling
+    // `mock_integration_connection_members` suite tables that rule on its own).
     let cases: Vec<(&str, &str, &str, Value, Value)> = vec![
         (
             "a mock integration with nothing else set",
@@ -186,7 +189,6 @@ async fn an_integration_put_on_a_method_is_persisted_and_read_back_member_for_me
             json!({ "type": "MOCK" }),
             json!({
                 "type": "MOCK",
-                "connectionType": DEFAULT_CONNECTION_TYPE,
                 "responseTransferMode": DEFAULT_RESPONSE_TRANSFER_MODE,
                 "passthroughBehavior": DEFAULT_PASSTHROUGH_BEHAVIOR,
                 "timeoutInMillis": DEFAULT_TIMEOUT_IN_MILLIS,
@@ -206,7 +208,6 @@ async fn an_integration_put_on_a_method_is_persisted_and_read_back_member_for_me
             }),
             json!({
                 "type": "MOCK",
-                "connectionType": DEFAULT_CONNECTION_TYPE,
                 "responseTransferMode": DEFAULT_RESPONSE_TRANSFER_MODE,
                 "requestTemplates": { "application/json": "{\"statusCode\": 200}" },
                 "passthroughBehavior": "NEVER",

@@ -75,7 +75,10 @@ fn seed_request() -> Value {
 }
 
 /// `UpdateIntegration` for `verb` on `resource` of `api`.
-async fn update_integration(
+///
+/// `pub(crate)` so the sibling `mock_integration_connection_members` suite patches an
+/// integration through this one wrapper rather than keeping a second copy of the call.
+pub(crate) async fn update_integration(
     gateway: &Gateway,
     api: &str,
     resource: &str,

@@ -20,7 +20,7 @@
 //! tables beside this one.
 //!
 //! Rows differ along what the rule generalises over: the FORM of the rejected value (empty,
-//! a space, a quote, a percent escape, non-ASCII), the spelling and length of the key it
+//! a quote, a percent escape, non-ASCII), the spelling and length of the key it
 //! was set under, how many well-formed variables ride beside it, and WHICH call carried it
 //! — `CreateStage`, the stage `CreateDeployment` creates, a `/variables/{name}` patch, and a
 //! canary's `stageVariableOverrides` on either create.
@@ -86,11 +86,6 @@ fn rejected_rows() -> Vec<Row<'static>> {
             "blank",
         ),
         (
-            "a space in the value",
-            json!({ "greeting": "hello world" }),
-            "greeting",
-        ),
-        (
             "a quote in the value",
             json!({ "table": "pets", "quoted": "it's" }),
             "quoted",
@@ -109,7 +104,10 @@ fn rejected_rows() -> Vec<Row<'static>> {
 }
 
 /// `CreateStage` for `stage_name` over `deployment`, with `extra` merged into the request.
-async fn create_stage(
+///
+/// `pub(crate)` so the sibling `stage_variable_space_bearing_values` suite, which tables
+/// the values the service DOES store, creates a stage the same way.
+pub(crate) async fn create_stage(
     gateway: &Gateway,
     api: &str,
     stage_name: &str,
@@ -128,7 +126,10 @@ async fn create_stage(
 }
 
 /// A fresh API carrying one deployment every row stages over.
-async fn api_with_a_deployment(gateway: &Gateway, name: &str) -> (String, String) {
+///
+/// `pub(crate)` for the reason [`create_stage`] is: the sibling
+/// `stage_variable_space_bearing_values` suite stands its API up the same way.
+pub(crate) async fn api_with_a_deployment(gateway: &Gateway, name: &str) -> (String, String) {
     let (api, _root) = create_api(gateway, name).await;
     let deployment = create_deployment(
         gateway,
@@ -297,19 +298,24 @@ async fn a_value_inside_the_set_is_stored_and_a_never_set_key_is_absent() {
     let gateway = Gateway::new();
     let (api, deployment) = api_with_a_deployment(&gateway, "variable-value-control").await;
 
-    // The positive control of the same rule: a value inside the set the member publishes —
-    // "the values must match [A-Za-z0-9-._~:/?#&=,]+" (`smithy_query(query="doc",
-    // shape="CreateStageRequest", member="variables")`) — is stored under its key and read
+    // The positive control of the same rule: a value inside the set the service stores a
+    // value from — the punctuation the member documents, "the values must match
+    // [A-Za-z0-9-._~:/?#&=,]+" (`smithy_query(query="doc",
+    // shape="CreateStageRequest", member="variables")`), plus the SPACE the refusal above
+    // names first among the symbols a value may carry — is stored under its key and read
     // back, and a key no request ever set has no entry at all.
     let rows: Vec<(&str, &str, &str)> = vec![
         ("a plain value", "presentVar", "hello"),
         ("every punctuation mark the value set admits", "opaque", "v1-._~:/?#&=,9"),
+        ("a space in the value", "greeting", "hello world"),
+        ("several spaces in a sentence of a value", "notice", "out of service until noon"),
         (
             "an ARN as the value",
             "lambdaArn",
             "arn:aws:lambda:us-east-1:000000000000:function:f",
         ),
         ("a single-character value", "s", "a"),
+        ("a single space as the whole value", "gap", " "),
     ];
 
     for (index, (case, key, value)) in rows.iter().enumerate() {

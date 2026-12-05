@@ -52,32 +52,57 @@ use crate::stage_lifecycle::{create_deployment, get_stage};
 use crate::stage_request_validation::create_model;
 use crate::stage_variable_value_refusal::invalid_stage_variable_value;
 
-/// The sentence a stage variable whose NAME is outside the set the member publishes is
-/// refused with, written out here rather than imported from the implementation: a test that
-/// asserts the handler's own constant passes for whatever wording the handler happens to
-/// carry, so the text is pinned literally and a change to it has to be made here too.
+/// The sentence a stage variable whose NAME is outside the character set a name is
+/// spelled from is refused with, written out here rather than imported from the
+/// implementation: a test that asserts the handler's own constant passes for whatever
+/// wording the handler happens to carry, so the FIXED text is pinned literally (the double
+/// space after the period is API Gateway's own) and only the variable part, the rejected
+/// name, is taken from the row's own request.
 ///
-/// Source: the rule the member's own documentation states — "Variable names can have
-/// alphanumeric and underscore characters, and the values must match
-/// `[A-Za-z0-9-._~:/?#&=,]+`" (`smithy_query(query="doc", shape="CreateStageRequest",
+/// Source: the sentence API Gateway serves for that condition, which asks for the "word
+/// characters" the member's documentation spells out as "alphanumeric and underscore
+/// characters" (`smithy_query(query="doc", shape="CreateStageRequest",
 /// member="variables")`).
-const INVALID_STAGE_VARIABLE_NAME: &str = "Variable names can have alphanumeric and underscore \
-                                           characters, and the values must match \
-                                           [A-Za-z0-9-._~:/?#&=,]+";
+fn invalid_stage_variable_name(name: &str) -> String {
+    format!("Invalid stage variable name: {name}.  Please use names with only word characters.")
+}
+
+/// The sentence a stage variable name past the published length bound is refused with,
+/// written out here for the reason [`invalid_stage_variable_name`] gives: the key is the
+/// request's, the sentence and the bound are the service's own fixed text (with the two
+/// spaces before "The maximum").
+fn stage_variable_name_too_long(key: &str) -> String {
+    format!("The stage variable key '{key}' is too long.  The maximum length is 64.")
+}
+
+/// A stage variable name AT the published length bound: 64 characters, which the service
+/// stores. Spelled as eight runs of eight so the count is readable; the test asserts it.
+const NAME_AT_THE_LENGTH_BOUND: &str = concat!(
+    "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk",
+);
+
+/// The same name one character PAST that bound, which the service refuses.
+const NAME_PAST_THE_LENGTH_BOUND: &str = concat!(
+    "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk", "kkkkkkkk",
+    "k",
+);
 
 /// Which half of a stage variable a row breaks, and so which refusal it earns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Broken {
     /// Both halves are inside their sets, so the variable is stored.
     Neither,
-    /// The NAME is outside its set, which earns the member's rule sentence.
+    /// The NAME is outside the character set a name is spelled from, which earns the
+    /// word-character sentence.
     Name,
+    /// The NAME is past the published length bound, which earns the too-long sentence.
+    NameLength,
     /// The VALUE is outside its set, which earns the key-naming value refusal.
     Value,
 }
 
 /// The sentence a PRIVATE api's deployment is refused with while it carries no resource
-/// policy, written out here for the reason [`INVALID_STAGE_VARIABLE_NAME`] gives.
+/// policy, written out here for the reason [`invalid_stage_variable_name`] gives.
 const PRIVATE_API_WITHOUT_RESOURCE_POLICY: &str =
     "Private REST API doesn't have a resource policy attached to it";
 
@@ -794,12 +819,16 @@ async fn a_stage_variable_is_drawn_from_the_sets_the_member_publishes() {
 
     // The member's own documentation: "Variable names can have alphanumeric and underscore
     // characters, and the values must match [A-Za-z0-9-._~:/?#&=,]+"
-    // (`smithy_query(query="doc", shape="CreateStageRequest", member="variables")`). Each
-    // published pattern is a `+`, so neither half may be empty. Rows span every punctuation
-    // mark the VALUE set admits, a name spelled with underscores and digits, and the ways
-    // either half falls outside its set; which HALF a row breaks decides the sentence it
-    // earns — a NAME outside its set earns the member's own rule sentence, a VALUE outside
-    // its set earns the refusal that names the map key it was set under.
+    // (`smithy_query(query="doc", shape="CreateStageRequest", member="variables")`), and the
+    // VALUE set the service enforces also admits the SPACE its own value refusal names
+    // first among the symbols a value may carry. Each published pattern is a `+`, so
+    // neither half may be empty, and a NAME is bounded in length by the 64 the service
+    // states in its own refusal of a longer one. Rows span every punctuation mark the VALUE
+    // set admits, a name spelled with underscores and digits, a name at the length bound
+    // and one past it, and the ways either half falls outside its rule; WHICH rule a row
+    // breaks decides the sentence it earns — a name outside its character set earns the
+    // word-character sentence, one past the bound the too-long sentence, and a value
+    // outside its set the refusal that names the map key it was set under.
     type Row<'a> = (&'a str, &'a str, &'a str, Broken);
     let rows: Vec<Row<'_>> = vec![
         ("a plain name and value", "backend", "beta", Broken::Neither),
@@ -823,14 +852,36 @@ async fn a_stage_variable_is_drawn_from_the_sets_the_member_publishes() {
         ),
         ("a single-character name and value", "s", "a", Broken::Neither),
         ("an empty value", "emptyVar", "", Broken::Value),
-        ("a space in the value", "greeting", "hello world", Broken::Value),
+        ("a space in the value", "greeting", "hello world", Broken::Neither),
         ("a quote in the value", "quoted", "it's", Broken::Value),
         ("a percent escape in the value", "escaped", "a%20b", Broken::Value),
         ("a non-ASCII value", "city", "münchen", Broken::Value),
         ("a hyphen in the name", "stage-name", "prod", Broken::Name),
         ("a dot in the name", "stage.name", "prod", Broken::Name),
         ("an empty name", "", "prod", Broken::Name),
+        (
+            "a name at the published length bound",
+            NAME_AT_THE_LENGTH_BOUND,
+            "prod",
+            Broken::Neither,
+        ),
+        (
+            "a name one past the published length bound",
+            NAME_PAST_THE_LENGTH_BOUND,
+            "prod",
+            Broken::NameLength,
+        ),
     ];
+    assert_eq!(
+        (
+            NAME_AT_THE_LENGTH_BOUND.chars().count(),
+            NAME_PAST_THE_LENGTH_BOUND.chars().count()
+        ),
+        (64, 65),
+        "case the length rows: expected a name at the bound and one past it, got {} and {}",
+        NAME_AT_THE_LENGTH_BOUND.chars().count(),
+        NAME_PAST_THE_LENGTH_BOUND.chars().count()
+    );
     let staged = create_stage(&gateway, &api, "patched", &deployment, &json!({})).await;
     assert_eq!(
         staged.status, 201,
@@ -841,7 +892,8 @@ async fn a_stage_variable_is_drawn_from_the_sets_the_member_publishes() {
         let stage = format!("v{index}");
         let expected_message = match broken {
             Broken::Neither => None,
-            Broken::Name => Some(INVALID_STAGE_VARIABLE_NAME.to_string()),
+            Broken::Name => Some(invalid_stage_variable_name(name)),
+            Broken::NameLength => Some(stage_variable_name_too_long(name)),
             Broken::Value => Some(invalid_stage_variable_value(name)),
         };
         let answer = create_stage(

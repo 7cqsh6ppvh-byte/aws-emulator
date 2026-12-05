@@ -2,9 +2,9 @@
 
 //! @op PutIntegration
 //! IMPLEMENTED: stores the `Integration` of a stored `Method`, completed with the values
-//! the service fills in (`connectionType`, `cacheNamespace`, `timeoutInMillis`,
-//! `passthroughBehavior`), so a later `GetIntegration`/`GetMethod` surfaces it. Answers
-//! from the stored record.
+//! the service fills in (`cacheNamespace`, `timeoutInMillis`, `passthroughBehavior`, and
+//! the `connectionType` of an integration whose type describes a network hop), so a later
+//! `GetIntegration`/`GetMethod` surfaces it. Answers from the stored record.
 //!
 //! ## Shape of an operation
 //!
@@ -294,8 +294,31 @@ pub fn integration_method_key(http_method: &str) -> String {
 }
 
 /// The `connectionType` an integration carries when the request sets none:
-/// `connectionType` documents "The default value is INTERNET".
+/// `connectionType` documents "The default value is INTERNET". It is the value of a
+/// connection the integration actually makes, so it belongs to the integration types that
+/// carry the connection members at all ([`carries_connection_members`]).
 pub const DEFAULT_CONNECTION_TYPE: &str = "INTERNET";
+
+/// Whether an integration of `integration_type` carries the CONNECTION members —
+/// `connectionType` and `connectionId` — at all.
+///
+/// Both members describe ONE thing: the network hop to the integration endpoint.
+/// `connectionType` is "the type of the network connection to the integration endpoint"
+/// (INTERNET "for connections through the public routable internet" or VPC_LINK "for
+/// private connections between API Gateway and a network load balancer in a VPC") and
+/// `connectionId` is "the ID of the VpcLink used for the integration". An integration of
+/// the type that invokes no backend ([`MOCK_INTEGRATION_TYPE`], "for testing without
+/// actually invoking the backend") names no endpoint to connect to — neither a `uri` nor
+/// an integration method — so there is no connection to describe: the service neither
+/// fills those members in nor reports them for one, and the rules that couple them
+/// constrain nothing on such a record.
+///
+/// Read by every path that writes an integration ([`complete_integration`], the patch) and
+/// by the check they share ([`validate_integration`]), so one record's connection members
+/// are decided by its type in one place.
+pub fn carries_connection_members(integration_type: &str) -> bool {
+    integration_type != MOCK_INTEGRATION_TYPE
+}
 
 /// The `credentials` value that asks for the CALLER's own identity to be passed through
 /// rather than for a role to be assumed: `Integration$credentials` documents it as "to
@@ -344,6 +367,13 @@ pub const DEFAULT_RESPONSE_TRANSFER_MODE: &str = "BUFFERED";
 pub fn complete_integration(integration: &mut GetIntegrationOutput) {
     if integration.response_transfer_mode.is_none() {
         integration.response_transfer_mode = Some(DEFAULT_RESPONSE_TRANSFER_MODE.to_string());
+    }
+    // The mirror image of filling a member in: an integration whose type describes no
+    // network hop carries NEITHER connection member, whatever a request set
+    // ([`carries_connection_members`]), so no reader of the record reports one.
+    if !carries_connection_members(integration.r#type.as_deref().unwrap_or_default()) {
+        integration.connection_type = None;
+        integration.connection_id = None;
     }
 }
 
@@ -569,6 +599,10 @@ fn integration_of(
             .as_deref()
             .map(integration_method_key),
         uri: input.uri.as_deref().map(|uri| uri.trim().to_string()),
+        // "The default value is INTERNET" is documented on the member this request
+        // carries, so the call fills it in — for an integration whose type HAS a
+        // connection to describe; the completion below drops both connection members from
+        // one whose type has none ([`carries_connection_members`]).
         connection_type: Some(
             input
                 .connection_type
@@ -632,15 +666,20 @@ pub fn validate_integration(
         .as_deref()
         .unwrap_or(DEFAULT_CONNECTION_TYPE);
     let private = connection_type == VPC_LINK_CONNECTION_TYPE;
-    match (&integration.connection_id, private) {
-        (None, true) => return Err(missing_vpc_link_connection_id()),
-        (Some(_), false) => {
-            return Err(format!(
-                "connectionId may be specified only when connectionType is \
-                 {VPC_LINK_CONNECTION_TYPE}, got connectionType {connection_type}"
-            ))
+    // The two connection members constrain each other only on a record that carries them:
+    // an integration whose type makes no network hop has neither, so neither rule applies
+    // to it ([`carries_connection_members`]).
+    if carries_connection_members(integration_type) {
+        match (&integration.connection_id, private) {
+            (None, true) => return Err(missing_vpc_link_connection_id()),
+            (Some(_), false) => {
+                return Err(format!(
+                    "connectionId may be specified only when connectionType is \
+                     {VPC_LINK_CONNECTION_TYPE}, got connectionType {connection_type}"
+                ))
+            }
+            _ => {}
         }
-        _ => {}
     }
 
     match integration.http_method.as_deref() {
