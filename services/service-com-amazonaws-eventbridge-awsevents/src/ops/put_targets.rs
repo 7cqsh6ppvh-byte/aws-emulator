@@ -328,14 +328,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(crate::scaffolded::Scaffolded::validation(violation));
         }
+        // The ROLE each target hands EventBridge to be invoked AS: a target of a
+        // class EventBridge reaches by making an API call, and a target naming a
+        // resource outside this account, are both reached only as "the IAM role to be
+        // used for this target when the rule is triggered" (`Target$RoleArn`), so an
+        // entry naming none is an INCOMPLETE request
+        // (`crate::state::request_validation`). It is judged before whether the
+        // resource the target names is reachable at all, because what the caller has
+        // to repair is the member it left out rather than the access it asked for.
+        if let Some(violation) = input
+            .targets
+            .iter()
+            .find_map(crate::state::request_validation::target_role_violation)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(violation));
+        }
         // Whose ACCOUNT each target's resource belongs to: a rule reaches ONE
         // destination of another account, that account's own event bus ("set that
         // account's event bus as a target of the rules in your account"), and every
-        // other resource of another account is that account's to invoke — so such a
-        // target is refused for the access it asks for, before the members the target
-        // carries are judged (`crate::state::target_account`). Reported in the
-        // request's own order, and as a WHOLE: nothing of a refused request is
-        // installed.
+        // other resource of another account is that account's to invoke — so a
+        // complete request naming such a target is refused for the access it asks
+        // for, before the rest of the members the target carries are judged
+        // (`crate::state::target_account`). Reported in the request's own order, and
+        // as a WHOLE: nothing of a refused request is installed.
         if let Some(message) = input
             .targets
             .iter()
@@ -346,12 +361,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        // What each target asks for BESIDE the form of its ARNs: the role
-        // EventBridge has to assume to invoke a target of its kind at all, the
-        // parameters the target's own kind of resource can only be delivered to
-        // with (the message group of a FIFO queue), the service its dead-letter
-        // destination belongs to, and the JSON paths it reshapes its input with
-        // (`crate::state::request_validation`). Each is a
+        // What each target asks for BESIDE the form of its ARNs and the role it
+        // hands over: the parameters the target's own kind of resource can only be
+        // delivered to with (the message group of a FIFO queue), the service its
+        // dead-letter destination belongs to, and the JSON paths it reshapes its
+        // input with (`crate::state::request_validation`). Each is a
         // property of one target and none of them is modelled, so the request is
         // refused in its own order and as a WHOLE: a rule carrying a target
         // EventBridge could never invoke would report back a healthy rule that

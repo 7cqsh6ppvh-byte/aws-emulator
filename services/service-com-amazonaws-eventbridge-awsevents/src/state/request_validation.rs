@@ -231,6 +231,12 @@ pub fn reserved_tag_key_removal_violation(keys: &[String]) -> Option<String> {
 /// This is the per-target counterpart of [`super::target_arn_violation`], which
 /// checks the FORM of each ARN-valued member and runs first: a value that is no
 /// ARN is reported as such rather than as a resource of the wrong service.
+///
+/// The role requirement ([`target_role_violation`]) is stated first here and is
+/// also asked on its own, ahead of the verdict on WHICH resources of another
+/// account a rule may be wired to at all: a target that names another account and
+/// no role is an incomplete request whichever resource it names
+/// (`crate::ops::put_targets` owns that order).
 pub fn target_violation(target: &Target) -> Option<String> {
     target_role_violation(target)
         .or_else(|| target_parameters_violation(target))
@@ -781,19 +787,27 @@ fn missing_parameter_block(target: &Target) -> Option<&'static str> {
 /// under a resource-based policy or under a role the delivery assumes when one is
 /// given ([`crate::ops::put_events`]'s own reading of the same sentence).
 ///
-/// WHOSE ACCOUNT the target's resource belongs to is a different question, settled
-/// before this one: the only destination of another account a rule reaches is that
-/// account's event bus, and a target naming any other resource of it is refused for
-/// the access it asks for ([`super::target_account::cross_account_denial`], the one
-/// place that answers whose account an ARN names). A bus target already needs a role
-/// by its class, whichever account it belongs to, so nothing about the account is
-/// read here.
-fn target_role_violation(target: &Target) -> Option<String> {
+/// WHOSE ACCOUNT the target's resource belongs to makes the role required too, and
+/// that is a requirement on the REQUEST rather than a verdict on the access it asks
+/// for: EventBridge invokes the resources "that you own" under the permissions the
+/// account gave it, so a target naming a resource OUTSIDE the rule's own account is
+/// reached only by assuming "the IAM role to be used for this target when the rule
+/// is triggered" (`Target$RoleArn`) — "you must specify a `RoleArn` with proper
+/// permissions in the `Target` structure" (`Target`). Such a target carrying no role
+/// names nothing to assume whatever class it belongs to, so the incomplete request
+/// is refused here, BEFORE whether that resource is reachable at all is decided
+/// ([`super::target_account::cross_account_denial`]): a caller that repairs its
+/// request by naming a role has to be able to read which member is missing.
+///
+/// Whose account an ARN names is answered in the one place that holds it
+/// ([`super::target_account::names_another_account`]).
+pub fn target_role_violation(target: &Target) -> Option<String> {
     if target.role_arn.is_some() {
         return None;
     }
-    invoked_under_a_named_role(&target.arn)
-        .then(|| format!("RoleArn is required for target {}.", target.arn))
+    let needs_a_role = invoked_under_a_named_role(&target.arn)
+        || super::target_account::names_another_account(&target.arn);
+    needs_a_role.then(|| format!("RoleArn is required for target {}.", target.arn))
 }
 
 /// The target classes EventBridge invokes under the role the target names: the
