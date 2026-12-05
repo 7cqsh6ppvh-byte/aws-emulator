@@ -35,13 +35,16 @@
 //!   the attested value; a submission that names none allocates the whole
 //!   value to the contract's single eligible investment account, and is
 //!   refused when several are eligible.
-//! * idempotency. A `clientToken` a previous submission used answers with THAT
-//!   attestation and submits nothing further; the same token presented with a
-//!   different submission is the modeled 409.
-//! * the attestation window and the investment's caps. An outcome can be
-//!   attested only inside its recorded window, and the value an investment's
-//!   restrictions cap it at counts what has already been disbursed against it
-//!   and what the attestations still on their way to a disbursement claim.
+//! * idempotency. A `clientToken` a previous submission used against the same
+//!   contract answers with THAT attestation and submits nothing further; the
+//!   same token presented with a different submission is the modeled 409.
+//! * the attestation window and the ceilings the contract records. An outcome
+//!   can be attested only inside its recorded window; the value an
+//!   investment's restrictions cap it at counts what has already been disbursed
+//!   against it and what the attestations still on their way to a disbursement
+//!   claim; and the ceiling the contract records on the investment SUMMARY is
+//!   counted the same way over every investment the summary is the parent of,
+//!   "inclusive of all outcomes combined under the summary".
 //!
 //! The attestation is stored `PENDING_C_LEVEL_APPROVAL`: "the executive
 //! receives a click-to-accept email to confirm the attestation", so what the
@@ -321,16 +324,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // The investment being attested, under the summary that is its parent.
-        let investment = state
+        // The investment being attested, and the summary that is its parent.
+        // The summary record is kept rather than just the investment: the
+        // ceiling the contract records on it covers every investment under it,
+        // so the submission is weighed against all of them. Cloned for the same
+        // reason the contract is — the store is written further down.
+        let summary = state
             .contractual_investment_summary(&input.contract_arn, &input.investment_summary_id)
+            .cloned()
             .ok_or_else(|| {
                 resource_not_found(
                     "investment summary",
                     &input.investment_summary_id,
                     crate::state::INVESTMENT_SUMMARY_RESOURCE_TYPE,
                 )
-            })?
+            })?;
+        let investment = summary
             .investment(&input.investment_id)
             .cloned()
             .ok_or_else(|| {
@@ -385,14 +394,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "If you retry a request that completed successfully using the same
         // client token and parameters, the retry completes without performing
-        // any further actions": the token names the submission it first made,
-        // so a replay answers with that attestation. Decided BEFORE the window
-        // and the investment's caps are weighed, so a safe retry is never
-        // refused by the very attestation it already made.
+        // any further actions": the token names the submission it first made
+        // against THIS contract, so a replay answers with that attestation.
+        // Decided BEFORE the window and the investment's caps are weighed, so a
+        // safe retry is never refused by the very attestation it already made.
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(held) = state.attestation_of_client_token(token) {
-                let same_submission = held.contract_arn == input.contract_arn
-                    && held.investment_summary_id == input.investment_summary_id
+            if let Some(held) = state.attestation_of_client_token(&input.contract_arn, token) {
+                let same_submission = held.investment_summary_id == input.investment_summary_id
                     && held.investment_id == input.investment_id
                     && held.currency_code == investment.currency_code
                     && held.attested_value_minor == attested_value_minor
@@ -440,25 +448,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.investment_id,
                 ),
             );
-            let available_minor = cap_minor.saturating_sub(claimed_minor).max(0);
-            if attested_value_minor > available_minor {
-                return Err(
-                    CreateContractualInvestmentAttestationErrorModeled::ConflictException(
-                        ConflictException {
-                            message: format!(
-                                "The attested value of {} exceeds the {} still available under \
-                                 the {} cap on investment {} for this attestation window.",
-                                money_text(&investment.currency_code, attested_value_minor),
-                                money_text(&investment.currency_code, available_minor),
-                                money_text(&investment.currency_code, cap_minor),
-                                investment.investment_id
-                            ),
-                            resource_id: investment.investment_id.clone(),
-                            resource_type: crate::state::INVESTMENT_RESOURCE_TYPE.to_string(),
-                        },
-                    )
-                    .into(),
-                );
+            if let Some(refusal) = cap_refusal(
+                &investment.currency_code,
+                attested_value_minor,
+                cap_minor,
+                claimed_minor,
+                &format!(
+                    "investment {} for this attestation window",
+                    investment.investment_id
+                ),
+                &investment.investment_id,
+                crate::state::INVESTMENT_RESOURCE_TYPE,
+            ) {
+                return Err(refusal);
+            }
+        }
+
+        // "The maximum monetary value that can be disbursed against the
+        // investment summary, inclusive of all outcomes combined under the
+        // summary." The ceiling the contract records on the SUMMARY is measured
+        // the way an investment's own cap is, but over every investment the
+        // summary is the parent of: what has already been disbursed against
+        // each of them, plus what the summary's attestations still on their way
+        // to a disbursement claim. So the outcomes of one summary cannot each
+        // fit under a ceiling that only some of them together do. A ceiling
+        // denominated in another currency than the attested investment states
+        // no rate to convert one into the other, so it bounds nothing this
+        // investment claims.
+        if let Some(ceiling) = summary
+            .max_allowed_disbursement
+            .as_ref()
+            .filter(|ceiling| ceiling.currency_code == investment.currency_code)
+        {
+            let claimed_minor = summary
+                .disbursed_value_minor(&ceiling.currency_code, now)
+                .saturating_add(state.summary_attested_value_claimed_minor(
+                    &input.contract_arn,
+                    &input.investment_summary_id,
+                    &ceiling.currency_code,
+                ));
+            if let Some(refusal) = cap_refusal(
+                &ceiling.currency_code,
+                attested_value_minor,
+                ceiling.value_minor,
+                claimed_minor,
+                &format!("investment summary {}", summary.investment_summary_id),
+                &summary.investment_summary_id,
+                crate::state::INVESTMENT_SUMMARY_RESOURCE_TYPE,
+            ) {
+                return Err(refusal);
             }
         }
 
@@ -707,6 +745,46 @@ fn readable_amount(
             ),
         )
     })
+}
+
+/// The modeled 409 `ConflictException` for a submission that does not fit under
+/// a ceiling the contract records, or `None` when it fits.
+///
+/// Both ceilings a submission is weighed against — the attested investment's
+/// own restriction cap and the one its investment summary records — are
+/// measured the same way: the value already disbursed and the value the
+/// attestations still on their way to a disbursement claim
+/// (`claimed_minor` together) leave what is left of `cap_minor`, and a claim
+/// past that room is refused naming the resource it is capped by. `capped`
+/// states that resource in the message as the cap itself is stated, and
+/// `resource_id`/`resource_type` name it in the error's own members.
+fn cap_refusal(
+    currency_code: &str,
+    attested_value_minor: i64,
+    cap_minor: i64,
+    claimed_minor: i64,
+    capped: &str,
+    resource_id: &str,
+    resource_type: &str,
+) -> Option<CreateContractualInvestmentAttestationError> {
+    let available_minor = cap_minor.saturating_sub(claimed_minor).max(0);
+    if attested_value_minor <= available_minor {
+        return None;
+    }
+    Some(
+        CreateContractualInvestmentAttestationErrorModeled::ConflictException(ConflictException {
+            message: format!(
+                "The attested value of {} exceeds the {} still available under the {} cap on \
+                 {capped}.",
+                money_text(currency_code, attested_value_minor),
+                money_text(currency_code, available_minor),
+                money_text(currency_code, cap_minor)
+            ),
+            resource_id: resource_id.to_string(),
+            resource_type: resource_type.to_string(),
+        })
+        .into(),
+    )
 }
 
 /// An amount in minor units as the refusal messages state it: the currency code

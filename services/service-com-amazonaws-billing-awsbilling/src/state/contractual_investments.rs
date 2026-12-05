@@ -372,6 +372,41 @@ impl ContractualInvestmentSummary {
             .iter()
             .find(|investment| investment.investment_id == investment_id)
     }
+
+    /// The value, in minor units of `currency_code`, that the contract records
+    /// as already disbursed against the investments of this summary, as of
+    /// `now`.
+    ///
+    /// The ceiling a summary carries is "inclusive of all outcomes combined
+    /// under the summary", so every investment the summary is the parent of
+    /// counts towards it, not only the one a submission attests: an
+    /// outcome-based investment counts the value its terms record as disbursed,
+    /// and a milestone-based one — which Amazon Web Services disburses "on a
+    /// schedule" of its own rather than on an attestation — counts its whole
+    /// value once the date the contract schedules it for has passed. Only the
+    /// investments denominated in `currency_code` count: this service records
+    /// no rate between currencies, so a value held in another one cannot be
+    /// weighed against a ceiling in this one.
+    pub fn disbursed_value_minor(&self, currency_code: &str, now: SystemTime) -> i64 {
+        self.investments
+            .iter()
+            .filter(|investment| investment.currency_code == currency_code)
+            .map(|investment| match &investment.terms {
+                ContractualInvestmentTerms::OutcomeBased(terms) => terms.disbursed_value_minor,
+                ContractualInvestmentTerms::MilestoneBased(terms) => {
+                    if terms.disbursed_at <= now {
+                        terms.investment_value_minor
+                    } else {
+                        0
+                    }
+                }
+            })
+            // Folded with a saturating add for the same reason
+            // [`ComAmazonawsBillingAwsbillingState::attested_value_claimed_minor`]
+            // is: the terms are the contract's own values, so their sum must
+            // not be able to overflow the scale they are held on.
+            .fold(0_i64, i64::saturating_add)
+    }
 }
 
 /// The executive who authorized an attestation, as the request's
@@ -711,19 +746,23 @@ impl ComAmazonawsBillingAwsbillingState {
     }
 
     /// The attestation a previous call recorded under the `clientToken`
-    /// `client_token`, or `None` when no call has used that token.
+    /// `client_token` against the contract `contract_arn`, or `None` when no
+    /// call has used that token against that contract.
     ///
-    /// The token identifies ONE submission wherever it was sent, so the lookup
-    /// is over every attestation this store holds rather than one contract's:
-    /// a token replayed against another contract names the submission it first
-    /// made, not a second one. Bounded by
-    /// [`ContractualInvestmentAttestation::MAX_RESIDENT`].
+    /// A `clientToken` names a submission of the contract it was presented for,
+    /// so the lookup is over THAT contract's attestations — the contiguous key
+    /// range [`Self::investment_attestations_of`] reads, the way every other
+    /// accessor of this store resolves an identifier the request supplies. A
+    /// contract's ARN names the account whose contract it is, so a token read
+    /// across contracts would answer a request addressed to one contract with
+    /// another's record.
     pub fn attestation_of_client_token(
         &self,
+        contract_arn: &str,
         client_token: &str,
     ) -> Option<&ContractualInvestmentAttestation> {
-        self.investment_attestations
-            .values()
+        self.investment_attestations_of(contract_arn)
+            .map(|(_, attestation)| attestation)
             .find(|attestation| attestation.client_token.as_deref() == Some(client_token))
     }
 
@@ -743,13 +782,56 @@ impl ComAmazonawsBillingAwsbillingState {
         investment_summary_id: &str,
         investment_id: &str,
     ) -> i64 {
+        self.claimed_value_minor(contract_arn, investment_summary_id, |attestation| {
+            attestation.investment_id == investment_id
+        })
+    }
+
+    /// The value, in minor units of `currency_code`, that the attestations this
+    /// store holds still claim against the summary `investment_summary_id` of
+    /// the contract `contract_arn`, taken over every investment the summary is
+    /// the parent of.
+    ///
+    /// What an investment's own cap is measured against
+    /// ([`Self::attested_value_claimed_minor`]), widened to the summary: the
+    /// ceiling a summary carries is "inclusive of all outcomes combined under
+    /// the summary", so the claims of all its investments are summed together.
+    /// Only the attestations denominated in `currency_code` count, for the same
+    /// reason [`ContractualInvestmentSummary::disbursed_value_minor`] counts
+    /// only those investments.
+    pub fn summary_attested_value_claimed_minor(
+        &self,
+        contract_arn: &str,
+        investment_summary_id: &str,
+        currency_code: &str,
+    ) -> i64 {
+        self.claimed_value_minor(contract_arn, investment_summary_id, |attestation| {
+            attestation.currency_code == currency_code
+        })
+    }
+
+    /// The value, in minor units, that the attestations of the summary
+    /// `investment_summary_id` under the contract `contract_arn` that `keep`
+    /// admits still claim — the one accumulation both ceilings a submission is
+    /// weighed against are measured from.
+    ///
+    /// A rejected or cancelled attestation claims nothing — its value was never
+    /// awarded — and a disbursed one is already counted by the recorded
+    /// disbursed value of its investment, so the sum covers the attestations
+    /// still on their way to a disbursement.
+    fn claimed_value_minor(
+        &self,
+        contract_arn: &str,
+        investment_summary_id: &str,
+        keep: impl Fn(&ContractualInvestmentAttestation) -> bool,
+    ) -> i64 {
         self.investment_attestations_of(contract_arn)
             .map(|(_, attestation)| attestation)
             .filter(|attestation| {
                 attestation.investment_summary_id == investment_summary_id
-                    && attestation.investment_id == investment_id
                     && attestation.claims_value()
                     && attestation.status != ATTESTATION_STATUS_DISBURSED
+                    && keep(attestation)
             })
             .map(|attestation| attestation.attested_value_minor)
             // Folded with a saturating add: the values are the callers' own, so

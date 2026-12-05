@@ -41,10 +41,10 @@ use service_com_amazonaws_billing_awsbilling::ops::types::{
 use service_com_amazonaws_billing_awsbilling::state::{
     amount as amount_text, caller_account_id, contract_arn, ContractualInvestment,
     ContractualInvestmentAttestation, ContractualInvestmentSummary, ContractualInvestmentTerms,
-    InvestmentMultiplierTerm, MilestoneBasedTerms, MultiplierKind, OutcomeBasedTerms,
-    PrivatePricingContract, ATTESTATION_STATUS_PENDING_C_LEVEL_APPROVAL,
-    CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED, INVESTMENT_TYPE_MILESTONE_BASED,
-    INVESTMENT_TYPE_OUTCOME_BASED,
+    InvestmentDisbursementCeiling, InvestmentMultiplierTerm, MilestoneBasedTerms, MultiplierKind,
+    OutcomeBasedTerms, PrivatePricingContract, ATTESTATION_STATUS_PENDING_C_LEVEL_APPROVAL,
+    CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED, INVESTMENT_SUMMARY_RESOURCE_TYPE,
+    INVESTMENT_TYPE_MILESTONE_BASED, INVESTMENT_TYPE_OUTCOME_BASED,
 };
 use service_com_amazonaws_billing_awsbilling::{ComAmazonawsBillingAwsbillingState, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
@@ -222,14 +222,7 @@ fn outcome_investment(
 /// A milestone-based investment: one Amazon Web Services disburses on the
 /// contract's schedule, so no caller attests it.
 fn milestone_investment(investment_id: &str) -> ContractualInvestment {
-    ContractualInvestment {
-        investment_id: investment_id.to_string(),
-        currency_code: "USD".to_string(),
-        terms: ContractualInvestmentTerms::MilestoneBased(MilestoneBasedTerms {
-            investment_value_minor: 500_000,
-            disbursed_at: at_secs(1_767_225_600),
-        }),
-    }
+    scheduled_investment(investment_id, 500_000, at_secs(1_767_225_600))
 }
 
 /// A multiplier of `value_minor` hundredths for the attestation input unit
@@ -242,12 +235,62 @@ fn multiplier(unit: &str, kind: MultiplierKind, value_minor: i64) -> InvestmentM
     }
 }
 
+/// An outcome-based investment denominated in `currency_code`, with the caps
+/// the case needs and `disbursed_value_minor` already disbursed against it.
+fn outcome_investment_in(
+    currency_code: &str,
+    investment_id: &str,
+    restriction_caps_minor: Vec<i64>,
+    disbursed_value_minor: i64,
+) -> ContractualInvestment {
+    ContractualInvestment {
+        currency_code: currency_code.to_string(),
+        ..outcome_investment(
+            investment_id,
+            Vec::new(),
+            restriction_caps_minor,
+            disbursed_value_minor,
+            open_window(),
+        )
+    }
+}
+
+/// A milestone-based investment of `value_minor` that the contract schedules
+/// for `disbursed_at` — a value Amazon Web Services disburses itself, with no
+/// attestation.
+fn scheduled_investment(
+    investment_id: &str,
+    value_minor: i64,
+    disbursed_at: SystemTime,
+) -> ContractualInvestment {
+    ContractualInvestment {
+        investment_id: investment_id.to_string(),
+        currency_code: "USD".to_string(),
+        terms: ContractualInvestmentTerms::MilestoneBased(MilestoneBasedTerms {
+            investment_value_minor: value_minor,
+            disbursed_at,
+        }),
+    }
+}
+
 /// Record the contract and the investment summary that holds `investments`,
 /// asserting both stores took them.
 fn seed(
     engine: &Arc<engine::InMemoryEngine>,
     contract: &PrivatePricingContract,
     investments: Vec<ContractualInvestment>,
+) {
+    seed_with_ceiling(engine, contract, investments, None);
+}
+
+/// The same, for a summary the contract records a maximum allowed investment
+/// disbursement value on: `ceiling` is its currency and its value in minor
+/// units, and `None` is a summary the contract states no ceiling for.
+fn seed_with_ceiling(
+    engine: &Arc<engine::InMemoryEngine>,
+    contract: &PrivatePricingContract,
+    investments: Vec<ContractualInvestment>,
+    ceiling: Option<(&str, i64)>,
 ) {
     let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
     let mut state = state.lock();
@@ -266,7 +309,12 @@ fn seed(
             // assertion here is about the summary's own type; its own read
             // (`ListContractualInvestmentSummaries`) covers that.
             investment_type: INVESTMENT_TYPE_OUTCOME_BASED.to_string(),
-            max_allowed_disbursement: None,
+            max_allowed_disbursement: ceiling.map(|(currency_code, value_minor)| {
+                InvestmentDisbursementCeiling {
+                    currency_code: currency_code.to_string(),
+                    value_minor,
+                }
+            }),
             investments,
         }),
         "the store must take the investment summary of {:?}",
@@ -764,6 +812,49 @@ async fn a_safe_retry_with_the_same_client_token_submits_nothing_further() {
         "case \"no client token, again\": expected the tokenized submission and both untokenized \
          ones, got {held:?}"
     );
+
+    // A token names the submission it made against the contract it was
+    // presented for: the same token against ANOTHER contract of the account is
+    // its own submission, answered with its own attestation, and the first
+    // contract's store is left as it was.
+    let case = "the same token against another contract";
+    let elsewhere = recorded_contract("ppa-pricing-2027", &[INVESTMENT_ACCOUNT], &[]);
+    seed(
+        &engine,
+        &elsewhere,
+        vec![outcome_investment(
+            "outcome-idempotent",
+            Vec::new(),
+            Vec::new(),
+            0,
+            open_window(),
+        )],
+    );
+    let mut there = request.clone();
+    there["contractArn"] = json!(elsewhere.arn);
+    let other = submitted(&router, case, &there).await;
+    assert_ne!(
+        other, first,
+        "case {case:?}: a token presented against another contract must not answer with the \
+         attestation of the first, got {other:?}"
+    );
+    let held_there = stored(&engine, &elsewhere.arn);
+    assert_eq!(
+        held_there
+            .iter()
+            .map(|attestation| attestation.attestation_id.as_str())
+            .collect::<Vec<&str>>(),
+        vec![other.as_str()],
+        "case {case:?}: expected the other contract to hold just its own submission, \
+         got {held_there:?}"
+    );
+    assert_eq!(
+        stored(&engine, &contract.arn).len(),
+        3,
+        "case {case:?}: a submission against another contract stores nothing under this one, \
+         got {:?}",
+        stored(&engine, &contract.arn)
+    );
 }
 
 #[tokio::test]
@@ -1109,4 +1200,232 @@ async fn the_recorded_window_and_the_investments_cap_bound_what_can_be_attested(
         INVESTMENT_TYPE_OUTCOME_BASED, INVESTMENT_TYPE_MILESTONE_BASED,
         "the two modelled investment types are distinct values"
     );
+}
+
+/// The ceiling every case below records on the investment summary: 1000.00 USD,
+/// "the maximum monetary value that can be disbursed against the investment
+/// summary, inclusive of all outcomes combined under the summary" (the modelled
+/// `InvestmentSummary$maxAllowedInvestmentDisbursementValue`).
+const SUMMARY_CEILING_MINOR: i64 = 100_000;
+
+/// The attested value form of an amount, from minor units: the modelled
+/// `AttestationValue$attestationAmount`, valid for an investment with no
+/// multiplier.
+fn attested_amount(value_minor: i64) -> Value {
+    json!({ "attestationAmount": money(&amount_text(value_minor)) })
+}
+
+#[tokio::test]
+async fn claims_against_one_outcome_consume_the_summary_ceiling_for_its_siblings() {
+    let (router, engine) = emulator();
+    let contract = recorded_contract(CONTRACT_ID, &[INVESTMENT_ACCOUNT], &[]);
+    // Two outcomes under one summary, neither carrying a restriction cap of its
+    // own: what bounds them is the ceiling the contract records on the summary,
+    // taken over both together.
+    seed_with_ceiling(
+        &engine,
+        &contract,
+        vec![
+            outcome_investment_in("USD", "outcome-first", Vec::new(), 0),
+            outcome_investment_in("USD", "outcome-second", Vec::new(), 0),
+        ],
+        Some(("USD", SUMMARY_CEILING_MINOR)),
+    );
+
+    let case = "the first outcome of the summary, well under the ceiling";
+    submitted(
+        &router,
+        case,
+        &submission("outcome-first", attested_amount(90_000), None),
+    )
+    .await;
+
+    // The sibling outcome sees only what the first one left: 1000.00 capped,
+    // less the 900.00 the first submission claims.
+    let case = "a sibling outcome past what the first one left";
+    let (status, body) =
+        submit(&router, &submission("outcome-second", attested_amount(90_000), None)).await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (409, "ConflictException"),
+        "case {case:?}: expected the summary ceiling to refuse it, got {status} {body}"
+    );
+    assert_eq!(
+        (
+            body["resourceId"].as_str(),
+            body["resourceType"].as_str()
+        ),
+        (Some(SUMMARY_ID), Some(INVESTMENT_SUMMARY_RESOURCE_TYPE)),
+        "case {case:?}: expected the conflict to name the capped summary, got {body}"
+    );
+    let message = body["message"].as_str().unwrap_or_default().to_string();
+    assert!(
+        message.contains(&format!("USD {}", amount_text(10_000)))
+            && message.contains(SUMMARY_ID),
+        "case {case:?}: expected the refusal to state the USD 100.00 the summary still allows and \
+         to name it, got {message:?}"
+    );
+
+    // Exactly the room the summary leaves is attestable on the sibling, and
+    // nothing beyond it.
+    let case = "a sibling outcome for exactly the room the summary leaves";
+    submitted(
+        &router,
+        case,
+        &submission("outcome-second", attested_amount(10_000), None),
+    )
+    .await;
+    let (status, body) =
+        submit(&router, &submission("outcome-second", attested_amount(1), None)).await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (409, "ConflictException"),
+        "case {case:?}: expected a full summary to admit nothing further, got {status} {body}"
+    );
+
+    let held = stored(&engine, &contract.arn);
+    assert_eq!(
+        (
+            held.len(),
+            held.iter()
+                .map(|attestation| attestation.attested_value_minor)
+                .sum::<i64>()
+        ),
+        (2, SUMMARY_CEILING_MINOR),
+        "case {case:?}: expected the two accepted submissions to fill the summary ceiling and \
+         neither refused one to be stored, got {held:?}"
+    );
+}
+
+#[tokio::test]
+async fn what_the_summary_ceiling_counts_is_every_investment_under_it() {
+    // One row per fact that takes room under the summary's ceiling, each giving
+    // the room an attestation of `attested` is left with. The rows differ along
+    // what the ceiling generalises over: which investment of the summary the
+    // value sits on, whether the contract disburses it on a schedule instead of
+    // on an attestation, whether that schedule has come due, the currency it is
+    // denominated in, and whether the investment's own restriction cap is the
+    // tighter of the two.
+    let now = SystemTime::now();
+    let a_month = Duration::from_secs(30 * 24 * 60 * 60);
+    let rows: Vec<(&str, Vec<ContractualInvestment>, &str, i64, &str)> = vec![
+        (
+            "two outcomes with no restriction cap of their own",
+            vec![
+                outcome_investment_in("USD", "outcome-open", Vec::new(), 0),
+                outcome_investment_in("USD", "outcome-sibling", Vec::new(), 0),
+            ],
+            "outcome-open",
+            SUMMARY_CEILING_MINOR,
+            SUMMARY_ID,
+        ),
+        (
+            "value already disbursed against a sibling outcome",
+            vec![
+                outcome_investment_in("USD", "outcome-open", Vec::new(), 0),
+                outcome_investment_in("USD", "outcome-disbursed", Vec::new(), 60_000),
+            ],
+            "outcome-open",
+            40_000,
+            SUMMARY_ID,
+        ),
+        (
+            "a milestone investment the contract has already disbursed",
+            vec![
+                outcome_investment_in("USD", "outcome-open", Vec::new(), 0),
+                scheduled_investment("milestone-paid", 50_000, now - a_month),
+            ],
+            "outcome-open",
+            50_000,
+            SUMMARY_ID,
+        ),
+        (
+            "a milestone investment the contract has not disbursed yet",
+            vec![
+                outcome_investment_in("USD", "outcome-open", Vec::new(), 0),
+                scheduled_investment("milestone-scheduled", 50_000, now + a_month),
+            ],
+            "outcome-open",
+            SUMMARY_CEILING_MINOR,
+            SUMMARY_ID,
+        ),
+        (
+            "an investment of the summary denominated in another currency",
+            vec![
+                outcome_investment_in("USD", "outcome-open", Vec::new(), 0),
+                outcome_investment_in("EUR", "outcome-euro", Vec::new(), 60_000),
+            ],
+            "outcome-open",
+            SUMMARY_CEILING_MINOR,
+            SUMMARY_ID,
+        ),
+        (
+            "the attested investment's own restriction cap, tighter than the summary's",
+            vec![outcome_investment_in(
+                "USD",
+                "outcome-capped",
+                vec![30_000],
+                0,
+            )],
+            "outcome-capped",
+            30_000,
+            "outcome-capped",
+        ),
+    ];
+
+    for (case, investments, attested, room_minor, capped) in rows {
+        let (router, engine) = emulator();
+        let contract = recorded_contract(CONTRACT_ID, &[INVESTMENT_ACCOUNT], &[]);
+        seed_with_ceiling(
+            &engine,
+            &contract,
+            investments,
+            Some(("USD", SUMMARY_CEILING_MINOR)),
+        );
+
+        // One minor unit past the room the recorded ceilings leave.
+        let (status, body) = submit(
+            &router,
+            &submission(attested, attested_amount(room_minor + 1), None),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (409, "ConflictException"),
+            "case {case:?}: expected a claim past the {} still available to be refused, \
+             got {status} {body}",
+            amount_text(room_minor)
+        );
+        assert_eq!(
+            body["resourceId"].as_str(),
+            Some(capped),
+            "case {case:?}: expected the conflict to name the resource the claim is capped by, \
+             got {body}"
+        );
+        let held = stored(&engine, &contract.arn);
+        assert!(
+            held.is_empty(),
+            "case {case:?}: a refused submission stores no attestation, got {held:?}"
+        );
+
+        // Exactly that room is still attestable.
+        submitted(
+            &router,
+            case,
+            &submission(attested, attested_amount(room_minor), None),
+        )
+        .await;
+        let held = stored(&engine, &contract.arn);
+        assert_eq!(
+            held.len(),
+            1,
+            "case {case:?}: expected the submission for exactly the room left to be stored, \
+             got {held:?}"
+        );
+        assert_eq!(
+            held[0].attested_value_minor, room_minor,
+            "case {case:?}: expected the stored attestation to claim the whole room left, \
+             got {held:?}"
+        );
+    }
 }
