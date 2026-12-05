@@ -16,10 +16,13 @@
 //! ([`DataQualityResultEntry`]): the two carry disjoint members — a published result has the
 //! `Dimensions` and `EvaluationContext` its publish is `@required` to carry and no run, while a
 //! run's result has the run, the ruleset and the data source that run evaluated — so each
-//! family is read back through its own surface rather than one being reported as the other with
-//! invented members. Both draw their ids from the same mint
+//! family keeps its own record rather than one being stored as the other with invented
+//! members. Both draw their ids from the same mint
 //! ([`new_data_quality_result_id`]), so an id addresses at most one result of this account
-//! whichever family it belongs to.
+//! whichever family it belongs to, and the reads that address a result by that id alone serve
+//! either family ([`super::data_quality_result_reads`] is where that one namespace is read).
+//! The V2 reads stay narrower: they report the `Dimensions` identifying where an evaluation
+//! ran, which a result this service's own run produced carries none of.
 //!
 //! A publish is IDEMPOTENT over its `ClientToken` (`@idempotencyToken`): the token stands for
 //! one publish, so a repeat carrying it is answered with the id the first one minted and

@@ -2,9 +2,11 @@
 
 //! @op ListDataQualityResults
 //!
-//! Reports the data quality results this account holds
-//! ([`crate::state::ComAmazonawsGlueAwsglueState::data_quality_results`]), the records a
-//! finished ruleset evaluation run published and `GetDataQualityResult` reads back: one
+//! Reports the data quality results this account holds — "all data quality execution results
+//! for your account" — which is its whole result namespace
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::all_data_quality_results`]): the records a
+//! finished ruleset evaluation run published AND the ones a client published from wherever its
+//! evaluation ran, both read back by `GetDataQualityResult` under the same ids. One
 //! `MaxResults`-sized page at a time, newest result first, with a `NextToken` that resumes
 //! the walk, narrowed to the results every member of the `Filter` admits. Reporting only —
 //! the one write is materialising the statuses the CLOCK had already made due
@@ -208,10 +210,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_due_data_quality_ruleset_evaluation_runs(now);
 
         // Each admitted result is paired with its ordering key ONCE, so neither the sort nor
-        // the cursor comparison below rebuilds a key per probe.
-        let mut ordered: Vec<(String, &crate::state::DataQualityResultEntry)> = store
-            .data_quality_results
-            .iter()
+        // the cursor comparison below rebuilds a key per probe. The walk is over the whole
+        // result namespace of this account — the results its own runs produced and the ones a
+        // client published ([`crate::state::ComAmazonawsGlueAwsglueState::all_data_quality_results`]).
+        let mut ordered: Vec<(String, crate::state::StoredDataQualityResult<'_>)> = store
+            .all_data_quality_results()
             .filter(|result| {
                 // A request naming no criteria narrows nothing, so every result this account
                 // holds is listed, and which results criteria admit is the store's own

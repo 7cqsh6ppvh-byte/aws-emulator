@@ -19,6 +19,8 @@
 
 use super::*;
 
+use crate::ops::types::DataQualityResult;
+
 /// Ceiling on the data quality results this account keeps.
 ///
 /// This emulator's own capacity, NOT an AWS quota, for the reason every other ceiling here
@@ -296,6 +298,48 @@ impl DataQualityResultEntry {
             rules: self.rules.clone(),
         }
         .score()
+    }
+
+    /// This result as a read of it reports one (`DataQualityResult`): every member the
+    /// single-result read and the batch read serve, read off what the run that produced it
+    /// evaluated.
+    ///
+    /// ONE projection, shared by `GetDataQualityResult` and `BatchGetDataQualityResult`, whose
+    /// response shapes carry the same members — so no addressing mode can report a result
+    /// differently from another. The `Score` is the only member derived rather than stored
+    /// ([`Self::score`]), which is what keeps it from disagreeing with the per-rule answers
+    /// beside it.
+    ///
+    /// `JobName`, `JobRunId` and `EvaluationContext` are the members of a result a JOB
+    /// produced: a result this service holds came out of a ruleset EVALUATION RUN
+    /// ([`DataQualityRulesetEvaluationRunEntry::settle`] is what mints one), which names no job,
+    /// no job run and no Glue Studio node, so none of them is reported rather than being filled
+    /// with a job this result never came out of. `ProfileId` is the profile the run measured
+    /// alongside this result, where its evaluation measured anything at all. This evaluation
+    /// computes no analyzer, observation or aggregated metric, so it reports none, and the
+    /// evaluation configs are the resource `CreateDataQualityEvaluationConfig` writes, which
+    /// this emulator does not serve yet — so no run of it was started by one and neither member
+    /// a configured run would report carries anything.
+    pub fn to_data_quality_result(&self) -> DataQualityResult {
+        DataQualityResult {
+            result_id: Some(self.id.clone()),
+            ruleset_evaluation_run_id: Some(self.ruleset_evaluation_run_id.clone()),
+            ruleset_name: Some(self.ruleset_name.clone()),
+            data_source: Some(reported_data_source(&self.data_source)),
+            started_on: Some(to_date_time(self.started_on)),
+            completed_on: Some(to_date_time(self.completed_on)),
+            rule_results: Some(self.to_rule_results()),
+            score: Some(self.score()),
+            profile_id: self.profile_id.clone(),
+            job_name: None,
+            job_run_id: None,
+            evaluation_context: None,
+            analyzer_results: None,
+            observations: None,
+            aggregated_metrics: None,
+            evaluation_run_mode: None,
+            data_quality_evaluation_config: None,
+        }
     }
 
     /// This result's place in a listing of results, as that listing's continuation token

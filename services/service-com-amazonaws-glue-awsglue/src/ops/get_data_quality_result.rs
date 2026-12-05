@@ -2,18 +2,21 @@
 
 //! @op GetDataQualityResult
 //!
-//! Reports ONE data quality result: what one ruleset's evaluation produced inside the run
-//! that evaluated it ([`crate::state::DataQualityResultEntry`]). A result is minted when the
-//! run that produced it reaches its terminal status, and `ResultId` — the id that run
-//! reports in its `ResultIds` — is the whole address of one: no run id, no ruleset name and
-//! no catalog member, so the namespace is per account.
+//! Reports ONE data quality result of this account's result namespace: either what one
+//! ruleset's evaluation produced inside the run that evaluated it
+//! ([`crate::state::DataQualityResultEntry`]), or what a client published from wherever its
+//! evaluation ran ([`crate::state::PublishedDataQualityResultEntry`]) — `ResultId` is the whole
+//! address of one, with no run id, no ruleset name and no catalog member, so the namespace is
+//! per account and holds both families
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::any_data_quality_result`]).
 //!
-//! Every member served is the one the run recorded: the ruleset the rules came from, the run
-//! and the data source they were evaluated for, the instants that run started and
-//! completed, one `RuleResults` entry per rule of the ruleset carrying whether the data
-//! satisfied it and the metric checking it measured over the rows, and the `Score` those
-//! answers give — "the ratio of rules that passed to the
-//! total number of rules". Nothing is computed here that the run did not evaluate.
+//! Every member served is the one the result's own record carries: for a run's result the
+//! ruleset the rules came from, the run and the data source they were evaluated for, the
+//! instants that run started and completed, one `RuleResults` entry per rule of the ruleset
+//! carrying whether the data satisfied it and the metric checking it measured over the rows,
+//! and the `Score` those answers give — "the ratio of rules that passed to the
+//! total number of rules"; for a published result the evaluation context, score and per-rule
+//! answers its publish carried. Nothing is computed here that was not evaluated.
 //!
 //! Only the status the clock had ALREADY made due is materialised before the lookup
 //! ([`crate::state::ComAmazonawsGlueAwsglueState::settle_due_data_quality_ruleset_evaluation_runs`]),
@@ -234,8 +237,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ResultId` is `@required` with `length 1..255`, and its `@pattern` was applied
         // above, so reaching here the only question is whether this account holds a result
-        // under it.
-        let Some(result) = store.data_quality_result(&input.result_id) else {
+        // under it — in either family of its one result namespace.
+        let Some(result) = store.any_data_quality_result(&input.result_id) else {
             return Err(GetDataQualityResultErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::messages::data_quality_result_not_found(
@@ -247,34 +250,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // ONE projection, shared with the batch read of the same results
+        // ([`crate::state::StoredDataQualityResult::to_data_quality_result`]), whose response
+        // carries the same members: what this read reports and what a batch reports for the
+        // same id cannot differ.
+        let reported = result.to_data_quality_result();
         Ok(GetDataQualityResultOutput {
-            result_id: Some(result.id.clone()),
-            ruleset_evaluation_run_id: Some(result.ruleset_evaluation_run_id.clone()),
-            ruleset_name: Some(result.ruleset_name.clone()),
-            data_source: Some(crate::state::reported_data_source(&result.data_source)),
-            started_on: Some(crate::state::to_date_time(result.started_on)),
-            completed_on: Some(crate::state::to_date_time(result.completed_on)),
-            rule_results: Some(result.to_rule_results()),
-            score: Some(result.score()),
-            // The members a result of a JOB carries are not this result's: it came out of a
-            // ruleset evaluation run, which names no job, no job run and no evaluation
-            // context. The PROFILE is the one the run measured alongside this result, where
-            // its evaluation measured anything at all; this evaluation computes no analyzer,
-            // observation or aggregated metric, so it reports none.
-            job_name: None,
-            job_run_id: None,
-            evaluation_context: None,
-            profile_id: result.profile_id.clone(),
-            analyzer_results: None,
-            observations: None,
-            aggregated_metrics: None,
-            // The run this result came out of named no data quality evaluation config and
-            // ran in no mode of one: the configs are the resource
-            // `CreateDataQualityEvaluationConfig` writes, which this emulator does not serve
-            // yet, so no run of it can have been configured by one and the two members a
-            // configured run would report carry nothing.
-            evaluation_run_mode: None,
-            data_quality_evaluation_config: None,
+            result_id: reported.result_id,
+            ruleset_evaluation_run_id: reported.ruleset_evaluation_run_id,
+            ruleset_name: reported.ruleset_name,
+            data_source: reported.data_source,
+            started_on: reported.started_on,
+            completed_on: reported.completed_on,
+            rule_results: reported.rule_results,
+            score: reported.score,
+            // The members a result of a JOB carries are not this result's, the PROFILE is the
+            // one the run measured alongside it, and nothing of a configured run or of an
+            // analysis this evaluation did not compute is reported — the shared projection is
+            // where each of those readings is stated.
+            job_name: reported.job_name,
+            job_run_id: reported.job_run_id,
+            evaluation_context: reported.evaluation_context,
+            profile_id: reported.profile_id,
+            analyzer_results: reported.analyzer_results,
+            observations: reported.observations,
+            aggregated_metrics: reported.aggregated_metrics,
+            evaluation_run_mode: reported.evaluation_run_mode,
+            data_quality_evaluation_config: reported.data_quality_evaluation_config,
         })
     }
 }
