@@ -266,14 +266,19 @@ async fn a_refused_request_changes_nothing_whichever_refusal_answered_it() {
 // The second rule: a bound this service owns answers after the state gates
 // ---------------------------------------------------------------------------
 
-/// The write operations that enforce a bound of this service's OWN on a member the model
-/// constrains not at all: the create and the update, which carry `PartnerContacts`,
-/// `FileDetails` and the unconstrained `BenefitApplicationDetails` document directly, and
-/// the amendment, which writes those same members through a `FieldPath` and bounds how
+/// The write operations whose rows this table carries, each enforcing a bound of this
+/// service's OWN on a member the model constrains not at all: the create and the update,
+/// which carry `PartnerContacts`, `FileDetails` and the unconstrained
+/// `BenefitApplicationDetails` document directly, and the amendment, which writes those
+/// same members through a `FieldPath` and bounds how
 /// many amendments one request carries (`smithy_query(query="operation",
 /// operation="CreateBenefitApplication,UpdateBenefitApplication,AmendBenefitApplication")`
 /// shows the model puts no constraint on `Contact$Phone`, `FileInput$BusinessUseCase`,
-/// `Document` or `AmendmentList`). Every other writing operation carries no such member.
+/// `Document` or `AmendmentList`). `RecallBenefitApplication` owns two bounds of the same
+/// kind — the model types its `Reason` and `ClientToken` as bare `String`s — and the same
+/// rule is pinned for it in `tests/all/recall_benefit_application.rs`, over the statuses a
+/// recall admits, because the draft at its current revision these rows are aimed at is not
+/// one of them. Every other writing operation carries no such member.
 const OPERATIONS_WITH_A_BOUND_OF_THEIR_OWN: &[&str] = &[
     "AmendBenefitApplication",
     "CreateBenefitApplication",

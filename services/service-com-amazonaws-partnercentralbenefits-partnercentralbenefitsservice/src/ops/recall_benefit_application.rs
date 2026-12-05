@@ -26,7 +26,12 @@
 //! `StatusReason` (so a recalled application always reports why, as an empty reason would
 //! not), [`crate::state::MIN_CLIENT_TOKEN_LEN`] to
 //! [`crate::state::MAX_CLIENT_TOKEN_LEN`] for the token the record keeps — as the modelled
-//! `ValidationException`.
+//! `ValidationException`. Neither bound is one the model states here, so each is this
+//! service's OWN and no refusal the modelled service has: it is answered only after every
+//! refusal the modelled service owns for the request — the catalog lookup and the
+//! entitlement gate, then the `ResourceNotFoundException` for an application the catalog
+//! does not hold and the `ConflictException` a status that admits no recall owns — which is
+//! the order `crate::ops::update_benefit_application` answers the bounds it owns in.
 //!
 //! ## Shape of an operation
 //!
@@ -217,34 +222,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now_millis();
 
-        // The two caller-chosen strings this operation PERSISTS, checked at the door of
-        // the store whose byte accounting cites these bounds. The model types both as a
-        // bare `String` here, so the centralized walk refuses neither: BOTH ends of each
-        // bound are the ones the model gives these values where it states them — 1 to 1000
-        // characters for the reason, from the member it is reported through
-        // (`GetBenefitApplicationOutput$StatusReason` `@length(max: 1000)`) and the sibling
-        // input that writes the same stored member
-        // (`CancelBenefitApplicationInput$Reason`, whose `@pattern("^[\s\S]{1,1000}$")`
-        // admits no empty reason), and `@length(min: 1, max: 64)` on every `ClientToken`
-        // of this service the model constrains. Nothing is written before both pass, so a
-        // refused recall leaves the record exactly as it was.
-        if let Some(clause) = crate::state::length_clause(
-            &input.reason,
-            crate::state::MIN_STATUS_REASON_LEN,
-            crate::state::MAX_STATUS_REASON_LEN,
-        ) {
-            return Err(refused("reason", &clause));
-        }
-        if let Some(client_token) = input.client_token.as_deref() {
-            if let Some(clause) = crate::state::length_clause(
-                client_token,
-                crate::state::MIN_CLIENT_TOKEN_LEN,
-                crate::state::MAX_CLIENT_TOKEN_LEN,
-            ) {
-                return Err(refused("clientToken", &clause));
-            }
-        }
-
         let mut store = state.lock();
 
         // The identity of this REQUEST, which is what the `ClientToken` below is judged
@@ -306,7 +283,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `Reason` is required on this operation and is bounded non-empty above, so a
+        // The two caller-chosen strings this operation PERSISTS, bounded at the door of
+        // the store whose byte accounting cites these bounds. The model types both as a
+        // bare `String` here, so the centralized walk refuses neither: BOTH ends of each
+        // bound are the ones the model gives these values where it states them — 1 to 1000
+        // characters for the reason, from the member it is reported through
+        // (`GetBenefitApplicationOutput$StatusReason` `@length(max: 1000)`) and the sibling
+        // input that writes the same stored member
+        // (`CancelBenefitApplicationInput$Reason`, whose `@pattern("^[\s\S]{1,1000}$")`
+        // admits no empty reason), and `@length(min: 1, max: 64)` on every `ClientToken`
+        // of this service the model constrains. The model states neither bound here, so AWS
+        // refuses such a value on nothing of its own: they judge the CONTENT of this write,
+        // so they are answered HERE — after the application lookup and the status gate
+        // above, and after the catalog and entitlement answers further up, every refusal
+        // the modelled service owns for this request — so a request the modelled service
+        // would answer with one of those still gets that answer. This is the place
+        // `crate::ops::update_benefit_application` answers the bounds it owns, below its
+        // own status and revision gates. Nothing is written before both pass, so a refused
+        // recall leaves the record exactly as it was.
+        if let Some(clause) = crate::state::length_clause(
+            &input.reason,
+            crate::state::MIN_STATUS_REASON_LEN,
+            crate::state::MAX_STATUS_REASON_LEN,
+        ) {
+            return Err(refused("reason", &clause));
+        }
+        if let Some(client_token) = input.client_token.as_deref() {
+            if let Some(clause) = crate::state::length_clause(
+                client_token,
+                crate::state::MIN_CLIENT_TOKEN_LEN,
+                crate::state::MAX_CLIENT_TOKEN_LEN,
+            ) {
+                return Err(refused("clientToken", &clause));
+            }
+        }
+
+        // `Reason` is required on this operation and is bounded non-empty just above, so a
         // recalled application always reports why it was recalled — and that reason
         // replaces whatever explained the status the recall takes it out of.
         application.set_status(

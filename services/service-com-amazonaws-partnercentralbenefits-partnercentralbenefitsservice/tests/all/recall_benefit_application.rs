@@ -19,16 +19,32 @@
 //! catalog the application lives in, which form its `Identifier` is given in, whether a
 //! `ClientToken` is supplied, the shape of the `Reason`, and which status the application
 //! is recalled from.
+//!
+//! The second rule under test, which is the order the two answers above are given in: a
+//! bound this service puts on a member the model constrains NOT AT ALL is the emulator's
+//! own and no refusal the modelled service has, so it is answered only after every refusal
+//! the modelled service owns for that request — the gates on the stored record included,
+//! since the application's STATUS answers the modelled `ConflictException` and the lookup
+//! the modelled `ResourceNotFoundException`. This operation owns two such bounds (the model
+//! types `Reason` and `ClientToken` as bare `String`s here), and their rows span each
+//! bounded member, each end of each bound, the character width of the value, and every
+//! modelled `BenefitApplicationStatus` — recallable ones included, where the gates pass and
+//! the bound itself is what answers, so the table pins a decision and not a constant.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::ops::types::BENEFIT_APPLICATION_STATUS_VALUES;
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
+    MAX_CLIENT_TOKEN_LEN, MAX_STATUS_REASON_LEN, MIN_CLIENT_TOKEN_LEN, MIN_STATUS_REASON_LEN,
     RECALLABLE_STATUSES, SEEDED_CATALOGS, STATUS_ACTION_REQUIRED, STATUS_CANCELED,
-    STATUS_IN_REVIEW, STATUS_PENDING_SUBMISSION,
+    STATUS_IN_REVIEW, STATUS_PENDING_SUBMISSION, VALIDATION_REASON_FIELD,
 };
 
+use crate::application_status_gates::reach;
 use crate::benefit_application_lifecycle::{
     error_code, instant, text, Harness, ACCOUNT, CATALOG, REGION,
+};
+use crate::service_error_rules::{
+    assert_validation_invariants, clause, message_of, one, UNKNOWN_APPLICATION,
 };
 
 /// Which form of the modelled `BenefitApplicationIdentifier`
@@ -594,3 +610,295 @@ async fn recall_is_idempotent_in_its_client_token() {
         "case \"replay after an update\": the refused replay must leave the updated record alone, got {after_update:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A bound this service OWNS answers only once the record's own refusals have passed
+// ---------------------------------------------------------------------------
+
+/// The requirement a value past a length fails, written out here rather than read from the
+/// service's own helper so the sentence itself is under test.
+fn max_length(max: usize) -> String {
+    format!("Member must have length less than or equal to {max}")
+}
+
+/// The requirement a value below a length fails, the other end of that same sentence.
+fn min_length(min: usize) -> String {
+    format!("Member must have length greater than or equal to {min}")
+}
+
+/// The sentence the application lookup refuses with, written out here for the same reason:
+/// the kind that was looked up, then the identifier the REQUEST named it with.
+fn not_found(identifier: &str) -> String {
+    format!("BenefitApplication `{identifier}` not found")
+}
+
+/// The sentence a status that admits no recall refuses with: the record, the status it is
+/// in, and the change that status does not allow.
+fn status_conflict(id: &str, status: &str) -> String {
+    format!("benefit application {id} is {status}, so it cannot be recalled")
+}
+
+/// One recall that breaks a bound this service OWNS and nothing the model constrains.
+struct OwnBound {
+    case: String,
+    /// The `Reason` the request carries.
+    reason: String,
+    /// The `ClientToken` the request carries, if any.
+    token: Option<String>,
+    /// The member path the refusal names once every modelled refusal has passed.
+    member: &'static str,
+    /// The requirement that refusal states.
+    requirement: String,
+}
+
+/// One request per (bounded member, end of that member's bound) pair, each breaking the
+/// bound by exactly one unit and satisfying every modelled constraint — the class the rule
+/// covers for this operation.
+///
+/// `Reason` and `ClientToken` are bare `String`s on this input
+/// (`smithy_query(query="operation",operation="RecallBenefitApplication")`), so every bound
+/// below is this service's own: the reason is bounded by the member it is reported through
+/// and the sibling input that writes the same stored member, the token by the `@length(min:
+/// 1, max: 64)` the model gives every `ClientToken` it constrains. `suffix` keeps the rows
+/// whose token is well formed distinct requests, so no row is read as a retry of another.
+fn requests_breaking_a_bound_the_recall_owns(suffix: &str) -> Vec<OwnBound> {
+    let well_formed = "the partner found an error in the submitted figures";
+    vec![
+        OwnBound {
+            case: "a reason one character past the bound".to_string(),
+            reason: "r".repeat(MAX_STATUS_REASON_LEN + 1),
+            token: Some(format!("tok-own-bound-reason-{suffix}")),
+            member: "reason",
+            requirement: max_length(MAX_STATUS_REASON_LEN),
+        },
+        OwnBound {
+            // The bound counts CHARACTERS, so a multi-byte reason of the same character
+            // count is refused at the same place and no earlier.
+            case: "a multi-byte reason one character past the bound".to_string(),
+            reason: "é".repeat(MAX_STATUS_REASON_LEN + 1),
+            token: None,
+            member: "reason",
+            requirement: max_length(MAX_STATUS_REASON_LEN),
+        },
+        OwnBound {
+            case: "a reason far past the bound".to_string(),
+            reason: "r".repeat(5 * MAX_STATUS_REASON_LEN),
+            token: Some(format!("tok-own-bound-long-reason-{suffix}")),
+            member: "reason",
+            requirement: max_length(MAX_STATUS_REASON_LEN),
+        },
+        OwnBound {
+            case: "an empty reason".to_string(),
+            reason: String::new(),
+            token: Some(format!("tok-own-bound-empty-reason-{suffix}")),
+            member: "reason",
+            requirement: min_length(MIN_STATUS_REASON_LEN),
+        },
+        OwnBound {
+            case: "a client token one character past the bound".to_string(),
+            reason: well_formed.to_string(),
+            token: Some("t".repeat(MAX_CLIENT_TOKEN_LEN + 1)),
+            member: "clientToken",
+            requirement: max_length(MAX_CLIENT_TOKEN_LEN),
+        },
+        OwnBound {
+            case: "an empty client token".to_string(),
+            reason: well_formed.to_string(),
+            token: Some(String::new()),
+            member: "clientToken",
+            requirement: min_length(MIN_CLIENT_TOKEN_LEN),
+        },
+    ]
+}
+
+/// The body one row sends.
+fn own_bound_body(row: &OwnBound, catalog: &str, identifier: &str) -> Value {
+    recall_body(catalog, identifier, &row.reason, row.token.as_deref())
+}
+
+/// Require this service's own refusal: 400 `ValidationException` whose message is the
+/// envelope over the one clause naming the member and the requirement, with the
+/// field-validation reason.
+fn assert_own_bound_refused(case: &str, status: u16, out: &Value, member: &str, requirement: &str) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected 400 from this service's own bound, got {status} with {out:?}"
+    );
+    assert_eq!(
+        error_code(out),
+        "ValidationException",
+        "case {case:?}: expected ValidationException, got {out:?}"
+    );
+    let message = message_of(out)
+        .unwrap_or_else(|| panic!("case {case:?}: the refusal carries no Message: {out:?}"));
+    assert_validation_invariants(case, &message);
+    let expected = one(&clause(member, requirement));
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
+    );
+    assert_eq!(
+        out["Reason"],
+        json!(VALIDATION_REASON_FIELD),
+        "case {case:?}: expected the field-validation reason, got {out:?}"
+    );
+}
+
+/// Require a modelled refusal: the status, the code and the exact sentence.
+async fn assert_modelled_refusal(
+    harness: &Harness,
+    case: &str,
+    body: &Value,
+    expected: (u16, &str, &str),
+) {
+    let (http, out) = harness.call("RecallBenefitApplication", body).await;
+    let (status, code, message) = expected;
+    assert_eq!(
+        http, status,
+        "case {case:?}: expected the modelled {code}'s {status}, got {http} with {out:?}"
+    );
+    assert_eq!(
+        error_code(&out),
+        code,
+        "case {case:?}: expected {code}, got {out:?}"
+    );
+    let served = message_of(&out)
+        .unwrap_or_else(|| panic!("case {case:?}: the refusal carries no Message: {out:?}"));
+    assert_eq!(
+        served, message,
+        "case {case:?}: expected {message:?}, got {served:?}"
+    );
+}
+
+/// The application lookup outranks every bound this operation owns: a recall naming an
+/// identifier that satisfies the modelled pattern and no stored application is answered
+/// with the lookup's own 404 `ResourceNotFoundException` whatever content it carries —
+/// identically to the same request carrying a well-formed reason and token, so the rows pin
+/// an order rather than a constant.
+///
+/// The rows are every (bounded member, end of its bound) pair, crossed with every catalog
+/// this service holds (`SEEDED_CATALOGS`, so the set cannot drift from the store).
+#[tokio::test]
+async fn the_application_lookup_outranks_a_bound_the_recall_owns() {
+    let harness = Harness::new();
+    for catalog in SEEDED_CATALOGS {
+        for row in requests_breaking_a_bound_the_recall_owns(catalog) {
+            let case = format!("{catalog}, {}", row.case);
+            assert_modelled_refusal(
+                &harness,
+                &case,
+                &own_bound_body(&row, catalog, UNKNOWN_APPLICATION),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    &not_found(UNKNOWN_APPLICATION),
+                ),
+            )
+            .await;
+        }
+        // The same request with a well-formed reason and token: the same answer, which is
+        // what makes the rows above a question about the ORDER.
+        let case = format!("{catalog}, a well-formed recall of no application");
+        assert_modelled_refusal(
+            &harness,
+            &case,
+            &recall_body(
+                catalog,
+                UNKNOWN_APPLICATION,
+                "recall the unknown",
+                Some(&format!("tok-own-bound-control-{catalog}")),
+            ),
+            (
+                404,
+                "ResourceNotFoundException",
+                &not_found(UNKNOWN_APPLICATION),
+            ),
+        )
+        .await;
+    }
+}
+
+/// The application's STATUS outranks them too: a recall aimed at a record whose status
+/// admits no recall is answered with that record's 409 `ConflictException` even when the
+/// content it carries breaks a bound this service owns — while the SAME bodies aimed at a
+/// recallable record are answered by the bound itself, and neither refusal changes the
+/// record.
+///
+/// The rows are every modelled `BenefitApplicationStatus`
+/// (`BENEFIT_APPLICATION_STATUS_VALUES`, so the set cannot drift from the model) crossed
+/// with every (bounded member, end of its bound) pair.
+#[tokio::test]
+async fn the_status_gate_outranks_a_bound_the_recall_owns() {
+    let harness = Harness::new();
+    for (index, status) in BENEFIT_APPLICATION_STATUS_VALUES.iter().enumerate() {
+        let seed_case = format!("an application in {status}");
+        let (id, _) = seed(
+            &harness,
+            &seed_case,
+            CATALOG,
+            &format!("tok-own-bound-seed-{index}"),
+        )
+        .await;
+        reach(&harness, &seed_case, CATALOG, &id, status).await;
+        let before = read(&harness, &seed_case, CATALOG, &id).await;
+
+        for row in requests_breaking_a_bound_the_recall_owns(&format!("status-{index}")) {
+            let case = format!("{status}, {}", row.case);
+            let body = own_bound_body(&row, CATALOG, &id);
+            if RECALLABLE_STATUSES.contains(status) {
+                let (http, out) = harness.call("RecallBenefitApplication", &body).await;
+                assert_own_bound_refused(&case, http, &out, row.member, &row.requirement);
+            } else {
+                assert_modelled_refusal(
+                    &harness,
+                    &case,
+                    &body,
+                    (409, "ConflictException", &status_conflict(&id, status)),
+                )
+                .await;
+            }
+        }
+
+        // No refused recall may change the record: every row above was refused, so the
+        // record is still exactly the one the rows were aimed at.
+        let after = read(&harness, &seed_case, CATALOG, &id).await;
+        assert_eq!(
+            after, before,
+            "case {seed_case:?}: a refused recall must change nothing, got {after:?}"
+        );
+
+        // The other side of the status gate, with a well-formed body: a recallable record
+        // is recalled and every other one is refused about its status — so the rows above
+        // differ from this one only in the content they carry.
+        let case = format!("{status}, a well-formed recall");
+        let body = recall_body(
+            CATALOG,
+            &id,
+            "the partner found an error in the submitted figures",
+            Some(&format!("tok-own-bound-well-formed-{index}")),
+        );
+        if RECALLABLE_STATUSES.contains(status) {
+            harness.ok(&case, "RecallBenefitApplication", &body).await;
+            let recalled = read(&harness, &case, CATALOG, &id).await;
+            assert_eq!(
+                recalled["Status"],
+                json!(STATUS_PENDING_SUBMISSION),
+                "case {case:?}: a recallable record must be recalled, got {recalled:?}"
+            );
+        } else {
+            assert_modelled_refusal(
+                &harness,
+                &case,
+                &body,
+                (409, "ConflictException", &status_conflict(&id, status)),
+            )
+            .await;
+            let still = read(&harness, &seed_case, CATALOG, &id).await;
+            assert_eq!(
+                still, before,
+                "case {seed_case:?}: no refused recall may change the record, got {still:?}"
+            );
+        }
+    }
+}
+
