@@ -1197,6 +1197,22 @@ impl ResourceTransition {
         }
     }
 
+    /// The transition that OPENS the update of a resource whose replacement has to DELETE the
+    /// physical resource the stack has before creating the one that replaces it
+    /// ([`super::template::replacement_deletes_first`]).
+    ///
+    /// `StackEvent$PhysicalResourceId` is "the name or unique identifier associated with the
+    /// physical instance of the resource", and the instance this transition is about is the one
+    /// the logical resource still carries: nothing has been created yet, and what happens next
+    /// is that THIS instance is taken down. The records of the create that follows name the
+    /// instance that replaces it.
+    fn opening_on(resource: &StoredResource, replaced: &StoredResource, status: &str) -> Self {
+        Self {
+            physical_resource_id: super::physical_resource_id(replaced),
+            ..Self::starting(resource, status)
+        }
+    }
+
     /// The transition that reports the create of a resource was INITIATED: the second
     /// in-progress event CloudFormation records for it, once the request to create it
     /// has gone to the service that owns it, naming the identifier it is being created
@@ -1245,6 +1261,23 @@ impl ResourceTransition {
         transitions.push(Self::initiated(resource, status));
         if super::detailed_status::reports_configuration_applied(&resource.resource_type) {
             transitions.push(Self::configured(resource, status));
+        }
+    }
+
+    /// Record every TERMINAL transition a resource this walk created owes: the status its
+    /// create reached, and — where the create's records are not the logical resource's last
+    /// word ([`Reporting::closing`]) — the status its own operation closes on.
+    ///
+    /// Appended one at a time for the reason [`Self::record_initiated_and_configured`]
+    /// records.
+    fn record_completed(
+        transitions: &mut Vec<Self>,
+        resource: &StoredResource,
+        reporting: Reporting,
+    ) {
+        transitions.push(Self::finished(resource, reporting.completed, None));
+        if let Some(closing) = reporting.closing {
+            transitions.push(Self::finished(resource, closing, None));
         }
     }
 
@@ -1312,9 +1345,21 @@ impl ResourceTransition {
 /// is what tells a client polling the stack that the resource it had was replaced rather than
 /// created for the first time. The old physical resource's removal is reported separately,
 /// when the update's cleanup takes it down.
+///
+/// A replacement whose owning service cannot hold both resources at once is reported
+/// differently, because what it DOES is different: it deletes the resource the stack has
+/// before it creates the one that replaces it
+/// ([`super::template::replacement_deletes_first`]), so its records are the logical
+/// resource's UPDATE opening on the instance it still has, the delete pair of that instance
+/// ([`take_down_replaced_resource`]), the CREATE pair of the instance that replaces it, and
+/// then the UPDATE this resource closes on ([`Self::closing`]). There is no window in which
+/// both exist, and the events are what say so.
 #[derive(Debug, Clone, Copy)]
 struct Reporting {
-    /// The status the resource's opening and initiated transitions carry.
+    /// The status the resource's LEADING transition carries — the one that reports the
+    /// deployment has reached this resource, before anything is asked of the owning service.
+    opening: &'static str,
+    /// The status the resource's initiated transition carries.
     in_progress: &'static str,
     /// The status it reaches once the owning service has created it.
     completed: &'static str,
@@ -1325,29 +1370,54 @@ struct Reporting {
     action: &'static str,
     /// The reason the opening transition carries, which only a replacement has.
     opening_reason: Option<&'static str>,
+    /// The status the LOGICAL resource's own operation closes on where the create's terminal
+    /// record is not the last one it owes: a replacement reported as the CREATE of the
+    /// instance that replaces the deleted one still closes on the UPDATE that asked for it.
+    /// `None` for a walk whose create's own terminal status is the resource's last word.
+    closing: Option<&'static str>,
 }
 
 impl Reporting {
     /// How a resource of the creating walk is reported: `replacing` is whether the stack
     /// already has this logical resource under an identity this declaration no longer asks
-    /// for, and `express` the deployment mode a create's verb depends on
-    /// ([`super::create_action`]).
-    fn of(replacing: bool, express: bool) -> Self {
+    /// for, `deletes_first` whether that replacement has to take the resource it has down
+    /// before creating the one that replaces it, and `express` the deployment mode a create's
+    /// verb depends on ([`super::create_action`]).
+    fn of(replacing: bool, deletes_first: bool, express: bool) -> Self {
+        if deletes_first {
+            return Self {
+                opening: super::resource_status::UPDATE_IN_PROGRESS,
+                // What this walk does to the resource that replaces the deleted one is CREATE
+                // it, which is what its own records report; the announcement a
+                // create-before-delete replacement opens with is the delete's own reason
+                // here instead ([`super::RESOURCE_REPLACEMENT_DELETES_FIRST`]).
+                in_progress: super::resource_status::CREATE_IN_PROGRESS,
+                completed: super::resource_status::CREATE_COMPLETE,
+                failed: super::resource_status::UPDATE_FAILED,
+                action: super::failed_action::UPDATE,
+                opening_reason: None,
+                closing: Some(super::resource_status::UPDATE_COMPLETE),
+            };
+        }
         if replacing {
             Self {
+                opening: super::resource_status::UPDATE_IN_PROGRESS,
                 in_progress: super::resource_status::UPDATE_IN_PROGRESS,
                 completed: super::resource_status::UPDATE_COMPLETE,
                 failed: super::resource_status::UPDATE_FAILED,
                 action: super::failed_action::UPDATE,
                 opening_reason: Some(super::RESOURCE_REPLACEMENT_IN_PROGRESS),
+                closing: None,
             }
         } else {
             Self {
+                opening: super::resource_status::CREATE_IN_PROGRESS,
                 in_progress: super::resource_status::CREATE_IN_PROGRESS,
                 completed: super::resource_status::CREATE_COMPLETE,
                 failed: super::resource_status::CREATE_FAILED,
                 action: super::create_action(express),
                 opening_reason: None,
+                closing: None,
             }
         }
     }
@@ -3268,15 +3338,31 @@ pub async fn reconcile(
             })
             .cloned();
         let replacing = superseded.is_some();
-        let reporting = Reporting::of(replacing, stack.express);
+        // ...and whether that replacement has to take the resource the stack HAS down before
+        // creating the one that replaces it, which is the type's own rule
+        // ([`super::template::replacement_deletes_first`]) and decides how the whole
+        // replacement is reported ([`Reporting`]) as well as what it does.
+        let deletes_first =
+            replacing && super::template::replacement_deletes_first(&resource.resource_type);
+        let reporting = Reporting::of(replacing, deletes_first, stack.express);
         // The deployment is CREATING this resource: the stack records it as one it created
         // once this is through, whether the create reaches an owning service or not, so the
         // transition that opens it is recorded here.
-        outcome.transitions.push(ResourceTransition::creating(
-            &resource,
-            reporting.in_progress,
-            reporting.opening_reason,
-        ));
+        outcome
+            .transitions
+            .push(match superseded.as_ref().filter(|_| deletes_first) {
+                // A replacement that deletes first opens on the instance the logical resource
+                // still has, which is the one about to be taken down
+                // ([`ResourceTransition::opening_on`]).
+                Some(replaced) => {
+                    ResourceTransition::opening_on(&resource, replaced, reporting.opening)
+                }
+                None => ResourceTransition::creating(
+                    &resource,
+                    reporting.opening,
+                    reporting.opening_reason,
+                ),
+            });
         // ...and every HOOK of this Region that targets the CREATE of this resource at
         // PRE_PROVISION is invoked HERE: "PRE_PROVISION" is before the resource is
         // provisioned, so the Hook's verdict is in before anything is asked of the service
@@ -3316,8 +3402,7 @@ pub async fn reconcile(
         // Every other replacement is CREATE-before-delete, and the resource it replaced is
         // taken down in the update's cleanup phase instead, after the replacement is in force
         // ([`Policies::Replaced`]).
-        let delete_first = superseded
-            .filter(|_| super::template::replacement_deletes_first(&resource.resource_type));
+        let delete_first = superseded.filter(|_| deletes_first);
         if let Some(mut replaced) = delete_first {
             match Box::pin(take_down_replaced_resource(
                 ctx,
@@ -3440,11 +3525,11 @@ pub async fn reconcile(
                     // Its attributes are the `Data` that answer will carry, so nothing that
                     // READS one of them can be created yet ([`awaits_a_dependency`]).
                     unpublished.insert(resource.logical_id.clone());
-                    outcome.transitions.push(ResourceTransition::finished(
+                    ResourceTransition::record_completed(
+                        &mut outcome.transitions,
                         &resource,
-                        reporting.completed,
-                        None,
-                    ));
+                        reporting,
+                    );
                     outcome.resources.push(resource);
                     continue;
                 }
@@ -3554,11 +3639,7 @@ pub async fn reconcile(
                 &resource,
                 reporting.in_progress,
             );
-            outcome.transitions.push(ResourceTransition::finished(
-                &resource,
-                reporting.completed,
-                None,
-            ));
+            ResourceTransition::record_completed(&mut outcome.transitions, &resource, reporting);
             outcome.resources.push(resource);
             continue;
         }
@@ -3603,11 +3684,11 @@ pub async fn reconcile(
                     &resource,
                     reporting.in_progress,
                 );
-                outcome.transitions.push(ResourceTransition::finished(
+                ResourceTransition::record_completed(
+                    &mut outcome.transitions,
                     &resource,
-                    reporting.completed,
-                    None,
-                ));
+                    reporting,
+                );
                 outcome.resources.push(resource);
                 continue;
             }
@@ -4513,8 +4594,11 @@ fn depends_on_a_failure(
 /// ([`super::template::replacement_deletes_first`]): the old resource is deleted first, so the
 /// create that follows is one that service admits and there is never a moment in which both
 /// exist. The deletion is reported as the pair every other removal is reported with — the
-/// `DELETE_IN_PROGRESS` naming the identifier being removed, then `DELETE_COMPLETE` — which is
-/// the order a client reading the stack's events sees it in.
+/// `DELETE_IN_PROGRESS` naming the identifier being removed, then `DELETE_COMPLETE` — each
+/// carrying the sentence CloudFormation words for THIS removal: why the resource is being
+/// deleted at all ([`super::RESOURCE_REPLACEMENT_DELETES_FIRST`]) and then which instance was
+/// deleted ([`super::resource_delete_complete`]). That is the order, and the account, a client
+/// reading the stack's events sees it in.
 ///
 /// `Err` is the owning service's own refusal of the removal, worded as a handler's failure:
 /// nothing was taken down, so the replacement cannot be created and the caller fails the
@@ -4525,10 +4609,10 @@ async fn take_down_replaced_resource(
     replaced: &mut StoredResource,
     outcome: &mut Materialised,
 ) -> Result<(), String> {
-    outcome.transitions.push(ResourceTransition::starting(
-        replaced,
-        super::resource_status::DELETE_IN_PROGRESS,
-    ));
+    outcome.transitions.push(
+        ResourceTransition::starting(replaced, super::resource_status::DELETE_IN_PROGRESS)
+            .because(super::RESOURCE_REPLACEMENT_DELETES_FIRST),
+    );
     let owner = owner_for(&replaced.resource_type);
     let taken_down = match owner {
         // Boxed for the reason every other provider call of this walk is boxed.
@@ -4550,7 +4634,9 @@ async fn take_down_replaced_resource(
             outcome.transitions.push(ResourceTransition::finished(
                 replaced,
                 super::resource_status::DELETE_COMPLETE,
-                None,
+                Some(super::resource_delete_complete(
+                    &replaced.physical_resource_id,
+                )),
             ));
             Ok(())
         }

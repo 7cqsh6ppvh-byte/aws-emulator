@@ -124,12 +124,11 @@ pub(super) async fn settle(
                     &mut outcome.resources[at],
                 ))
                 .await;
-                let finished = ResourceTransition::finished(
+                ResourceTransition::record_completed(
+                    &mut outcome.transitions,
                     &outcome.resources[at],
-                    pending.reporting.completed,
-                    None,
+                    pending.reporting,
                 );
-                outcome.transitions.push(finished);
                 unpublished.remove(&pending.logical_id);
             }
             Ok(Readiness::Pending(state)) => {
@@ -148,12 +147,11 @@ pub(super) async fn settle(
                     // no provider request it is for.
                     provider_request: None,
                 });
-                let finished = ResourceTransition::finished(
+                ResourceTransition::record_completed(
+                    &mut outcome.transitions,
                     &outcome.resources[at],
-                    pending.reporting.completed,
-                    None,
+                    pending.reporting,
                 );
-                outcome.transitions.push(finished);
             }
             // The resource exists in that service and is not going to come up, or that
             // service could not be asked about it at all: either way the create did not go
