@@ -4,8 +4,9 @@
 //!
 //! `StartPatientInsightsJob` and `GetPatientInsightsJob` are served by that endpoint
 //! (`smithy_query(query="operation",operation="StartPatientInsightsJob,GetPatientInsightsJob",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`
-//! reports `endpoint.hostPrefix` `runtime.` on both), and its refusals are its own. Seven
-//! rules, each asserted over a TABLE of inputs rather than one recorded request:
+//! reports `endpoint.hostPrefix` `runtime.` on both), and its refusals are its own. Nine
+//! rules, each asserted over a TABLE of inputs, or over a bounded DRAW of them, rather than
+//! one recorded request:
 //!
 //! 1. That host resolves the domain a request addresses BEFORE the request's own values are
 //!    judged, and refuses a caller it cannot resolve one for with its own AUTHORIZATION
@@ -55,6 +56,13 @@
 //!    held, allocated in another Region) and, within the never-allocated class, its form —
 //!    including an id of the very same prefix and length as one this service really
 //!    allocated.
+//! 9. The same split, asserted on the READ path over GENERATED ids rather than hand-picked
+//!    ones: whether a request earns the account-scoped sentence or the not-a-domain one
+//!    turns on the ONE question of whether the value is a domain id as `DomainId` declares
+//!    one, and never on the id's form or on how it stopped resolving — so a drawn id inside
+//!    that shape, and an id of a domain this service really created and deleted, earn the
+//!    same account-scoped sentence, while a drawn id stepped outside any single rule of that
+//!    shape earns the other.
 //!
 //! The harness (`Emulator`, `error_code`, `string_at`), the two routes, the reader, the
 //! minimal request body and the web-app setup that keeps a domain in `DELETING` are the
@@ -1522,5 +1530,338 @@ async fn an_unresolvable_domain_is_worded_by_this_services_allocation_history() 
         (200, control_job.as_str()),
         "case \"the control job after the refusals\": expected it to still be readable, got \
          {status} with {fetched}"
+    );
+}
+
+/// The two prefixes the modelled `DomainId` pattern lists, and the characters it admits
+/// after one: `^(hai-|dom-)[a-z0-9]+$`
+/// (`smithy_query(query="shape",shape="DomainId",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`).
+const DOMAIN_ID_PREFIXES: [&str; 2] = ["hai-", "dom-"];
+
+/// The MODELLED length bound of `DomainId`, both ends, in characters: `@length(min: 20,
+/// max: 25)` (same query).
+const MIN_DOMAIN_ID_LEN: usize = 20;
+const MAX_DOMAIN_ID_LEN: usize = 25;
+
+/// How many ids the generator below draws: bounded, so the suite's cost is fixed while the
+/// ids it asserts the rule over are not the ones a reader of this file picked.
+const DRAWN_DOMAIN_IDS: usize = 24;
+
+/// The generator's seed, fixed so a failing draw is reproducible, and named in every
+/// assertion of the drawn case. Thirty-two bytes, the width the generator's RNG takes.
+const DOMAIN_ID_SEED: &str = "connecthealth-runtime-domain-id0";
+
+/// The ways a drawn value can sit relative to `DomainId`'s own rules: inside the shape, or
+/// outside exactly one of its rules — below the shortest modelled length, above the longest,
+/// of a prefix the pattern does not list, and carrying a character outside the class the
+/// pattern admits.
+const DOMAIN_ID_MUTATIONS: usize = 5;
+
+/// The characters the modelled pattern admits after the prefix.
+fn domain_id_suffix_alphabet() -> Vec<char> {
+    ('a'..='z').chain('0'..='9').collect()
+}
+
+/// `prefix` followed by `suffix`, stepped out of ONE rule of `DomainId`'s shape by
+/// `mutation`: `0` leaves the id inside the shape, and each other value breaks a single rule
+/// while keeping the rest satisfied, so a refusal cannot be right for the wrong reason.
+fn mutated_domain_id(prefix: &str, suffix: &str, mutation: usize) -> String {
+    let inside = format!("{prefix}{suffix}");
+    match mutation {
+        0 => inside,
+        // One character below the shortest modelled length, still of a listed prefix and of
+        // admitted characters throughout.
+        1 => inside.chars().take(MIN_DOMAIN_ID_LEN - 1).collect(),
+        // One character above the longest, by the same characters the pattern admits.
+        2 => {
+            let mut over = inside;
+            while over.chars().count() <= MAX_DOMAIN_ID_LEN {
+                over.push('z');
+            }
+            over
+        }
+        // A prefix the pattern does not list, at a length inside the modelled bound.
+        3 => format!("res-{suffix}"),
+        // A character outside the class the pattern admits, at the same length.
+        _ => {
+            let mut outside = inside;
+            outside.pop();
+            outside.push('Z');
+            outside
+        }
+    }
+}
+
+/// Whether `value` satisfies what the model declares for `DomainId`: within
+/// [`MIN_DOMAIN_ID_LEN`]..=[`MAX_DOMAIN_ID_LEN`] characters, a listed prefix, and at least
+/// one character of the admitted class after it.
+///
+/// Spelled out here from the model rather than asked of the service, so the CLASS a drawn
+/// case belongs to is established independently of the layer this suite asserts — the layer
+/// reads the same rules off the same shape in
+/// `crate::service::authorizer_refusal::within_domain_id_shape`, which is the predicate to
+/// keep this one in step with should the model's bound or pattern ever change.
+fn within_modelled_domain_id(value: &str) -> bool {
+    let characters = value.chars().count();
+    if !(MIN_DOMAIN_ID_LEN..=MAX_DOMAIN_ID_LEN).contains(&characters) {
+        return false;
+    }
+    let Some(rest) = DOMAIN_ID_PREFIXES
+        .iter()
+        .find_map(|prefix| value.strip_prefix(prefix))
+    else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest
+            .chars()
+            .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+}
+
+/// The drawn cases: each a value to address the endpoint at and the mutation it was built
+/// under. Nothing is written to disk — failure persistence is off and a case is a prefix, a
+/// suffix and an index.
+///
+/// The prefix is drawn from the two the pattern lists, the suffix from the characters it
+/// admits at every length the `@length` bound leaves for one, and the mutation from the ways
+/// a value can sit outside a single rule of that shape.
+fn drawn_domain_ids() -> Vec<(String, usize)> {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    assert_eq!(
+        DOMAIN_ID_SEED.len(),
+        32,
+        "seed {DOMAIN_ID_SEED:?}: the generator's seed is 32 bytes, got {}",
+        DOMAIN_ID_SEED.len()
+    );
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            // The case count is the caller's below, which draws one value tree per case;
+            // what this configuration contributes is that no failure is persisted to disk.
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, DOMAIN_ID_SEED.as_bytes()),
+    );
+
+    let prefix_len = DOMAIN_ID_PREFIXES[0].len();
+    // One suffix range serves both prefixes only while they are of one width, which is what
+    // the modelled pattern lists today; a prefix of another width would need its own range,
+    // and without this check a drawn id could fall outside the modelled `@length` while the
+    // case claimed to be inside the shape.
+    assert!(
+        DOMAIN_ID_PREFIXES
+            .iter()
+            .all(|prefix| prefix.len() == prefix_len),
+        "the modelled prefixes {DOMAIN_ID_PREFIXES:?} are not all {prefix_len} characters \
+         wide, so one suffix range cannot serve them"
+    );
+    let strategy = (
+        proptest::sample::select(DOMAIN_ID_PREFIXES.to_vec()),
+        proptest::collection::vec(
+            proptest::sample::select(domain_id_suffix_alphabet()),
+            (MIN_DOMAIN_ID_LEN - prefix_len)..=(MAX_DOMAIN_ID_LEN - prefix_len),
+        ),
+        0..DOMAIN_ID_MUTATIONS,
+    );
+    (0..DRAWN_DOMAIN_IDS)
+        .map(|case| {
+            let (prefix, suffix, mutation) = strategy
+                .new_tree(&mut runner)
+                .unwrap_or_else(|error| {
+                    panic!("seed {DOMAIN_ID_SEED:?}: case {case} could not be generated: {error}")
+                })
+                .current();
+            let suffix: String = suffix.into_iter().collect();
+            (mutated_domain_id(prefix, &suffix, mutation), mutation)
+        })
+        .collect()
+}
+
+/// RULE: on the READ path of this endpoint, which of the layer's two sentences a request
+/// earns is decided by the ONE question of whether the value it names is a domain id as
+/// `DomainId` declares one — a value inside that shape which resolves to no live domain of
+/// this account takes the account-scoped sentence whatever its form and however it stopped
+/// resolving, while a value outside any single rule of that shape takes the sentence that
+/// says it names no domain of this service. The path that would START a job under the
+/// domain keeps its own extra question, so an id no domain of this service was ever
+/// allocated under takes the not-a-domain sentence there.
+///
+/// Asserted over GENERATED ids, because the rule is an invariant over a whole class of
+/// values rather than a list of them: the draw RANGES over both modelled prefixes, every
+/// length the `@length` bound leaves and the whole character class the pattern admits, and
+/// over each single way out of that shape — of which the sweep asserts every one really was
+/// drawn, the published bounds and both prefixes being pinned case by case by the tables
+/// above. A domain this service really created and then deleted is asserted
+/// beside them, so the read path's answer is shown to be the same for an id that never named
+/// a domain and for one whose domain is gone — the two classes this endpoint must not
+/// collapse onto one sentence. The drawn ids are checked against the model's own rules first,
+/// and against this service's allocation ledger, so no case asserts the rule for a class it
+/// is not in.
+#[tokio::test]
+async fn a_drawn_domain_id_is_worded_by_whether_it_names_a_domain_id_at_all() {
+    let emulator = Emulator::new("us-west-2");
+
+    // The positive control: a live domain of this Region with a job under it, so every
+    // refusal below is answered by a service that does hold domains and does serve these
+    // operations, and the job is there to prove the refusals wrote nothing.
+    let live = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-drawn-live" }))
+            .await,
+        "domainId",
+    );
+    let (status, started) = emulator
+        .send("POST", &start_path(&live), Some(&minimal_body()))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the control start\": expected 200, got {status} with {started}"
+    );
+    let control_job = string_at(&started, "jobId");
+    let held_before = stored_jobs(&emulator);
+
+    // An id this service really allocated and can no longer reach: created here, deleted,
+    // and waited for by LOOKING until this Region holds no record under it.
+    let purged = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-drawn-purged" }))
+            .await,
+        "domainId",
+    );
+    let (status, deleted) = emulator
+        .send("DELETE", &format!("/domain/{purged}"), None)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"DeleteDomain\": expected 200, got {status} with {deleted}"
+    );
+    poll_until_unheld(&emulator, &purged).await;
+
+    // Every drawn id, plus the id of the domain that is gone: for each, whether this
+    // service's own ledger holds it, and the sentence the read path and the start path
+    // state for it.
+    let drawn = drawn_domain_ids();
+    // The draw really covered every way a value can sit relative to the modelled shape: a
+    // seed (or a generator) that stopped producing one of them would leave that class
+    // unasserted while this test still passed.
+    for mutation in 0..DOMAIN_ID_MUTATIONS {
+        let drawn_for_mutation = drawn.iter().filter(|(_, drawn)| *drawn == mutation).count();
+        assert!(
+            drawn_for_mutation > 0,
+            "seed {DOMAIN_ID_SEED:?}: mutation {mutation} was never drawn across \
+             {DRAWN_DOMAIN_IDS} cases, so its class is unasserted"
+        );
+    }
+    let mut cases: Vec<(String, String, bool)> = drawn
+        .into_iter()
+        .enumerate()
+        .map(|(case, (domain_id, mutation))| {
+            (
+                format!("seed {DOMAIN_ID_SEED:?} drawn case {case} (mutation {mutation})"),
+                domain_id,
+                false,
+            )
+        })
+        .collect();
+    cases.push((
+        "a domain this service created and deleted".to_string(),
+        purged.clone(),
+        true,
+    ));
+
+    for (row, domain_id, allocated) in &cases {
+        let in_shape = within_modelled_domain_id(domain_id);
+        let held = allocated_in_ledger(&emulator, domain_id);
+        assert_eq!(
+            held, *allocated,
+            "case {row:?} ({domain_id}): expected this service's allocation ledger to hold \
+             it={allocated}, got {held}"
+        );
+        if *allocated {
+            assert!(
+                in_shape,
+                "case {row:?} ({domain_id}): an id this service minted is inside the modelled \
+                 shape, got outside it"
+            );
+        }
+
+        // The read path answers the account-scoped sentence for every id inside the shape
+        // that resolves to nothing — never allocated or deleted alike — and the not-a-domain
+        // sentence for every value outside it. The start path answers the account-scoped
+        // sentence only for an id this service really allocated a domain under.
+        let read_sentence = if in_shape {
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE
+        } else {
+            DOMAIN_NOT_VALID_MESSAGE
+        };
+        let start_sentence = if in_shape && *allocated {
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE
+        } else {
+            DOMAIN_NOT_VALID_MESSAGE
+        };
+
+        for (operation, method, path, body, sentence) in [
+            (
+                "GetPatientInsightsJob",
+                "GET",
+                job_path(domain_id, WELL_FORMED_JOB_ID),
+                None,
+                read_sentence,
+            ),
+            (
+                "StartPatientInsightsJob",
+                "POST",
+                start_path(domain_id),
+                Some(minimal_body()),
+                start_sentence,
+            ),
+        ] {
+            let case = format!("{operation}: {row} ({domain_id})");
+            let (status, refused) = emulator.send(method, &path, body.as_ref()).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                NOT_AUTHORIZED,
+                "case {case:?}: expected {NOT_AUTHORIZED:?}, got {status} with {refused}"
+            );
+            let stated = authorizer_detail(&case, &refused);
+            assert_eq!(
+                stated, sentence,
+                "case {case:?}: expected the sentence this class earns on this path, \
+                 {sentence:?}, got {stated:?}"
+            );
+            // Whichever sentence it is, nothing read off the request appears in it: a
+            // refusal that named the id would tell a caller which ids this service holds.
+            let rendered = refused.to_string();
+            for (member, value) in [
+                ("domainId", domain_id.as_str()),
+                ("jobId", WELL_FORMED_JOB_ID),
+            ] {
+                assert!(
+                    !rendered.contains(value),
+                    "case {case:?}: the refusal must not echo the request's {member}, got \
+                     {rendered}"
+                );
+            }
+        }
+    }
+
+    // None of those refusals wrote anything: the jobs this service holds are the ones it
+    // held before the sweep, and the control job is still readable under its live domain.
+    let held_after = stored_jobs(&emulator);
+    assert_eq!(
+        held_after, held_before,
+        "case \"the store after the drawn refusals\": expected the jobs held before the \
+         sweep, {held_before:?}, got {held_after:?}"
+    );
+    let (status, fetched) = emulator
+        .send("GET", &job_path(&live, &control_job), None)
+        .await;
+    assert_eq!(
+        (status, string_at(&fetched, "jobId").as_str()),
+        (200, control_job.as_str()),
+        "case \"the control job after the drawn refusals\": expected it to still be \
+         readable, got {status} with {fetched}"
     );
 }

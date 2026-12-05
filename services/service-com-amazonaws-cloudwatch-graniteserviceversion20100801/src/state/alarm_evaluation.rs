@@ -843,9 +843,13 @@ fn evaluated_periods(alarm: &MetricAlarm) -> Option<usize> {
 ///
 /// The range also reaches back over at least the minimum SPAN of clock the alarm and that
 /// granularity ask for ([`minimum_evaluation_range_span_secs`]), in as many of this alarm's windows
-/// as that span takes: how far back the retrieval reaches depends on the resolution of the series
-/// as well as on the length of the alarm's period, so an alarm whose periods are finer than that
-/// span searches more of them rather than a shorter stretch of its series.
+/// as that span takes, plus the lag the end of the range runs behind this instant
+/// ([`EvaluationGrid::lag_secs`]) — that span is measured back from the evaluation INSTANT, while
+/// the windows are counted back from the end of the range, so without the lag an alarm evaluated
+/// late in a period would reach back over less clock than the span asks for: how far back the
+/// retrieval reaches depends on the resolution of the series as well as on the length of the
+/// alarm's period, so an alarm whose periods are finer than that span searches more of them rather
+/// than a shorter stretch of its series.
 ///
 /// Where the look-back's own multiple is already that wide the width is unchanged, which is
 /// every alarm whose look-back spans that much clock on its own. Each covering term carries the
@@ -863,17 +867,23 @@ fn evaluation_range_periods(
         let windows = span.ceil() as usize;
         windows.min(MAX_EVALUATED_PERIODS)
     };
+    // How many `period`-wide windows reach back over `span` of clock FROM THIS INSTANT: the
+    // windows are counted back from the end of the range, which lags this instant, so every
+    // span a term asks for is covered together with that lag — stated once, so no term of the
+    // width below can reach back over less clock than it asks for.
+    let covering_span_from_now =
+        |span: f64, period: f64| covering((span + grid.lag_secs(now_secs, period)) / period);
     let covering_the_stored_spans = period
         .filter(|period| *period >= 1.0 && stored_span > 0.0)
         .map_or(0, |period| {
             #[allow(clippy::cast_precision_loss)]
             let wanted = evaluation_periods.min(MAX_EVALUATED_PERIODS) as f64 + 1.0;
-            covering((wanted * stored_span + grid.lag_secs(now_secs, period)) / period)
+            covering_span_from_now(wanted * stored_span, period)
         });
     let covering_the_minimum_span = period
         .filter(|period| *period >= 1.0)
         .map_or(0, |period| {
-            covering(minimum_evaluation_range_span_secs(stored_span) / period)
+            covering_span_from_now(minimum_evaluation_range_span_secs(stored_span), period)
         });
     evaluation_periods
         .saturating_mul(EVALUATION_RANGE_FACTOR)

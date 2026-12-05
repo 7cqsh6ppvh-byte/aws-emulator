@@ -58,6 +58,11 @@ percent-encoding = "2"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# `proptest`: the generator behind the drawn-`domainId` case of the patient-insights
+# runtime refusal suite, which asserts the authorization layer's wording over generated
+# identifiers rather than hand-picked ones. Default features off: the suite draws values
+# itself and persists no failure file.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # Recomputes the CRC32 of the bytes Amazon S3 served, so the output-delivery suite can
 # assert the checksum a read of the summary object reports really describes those bytes
 # rather than only being present.

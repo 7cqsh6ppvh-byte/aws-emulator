@@ -14463,6 +14463,7 @@ dependencies = [
  "hex",
  "http",
  "percent-encoding",
+ "proptest",
  "regex",
  "serde",
  "serde_json",
