@@ -517,6 +517,8 @@ struct UnaryAction {
     /// The body of the call, which is the action's own request: the Converse API's shapes
     /// are the service's own, and the two invoke surfaces take the invoked provider's.
     body: Value,
+    /// The sentence the action's own API FAMILY refuses a model it does not serve in.
+    sentence: &'static str,
 }
 
 /// The four actions that take a WHOLE request and answer either a whole response or a
@@ -536,27 +538,32 @@ fn unary_actions() -> Vec<UnaryAction> {
             case: "Converse",
             route: "converse",
             body: conversation.clone(),
+            sentence: state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE,
         },
         UnaryAction {
             case: "ConverseStream",
             route: "converse-stream",
             body: conversation,
+            sentence: state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE,
         },
         UnaryAction {
             case: "InvokeModel",
             route: "invoke",
             body: native.clone(),
+            sentence: state::model_surface::INVOKE_UNSUPPORTED_MODEL_MESSAGE,
         },
         UnaryAction {
             case: "InvokeModelWithResponseStream",
             route: "invoke-with-response-stream",
             body: native,
+            sentence: state::model_surface::INVOKE_UNSUPPORTED_MODEL_MESSAGE,
         },
     ]
 }
 
 /// RULE: an inference action refuses a model it does not support — 400 `ValidationException`
-/// with the service's one sentence for that class — rather than answering a turn for it. A
+/// worded as the action's own API FAMILY words that class — rather than answering a turn
+/// for it. A
 /// model published on the bidirectional stream alone (a speech-to-speech model) is such a
 /// model on EVERY unary action, so the refusal is stated before anything is generated, and
 /// on the streaming surfaces it is plain JSON rather than an event stream.
@@ -606,8 +613,9 @@ async fn an_action_refuses_a_model_it_does_not_support_on_every_unary_surface() 
             );
             assert_eq!(
                 call.json()["message"].as_str(),
-                Some(state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE),
-                "case {case:?}: expected the unsupported-model sentence, got {}",
+                Some(action.sentence),
+                "case {case:?}: expected {:?}, got {}",
+                action.sentence,
                 call.json()
             );
             assert!(

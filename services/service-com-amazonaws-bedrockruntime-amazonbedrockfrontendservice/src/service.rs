@@ -56,7 +56,7 @@
 //! response of this service passes through:
 //!
 //! * [`RequestIdReportedOperation`] for every operation the generated routing table serves,
-//!   and [`RequestIdReportingOperation::reported`] around each of the two event-stream
+//!   and [`RequestIdReportingOperation::reported`] around each of the event-stream
 //!   operations this file routes itself — between them, everything an operation answers: a
 //!   success, a modelled error, and a constraint refusal raised while it was being served;
 //! * [`RequestIdEnvelopeDefinition::reporting`], the definition wrapper
@@ -90,6 +90,7 @@
 mod apply_guardrail_body;
 
 use crate::ops::converse_stream::ConverseStream;
+use crate::ops::invoke_model_with_bidirectional_stream::InvokeModelWithBidirectionalStream;
 use crate::ops::invoke_model_with_response_stream::InvokeModelWithResponseStream;
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{Violation, ViolationKind};
@@ -320,8 +321,8 @@ fn as_this_service_answers_a_guardrail(
     )
 }
 
-/// The sentence THIS service words a boundary refusal with, for the two
-/// hand-authored event-stream operations.
+/// The sentence THIS service words a boundary refusal with, for the hand-authored
+/// event-stream operations.
 ///
 /// The generated operations reach this wording through [`Service::override_refusal`],
 /// which the framework calls for them; an operation that reads its own request
@@ -366,7 +367,7 @@ pub(crate) fn stated_refusal(
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 ///
-/// Besides the generated entry it holds this service's two event-stream
+/// Besides the generated entry it holds this service's three event-stream
 /// operations. They are NOT in the entry's routing table in a servable form: the
 /// generated `ErasedOperation` shim of an operation whose output is a `@streaming`
 /// union declines the request (it cannot drive `serialize_as_event_stream<P>`
@@ -380,6 +381,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     converse_stream: RequestIdReportingOperation<EventStreamRoute<ConverseStream<Eng>>>,
     invoke_model_with_response_stream:
         RequestIdReportingOperation<EventStreamRoute<InvokeModelWithResponseStream<Eng>>>,
+    /// The DUPLEX surface: its input is a `@streaming` union too, so neither half of it
+    /// can travel through the generated table.
+    invoke_model_with_bidirectional_stream: RequestIdReportingOperation<
+        EventStreamRoute<InvokeModelWithBidirectionalStream<Eng>>,
+    >,
     /// Serves every operation the generated routing table names, so each response an
     /// operation produced names the request it answers. Held, not built per request:
     /// `override_operation` hands back a borrow of it.
@@ -411,7 +417,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 report,
             ),
             invoke_model_with_response_stream: RequestIdReportingOperation::reported(
-                EventStreamRoute(InvokeModelWithResponseStream::new(engine)),
+                EventStreamRoute(InvokeModelWithResponseStream::new(Arc::clone(&engine))),
+                report,
+            ),
+            invoke_model_with_bidirectional_stream: RequestIdReportingOperation::reported(
+                EventStreamRoute(InvokeModelWithBidirectionalStream::new(engine)),
                 report,
             ),
             request_id: RequestIdReportedOperation::new(report),
@@ -464,15 +474,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // The two event-stream operations the generated routing table cannot
+        // The three event-stream operations the generated routing table cannot
         // serve. Routed by the method and the URI the model gives each one, so
-        // every other request — including `InvokeModelWithBidirectionalStream`,
-        // which this slice does not implement — still resolves through the
-        // generated table and keeps answering the framework's "modeled but not
-        // served" response rather than being half-served here.
+        // every other request still resolves through the generated table.
         //
-        // Each of the two is served through the shared request-id report, and every other
-        // request the generated table answers goes through `RequestIdReportedOperation` —
+        // Each of the three is served through the shared request-id report, and every
+        // other request the generated table answers goes through
+        // `RequestIdReportedOperation` —
         // the one place every operation's response passes, so no operation can answer
         // without naming the request it answered. A request the table does not answer
         // declines here exactly as it would there, leaving the router's routing-error path
@@ -482,6 +490,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 Some("converse-stream") => return Some(&self.converse_stream),
                 Some("invoke-with-response-stream") => {
                     return Some(&self.invoke_model_with_response_stream)
+                }
+                Some("invoke-with-bidirectional-stream") => {
+                    return Some(&self.invoke_model_with_bidirectional_stream)
                 }
                 _ => {}
             }

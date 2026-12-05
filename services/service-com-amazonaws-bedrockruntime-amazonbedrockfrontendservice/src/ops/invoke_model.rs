@@ -274,10 +274,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // action refuses it as a model it does not support rather than
         // generating a turn for it. Stated before the modality check below,
         // because what is wrong is the action the model was named on and not
-        // what this emulator can compute for it.
+        // what this emulator can compute for it. The INVOKE family words that
+        // refusal its own way (`crate::state::model_surface`).
         if !model.serves_unary_inference() {
             return Err(validation(
-                crate::state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
+                crate::state::model_surface::INVOKE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
             ));
         }
 

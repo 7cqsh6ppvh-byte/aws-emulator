@@ -120,6 +120,11 @@ pub mod model_catalog;
 /// model it does not support.
 pub mod model_surface;
 
+/// The duplex session `InvokeModelWithBidirectionalStream` carries: the ordering its
+/// events arrive in, the turns it answers, and the refusal a session out of order ends
+/// with.
+pub mod bidirectional_session;
+
 /// The model's context window, and the refusal an input past it earns.
 pub mod context_window;
 
@@ -961,21 +966,21 @@ pub fn absent_resource_message(model_id: &str) -> String {
 /// model it offers.
 pub const INVALID_MODEL_IDENTIFIER_MESSAGE: &str = "The provided model identifier is invalid.";
 
-/// The service's fixed message for a call to an inference action naming a model that
-/// action does not serve: a model that is not a text or chat model is outside what the
-/// action accepts, whatever the request asks of it.
+/// The CONVERSE API's fixed message for a call naming a model that action does not serve:
+/// a model that is not a text or chat model is outside what the action accepts, whatever
+/// the request asks of it.
 ///
 /// Two rules of that class, one sentence: the Converse API does not serve every base model
-/// ([`ModelEntry::supports_converse`]), and no unary inference action serves a model
-/// published on the bidirectional stream alone
+/// ([`ModelEntry::supports_converse`]), and it serves no model published on the
+/// bidirectional stream alone
 /// ([`ModelEntry::serves_unary_inference`]).
 ///
-/// ONE spelling for every surface that states it — `Converse`, `ConverseStream`,
-/// `InvokeModel` and `InvokeModelWithResponseStream`, and every caller that reaches one of
-/// them on a client's behalf — so a client matching the rule matches one sentence. The one
-/// case a surface words on its own is the capability that surface alone needs: a model
-/// `ConverseStream` cannot STREAM a turn against, which states
-/// [`CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE`].
+/// ONE spelling for every surface of that family — `Converse` and `ConverseStream`, and
+/// every caller that reaches one of them on a client's behalf — so a client matching the
+/// rule matches one sentence. The INVOKE family words the same class its own way
+/// ([`model_surface::INVOKE_UNSUPPORTED_MODEL_MESSAGE`]), and the one case a surface words
+/// on its own is the capability that surface alone needs: a model `ConverseStream` cannot
+/// STREAM a turn against, which states [`CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE`].
 pub const CONVERSE_UNSUPPORTED_MODEL_MESSAGE: &str =
     "This action doesn't support the model that you provided. Try again with a supported \
      text or chat model.";
@@ -1144,6 +1149,8 @@ pub enum InvokeKind {
     Converse,
     /// `ConverseStream`.
     ConverseStream,
+    /// `InvokeModelWithBidirectionalStream`.
+    Bidirectional,
 }
 
 /// One served inference call.

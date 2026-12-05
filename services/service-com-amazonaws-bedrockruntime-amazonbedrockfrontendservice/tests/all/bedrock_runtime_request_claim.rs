@@ -303,18 +303,16 @@ fn override_operation_routes_exactly_the_modelled_event_stream_uris() {
             true,
             true,
         ),
-        // The model binds this route, but the generated table wires no operation for it
-        // (its INPUT is a `@streaming` union too, which the scaffold does not generate),
-        // so the framework's route matcher resolves nothing and the request keeps
-        // answering the framework's "modeled but not served" response. This service must
-        // not override it either: a half-served bidirectional stream would be worse than
-        // that answer.
+        // The model binds this route, and the generated table resolves it — but its shim
+        // declines the request, because BOTH its input and its output are `@streaming`
+        // unions. This service therefore routes it itself, to the hand-authored operation
+        // that serves the duplex session.
         (
-            "InvokeModelWithBidirectionalStream: modelled, wired nowhere",
+            "InvokeModelWithBidirectionalStream, a @streaming input and output",
             "POST",
             "/model/amazon.nova-pro-v1%3A0/invoke-with-bidirectional-stream",
-            false,
-            false,
+            true,
+            true,
         ),
         (
             "StartAsyncInvoke, outside the /model path space",

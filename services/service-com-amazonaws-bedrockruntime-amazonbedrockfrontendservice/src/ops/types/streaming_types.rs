@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Type definitions for the two `@streaming` operations this crate hand-authors,
-//! `ConverseStream` and `InvokeModelWithResponseStream` (`src/ops/SKIPPED_STUBS.md`
+//! Type definitions for the `@streaming` operations this crate hand-authors,
+//! `ConverseStream`, `InvokeModelWithResponseStream` and
+//! `InvokeModelWithBidirectionalStream` (`src/ops/SKIPPED_STUBS.md`
 //! records why the op-stub generator declined them).
 //!
 //! Three groups:
@@ -223,4 +224,34 @@ pub struct ModelStreamErrorException {
     pub message: Option<String>,
     pub original_status_code: Option<i32>,
     pub original_message: Option<String>,
+}
+
+// =============================================================================
+// InvokeModelWithBidirectionalStream
+// =============================================================================
+
+/// The HTTP-bound half of `InvokeModelWithBidirectionalStreamRequest`: its `modelId`
+/// `@httpLabel`.
+///
+/// `body` is declared unsupported because it is the `@streaming` union the REQUEST
+/// stream carries, which no struct member can hold: the frames are read off the body
+/// itself (`service_common::event_stream::decode_input_stream`). Declaring the rest as a
+/// shape is what has the framework's own validating walk check `modelId` against the
+/// model's `@length` and `@pattern`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockruntime#InvokeModelWithBidirectionalStreamRequest",
+    unsupported = ["body"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct BidirectionalStreamRequest {
+    pub model_id: String,
+}
+
+/// The `chunk` member of `InvokeModelWithBidirectionalStreamOutput`: one event of the
+/// session protocol, carried as the opaque bytes the model declares
+/// (`smithy_query(query="shape",shape="BidirectionalOutputPayloadPart")`).
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockruntime#BidirectionalOutputPayloadPart")]
+#[derive(Debug, Clone, Default)]
+pub struct BidirectionalOutputPayloadPart {
+    pub bytes: Option<Vec<u8>>,
 }
