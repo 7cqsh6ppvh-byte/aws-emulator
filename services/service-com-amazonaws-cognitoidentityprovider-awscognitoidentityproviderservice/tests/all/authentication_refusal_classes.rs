@@ -671,9 +671,9 @@ async fn each_api_words_the_auth_flow_gate_as_its_own_api_does() {
     .await;
 
     // The rows differ along the API asked and the flow it was asked for: the
-    // machine-to-machine grant, the client-side sign-in on three of its flows, and the
+    // machine-to-machine grant, the client-side sign-in on two of its flows, and the
     // administrative sign-in.
-    let rows: [(&str, &str, Value, String); 5] = [
+    let rows: [(&str, &str, Value, String); 4] = [
         (
             "the machine-to-machine grant of a client configured for a user flow",
             "GetClientToken",
@@ -699,16 +699,6 @@ async fn each_api_words_the_auth_flow_gate_as_its_own_api_does() {
                 "AuthParameters": { "USERNAME": "alice", "PREFERRED_CHALLENGE": "EMAIL_OTP" },
             }),
             client_flow_not_enabled("USER_AUTH"),
-        ),
-        (
-            "the refresh sign-in of a password-only client",
-            "InitiateAuth",
-            json!({
-                "ClientId": user_password,
-                "AuthFlow": "REFRESH_TOKEN_AUTH",
-                "AuthParameters": { "REFRESH_TOKEN": "nothing-this-emulator-issued" },
-            }),
-            client_flow_not_enabled("REFRESH_TOKEN_AUTH"),
         ),
         (
             "the administrative sign-in of a password-only client",
@@ -745,7 +735,21 @@ async fn each_api_words_the_auth_flow_gate_as_its_own_api_does() {
 #[tokio::test]
 async fn a_signed_out_access_token_is_told_apart_from_one_nothing_issued() {
     let router = router();
-    let user_pool_id = create_pool(&router, "sign-out-pool").await;
+    // The pool TRACKS devices, so the device listing among the readers below is
+    // a reader this pool serves at all: a pool that activated no device
+    // remembering serves no device operation, which is its own rule.
+    let user_pool_id = ok(
+        &router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": "sign-out-pool",
+            "DeviceConfiguration": { "DeviceOnlyRememberedOnUserPrompt": true },
+        }),
+    )
+    .await["UserPool"]["Id"]
+        .as_str()
+        .expect("a minted pool id")
+        .to_string();
     let client_id = create_client(
         &router,
         &user_pool_id,

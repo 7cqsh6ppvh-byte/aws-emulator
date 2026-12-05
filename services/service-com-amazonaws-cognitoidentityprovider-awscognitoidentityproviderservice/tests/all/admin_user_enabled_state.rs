@@ -490,7 +490,20 @@ async fn a_request_outside_a_modelled_constraint_is_refused() {
 #[tokio::test]
 async fn a_deactivated_user_cannot_sign_in_and_its_tokens_are_revoked() {
     let router = router();
-    let user_pool_id = pool(&router, "sign-in-pool").await;
+    // The pool TRACKS devices, so the device listing this test probes the token
+    // with is a reader this pool serves at all.
+    let user_pool_id = ok(
+        &router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": "sign-in-pool",
+            "DeviceConfiguration": { "DeviceOnlyRememberedOnUserPrompt": true },
+        }),
+    )
+    .await["UserPool"]["Id"]
+        .as_str()
+        .expect("a minted pool id")
+        .to_string();
     let client = ok(
         &router,
         "CreateUserPoolClient",

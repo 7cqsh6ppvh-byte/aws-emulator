@@ -150,6 +150,11 @@ pub enum SecondFactor {
     /// answered with the challenge to SET one up, naming the methods the pool
     /// offers for it.
     Setup { settings_can_setup: Vec<String> },
+    /// The pool REQUIRES a second factor and offers none this user could set up,
+    /// so there is no challenge that would complete this sign-in: the setup
+    /// challenge would name no method at all
+    /// ([`UserPool::mfa_settings_available_for_setup`]).
+    Unsatisfiable,
     /// The one activated factor to present, as the challenge that presents it.
     Present(MfaChallenge),
     /// Several activated factors and no preference among them, so the caller
@@ -211,58 +216,81 @@ impl UserPool {
     /// one this user does not hold or one it no longer remembers, bypasses
     /// nothing.
     ///
-    /// The POOL's own MFA mode is read FIRST: a pool that asks for no second
-    /// factor at all ([`UserPool::offers_mfa`]) challenges no sign-in over the
-    /// factors a user has activated, so turning MFA off completes the next
-    /// sign-in rather than leaving its users to answer a challenge the pool no
-    /// longer asks — and turning it back on asks over those same factors again,
-    /// which this reads live rather than from anything the earlier sign-in
-    /// stored.
+    /// A sign-in from a device this pool REMEMBERS and holds credentials for
+    /// presents no second factor of the user's own at all: the DEVICE
+    /// authenticates instead ([`UserPool::authenticating_device`]), through the
+    /// exchange its `ConfirmDevice` registered the material for, so the sign-in
+    /// owes `DEVICE_SRP_AUTH` and is signed in only once that proof verifies —
+    /// whatever the pool's MFA mode is, since it is the pool's device tracking
+    /// that asks for it. A key naming a device whose confirmation registered no
+    /// usable credentials bypasses the factor by itself on a pool that asks for
+    /// no device authentication, which is what "bypass[es] multi-factor
+    /// authentication with a remembered device" (`AuthParameters` in this
+    /// service's model) then amounts to.
     ///
-    /// On a pool that asks a remembered device to AUTHENTICATE itself —
-    /// `ChallengeRequiredOnNewDevice` is "When true, a remembered device can
-    /// sign in with device authentication instead of SMS and time-based
-    /// one-time password (TOTP) factors for multi-factor authentication (MFA)"
-    /// (this service's model) — what stands in place of those factors is that
-    /// device authentication rather than the key itself: the sign-in owes the
-    /// device's own exchange ([`UserPool::authenticating_device`]) and is signed
-    /// in only once the device has proved it holds its device password.
+    /// The POOL's own MFA mode decides what a sign-in with no such device owes:
+    /// a pool that asks for no second factor at all ([`UserPool::offers_mfa`])
+    /// challenges no sign-in over the factors a user has activated, so turning
+    /// MFA off completes the next sign-in rather than leaving its users to answer
+    /// a challenge the pool no longer asks — and turning it back on asks over
+    /// those same factors again, which this reads live rather than from anything
+    /// the earlier sign-in stored.
     pub fn second_factor(
         &self,
         user: &User,
         presented_device_key: Option<&str>,
         now: SystemTime,
     ) -> SecondFactor {
-        // The factor stands between this sign-in and its tokens only while the
-        // pool asks for one.
+        // A pool that TRACKS devices asks the device a sign-in presents to
+        // authenticate ITSELF before that sign-in completes: device
+        // authentication is the exchange the two device challenges run over the
+        // credentials `ConfirmDevice` registered — "a Secure Remote Password
+        // (SRP) value that your application generates when you register a user's
+        // device" (this service's model) — so a key naming a device this pool
+        // remembers and holds those credentials of owes that proof, whether or
+        // not the pool asks for a second factor at all. What the key does NOT do
+        // is sign anybody in by itself: it "bypass[es] multi-factor
+        // authentication with a remembered device" (`AuthParameters`) by putting
+        // the device's own proof in the factor's place. The pool's MFA mode
+        // decides only what a sign-in with no such device still owes, and a pool
+        // whose device tracking is turned off asks for no device proof at all
+        // ([`UserPool::authenticating_device`]).
+        if let Some(device) = self.authenticating_device(user, presented_device_key) {
+            return SecondFactor::DeviceAuthentication {
+                device_key: device.device_key.clone(),
+            };
+        }
         if !self.offers_mfa() {
             return SecondFactor::Complete;
         }
         let activated = user.presentable_mfa_settings();
         if activated.is_empty() {
             return if self.requires_mfa() {
-                SecondFactor::Setup {
-                    settings_can_setup: self.mfa_settings_available_for_setup(user),
+                // A pool that requires a factor and offers none this user could
+                // set up has no challenge that would complete the sign-in: the
+                // setup challenge is answered by SETTING a method up, so a setup
+                // challenge naming no method asks for something that does not
+                // exist.
+                match self.mfa_settings_available_for_setup(user) {
+                    settings_can_setup if settings_can_setup.is_empty() => {
+                        SecondFactor::Unsatisfiable
+                    }
+                    settings_can_setup => SecondFactor::Setup { settings_can_setup },
                 }
             } else {
                 SecondFactor::Complete
             };
         }
-        if self.requires_device_authentication() {
-            // The pool asks a remembered device to AUTHENTICATE itself, so what
-            // stands in place of the factor is that authentication and not the
-            // key: a device that can give the proof owes it, and one that cannot
-            // — a key naming no device of this user, a device the user does not
-            // remember, or one whose confirmation registered no usable
-            // credentials — bypasses nothing and presents the user's own factor.
-            if let Some(device) = self.authenticating_device(user, presented_device_key) {
-                return SecondFactor::DeviceAuthentication {
-                    device_key: device.device_key.clone(),
-                };
-            }
-        } else if presented_device_key
-            .and_then(|device_key| user.remembered_device(device_key))
-            .is_some()
+        // A device the pool cannot ask for a proof — one whose confirmation
+        // registered no usable credentials — still bypasses the user's own second
+        // factor where the pool does not ask for device authentication:
+        // `AuthParameters` is where a caller "add[s] `DEVICE_KEY` if you want to
+        // bypass multi-factor authentication with a remembered device" (this
+        // service's model).
+        if !self.requires_device_authentication()
+            && presented_device_key
+                .and_then(|device_key| user.remembered_device(device_key))
+                .is_some()
         {
             return SecondFactor::Complete;
         }
@@ -327,9 +355,27 @@ impl UserPool {
 /// email MFA factor is delivered to.
 pub const EMAIL_ATTRIBUTE: &str = "email";
 
+/// The message a sign-in is refused with when the pool REQUIRES a second factor
+/// and offers none the user could set up ([`SecondFactor::Unsatisfiable`]).
+///
+/// `MfaConfiguration` of [`MFA_REQUIRED`] is the mode in which "MFA tokens are
+/// required for all user sign-ins" (this service's model), and the factor such a
+/// pool challenges over rests on the configuration this sentence names: a caller
+/// to send the message through and the phone number auto-verified, since a code
+/// is sent only to a number the pool verifies. A pool that requires a factor and
+/// leaves its user with no method to set up cannot complete any sign-in of that
+/// user, and Amazon Cognito reports the configuration that is missing rather
+/// than serving a setup challenge that names no method. Fixed text: it names
+/// neither the pool, the user nor the mode asked for.
+pub const MFA_REQUIRED_WITHOUT_METHOD_MESSAGE: &str =
+    "SMS configuration and Auto verification for phone_number are required when MFA is \
+     required/optional";
+
 /// The `ChallengeParameters` of the challenge `factor` asks for, beside the
 /// `ChallengeName` it is outstanding under and the code it delivered — or `None`
-/// for a sign-in that owes no second factor at all.
+/// for a sign-in that owes no second factor at all, and for one the pool's own
+/// configuration leaves no challenge for ([`SecondFactor::Unsatisfiable`]),
+/// which every caller refuses before it asks for a challenge.
 ///
 /// Every sign-in operation reads it here, so `InitiateAuth` and
 /// `AdminInitiateAuth` cannot report the same outstanding factor differently.
@@ -339,7 +385,7 @@ pub fn second_factor_challenge(
     factor: &SecondFactor,
 ) -> Option<(String, HashMap<String, String>, Option<VerificationCode>)> {
     match factor {
-        SecondFactor::Complete => None,
+        SecondFactor::Complete | SecondFactor::Unsatisfiable => None,
         SecondFactor::Setup { settings_can_setup } => Some((
             MFA_SETUP_CHALLENGE.to_string(),
             mfa_setup_challenge_parameters(username, settings_can_setup),
@@ -409,26 +455,20 @@ pub fn challenge_parameters_listing(
 /// The `ChallengeParameters` of the MFA challenge `challenge`: the user it is
 /// outstanding for, and — for a factor that was delivered as a message — the
 /// medium it travelled over and the masked address it was sent to, as every
-/// sent code of this API is reported.
+/// sent code of this API is reported
+/// ([`delivered_code_challenge_parameters`], the one place that renders a
+/// delivery).
 #[must_use]
 pub fn mfa_challenge_parameters(
     username: &str,
     challenge: &MfaChallenge,
 ) -> HashMap<String, String> {
-    let mut parameters = HashMap::new();
-    parameters.insert(super::USER_ID_FOR_SRP.to_string(), username.to_string());
-    if let Some(delivery) = challenge
+    let mut parameters = challenge
         .code
         .as_ref()
-        .and_then(VerificationCode::delivery_details)
-    {
-        if let Some(medium) = delivery.delivery_medium {
-            parameters.insert(CODE_DELIVERY_DELIVERY_MEDIUM.to_string(), medium);
-        }
-        if let Some(destination) = delivery.destination {
-            parameters.insert(CODE_DELIVERY_DESTINATION.to_string(), destination);
-        }
-    }
+        .map(delivered_code_challenge_parameters)
+        .unwrap_or_default();
+    parameters.insert(super::USER_ID_FOR_SRP.to_string(), username.to_string());
     parameters
 }
 

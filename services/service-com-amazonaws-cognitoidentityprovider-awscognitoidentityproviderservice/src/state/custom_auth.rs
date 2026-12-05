@@ -28,7 +28,7 @@
 //! that names a challenge leaves that challenge outstanding on the session — however many
 //! times over. A pool that configures none of the three functions for a stage the flow
 //! reaches cannot serve this flow at all, which is a configuration refusal rather than a
-//! sign-in ([`trigger_not_configured_message`]).
+//! sign-in ([`CUSTOM_AUTH_TRIGGER_NOT_CONFIGURED_MESSAGE`]).
 //!
 //! One concern of [`super`]'s store, in its own file: both sign-in operations and both
 //! challenge-response operations drive the sequence through the two entry points here
@@ -133,14 +133,13 @@ pub enum CustomAuthRefusal {
 /// The message a sign-in is refused with when the pool configures no function for a
 /// trigger of the custom sequence the flow reached.
 ///
-/// `InvalidUserPoolConfigurationException` is "thrown when the user pool configuration is
-/// not valid" (this service's model), and the one thing that is not valid here is the
-/// missing trigger, which is the sentence's only variable part. The wording is this
-/// emulator's: no recording of this refusal is available, so a later one can correct it.
-#[must_use]
-pub fn trigger_not_configured_message(trigger: &str) -> String {
-    format!("User pool does not have the {trigger} Lambda trigger configured.")
-}
+/// ONE fixed sentence for the whole family: it names neither the trigger that is
+/// missing nor the pool, so a caller learns that the flow is not configured for
+/// this user pool and nothing more. Amazon Cognito reports it as the parameter
+/// refusal of the `AuthFlow` that asked for the sequence — the flow cannot be
+/// served at all — rather than as a report about the pool's configuration.
+pub const CUSTOM_AUTH_TRIGGER_NOT_CONFIGURED_MESSAGE: &str =
+    "Custom auth lambda trigger is not configured for the user pool.";
 
 impl UserPoolClient {
     /// Whether `AuthFlow=CUSTOM_AUTH` is enabled for this client.
@@ -535,9 +534,9 @@ mod tests {
     }
 
     /// The refusal of a pool that configures no function for a stage the flow reached
-    /// names the trigger that is missing and nothing else.
+    /// is ONE sentence, naming neither the trigger that is missing nor the pool.
     #[test]
-    fn the_configuration_refusal_names_the_missing_trigger() {
+    fn the_configuration_refusal_is_one_sentence() {
         // Every trigger of the sequence, each of which a pool may leave unconfigured.
         let triggers = [
             lambda_triggers::custom_auth_challenge::DEFINE_AUTH_CHALLENGE_TRIGGER,
@@ -545,10 +544,10 @@ mod tests {
             lambda_triggers::custom_auth_challenge::VERIFY_AUTH_CHALLENGE_TRIGGER,
         ];
         for trigger in triggers {
-            let message = trigger_not_configured_message(trigger);
             assert!(
-                message.contains(trigger),
-                "case {trigger:?}: expected the sentence to name the trigger, got {message:?}"
+                !CUSTOM_AUTH_TRIGGER_NOT_CONFIGURED_MESSAGE.contains(trigger),
+                "case {trigger:?}: the sentence names no trigger, got \
+                 {CUSTOM_AUTH_TRIGGER_NOT_CONFIGURED_MESSAGE:?}"
             );
         }
     }

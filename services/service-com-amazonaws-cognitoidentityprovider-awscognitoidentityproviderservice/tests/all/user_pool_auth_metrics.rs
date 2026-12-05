@@ -1068,9 +1068,6 @@ enum Gate {
     /// `ALLOW_ADMIN_USER_PASSWORD_AUTH` enables: the administrative surface of the same
     /// attempt, gated on its own value.
     AdminPassword,
-    /// `InitiateAuth` `REFRESH_TOKEN_AUTH`, which `ALLOW_REFRESH_TOKEN_AUTH` enables — a
-    /// flow that presents a token a completed sign-in issued, so the row signs in first.
-    Refresh,
 }
 
 impl Gate {
@@ -1079,7 +1076,7 @@ impl Gate {
     fn blocked_flows(self) -> &'static [&'static str] {
         match self {
             Self::UserPassword => &["ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH"],
-            Self::AdminPassword | Self::Refresh => &["ALLOW_USER_PASSWORD_AUTH"],
+            Self::AdminPassword => &["ALLOW_USER_PASSWORD_AUTH"],
         }
     }
 
@@ -1096,16 +1093,14 @@ impl Gate {
                 "ALLOW_USER_PASSWORD_AUTH",
                 "ALLOW_ADMIN_USER_PASSWORD_AUTH",
             ],
-            Self::Refresh => &["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
         }
     }
 
-    /// The counter the gated attempt is observed in: a token exchange is a refresh, and both
-    /// password surfaces sign a user in.
+    /// The counter the gated attempt is observed in: both password surfaces sign a user
+    /// in.
     fn metric(self) -> &'static str {
         match self {
             Self::UserPassword | Self::AdminPassword => SIGN_IN_SUCCESSES,
-            Self::Refresh => TOKEN_REFRESH_SUCCESSES,
         }
     }
 
@@ -1116,20 +1111,13 @@ impl Gate {
         match self {
             Self::UserPassword => "USER_PASSWORD_AUTH flow not enabled for this client",
             Self::AdminPassword => "Auth flow not enabled for this client",
-            Self::Refresh => "REFRESH_TOKEN_AUTH flow not enabled for this client",
         }
-    }
-
-    /// Whether the row has to complete a sign-in before its gated attempt, to hold the
-    /// refresh token that attempt presents.
-    fn needs_a_sign_in_first(self) -> bool {
-        matches!(self, Self::Refresh)
     }
 
     /// The operation and request body of one attempt of this kind, presenting a credential
     /// the pool really holds — so what ends the attempt is the app client's configuration and
     /// nothing else.
-    fn request(self, fixture: &Fixture, refresh_token: &str) -> (&'static str, Value) {
+    fn request(self, fixture: &Fixture) -> (&'static str, Value) {
         match self {
             Self::UserPassword => (
                 "InitiateAuth",
@@ -1142,14 +1130,6 @@ impl Gate {
             Self::AdminPassword => (
                 "AdminInitiateAuth",
                 admin_initiate_auth(fixture, GOOD_PASSWORD),
-            ),
-            Self::Refresh => (
-                "InitiateAuth",
-                initiate_auth(
-                    &fixture.client_id,
-                    "REFRESH_TOKEN_AUTH",
-                    json!({ "REFRESH_TOKEN": refresh_token }),
-                ),
             ),
         }
     }
@@ -1196,12 +1176,6 @@ async fn a_flow_the_app_client_does_not_enable_is_a_zero_valued_sample() {
             refused: 2,
             completed: 2,
         },
-        GateRow {
-            case: "a refresh-token exchange the client does not enable, then repaired",
-            gate: Gate::Refresh,
-            refused: 3,
-            completed: 1,
-        },
     ] {
         let router = emulator();
         let opened = now_secs();
@@ -1219,34 +1193,8 @@ async fn a_flow_the_app_client_does_not_enable_is_a_zero_valued_sample() {
             (USER_POOL_CLIENT, fixture.client_id.as_str()),
         ];
 
-        // A refresh row holds the token a completed sign-in issued; that sign-in is itself
-        // one sample, in the sign-in counter.
-        let mut refresh_token = String::new();
-        if row.gate.needs_a_sign_in_first() {
-            let signed_in = cognito_ok(
-                &router,
-                "InitiateAuth",
-                &initiate_auth(
-                    &fixture.client_id,
-                    "USER_PASSWORD_AUTH",
-                    json!({ "USERNAME": USERNAME, "PASSWORD": GOOD_PASSWORD }),
-                ),
-            )
-            .await;
-            refresh_token = signed_in["AuthenticationResult"]["RefreshToken"]
-                .as_str()
-                .unwrap_or_else(|| {
-                    panic!(
-                        "case {:?}: a completed sign-in must issue a refresh token, got \
-                         {signed_in}",
-                        row.case
-                    )
-                })
-                .to_string();
-        }
-
         for attempt in 0..row.refused {
-            let (operation, body) = row.gate.request(&fixture, &refresh_token);
+            let (operation, body) = row.gate.request(&fixture);
             let (status, payload) = cognito(&router, operation, &body).await;
             assert_eq!(
                 (status, error_code(&payload)),
@@ -1299,7 +1247,7 @@ async fn a_flow_the_app_client_does_not_enable_is_a_zero_valued_sample() {
         )
         .await;
         for attempt in 0..row.completed {
-            let (operation, body) = row.gate.request(&fixture, &refresh_token);
+            let (operation, body) = row.gate.request(&fixture);
             let answered = cognito_ok(&router, operation, &body).await;
             assert!(
                 answered["AuthenticationResult"]["AccessToken"].is_string(),
@@ -1314,9 +1262,6 @@ async fn a_flow_the_app_client_does_not_enable_is_a_zero_valued_sample() {
         for metric in [SIGN_IN_SUCCESSES, TOKEN_REFRESH_SUCCESSES, SIGN_UP_SUCCESSES] {
             let expected = if metric == gated {
                 expected_gated
-            } else if metric == SIGN_IN_SUCCESSES && row.gate.needs_a_sign_in_first() {
-                // The sign-in that minted the refresh token, and nothing else.
-                Some((1.0, 1.0))
             } else {
                 None
             };

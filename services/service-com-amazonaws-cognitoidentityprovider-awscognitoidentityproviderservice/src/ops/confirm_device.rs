@@ -229,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // own data rather than to one replica's configuration, so a Region
             // holding a secondary replica of the pool does not serve this
             // operation, while its reads are still served there.
-            if pool.refuses_user_credential_and_device_writes(region.as_deref(), now) {
+            if pool.region_withholds_pool_write(region.as_deref(), now) {
                 return Err(operation_not_enabled_in_region());
             }
             let configuration = pool
@@ -258,6 +258,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what the request itself left out.
         if !device_credentials_given(input.device_secret_verifier_config.as_ref()) {
             return Err(no_device_credentials());
+        }
+        // The material a confirmation registers has to be material of the group
+        // the device exchange runs over: a password verifier spelled as a
+        // negative number is no value of that group
+        // ([`crate::state::device_verifier_is_negative`]), so it is refused here
+        // rather than stored as a device secret no later sign-in could ever
+        // prove a claim against.
+        if crate::state::device_verifier_is_negative(input.device_secret_verifier_config.as_ref())
+        {
+            return Err(invalid_device_credentials());
         }
         // Only an UNCONFIRMED device key a sign-in of THIS user minted can be
         // confirmed: the key is "an identifier used in generating the
@@ -390,6 +400,21 @@ fn device_credentials_given(configuration: Option<&DeviceSecretVerifierConfigTyp
 fn no_device_credentials() -> ConfirmDeviceError {
     ConfirmDeviceErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some("Invalid device credentials given, no credentials given".to_string()),
+        // "The reason code of the exception" (this service's model) names a
+        // further classification Amazon Cognito reports only for some refusals;
+        // none applies to device credentials, so none is invented.
+        reason_code: None,
+    })
+    .into()
+}
+
+/// The refusal for a request whose device credentials are no SRP material of
+/// this exchange's group ([`crate::state::device_verifier_is_negative`]): it
+/// names the member class at fault and what is wrong with it, and carries no
+/// value from the request, so every such refusal reads the same.
+fn invalid_device_credentials() -> ConfirmDeviceError {
+    ConfirmDeviceErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some("Invalid device credentials given, invalid password verifier".to_string()),
         // "The reason code of the exception" (this service's model) names a
         // further classification Amazon Cognito reports only for some refusals;
         // none applies to device credentials, so none is invented.

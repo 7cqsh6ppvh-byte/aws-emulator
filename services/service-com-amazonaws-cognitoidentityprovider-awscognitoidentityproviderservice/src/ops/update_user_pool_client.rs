@@ -574,9 +574,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value ... your app client supports ALLOW_REFRESH_TOKEN_AUTH,
         // ALLOW_USER_SRP_AUTH, and ALLOW_CUSTOM_AUTH"), which is the set a NEW
         // app client starts with; an update that names no flows configures an app
-        // client with none rather than putting the create-time set back. The
-        // flows are a SET of values of one enumerated type, which the app client
-        // holds in that type's own order
+        // client with none rather than putting the create-time set back, and what
+        // such a client SUPPORTS is read from that same documented default where
+        // a sign-in asks whether the flow it wants is enabled
+        // ([`crate::state::UserPoolClient::supported_auth_flows`]), so it can
+        // still refresh. The flows are a SET of values of one enumerated type,
+        // which the app client holds in that type's own order
         // ([`crate::state::held_explicit_auth_flows`]) the way the create path
         // stores them, so this update replaces the set and the response —
         // rendered from the stored client below — states the order it is held in.

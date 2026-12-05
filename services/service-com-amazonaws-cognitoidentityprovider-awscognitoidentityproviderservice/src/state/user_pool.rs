@@ -2217,16 +2217,25 @@ impl UserPool {
     /// is one to present, not one to set up. `SoftwareTokenMfaConfigType` carries
     /// its own activation state ("the activation state of TOTP MFA"), while the
     /// SMS and email methods are offered exactly while the pool stores the
-    /// configuration each is delivered through. An email or SMS method is set up
-    /// by verifying the address or number it is delivered to, and the software
-    /// token by registering an authenticator, so neither is filtered on what the
-    /// user holds today.
+    /// configuration each is delivered through.
+    ///
+    /// A MESSAGE method is also one the USER has somewhere to receive: the setup
+    /// challenge is answered by registering the factor, and a number or address
+    /// is not something that challenge can add, so a user holding none for a
+    /// method cannot set that method up. The software token is read off an
+    /// authenticator the user registers during the challenge itself
+    /// (`AssociateSoftwareToken`), so it needs nothing stored beforehand.
     pub fn mfa_settings_available_for_setup(&self, user: &User) -> Vec<String> {
         [
-            (SMS_MFA_SETTING, self.to_sms_mfa_config().is_some()),
+            (
+                SMS_MFA_SETTING,
+                self.to_sms_mfa_config().is_some()
+                    && user.destination_of(MFA_OPTION_ATTRIBUTE).is_some(),
+            ),
             (
                 EMAIL_OTP_MFA_SETTING,
-                self.email_mfa_configuration.is_some(),
+                self.email_mfa_configuration.is_some()
+                    && user.destination_of(EMAIL_ATTRIBUTE).is_some(),
             ),
             (
                 SOFTWARE_TOKEN_MFA_SETTING,

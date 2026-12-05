@@ -590,8 +590,16 @@ async fn the_same_call_is_served_where_the_stored_state_permits_it() {
     let router = router();
 
     // The controls of the access-token group: the LIVE access token of the same sign-in,
-    // over the same operations.
-    let plain = fixture(&router, "modeled-control", json!({}), "ada", &[]).await;
+    // over the same operations. The pool TRACKS devices, so the device listing among them
+    // is a reader it serves at all.
+    let plain = fixture(
+        &router,
+        "modeled-control",
+        json!({ "DeviceConfiguration": { "DeviceOnlyRememberedOnUserPrompt": true } }),
+        "ada",
+        &[],
+    )
+    .await;
     let passkeys = dispatch(
         &router,
         "ListWebAuthnCredentials",

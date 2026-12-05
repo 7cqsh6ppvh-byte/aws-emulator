@@ -182,12 +182,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata only: the user whose preference this is is named in the
-        // body, and this operation is authorized by the caller's IAM credentials.
-        let _ = ctx;
+        // Request metadata only but for the Region it names, which decides
+        // whether this write is served for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]): the user
+        // whose preference this is is named in the body, and this operation is
+        // authorized by the caller's IAM credentials.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
+        let region = crate::state::named_request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
         let mut guard = state.lock();
@@ -197,6 +200,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pool = guard
             .pool_mut(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        // A user's MFA preference is the pool's OWN data rather than one
+        // replica's configuration, so a Region holding a secondary replica of the
+        // pool does not serve this write — while its reads of the same user are
+        // still served there.
+        if pool.region_withholds_pool_write(region.as_deref(), now) {
+            return Err(operation_not_enabled_in_region());
+        }
         // "The value of this parameter is typically your user's username, but it can
         // be any of their alias attributes" (`Username`), which is the lookup every
         // administrative operation of this service resolves a user by.
@@ -295,6 +305,20 @@ fn invalid_parameter(message: String) -> AdminSetUserMFAPreferenceError {
         // service's model documents no value for it, so nothing is invented here.
         reason_code: None,
     })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> AdminSetUserMFAPreferenceError {
+    AdminSetUserMFAPreferenceErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
     .into()
 }
 

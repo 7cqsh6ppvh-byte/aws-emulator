@@ -491,23 +491,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::CUSTOM_SENDER_KMS_KEY_REQUIRED_MESSAGE.to_string(),
             ));
         }
-        // A pool whose MFA mode this create turns on challenges over the one
-        // factor this surface configures, so it takes that factor's whole
-        // delivery path — an SMS caller to send through and the phone number
-        // auto-verified — rather than being stored as a pool that demands a
-        // second factor it could never deliver
-        // ([`crate::state::mfa_without_sms_delivery`], the same question
-        // `UpdateUserPool` asks of the same values).
-        if crate::state::mfa_without_sms_delivery(
-            &pool.mfa_configuration,
-            pool.sms_configuration.as_ref(),
-            &pool.auto_verified_attributes,
-            Some(&pool.lambda_config),
-        ) {
-            return Err(invalid_parameter(
-                crate::state::MFA_SMS_CONFIGURATION_REQUIRED_MESSAGE.to_string(),
-            ));
-        }
+        // A pool's MFA mode rests on no delivery path of its own: the factors a
+        // sign-in may present are configured by `SetUserPoolMfaConfig`, which
+        // gates each factor on what IT needs, so this create stores the mode
+        // whatever SMS configuration accompanies it
+        // ([`crate::state::pool_preconditions`]).
+        //
         // A pool sends SMS by assuming the role its `SmsConfiguration` names and
         // publishing as it, so a role that does not let Amazon Cognito assume it,
         // or whose permissions do not let it publish, is refused rather than

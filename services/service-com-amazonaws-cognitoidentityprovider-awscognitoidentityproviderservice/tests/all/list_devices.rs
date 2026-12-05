@@ -149,6 +149,26 @@ async fn pool(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
+/// Turn the pool's device tracking ON: "when you provide a value for any
+/// property of `DeviceConfiguration`, you activate the device remembering for the
+/// user pool" (this service's model), and a pool that activated none has no
+/// device surface to serve at all.
+///
+/// Called AFTER the sign-ins that hand out this suite's access tokens, because a
+/// sign-in of a pool that tracks devices registers the device it came from — a
+/// device no row planted.
+async fn track_devices(router: &MultiServiceRouter, user_pool_id: &str) {
+    ok(
+        router,
+        "UpdateUserPool",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "DeviceConfiguration": { "DeviceOnlyRememberedOnUserPrompt": true },
+        }),
+    )
+    .await;
+}
+
 /// Create an app client that allows the password sign-in this suite uses, and
 /// return its minted `ClientId`.
 async fn client(router: &MultiServiceRouter, user_pool_id: &str) -> String {
@@ -552,6 +572,7 @@ async fn a_listing_reports_every_stored_device_rendered_from_the_stored_device()
     ] {
         plant(&engine, &fixture.user_pool_id, username, devices);
         let result = sign_in(&router, &fixture.client_id, username).await;
+        track_devices(&router, &fixture.user_pool_id).await;
         let access_token = result["AccessToken"].as_str().expect("an access token");
 
         let payload = list_ok(&router, &list_request(access_token, None, None), label).await;
@@ -600,6 +621,7 @@ async fn a_listing_pages_over_the_stored_order_under_every_limit() {
     let fixture = fixture(&router, "paging-pool", &["paged"]).await;
     plant(&engine, &fixture.user_pool_id, "paged", &SEVEN_DEVICES);
     let result = sign_in(&router, &fixture.client_id, "paged").await;
+    track_devices(&router, &fixture.user_pool_id).await;
     let access_token = result["AccessToken"]
         .as_str()
         .expect("an access token")
@@ -664,6 +686,7 @@ async fn a_listing_reports_the_devices_of_the_tokens_own_user_alone() {
                 .to_string(),
         ));
     }
+    track_devices(&router, &fixture.user_pool_id).await;
 
     for (label, username, expected) in [
         (
@@ -739,6 +762,7 @@ async fn an_access_token_that_names_no_signed_in_user_is_refused() {
         .as_str()
         .expect("an access token")
         .to_string();
+    track_devices(&router, &fixture.user_pool_id).await;
 
     // Three token records planted directly: an access token the clock has
     // already expired, one naming a pool this emulator does not hold, and one
@@ -893,6 +917,7 @@ async fn a_request_outside_a_modelled_constraint_is_refused() {
     let fixture = fixture(&router, "constraint-pool", &["erin"]).await;
     plant(&engine, &fixture.user_pool_id, "erin", &SEVEN_DEVICES[..2]);
     let result = sign_in(&router, &fixture.client_id, "erin").await;
+    track_devices(&router, &fixture.user_pool_id).await;
     let access_token = result["AccessToken"]
         .as_str()
         .expect("an access token")

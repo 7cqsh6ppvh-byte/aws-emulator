@@ -56,7 +56,14 @@ const UNISSUED_REFRESH_TOKEN: &str = "not-a-token-this-emulator-issued";
 const ADMIN_MESSAGE: &str = "Auth flow not enabled for this client";
 
 /// The sentence the client-side sign-in owes for `auth_flow`.
+///
+/// Amazon Cognito does not word this refusal identically for every flow: the two
+/// flows that present no credential in the sign-in request earn "<flow> is not
+/// enabled for the client." and every other flow the sentence below.
 fn client_message(auth_flow: &str) -> String {
+    if matches!(auth_flow, "USER_SRP_AUTH" | "CUSTOM_AUTH") {
+        return format!("{auth_flow} is not enabled for the client.");
+    }
     format!("{auth_flow} flow not enabled for this client")
 }
 
@@ -190,6 +197,7 @@ fn auth_parameters(auth_flow: &str) -> Value {
         "REFRESH_TOKEN_AUTH" | "REFRESH_TOKEN" => {
             json!({ "REFRESH_TOKEN": UNISSUED_REFRESH_TOKEN })
         }
+        "USER_SRP_AUTH" => json!({ "USERNAME": USERNAME, "SRP_A": "1f" }),
         "USER_AUTH" => json!({ "USERNAME": USERNAME, "PREFERRED_CHALLENGE": "EMAIL_OTP" }),
         _ => json!({ "USERNAME": USERNAME, "PASSWORD": GOOD_PASSWORD }),
     }
@@ -242,16 +250,10 @@ async fn a_flow_the_app_client_does_not_enable_is_refused_with_one_sentence() {
             flows: &["ALLOW_USER_PASSWORD_AUTH"],
         },
         Row {
-            case: "REFRESH_TOKEN_AUTH on a client that enables only the user-password flow",
+            case: "USER_SRP_AUTH on a client that enables only the user-password flow",
             operation: "InitiateAuth",
-            auth_flow: "REFRESH_TOKEN_AUTH",
+            auth_flow: "USER_SRP_AUTH",
             flows: &["ALLOW_USER_PASSWORD_AUTH"],
-        },
-        Row {
-            case: "the REFRESH_TOKEN alias on a client that enables two other flows",
-            operation: "InitiateAuth",
-            auth_flow: "REFRESH_TOKEN",
-            flows: &["ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_AUTH"],
         },
         Row {
             case: "ADMIN_USER_PASSWORD_AUTH on a client holding the documented default flows",

@@ -109,6 +109,9 @@ mod device_records;
 /// caller holds the stored password, and what the sign-in owes once it is
 /// proved.
 mod user_srp_auth;
+/// Choice-based sign-in: which first authentication factor a `USER_AUTH` flow
+/// presents, and what the response that answers its challenge proves.
+mod choice_auth;
 /// The CUSTOM authentication flow: the order the pool's own challenge functions
 /// run in, and what each answer moves.
 pub mod custom_auth;
@@ -155,6 +158,7 @@ pub use feature_plan::*;
 pub use attributes::*;
 pub use branding_validation::*;
 pub use challenge_dispatch::*;
+pub use choice_auth::*;
 pub use custom_auth::*;
 pub use client_preconditions::*;
 pub use new_password_challenge::*;
@@ -315,6 +319,11 @@ pub fn effective_token_validity_units(
 /// `CreateUserPoolClient.ExplicitAuthFlows`: "If you don't specify a value for
 /// `ExplicitAuthFlows`, your app client supports `ALLOW_REFRESH_TOKEN_AUTH`,
 /// `ALLOW_USER_SRP_AUTH`, and `ALLOW_CUSTOM_AUTH`." (this service's model).
+///
+/// A NEW app client is stored with this set, so a read of it reports the set it
+/// was created with; an app client an UPDATE left with no flows holds none, and
+/// what it SUPPORTS is read from this same default where a sign-in asks
+/// ([`UserPoolClient::supported_auth_flows`]).
 pub const DEFAULT_EXPLICIT_AUTH_FLOWS: [&str; 3] = [
     "ALLOW_REFRESH_TOKEN_AUTH",
     "ALLOW_USER_SRP_AUTH",
@@ -463,15 +472,23 @@ pub const ADMIN_AUTH_FLOW_NOT_ENABLED_MESSAGE: &str = "Auth flow not enabled for
 /// [`ADMIN_AUTH_FLOW_NOT_ENABLED_MESSAGE`].
 ///
 /// Amazon Cognito does not word this refusal identically for every flow, so the
-/// sentence each flow earns is the one measured for IT: the
-/// secure-remote-password flow is refused with "<flow> is not enabled for the
-/// client." and every other flow with "<flow> flow not enabled for this client".
+/// sentence each flow earns is the one measured for IT: the two flows that
+/// present no credential of their own in the sign-in request — the
+/// secure-remote-password flow and the custom flow
+/// ([`FLOWS_NOT_ENABLED_FOR_THE_CLIENT`]) — are refused with "<flow> is not
+/// enabled for the client." and every other flow with "<flow> flow not enabled
+/// for this client".
 pub fn auth_flow_not_enabled_message(auth_flow: &str) -> String {
-    if auth_flow == USER_SRP_AUTH_FLOW {
+    if FLOWS_NOT_ENABLED_FOR_THE_CLIENT.contains(&auth_flow) {
         return format!("{auth_flow} is not enabled for the client.");
     }
     format!("{auth_flow} flow not enabled for this client")
 }
+
+/// The `AuthFlowType` members the CLIENT-SIDE sign-in refuses with "<flow> is not
+/// enabled for the client." rather than with the sentence every other flow earns
+/// ([`auth_flow_not_enabled_message`]).
+pub const FLOWS_NOT_ENABLED_FOR_THE_CLIENT: [&str; 2] = [USER_SRP_AUTH_FLOW, CUSTOM_AUTH_FLOW];
 
 /// The message an operation refuses with when the app client the request names
 /// does not have the FEATURE that operation needs switched on in its stored

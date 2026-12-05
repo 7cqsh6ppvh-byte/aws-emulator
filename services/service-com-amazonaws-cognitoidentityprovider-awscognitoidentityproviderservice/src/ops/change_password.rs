@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ChangePassword<En
             // secondary replica of the pool does not serve this operation, while its
             // reads are still served there. Asked before the attempt is reported, so
             // a Region that serves no password change records none either.
-            if pool.refuses_user_credential_and_device_writes(region.as_deref(), now) {
+            if pool.region_withholds_pool_write(region.as_deref(), now) {
                 return Err(operation_not_enabled_in_region());
             }
             // The user the token names, reported before the request is judged: the

@@ -929,6 +929,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                     crate::state::SecondFactor::Complete => Outcome::Authenticate {
                         username: user.username.clone(),
                     },
+                    // A pool that requires a factor it offers no method for
+                    // leaves this sign-in no challenge to answer, so it is
+                    // refused for that configuration rather than served one
+                    // nothing could satisfy.
+                    crate::state::SecondFactor::Unsatisfiable => {
+                        return Err(mfa_required_without_method());
+                    }
                     factor => Outcome::SecondFactor {
                         username: user.username.clone(),
                         factor,
@@ -1015,11 +1022,10 @@ async fn refresh_sign_in(
                 crate::state::ROTATION_UNSUPPORTED_BY_FLOW_MESSAGE,
             ));
         }
-        if !client.allows_refresh_token_auth() {
-            return Err(invalid_parameter(
-                crate::state::auth_flow_not_enabled_message(&input.auth_flow),
-            ));
-        }
+        // The refresh-token flow is not one an app client's `ExplicitAuthFlows`
+        // withhold: Amazon Cognito serves a refresh of a token it issued for the app
+        // client the request names whatever flows that client lists, exactly as on the
+        // client-side sign-in, so nothing about the stored list is read here.
         guard
             .resolve_refresh_token(&input.user_pool_id, &input.client_id, &refresh_token, now)
             .map_err(refresh_refused)
@@ -1555,14 +1561,9 @@ fn custom_auth_refused(refusal: crate::state::CustomAuthRefusal) -> AdminInitiat
         crate::state::CustomAuthRefusal::FailedAuthentication
         | crate::state::CustomAuthRefusal::LegsExhausted
         | crate::state::CustomAuthRefusal::AbsentUser => incorrect_credentials(),
-        crate::state::CustomAuthRefusal::TriggerNotConfigured(trigger) => {
-            AdminInitiateAuthErrorModeled::InvalidUserPoolConfigurationException(
-                InvalidUserPoolConfigurationException {
-                    message: Some(crate::state::trigger_not_configured_message(trigger)),
-                },
-            )
-            .into()
-        }
+        crate::state::CustomAuthRefusal::TriggerNotConfigured(_) => invalid_parameter(
+            crate::state::CUSTOM_AUTH_TRIGGER_NOT_CONFIGURED_MESSAGE.to_string(),
+        ),
         crate::state::CustomAuthRefusal::Trigger(failure) => trigger_failed(failure),
         crate::state::CustomAuthRefusal::Unresolved => internal_error(),
     }
@@ -1630,6 +1631,13 @@ fn invalid_parameter(message: String) -> AdminInitiateAuthError {
         reason_code: None,
     })
     .into()
+}
+
+/// This operation's `InvalidParameterException` for a sign-in the pool's own MFA
+/// configuration leaves no answerable challenge for
+/// ([`crate::state::MFA_REQUIRED_WITHOUT_METHOD_MESSAGE`]).
+fn mfa_required_without_method() -> AdminInitiateAuthError {
+    invalid_parameter(crate::state::MFA_REQUIRED_WITHOUT_METHOD_MESSAGE.to_string())
 }
 
 /// The modelled server error for an engine this service cannot reach.

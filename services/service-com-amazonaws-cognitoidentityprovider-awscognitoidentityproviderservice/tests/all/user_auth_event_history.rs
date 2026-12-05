@@ -1508,20 +1508,19 @@ async fn a_response_finishes_the_attempt_whose_session_it_answers() {
 /// by the EMULATOR rather than evaluated by the pool, so the pool's history gains
 /// nothing from it.
 ///
-/// The rows span both sign-in surfaces, each asked for a flow neither serves.
+/// The row is the surface that still has such a flow: the ADMINISTRATIVE sign-in,
+/// asked for the choice-based entry point. The client-side sign-in serves that
+/// entry point, so no flow of it is unwritten.
 #[tokio::test]
 async fn a_flow_this_emulator_does_not_serve_logs_no_event() {
-    for (case, operation, signed) in [
-        ("the self-service surface", "InitiateAuth", false),
-        ("the administrative surface", "AdminInitiateAuth", true),
-    ] {
+    for (case, operation, signed) in [("the administrative surface", "AdminInitiateAuth", true)] {
         let router = emulator();
         let fixture = given_pool(&router, Some(ENFORCED)).await;
         let mut body = json!({
             "ClientId": fixture.client_id,
-            // A modelled `AuthFlowType` member neither surface has implemented: the
-            // choice-based entry point, asked for without naming a challenge either
-            // surface serves.
+            // A modelled `AuthFlowType` member this surface has not implemented:
+            // the choice-based entry point, which the administrative sign-in does
+            // not serve.
             "AuthFlow": "USER_AUTH",
             "AuthParameters": { "USERNAME": USERNAME },
         });

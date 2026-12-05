@@ -95,13 +95,6 @@ const MFA_METHOD_REQUIRED: &str =
 const MFA_NOT_TURNED_ON_BY_UPDATE: &str =
     "Cannot turn MFA functionality ON, once the user pool has been created.";
 
-/// The sentence a user-pool write is refused with when it leaves the pool's MFA
-/// mode on without the SMS delivery path that factor rests on — the refusal that
-/// is reached only once the mode TRANSITION itself is allowed.
-const MFA_SMS_DELIVERY_REQUIRED: &str =
-    "SMS configuration and Auto verification for phone_number are required when MFA is \
-     required/optional";
-
 /// The sentence a self-service reset is refused with for a user that owns no
 /// password for a reset to apply to.
 const PASSWORD_NOT_RESETTABLE: &str = "User password cannot be reset in the current state.";
@@ -897,22 +890,22 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             carries_delivery: true,
             refusal: None,
         },
-        // The transition is allowed here — the pool is already on — so what is
-        // judged is the delivery path the mode rests on, and that is the sentence
-        // the caller gets.
+        // The transition is allowed here — the pool is already on — and the mode
+        // rests on no delivery path of its own, so the update is served and the
+        // pool keeps the mode it asked for.
         MfaUpdateRow {
             label: "a pool created ON, asked for ON with no delivery path",
             created: Some("ON"),
             requested: Some("ON"),
             carries_delivery: false,
-            refusal: Some(MFA_SMS_DELIVERY_REQUIRED),
+            refusal: None,
         },
         MfaUpdateRow {
             label: "a pool created ON, asked for OPTIONAL with no delivery path",
             created: Some("ON"),
             requested: Some("OPTIONAL"),
             carries_delivery: false,
-            refusal: Some(MFA_SMS_DELIVERY_REQUIRED),
+            refusal: None,
         },
         MfaUpdateRow {
             label: "a pool created ON, asked to turn MFA off",

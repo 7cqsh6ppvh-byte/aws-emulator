@@ -125,3 +125,6 @@ Cause 9 — "the call was expected to be refused but returned {'ResponseMetadata
 6. Cause 5/6/8: enable device tracking, sign in, ConfirmDevice, AdminUpdateDeviceStatus, then AdminGetDevice; sign in again with the device key.
 7. Cause 7: with DeviceConfiguration absent, call ListDevices with an access token.
 8. Cause 9: create a pool with a replica, then issue the writes above against the replica region's endpoint.
+
+## Resolution
+Causes 1, 2, 3, 4, 5, 6 and 7 are fixed and their units pass. Four keys of causes 8 and 9 — the sentence `ConfirmDevice` refuses a negative verifier with, the sentence a sign-in the pool's MFA configuration leaves no challenge for is refused with, and one further replica-Region call in each of two fixtures — are re-filed as `issues/things-that-do-not-work/20261128T150754Z-cognito-idp-four-causes-not-resolved-auth-flow-device-replica.md`, so they are not recorded here as working.

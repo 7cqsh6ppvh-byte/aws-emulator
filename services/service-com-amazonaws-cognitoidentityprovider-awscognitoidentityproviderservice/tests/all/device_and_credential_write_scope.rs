@@ -638,10 +638,10 @@ struct WriteRow {
     unsigned: bool,
 }
 
-/// Every operation that writes a user's password or one of its devices, with a
-/// request that would otherwise be served: the administrative ones addressed by
-/// pool id and username, and the self-service ones by the user's own access
-/// token.
+/// Every operation that writes a user's own stored state — its password, its
+/// devices, its attributes, its MFA preference — with a request that would
+/// otherwise be served: the administrative ones addressed by pool id and
+/// username, and the self-service ones by the user's own access token.
 fn write_rows(fixture: &Fixture, user: &SignedIn) -> Vec<WriteRow> {
     vec![
         WriteRow {
@@ -723,6 +723,115 @@ fn write_rows(fixture: &Fixture, user: &SignedIn) -> Vec<WriteRow> {
                 "UserPoolId": fixture.user_pool_id,
                 "Username": user.username,
                 "DeviceKey": user.device_key,
+            }),
+            unsigned: false,
+        },
+        WriteRow {
+            case: "an administrator writing the user's attributes",
+            operation: "AdminUpdateUserAttributes",
+            body: json!({
+                "UserPoolId": fixture.user_pool_id,
+                "Username": user.username,
+                "UserAttributes": [{ "Name": "nickname", "Value": "ada" }],
+            }),
+            unsigned: false,
+        },
+        WriteRow {
+            case: "an administrator deleting one of the user's attributes",
+            operation: "AdminDeleteUserAttributes",
+            body: json!({
+                "UserPoolId": fixture.user_pool_id,
+                "Username": user.username,
+                "UserAttributeNames": ["nickname"],
+            }),
+            unsigned: false,
+        },
+        WriteRow {
+            case: "the signed-in user writing its own attributes",
+            operation: "UpdateUserAttributes",
+            body: json!({
+                "AccessToken": user.access_token,
+                "UserAttributes": [{ "Name": "nickname", "Value": "ada" }],
+            }),
+            unsigned: true,
+        },
+        WriteRow {
+            case: "the signed-in user deleting one of its own attributes",
+            operation: "DeleteUserAttributes",
+            body: json!({
+                "AccessToken": user.access_token,
+                "UserAttributeNames": ["nickname"],
+            }),
+            unsigned: true,
+        },
+        WriteRow {
+            case: "an administrator writing the user's MFA preference",
+            operation: "AdminSetUserMFAPreference",
+            body: json!({
+                "UserPoolId": fixture.user_pool_id,
+                "Username": user.username,
+                "SMSMfaSettings": { "Enabled": false, "PreferredMfa": false },
+            }),
+            unsigned: false,
+        },
+        WriteRow {
+            case: "the signed-in user writing its own MFA preference",
+            operation: "SetUserMFAPreference",
+            body: json!({
+                "AccessToken": user.access_token,
+                "SMSMfaSettings": { "Enabled": false, "PreferredMfa": false },
+            }),
+            unsigned: true,
+        },
+        WriteRow {
+            case: "an administrator starting a password reset",
+            operation: "AdminResetUserPassword",
+            body: json!({
+                "UserPoolId": fixture.user_pool_id,
+                "Username": user.username,
+            }),
+            unsigned: false,
+        },
+        WriteRow {
+            case: "the signed-in user verifying one of its own attributes",
+            operation: "VerifyUserAttribute",
+            body: json!({
+                "AccessToken": user.access_token,
+                "AttributeName": "email",
+                "Code": "123456",
+            }),
+            unsigned: true,
+        },
+        WriteRow {
+            case: "the signed-in user deleting its own profile",
+            operation: "DeleteUser",
+            body: json!({ "AccessToken": user.access_token }),
+            unsigned: true,
+        },
+        WriteRow {
+            case: "an administrator deleting the user's profile",
+            operation: "AdminDeleteUser",
+            body: json!({
+                "UserPoolId": fixture.user_pool_id,
+                "Username": user.username,
+            }),
+            unsigned: false,
+        },
+        WriteRow {
+            // The Region is read before the session the response carries is
+            // resolved, so a value naming no challenge still earns this
+            // refusal rather than a refusal about the session.
+            case: "an administrator completing a user's sign-in",
+            operation: "AdminRespondToAuthChallenge",
+            body: json!({
+                "UserPoolId": fixture.user_pool_id,
+                "ClientId": fixture.client_id,
+                "ChallengeName": "NEW_PASSWORD_REQUIRED",
+                "Session": "a-session-value-no-sign-in-of-this-pool-handed-out",
+                "ChallengeResponses": {
+                    "USERNAME": user.username,
+                    "NEW_PASSWORD": PROPOSED_PASSWORD,
+                },
             }),
             unsigned: false,
         },

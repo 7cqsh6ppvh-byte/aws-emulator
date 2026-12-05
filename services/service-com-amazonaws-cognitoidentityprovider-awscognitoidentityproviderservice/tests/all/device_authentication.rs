@@ -626,10 +626,10 @@ struct RoutingCase {
 /// What the sign-in of one row is answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Routed {
-    /// The challenge it is left outstanding on.
+    /// The challenge it is left outstanding on — the device's own exchange where
+    /// the pool holds that device's credentials, and the user's own factor
+    /// otherwise.
     Challenge(&'static str),
-    /// No challenge at all: the sign-in completes and mints tokens.
-    Completed,
     /// The refusal a presented key that names no device of the user earns: a
     /// `DEVICE_KEY` states the device the sign-in comes from, so one naming a
     /// device the pool registered none of names a device that does not exist.
@@ -693,7 +693,9 @@ const ROUTING_CASES: &[RoutingCase] = &[
         remember: true,
         registered: Registered::Derived,
         presented: Presented::OwnDevice,
-        routed: Routed::Completed,
+        // A pool that TRACKS devices asks the device it holds credentials for to
+        // authenticate itself whatever else its device configuration says.
+        routed: Routed::Challenge(DEVICE_SRP_AUTH),
     },
 ];
 
@@ -728,21 +730,6 @@ async fn the_device_challenge_stands_where_the_pool_asks_for_it() {
                     "case {case:?}: the sign-in must be served, got {status} with {payload}"
                 );
                 challenge_session(case, challenge, &payload);
-            }
-            Routed::Completed => {
-                let (status, payload) = signed_in;
-                assert_eq!(
-                    status, 200,
-                    "case {case:?}: the sign-in must be served, got {status} with {payload}"
-                );
-                assert!(
-                    payload.get("ChallengeName").is_none(),
-                    "case {case:?}: expected a completed sign-in, got {payload}"
-                );
-                assert!(
-                    payload["AuthenticationResult"]["AccessToken"].is_string(),
-                    "case {case:?}: a completed sign-in issues tokens, got {payload}"
-                );
             }
             Routed::DeviceNotFound => {
                 let (status, payload) = signed_in;

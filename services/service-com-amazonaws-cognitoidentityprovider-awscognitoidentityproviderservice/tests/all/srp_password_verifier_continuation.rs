@@ -610,11 +610,11 @@ async fn a_flow_the_client_does_not_enable_is_refused_in_its_own_wording() {
             message: "USER_PASSWORD_AUTH flow not enabled for this client",
         },
         WordingRow {
-            case: "the refresh flow through the client-side sign-in",
+            case: "the choice-based flow through the client-side sign-in",
             operation: "InitiateAuth",
-            auth_flow: "REFRESH_TOKEN_AUTH",
-            parameters: || json!({ "REFRESH_TOKEN": "not-a-token-this-emulator-issued" }),
-            message: "REFRESH_TOKEN_AUTH flow not enabled for this client",
+            auth_flow: "USER_AUTH",
+            parameters: || json!({ "USERNAME": USERNAME }),
+            message: "USER_AUTH flow not enabled for this client",
         },
         WordingRow {
             case: "the SRP flow through the administrative sign-in",

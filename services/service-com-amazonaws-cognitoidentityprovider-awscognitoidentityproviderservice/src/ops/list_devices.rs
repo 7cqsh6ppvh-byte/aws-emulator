@@ -13,6 +13,10 @@
 //!   revoked one and one the clock has expired are all refused with
 //!   `NotAuthorizedException`, and a token whose pool or user is gone with
 //!   `ResourceNotFoundException` / `UserNotFoundException`.
+//! * The POOL has to track devices at all: a pool that stores no
+//!   `DeviceConfiguration` activated no device remembering, so this listing is
+//!   refused with `InvalidUserPoolConfigurationException` rather than answering
+//!   an empty list.
 //! * Each entry is rendered from the STORED device, so it carries that device's
 //!   key, its attributes — its own, beside the device-tracking metadata the
 //!   service maintains for it — and its timestamps
@@ -191,6 +195,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (pool, user) = guard
             .signed_in_user(&input.access_token, now)
             .map_err(token_rejected)?;
+        // A pool that activated no device remembering has no device surface at
+        // all: "when you provide a value for any property of
+        // `DeviceConfiguration`, you activate the device remembering for the user
+        // pool" (this service's model), so a pool that provided none registers no
+        // device for this listing to report and is refused for its configuration
+        // — the same refusal every other device operation of this service gives on
+        // such a pool ([`crate::state::DEVICE_REMEMBERING_NOT_CONFIGURED_MESSAGE`]),
+        // rather than an empty list that reads as a user with no device.
+        if !pool.remembers_devices() {
+            return Err(device_remembering_not_configured());
+        }
 
         // The stored devices in ascending device-key order — the stable order
         // the page token indexes into.
@@ -295,6 +310,17 @@ fn invalid_pagination_token() -> ListDevicesError {
         // service's model documents no value for it, so nothing is invented here.
         reason_code: None,
     })
+    .into()
+}
+
+/// The refusal a device operation owes on a pool that activated no device
+/// remembering at all.
+fn device_remembering_not_configured() -> ListDevicesError {
+    ListDevicesErrorModeled::InvalidUserPoolConfigurationException(
+        InvalidUserPoolConfigurationException {
+            message: Some(crate::state::DEVICE_REMEMBERING_NOT_CONFIGURED_MESSAGE.to_string()),
+        },
+    )
     .into()
 }
 

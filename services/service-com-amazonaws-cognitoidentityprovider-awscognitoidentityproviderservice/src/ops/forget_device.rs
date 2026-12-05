@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // own data rather than to one replica's configuration, so a Region
             // holding a secondary replica of the pool does not serve this
             // operation, while its reads are still served there.
-            if pool.refuses_user_credential_and_device_writes(region.as_deref(), now) {
+            if pool.region_withholds_pool_write(region.as_deref(), now) {
                 return Err(operation_not_enabled_in_region());
             }
             if !pool.remembers_devices() {

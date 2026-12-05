@@ -186,14 +186,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata only: the app client in the body names the pool, and
+        // Request metadata only but for the Region it names, which decides
+        // whether this grant is served for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]): the app
+        // client in the body names the pool, and
         // `ClientMetadata` is "input for any custom workflows that this action triggers"
         // through "Lambda functions to user pool triggers" (this operation's own doc),
         // which this emulator invokes none of.
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
+        let region = crate::state::named_request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
 
@@ -202,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Grant {
             user_pool_id,
             scopes,
-        } = resolve(&guard, &input)?;
+        } = resolve(&guard, &input, region.as_deref(), now)?;
 
         let result = guard
             .issue_client_token(&user_pool_id, &input.client_id, &scopes, now)
@@ -263,12 +266,24 @@ const SCOPES_NOT_GRANTED: &str = "Client is not allowed to request these scopes"
 ///
 /// A PURE read — every refusal this operation owes is decided here, before anything is
 /// written.
-fn resolve(state: &State, input: &GetClientTokenInput) -> Result<Grant, GetClientTokenError> {
+fn resolve(
+    state: &State,
+    input: &GetClientTokenInput,
+    region: Option<&str>,
+    now: ::std::time::SystemTime,
+) -> Result<Grant, GetClientTokenError> {
     // This operation models no `UserPoolId`: the app client the request names is what
     // resolves the pool whose token is issued.
     let pool = state
         .pool_of_client(&input.client_id)
         .ok_or_else(|| client_not_found(&input.client_id))?;
+    // A token of the pool's own app client is the pool's OWN data rather than
+    // one replica's configuration, so a Region holding a secondary replica of
+    // the pool does not serve this grant — while its reads of the pool are still
+    // served there ([`crate::state::UserPool::region_withholds_pool_write`]).
+    if pool.region_withholds_pool_write(region, now) {
+        return Err(operation_not_enabled_in_region());
+    }
     let client = pool
         .clients
         .get(&input.client_id)
@@ -353,6 +368,18 @@ fn invalid_parameter(message: String) -> GetClientTokenError {
     GetClientTokenErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some(message),
         reason_code: None,
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this grant is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> GetClientTokenError {
+    GetClientTokenErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
     })
     .into()
 }

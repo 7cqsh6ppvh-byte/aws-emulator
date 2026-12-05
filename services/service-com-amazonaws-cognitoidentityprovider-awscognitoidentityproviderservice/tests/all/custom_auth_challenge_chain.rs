@@ -965,14 +965,18 @@ async fn a_pool_that_configures_no_function_for_a_stage_cannot_serve_the_flow() 
         };
         let (status, payload) = refused;
         assert_eq!(
-            (status, error_code(&payload)),
-            (400, "InvalidUserPoolConfigurationException".to_string()),
-            "case {case:?}: expected the pool's configuration to be refused, got {status} \
+            (status, error_code(&payload), message(&payload)),
+            (
+                400,
+                "InvalidParameterException".to_string(),
+                "Custom auth lambda trigger is not configured for the user pool.".to_string()
+            ),
+            "case {case:?}: expected the flow to be refused as unconfigured, got {status} \
              with {payload}"
         );
         assert!(
-            message(&payload).contains(missing.member()),
-            "case {case:?}: expected the refusal to name the missing trigger, got {payload}"
+            !message(&payload).contains(missing.member()),
+            "case {case:?}: the refusal names no trigger at all, got {payload}"
         );
     }
 }
@@ -996,7 +1000,7 @@ async fn the_flow_is_served_only_where_the_app_client_enables_it() {
             (
                 "the client surface",
                 Surface::Client,
-                "CUSTOM_AUTH flow not enabled for this client",
+                "CUSTOM_AUTH is not enabled for the client.",
             ),
             (
                 "the administrative surface",

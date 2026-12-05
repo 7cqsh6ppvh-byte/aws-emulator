@@ -625,12 +625,6 @@ impl UserPoolClient {
         self.allows_any_of(&USER_PASSWORD_AUTH_FLOWS)
     }
 
-    /// Whether `AuthFlow=REFRESH_TOKEN_AUTH` / `REFRESH_TOKEN` is enabled for this
-    /// client.
-    pub fn allows_refresh_token_auth(&self) -> bool {
-        self.allows_any_of(&REFRESH_TOKEN_AUTH_FLOWS)
-    }
-
     /// Whether `AuthFlow=USER_AUTH` is enabled for this client.
     pub fn allows_user_auth(&self) -> bool {
         self.allows_any_of(&USER_AUTH_FLOWS)
@@ -648,9 +642,31 @@ impl UserPoolClient {
 
     /// Whether this client's stored `ExplicitAuthFlows` carry any of `flows`.
     pub(super) fn allows_any_of(&self, flows: &[&str]) -> bool {
+        self.supported_auth_flows()
+            .iter()
+            .any(|flow| flows.contains(flow))
+    }
+
+    /// The `ExplicitAuthFlows` values this app client SUPPORTS: the ones it
+    /// holds, or — for a client that holds none — the documented default set.
+    ///
+    /// "If you don't specify a value for `ExplicitAuthFlows`, your app client
+    /// supports `ALLOW_REFRESH_TOKEN_AUTH`, `ALLOW_USER_SRP_AUTH`, and
+    /// `ALLOW_CUSTOM_AUTH`" (`CreateUserPoolClient.ExplicitAuthFlows` and
+    /// `UpdateUserPoolClient.ExplicitAuthFlows` in this service's model): an app
+    /// client that names no flow is not one no sign-in can reach — it is one
+    /// that supports those three — so an app client a write left with an empty
+    /// list is judged by them. Every flow gate of this service reads the answer
+    /// here, so none of them can disagree about what such a client supports.
+    #[must_use]
+    pub fn supported_auth_flows(&self) -> Vec<&str> {
+        if self.explicit_auth_flows.is_empty() {
+            return DEFAULT_EXPLICIT_AUTH_FLOWS.to_vec();
+        }
         self.explicit_auth_flows
             .iter()
-            .any(|flow| flows.contains(&flow.as_str()))
+            .map(String::as_str)
+            .collect()
     }
 
     /// Whether this client suppresses "no such user": `PreventUserExistenceErrors

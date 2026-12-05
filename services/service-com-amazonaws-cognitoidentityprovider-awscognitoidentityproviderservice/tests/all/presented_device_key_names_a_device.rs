@@ -352,9 +352,15 @@ async fn a_sign_in_presenting_an_unknown_device_key_is_refused() {
                 status, 200,
                 "case {case:?}: the sign-in must be served, got {status} with {payload}"
             );
+            // A key the pool holds a device for is served: the sign-in completes,
+            // or — where that device is one the pool holds CREDENTIALS for — it
+            // owes the device's own exchange, which is what signs it in.
+            let served = payload["AuthenticationResult"]["AccessToken"].is_string()
+                || payload["ChallengeName"].as_str() == Some("DEVICE_SRP_AUTH");
             assert!(
-                payload["AuthenticationResult"]["AccessToken"].is_string(),
-                "case {case:?}: the sign-in must complete, got {payload}"
+                served,
+                "case {case:?}: the sign-in must complete or owe the device's own exchange, \
+                 got {payload}"
             );
             // A served sign-in that presented a key the pool holds registers no
             // SECOND device for it: the key named a device it already had.

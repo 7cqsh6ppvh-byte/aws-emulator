@@ -519,6 +519,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 let pool = guard
                     .pool(&input.user_pool_id)
                     .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+                // WHICH Region the request NAMES decides whether this
+                // administrative response is served for the pool at all: a
+                // Region holding a secondary replica of the pool serves only
+                // the administrator operations "that set configurations
+                // specific to the replica"
+                // ([`crate::state::UserPool::region_withholds_pool_write`]),
+                // which completing a user's sign-in — and writing the session,
+                // device and token state it leaves behind — is not.
+                if pool.region_withholds_pool_write(
+                    crate::state::named_request_region(ctx.parts()).as_deref(),
+                    now,
+                ) {
+                    return Err(operation_not_enabled_in_region());
+                }
                 let Some(client) = pool.clients.get(&input.client_id) else {
                     return Err(pair_not_found());
                 };
@@ -590,6 +604,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 // spent: the same claim cannot carry a second sign-in.
                 guard.end_user_srp_exchange(&proved.secret_block);
                 match owed {
+                    // The pool requires a second factor it offers no method for,
+                    // so no challenge would complete this sign-in.
+                    crate::state::PasswordVerified::Unsatisfiable => {
+                        return Err(mfa_required_without_method());
+                    }
                     // Nothing stands between this sign-in and its tokens.
                     crate::state::PasswordVerified::Complete => {
                         break 'answered Answered::Completed {
@@ -907,7 +926,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 // longer sign in is answerable by nobody.
                 usable_session_user(guard, &session)?;
                 let served = guard
-                    .answer_device_srp_auth(&session, &responses)
+                    .answer_device_srp_auth(
+                        &input.user_pool_id,
+                        &input.client_id,
+                        &session.username,
+                        &responses,
+                        session.expires_at,
+                    )
                     .map_err(device_auth_refused)?;
                 // The device's claim is the NEXT leg of the same exchange, and
                 // the challenge that asks for it is served with its
@@ -926,10 +951,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                         None,
                     )
                     .ok_or_else(internal_error)?;
-                // The exchange this answer served is bound to the session that
-                // carries the challenge it is answered on, so the claim is
-                // checked against the values THIS exchange served.
-                guard.start_device_auth_exchange(&session_token, served.exchange);
+                // The exchange this answer served is held against the block it
+                // served, which the claim echoes, so the claim is checked
+                // against the values THIS exchange served — and it carries the
+                // session the sign-in has been on all along, which that claim
+                // resumes.
+                guard.start_device_auth_exchange(now, &session_token, served.exchange);
                 break 'answered Answered::Next {
                     output: Box::new(AdminRespondToAuthChallengeOutput {
                         challenge_name: Some(
@@ -948,9 +975,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             }
             if session.challenge_name == crate::state::DEVICE_PASSWORD_VERIFIER_CHALLENGE {
                 let username = usable_session_user(guard, &session)?;
-                let device_key = guard
-                    .answer_device_password_verifier(&session_token, &session, &responses, now)
+                let authenticated = guard
+                    .answer_device_password_verifier(
+                        &input.user_pool_id,
+                        &input.client_id,
+                        &responses,
+                        now,
+                    )
                     .map_err(device_auth_refused)?;
+                // The claim proves a device of ONE user, and this session is
+                // waiting for the user it was started for: a claim proving
+                // another user's device answers this session's challenge for
+                // nobody, so it completes no sign-in here.
+                if guard
+                    .pool(&input.user_pool_id)
+                    .is_none_or(|pool| {
+                        pool.user_storage_key(&authenticated.username)
+                            != pool.user_storage_key(&session.username)
+                    })
+                {
+                    return Err(session_not_for_this_request());
+                }
                 // The device proved it holds its device password, so the
                 // challenge is answered and its session is spent: the same claim
                 // cannot complete a second sign-in.
@@ -965,7 +1010,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                         crate::state::lambda_triggers::TokenGeneration::AuthenticateDevice,
                     // The sign-in was completed BY this device, which is what its
                     // access token states.
-                    device_key: Some(device_key),
+                    device_key: Some(authenticated.device_key),
                 };
             }
             if session.challenge_name != NEW_PASSWORD_REQUIRED {
@@ -1399,14 +1444,9 @@ fn custom_auth_refused(
         | crate::state::CustomAuthRefusal::AbsentUser => {
             not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
         }
-        crate::state::CustomAuthRefusal::TriggerNotConfigured(trigger) => {
-            AdminRespondToAuthChallengeErrorModeled::InvalidUserPoolConfigurationException(
-                InvalidUserPoolConfigurationException {
-                    message: Some(crate::state::trigger_not_configured_message(trigger)),
-                },
-            )
-            .into()
-        }
+        crate::state::CustomAuthRefusal::TriggerNotConfigured(_) => invalid_parameter(
+            crate::state::CUSTOM_AUTH_TRIGGER_NOT_CONFIGURED_MESSAGE.to_string(),
+        ),
         crate::state::CustomAuthRefusal::Trigger(failure) => trigger_failed(failure),
         crate::state::CustomAuthRefusal::Unresolved => internal_error(),
     }
@@ -1557,6 +1597,16 @@ fn device_auth_refused(
 ) -> AdminRespondToAuthChallengeError {
     match refusal {
         crate::state::DeviceAuthRefusal::MissingResponse(entry) => missing_parameter(entry),
+        crate::state::DeviceAuthRefusal::TrackingOff => {
+            AdminRespondToAuthChallengeErrorModeled::InvalidUserPoolConfigurationException(
+                InvalidUserPoolConfigurationException {
+                    message: Some(
+                        crate::state::DEVICE_REMEMBERING_NOT_CONFIGURED_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into()
+        }
         crate::state::DeviceAuthRefusal::UnknownDevice => device_not_found(),
         crate::state::DeviceAuthRefusal::ClaimNotVerified => {
             not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
@@ -1714,6 +1764,27 @@ fn user_not_confirmed() -> AdminRespondToAuthChallengeError {
         message: Some("User is not confirmed.".to_string()),
     })
     .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this
+/// administrative response is not served. Its message is the fixed text of this
+/// error class ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it
+/// interpolates neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> AdminRespondToAuthChallengeError {
+    AdminRespondToAuthChallengeErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// This operation's `InvalidParameterException` for a sign-in the pool's own MFA
+/// configuration leaves no answerable challenge for
+/// ([`crate::state::MFA_REQUIRED_WITHOUT_METHOD_MESSAGE`]).
+fn mfa_required_without_method() -> AdminRespondToAuthChallengeError {
+    invalid_parameter(crate::state::MFA_REQUIRED_WITHOUT_METHOD_MESSAGE.to_string())
 }
 
 /// The modelled server error for an engine this service cannot reach.

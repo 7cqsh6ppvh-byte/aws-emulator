@@ -690,7 +690,11 @@ async fn the_record_reports_the_status_the_last_update_wrote() {
 #[tokio::test]
 async fn the_record_reports_the_address_the_device_was_last_accessed_from() {
     let router = router();
-    let fixture = fixture(&router, false).await;
+    // The user is asked before the device is remembered and never answers, so the
+    // confirmed device is not one the pool asks to authenticate itself: each
+    // access below completes its sign-in rather than owing the device's own
+    // exchange.
+    let fixture = fixture(&router, true).await;
     let (device_key, access_token) = sign_in_from(&router, &fixture, None, "198.51.100.4").await;
     let (status, payload) = dispatch_with(
         &router,

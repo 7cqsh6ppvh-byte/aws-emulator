@@ -182,6 +182,11 @@ pub enum PasswordVerified {
         challenge_parameters: HashMap<String, String>,
         code: Option<VerificationCode>,
     },
+    /// The pool REQUIRES a second factor and offers none this user could set up,
+    /// so no challenge would complete this sign-in
+    /// ([`SecondFactor::Unsatisfiable`]): the calling operation refuses it with
+    /// [`MFA_REQUIRED_WITHOUT_METHOD_MESSAGE`].
+    Unsatisfiable,
     /// Nothing does: the tokens are what the caller gets.
     Complete,
 }
@@ -474,6 +479,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         }
         match pool.second_factor(user, presented_device_key, now) {
             SecondFactor::Complete => Some(PasswordVerified::Complete),
+            SecondFactor::Unsatisfiable => Some(PasswordVerified::Unsatisfiable),
             factor => {
                 let (challenge_name, challenge_parameters, code) =
                     second_factor_challenge(&user.username, &factor)?;

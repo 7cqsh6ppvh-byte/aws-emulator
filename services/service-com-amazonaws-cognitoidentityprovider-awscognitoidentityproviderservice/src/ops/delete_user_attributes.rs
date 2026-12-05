@@ -170,12 +170,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata only: the user whose attributes go is named by the
-        // access token in the body, not by the request's signature.
-        let _ = ctx;
+        // Request metadata only but for the Region it names, which decides
+        // whether this write is served for the pool at all
+        // ([`crate::state::UserPool::region_withholds_pool_write`]): the user
+        // whose attributes go is named by the access token in the body, not by
+        // the request's signature.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
+        let region = crate::state::named_request_region(ctx.parts());
         // An access token's lifetime is read against the clock, so an expired
         // token is refused whether or not anything has swept it.
         let now = ::std::time::SystemTime::now();
@@ -188,6 +191,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let (pool, user) = guard
                 .signed_in_user(&input.access_token, now)
                 .map_err(token_rejected)?;
+            // A user's attributes are the pool's OWN data rather than one
+            // replica's configuration, so a Region holding a secondary replica
+            // of the pool does not serve this write — while its reads of the
+            // same user are still served there.
+            if pool.region_withholds_pool_write(region.as_deref(), now) {
+                return Err(operation_not_enabled_in_region());
+            }
             // Removing a value is modifying it, so the same `WriteAttributes`
             // grant that bounds what an update may SET bounds what this
             // deletion may remove: a name outside the list the app client the
@@ -302,6 +312,18 @@ fn invalid_parameter(message: String) -> DeleteUserAttributesError {
         // `reasonCode` is AWS's own classification of the bad parameter and this
         // service's model documents no value for it, so nothing is invented here.
         reason_code: None,
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> DeleteUserAttributesError {
+    DeleteUserAttributesErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
     })
     .into()
 }

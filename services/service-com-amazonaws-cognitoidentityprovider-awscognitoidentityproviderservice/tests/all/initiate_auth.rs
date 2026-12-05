@@ -551,10 +551,10 @@ async fn every_modeled_auth_flow_reaches_the_operation_unsigned() {
             expected: refused(400, "InvalidParameterException"),
         },
         Row {
-            case: "USER_AUTH, choice-based sign-in",
+            case: "USER_AUTH, choice-based sign-in this app client does not enable",
             auth_flow: "USER_AUTH",
             auth_parameters: &password_parameters,
-            expected: refused(501, "NotImplemented"),
+            expected: refused(400, "InvalidParameterException"),
         },
     ];
 
@@ -1048,10 +1048,13 @@ async fn refresh_token_auth_renews_the_tokens_of_the_stored_refresh_token() {
             expected: refused(400, "InvalidParameterException"),
         },
         Row {
+            // The flow itself is not one an app client's `ExplicitAuthFlows`
+            // withhold, so what refuses this row is the token: it was issued for
+            // another app client than the one the request names.
             case: "a client that does not enable the refresh flow",
             client_id: &no_refresh_client,
             token: Some(refresh_token),
-            expected: refused(400, "InvalidParameterException"),
+            expected: refused(400, "NotAuthorizedException"),
         },
     ];
 

@@ -7,17 +7,14 @@
 //!
 //! Two rules are under test:
 //!
-//! * a pool whose `MfaConfiguration` is not `OFF` carries the delivery path of
-//!   the factor this surface configures — "the `CreateUserPool` operation
-//!   supports only SMS MFA configuration. If you set `MfaConfiguration` to either
-//!   of these values, include an `SmsConfiguration` in the same request … If you
-//!   omit `SmsConfiguration`, the operation returns an
-//!   `InvalidParameterException`"
-//!   (`smithy_query(query="doc",shape="CreateUserPoolRequest",member="MfaConfiguration")`)
-//!   — which is an SMS caller to send the message through and the phone number
-//!   auto-verified, since a code reaches only a number the pool verifies; the
-//!   same question is asked of a `CreateUserPool` and of an `UpdateUserPool`,
-//!   over the configuration each would leave the pool with;
+//! * a pool whose `MfaConfiguration` is not `OFF` is written with that mode
+//!   whatever SMS configuration accompanies it: the mode says that sign-ins
+//!   present a second factor, while the factors themselves — and what each one
+//!   needs — are configured by `SetUserPoolMfaConfig`, so a pool that offers only
+//!   the software token takes the mode with no SMS delivery path at all.
+//!   Auto-verifying `phone_number` is the separate question of a message the pool
+//!   really does send: "SMS configuration is required when phone_number is
+//!   selected for auto verification";
 //! * an Amazon Cognito PREFIX domain is a label in a namespace Amazon Web
 //!   Services owns — "a prefix value of `myprefix` for a user pool in the
 //!   `us-east-1` Region results in a domain of
@@ -55,15 +52,8 @@ const SNS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/sms-caller";
 /// (`SmsConfigurationType.EumsSms`).
 const EUMS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/eums-caller";
 
-/// The sentence a user-pool write is refused with when it leaves MFA on without
-/// the SMS delivery path that mode rests on.
-const MFA_SMS_CONFIGURATION_REQUIRED: &str =
-    "SMS configuration and Auto verification for phone_number are required when MFA is \
-     required/optional";
-
 /// The sentence a user-pool write is refused with when it selects `phone_number`
-/// for auto-verification with no SMS delivery configuration at all, which is the
-/// refusal a request that asks for both at once meets first.
+/// for auto-verification with no SMS delivery configuration at all.
 const SMS_CONFIGURATION_REQUIRED: &str =
     "SMS configuration is required when phone_number is selected for auto verification";
 
@@ -233,14 +223,14 @@ const MFA_CASES: &[MfaCase] = &[
         mode: "ON",
         caller: SmsCaller::None,
         verifies_phone: false,
-        refusal: Some(MFA_SMS_CONFIGURATION_REQUIRED),
+        refusal: None,
     },
     MfaCase {
         case: "MFA required with an SMS caller but no phone verification",
         mode: "ON",
         caller: SmsCaller::Sns,
         verifies_phone: false,
-        refusal: Some(MFA_SMS_CONFIGURATION_REQUIRED),
+        refusal: None,
     },
     MfaCase {
         // The phone number cannot be auto-verified without a caller to send the
@@ -270,14 +260,14 @@ const MFA_CASES: &[MfaCase] = &[
         mode: "OPTIONAL",
         caller: SmsCaller::None,
         verifies_phone: false,
-        refusal: Some(MFA_SMS_CONFIGURATION_REQUIRED),
+        refusal: None,
     },
     MfaCase {
         case: "MFA optional with an SMS caller but no phone verification",
         mode: "OPTIONAL",
         caller: SmsCaller::Sns,
         verifies_phone: false,
-        refusal: Some(MFA_SMS_CONFIGURATION_REQUIRED),
+        refusal: None,
     },
     MfaCase {
         case: "MFA optional with the whole delivery path",
@@ -312,7 +302,7 @@ fn mfa_members(case: &MfaCase) -> Value {
 }
 
 #[tokio::test]
-async fn a_pool_left_with_mfa_on_carries_the_sms_delivery_path() {
+async fn a_pool_takes_its_mfa_mode_whatever_sms_configuration_accompanies_it() {
     let router = router();
 
     for (index, case) in MFA_CASES.iter().enumerate() {
@@ -371,7 +361,7 @@ async fn a_pool_left_with_mfa_on_carries_the_sms_delivery_path() {
 }
 
 #[tokio::test]
-async fn an_update_that_would_leave_mfa_on_carries_the_same_delivery_path() {
+async fn an_update_leaves_the_mode_it_names_whatever_sms_configuration_accompanies_it() {
     let router = router();
 
     /// The configuration a pool each row is applied to is created with: MFA on and the

@@ -210,7 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lock is RELEASED before the pool's custom email sender is invoked: nothing else
         // of this service can be served while a function is being waited for. Nothing is
         // written yet — the message is composed first ([`Self::commit_reset`]).
-        let prepared = self.prepare_reset(&input)?;
+        let prepared = self.prepare_reset(
+            &input,
+            crate::state::named_request_region(ctx.parts()).as_deref(),
+        )?;
 
         // Whatever this pool's `LambdaConfig` puts over the reset message is fired here: a
         // custom sender for the medium it travels over is handed the code and delivers it, and
@@ -271,6 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminResetUserPas
     fn prepare_reset(
         &self,
         input: &AdminResetUserPasswordInput,
+        region: Option<&str>,
     ) -> Result<PreparedReset, AdminResetUserPasswordError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
@@ -283,6 +287,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminResetUserPas
         let pool = guard
             .pool(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        // A user's password is the pool's OWN data rather than one replica's
+        // configuration, so a Region holding a secondary replica of the pool does
+        // not serve this write — while its reads of the same user are still
+        // served there
+        // ([`crate::state::UserPool::region_withholds_pool_write`]).
+        if pool.region_withholds_pool_write(region, now) {
+            return Err(operation_not_enabled_in_region());
+        }
         let user = pool.user(&input.username).ok_or_else(user_not_found)?;
         if !user.enabled {
             return Err(not_authorized("User is disabled."));
@@ -460,6 +472,20 @@ fn invalid_parameter(message: String) -> AdminResetUserPasswordError {
         // service's model documents no value for it, so nothing is invented here.
         reason_code: None,
     })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where this write is
+/// not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> AdminResetUserPasswordError {
+    AdminResetUserPasswordErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
     .into()
 }
 

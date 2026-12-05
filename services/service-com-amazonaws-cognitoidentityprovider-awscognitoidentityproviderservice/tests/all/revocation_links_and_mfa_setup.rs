@@ -300,8 +300,11 @@ async fn sign_in(emulator: &Emulator, client_id: &str, username: &str) -> Tokens
 }
 
 /// The self-service operations an access token authorizes that this suite drives
-/// after a sign-out: the request each sends, carrying only that token.
-const SELF_SERVICE_READERS: &[&str] = &["GetUser", "GetUserAuthFactors", "ListDevices"];
+/// after a sign-out: the request each sends, carrying only that token. The device
+/// listing is not among them, because a pool that activated no device remembering
+/// serves no device operation at all whatever token it is asked with — its own
+/// rule, measured by [`super::device_tracking_and_replica_write_scope`].
+const SELF_SERVICE_READERS: &[&str] = &["GetUser", "GetUserAuthFactors"];
 
 /// Assert that every self-service reader refuses `access_token` as REVOKED.
 async fn refused_as_revoked(emulator: &Emulator, case: &str, access_token: &str) {
@@ -599,6 +602,9 @@ struct MfaCase {
     can_setup: &'static [&'static str],
     /// Whether the sign-in is expected to be challenged rather than completed.
     challenged: bool,
+    /// Whether the sign-in is REFUSED instead: the pool requires a factor and
+    /// offers none this user could set up, so no challenge would complete it.
+    refused: bool,
 }
 
 /// The rows differ along WHICH methods the pool offers (TOTP alone, SMS alone, email
@@ -617,9 +623,10 @@ const MFA_CASES: &[MfaCase] = &[
         },
         can_setup: &[SOFTWARE_TOKEN_MFA],
         challenged: true,
+        refused: false,
     },
     MfaCase {
-        case: "MFA required with the SMS method offered",
+        case: "MFA required with the SMS method offered to a user with no phone number",
         configuration: || {
             json!({
                 "MfaConfiguration": "ON",
@@ -628,8 +635,12 @@ const MFA_CASES: &[MfaCase] = &[
                 },
             })
         },
-        can_setup: &[SMS_MFA],
+        // The only method the pool offers is one this user has nowhere to
+        // receive, and the setup challenge cannot add a phone number, so no
+        // challenge would complete the sign-in at all.
+        can_setup: &[],
         challenged: true,
+        refused: true,
     },
     MfaCase {
         case: "MFA required with the email method offered",
@@ -641,6 +652,7 @@ const MFA_CASES: &[MfaCase] = &[
         },
         can_setup: &[EMAIL_OTP_MFA],
         challenged: true,
+        refused: false,
     },
     MfaCase {
         case: "MFA required with all three methods offered",
@@ -654,8 +666,9 @@ const MFA_CASES: &[MfaCase] = &[
                 "EmailMfaConfiguration": { "Message": "Your code is {####}", "Subject": "Code" },
             })
         },
-        can_setup: &[SMS_MFA, EMAIL_OTP_MFA, SOFTWARE_TOKEN_MFA],
+        can_setup: &[EMAIL_OTP_MFA, SOFTWARE_TOKEN_MFA],
         challenged: true,
+        refused: false,
     },
     MfaCase {
         case: "MFA optional, which a user with no factor signs in without",
@@ -667,12 +680,14 @@ const MFA_CASES: &[MfaCase] = &[
         },
         can_setup: &[],
         challenged: false,
+        refused: false,
     },
     MfaCase {
         case: "MFA off, which asks for no second factor at all",
         configuration: || json!({ "MfaConfiguration": "OFF" }),
         can_setup: &[],
         challenged: false,
+        refused: false,
     },
 ];
 
@@ -741,6 +756,28 @@ async fn a_pool_that_requires_mfa_asks_a_user_with_no_factor_to_set_one_up() {
         ] {
             let case = format!("{case}, through {operation}");
             let (status, payload) = dispatch(&emulator, operation, body, signed).await;
+            if row.refused {
+                assert_eq!(
+                    (status, payload["__type"].as_str(), payload["message"].as_str()),
+                    (
+                        400,
+                        Some("InvalidParameterException"),
+                        Some(
+                            "SMS configuration and Auto verification for phone_number are \
+                             required when MFA is required/optional"
+                        )
+                    ),
+                    "case {case:?}: a required factor the user can set none up for leaves no \
+                     challenge, got {status} with {payload}"
+                );
+                assert!(
+                    payload.get("AuthenticationResult").is_none()
+                        && payload.get("ChallengeName").is_none(),
+                    "case {case:?}: a refused sign-in answers neither tokens nor a challenge, \
+                     got {payload}"
+                );
+                continue;
+            }
             assert_eq!(
                 status, 200,
                 "case {case:?}: the sign-in is served, got {status} with {payload}"

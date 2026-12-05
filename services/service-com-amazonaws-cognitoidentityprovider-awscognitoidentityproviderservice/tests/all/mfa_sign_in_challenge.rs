@@ -738,9 +738,15 @@ struct DeviceCase {
     device_configuration: fn() -> Value,
     /// Whether `UpdateDeviceStatus` is asked to remember the confirmed device.
     remember: bool,
-    /// Whether the sign-in that presents the device key is still challenged.
-    challenged: bool,
+    /// The challenge the sign-in that presents the device key is answered with:
+    /// the DEVICE's own exchange where the pool remembers it and holds its
+    /// credentials, and the user's own factor otherwise.
+    owes: &'static str,
 }
+
+/// The `ChallengeNameType` member a remembered device's own exchange starts at
+/// (`smithy_query(query="shape",shape="ChallengeNameType")`).
+const DEVICE_SRP_AUTH: &str = "DEVICE_SRP_AUTH";
 
 /// The rows differ along what the presented `DEVICE_KEY` names: a device the user
 /// confirmed and remembers, one it confirmed and does not remember, and (below)
@@ -750,24 +756,24 @@ const DEVICE_CASES: &[DeviceCase] = &[
         case: "a device the confirm remembered straight away",
         device_configuration: || json!({}),
         remember: false,
-        challenged: false,
+        owes: DEVICE_SRP_AUTH,
     },
     DeviceCase {
         case: "a confirmed device the user has not remembered",
         device_configuration: || json!({ "DeviceOnlyRememberedOnUserPrompt": true }),
         remember: false,
-        challenged: true,
+        owes: SOFTWARE_TOKEN_MFA,
     },
     DeviceCase {
         case: "a confirmed device the user then remembered",
         device_configuration: || json!({ "DeviceOnlyRememberedOnUserPrompt": true }),
         remember: true,
-        challenged: false,
+        owes: DEVICE_SRP_AUTH,
     },
 ];
 
 #[tokio::test]
-async fn only_a_remembered_device_skips_the_factor() {
+async fn a_remembered_device_owes_its_own_proof_in_place_of_the_factor() {
     for (index, row) in DEVICE_CASES.iter().enumerate() {
         let emulator = emulator();
         let case = row.case;
@@ -865,15 +871,15 @@ async fn only_a_remembered_device_skips_the_factor() {
             &Driver::Client.sign_in_body(&fixture, json!({ "DEVICE_KEY": device_key })),
         )
         .await;
-        if row.challenged {
-            challenge_session(case, SOFTWARE_TOKEN_MFA, &again);
-        } else {
-            assert!(
-                again.get("ChallengeName").is_none(),
-                "case {case:?}: a remembered device bypasses the factor, got {again}"
-            );
-            completed(case, &again);
-        }
+        // The sign-in from that device owes what the pool's device tracking and
+        // the user's own factors decide: the DEVICE's own exchange where the pool
+        // remembers it and holds its credentials, and the user's factor
+        // otherwise. The key alone signs nobody in either way.
+        challenge_session(case, row.owes, &again);
+        assert!(
+            again.get("AuthenticationResult").is_none(),
+            "case {case:?}: the device key alone signs nobody in, got {again}"
+        );
     }
 }
 

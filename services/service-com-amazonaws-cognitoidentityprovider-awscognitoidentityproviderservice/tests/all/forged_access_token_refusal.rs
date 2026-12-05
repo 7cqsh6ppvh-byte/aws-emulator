@@ -165,9 +165,20 @@ struct Fixture {
     username: String,
 }
 
-/// Create that fixture, named after `label` so two of them do not collide.
+/// Create that fixture, named after `label` so two of them do not collide. The
+/// pool TRACKS devices, so the device read among the operations below is one it
+/// serves at all: a pool that activated no device remembering serves no device
+/// operation, which is its own rule.
 async fn fixture(router: &MultiServiceRouter, label: &str) -> Fixture {
-    let created = ok(router, "CreateUserPool", &json!({ "PoolName": label })).await;
+    let created = ok(
+        router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": label,
+            "DeviceConfiguration": { "DeviceOnlyRememberedOnUserPrompt": true },
+        }),
+    )
+    .await;
     let user_pool_id = created["UserPool"]["Id"]
         .as_str()
         .expect("a minted pool id")
