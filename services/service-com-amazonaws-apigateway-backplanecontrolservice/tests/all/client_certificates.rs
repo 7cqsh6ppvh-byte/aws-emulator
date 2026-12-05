@@ -378,7 +378,23 @@ async fn an_id_no_stored_certificate_answers_to_is_the_modelled_not_found() {
     let gateway = Gateway::new();
     // One stored certificate, so the refusals below are about the id and not about an
     // empty store.
-    let stored = bare_certificate(&gateway, "the-stored-one").await;
+    //
+    // A client-certificate id is DRAWN from lowercase alphanumerics, so a draw can come
+    // out with no letter in it at all — and then the "same id in another case" row below
+    // upper-cases to the stored id itself, which is a found certificate rather than a near
+    // miss, and the row asserts the opposite of what it means. Draw again until the id
+    // carries a letter, which the first draw almost always does; the bound is there so a
+    // minter that can only draw digits fails this test instead of spinning.
+    let mut stored = bare_certificate(&gateway, "the-stored-one").await;
+    let mut draws = 1;
+    while stored.to_uppercase() == stored {
+        assert!(
+            draws < 8,
+            "no minted client certificate id carried a letter in {draws} draws: {stored:?}"
+        );
+        stored = bare_certificate(&gateway, "the-stored-one").await;
+        draws += 1;
+    }
 
     // Rows differ along the form of the id: an id of the shape this service mints, a
     // longer and a shorter one, the id in another case, and the stored id with its last

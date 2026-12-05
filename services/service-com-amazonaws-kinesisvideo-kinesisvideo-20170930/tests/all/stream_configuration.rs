@@ -4034,3 +4034,335 @@ async fn an_edge_configuration_submission_reads_the_stream_status_before_the_syn
         }
     }
 }
+
+/// Move the retention of the stream `name` by `change` hours in the direction `operation`
+/// names, quoting the version the record carries right now as its `CurrentVersion`, and
+/// assert the move was served — the retention the gate below reads is the one this write
+/// leaves behind.
+async fn move_retention(
+    router: &MultiServiceRouter,
+    name: &str,
+    operation: &str,
+    change: i64,
+) {
+    let current_version = stream_version(router, name).await;
+    let answer = call(
+        router,
+        "/updateDataRetention",
+        serde_json::json!({
+            "StreamName": name,
+            "CurrentVersion": current_version,
+            "Operation": operation,
+            "DataRetentionChangeInHours": change,
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case {operation:?} by {change}: UpdateDataRetention failed with {} {:?}",
+        answer.status, answer.body
+    );
+}
+
+/// The `DataRetentionInHours` `DescribeStream` reports for `name`: the stored retention a
+/// retention-gated write is decided against.
+async fn stored_retention(router: &MultiServiceRouter, name: &str) -> i64 {
+    let answer = call(
+        router,
+        "/describeStream",
+        serde_json::json!({ "StreamName": name }),
+    )
+    .await;
+    answer
+        .body
+        .get("StreamInfo")
+        .and_then(|info| info.get("DataRetentionInHours"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or_else(|| {
+            panic!(
+                "stream {name:?}: StreamInfo carries a DataRetentionInHours: {:?}",
+                answer.body
+            )
+        })
+}
+
+/// The `ARN`s `DescribeMappedResourceConfiguration` reports for the stream `name`.
+async fn mapped_resource_arns(router: &MultiServiceRouter, name: &str) -> Vec<String> {
+    let answer = call(
+        router,
+        "/describeMappedResourceConfiguration",
+        serde_json::json!({ "StreamName": name }),
+    )
+    .await;
+    answer
+        .body
+        .get("MappedResourceConfigurationList")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("ARN").and_then(serde_json::Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Assert `answer` is this service's `NoDataRetentionException`: HTTP 400, the modeled
+/// code, the one sentence the class carries, and the `restJson1` error envelope a client
+/// reads the code off.
+fn assert_refused_for_zero_retention(answer: &Answer, case: &str) {
+    /// What this service answers with when the stream a configuration write names retains
+    /// nothing, from [`kvs::state::ZERO_DATA_RETENTION_MESSAGE`].
+    const ZERO_RETENTION: &str = "The stream data retention is set to 0 hours.";
+
+    assert_eq!(
+        answer.status, 400,
+        "case {case:?}: expected HTTP 400, got {} {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_code(),
+        "NoDataRetentionException",
+        "case {case:?}: expected NoDataRetentionException, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        ZERO_RETENTION,
+        "case {case:?}: expected Message {ZERO_RETENTION:?}, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        (answer.content_type.as_str(), answer.error_type.as_str()),
+        (JSON_CONTENT_TYPE, "NoDataRetentionException"),
+        "case {case:?}: expected the restJson1 error envelope, got {:?}",
+        answer.body
+    );
+}
+
+/// RULE: a configuration write over a stream's PERSISTED media — each of the operations
+/// whose model declares `NoDataRetentionException` — is decided against the retention the
+/// addressed stream carries AT THE TIME OF THE CALL, so the very request that was served
+/// while the stream retained data is refused with that error (HTTP 400) once
+/// `UpdateDataRetention` has taken the stream's retention down to zero, the configuration
+/// already stored is left exactly as it was, and taking the retention back up serves the
+/// same request again.
+///
+/// This is the other way a stream comes to retain nothing: the companion case
+/// [`a_configuration_write_over_persisted_media_needs_the_stream_to_retain_data`] drives
+/// the two CREATE-time forms (zero sent, the member left out), where the stream never had
+/// a configuration to lose. The rows replayed here are [`retention_gated_writes`], so the
+/// refusal is pinned for every operation of this service that declares the error, across
+/// both stream identifiers and across the storing and the clearing form of a write — the
+/// clearing form included, because the condition is the stream's retention and not what
+/// the request carries.
+#[tokio::test]
+async fn a_retention_gated_write_follows_the_retention_the_stream_carries_now() {
+    let router = harness();
+
+    let name = "retention-revoked";
+    let stream_arn = create_stream(
+        &router,
+        name,
+        serde_json::json!({ "DataRetentionInHours": 2 }),
+    )
+    .await;
+    let channel_name = format!("{name}-channel");
+    let channel_arn = create_channel(&router, &channel_name).await;
+    poll_until_active(&router, name).await;
+    poll_until_channel_active(&router, &channel_name).await;
+
+    // Every configuration the gated operations write, stored while the stream retains
+    // data: these are the writes the refusals below have to leave untouched. Each value
+    // satisfies its member's modeled constraint, so the boundary validator passes the
+    // request through.
+    let seeded_notification = serde_json::json!({
+        "Status": "ENABLED",
+        "DestinationConfig": { "Uri": "arn:aws:sns:us-east-1:000000000000:kvs-revoked" }
+    });
+    let seeded_image = serde_json::json!({
+        "Status": "ENABLED",
+        "ImageSelectorType": "PRODUCER_TIMESTAMP",
+        "DestinationConfig": {
+            "Uri": "s3://kvs-images/revoked",
+            "DestinationRegion": "us-east-1"
+        },
+        "SamplingInterval": 5000,
+        "Format": "PNG"
+    });
+    let seeded_edge = serde_json::json!({
+        "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/revoked-hub",
+        "RecorderConfig": {
+            "MediaSourceConfig": {
+                "MediaUriSecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:revoked",
+                "MediaUriType": "RTSP_URI"
+            }
+        }
+    });
+    let seeds: Vec<(&str, &str, serde_json::Value)> = vec![
+        (
+            "the notification configuration",
+            "/updateNotificationConfiguration",
+            serde_json::json!({
+                "StreamName": name,
+                "NotificationConfiguration": seeded_notification.clone()
+            }),
+        ),
+        (
+            "the image generation configuration",
+            "/updateImageGenerationConfiguration",
+            serde_json::json!({
+                "StreamName": name,
+                "ImageGenerationConfiguration": seeded_image.clone()
+            }),
+        ),
+        (
+            "the edge configuration",
+            "/startEdgeConfigurationUpdate",
+            serde_json::json!({ "StreamName": name, "EdgeConfig": seeded_edge.clone() }),
+        ),
+        (
+            "the channel's media storage",
+            "/updateMediaStorageConfiguration",
+            serde_json::json!({
+                "ChannelARN": channel_arn.clone(),
+                "MediaStorageConfiguration": { "Status": "ENABLED", "StreamARN": stream_arn.clone() }
+            }),
+        ),
+    ];
+    for (what, path, request) in &seeds {
+        let answer = call(&router, path, request.clone()).await;
+        assert_eq!(
+            answer.status, 200,
+            "case \"seeding {what}\": expected HTTP 200, got {} {:?}",
+            answer.status, answer.body
+        );
+    }
+    // A FURTHER edge submission needs the terminal sync status, so the replays below are
+    // not refused for that reason instead of the one under test.
+    poll_until_edge_synced(&router, name).await;
+
+    // The retention the gate reads is the stream's own, and it is this write that moves
+    // it: the record goes from two hours to none without the configurations it carries
+    // being touched.
+    move_retention(&router, name, "DECREASE_DATA_RETENTION", 2).await;
+    assert_eq!(
+        stored_retention(&router, name).await,
+        0,
+        "case \"the retention taken down to zero\": the stream still reports retention"
+    );
+
+    for write in retention_gated_writes() {
+        let case = format!("the retention taken down to zero: {}", write.case);
+        let answer = call(
+            &router,
+            write.path,
+            (write.request)(name, &stream_arn, &channel_arn),
+        )
+        .await;
+        assert_refused_for_zero_retention(&answer, &case);
+    }
+
+    // Nothing a refused write carried reached the store, and nothing it would have
+    // CLEARED was cleared either: every configuration seeded above reads back exactly as
+    // it was stored.
+    let answer = call(
+        &router,
+        "/describeNotificationConfiguration",
+        serde_json::json!({ "StreamName": name }),
+    )
+    .await;
+    assert_eq!(
+        answer.member("NotificationConfiguration"),
+        Some(&seeded_notification),
+        "case \"the refusals leave the stored notification configuration\": got {} {:?}",
+        answer.status,
+        answer.body
+    );
+    let answer = call(
+        &router,
+        "/describeImageGenerationConfiguration",
+        serde_json::json!({ "StreamARN": stream_arn.clone() }),
+    )
+    .await;
+    assert_eq!(
+        answer.member("ImageGenerationConfiguration"),
+        Some(&seeded_image),
+        "case \"the refusals leave the stored image generation configuration\": got {} {:?}",
+        answer.status,
+        answer.body
+    );
+    let answer = call(
+        &router,
+        "/describeEdgeConfiguration",
+        serde_json::json!({ "StreamName": name }),
+    )
+    .await;
+    assert_eq!(
+        answer.member("EdgeConfig"),
+        Some(&seeded_edge),
+        "case \"the refusals leave the stored edge configuration\": got {} {:?}",
+        answer.status,
+        answer.body
+    );
+    assert_eq!(
+        mapped_resource_arns(&router, name).await,
+        vec![channel_arn.clone()],
+        "case \"the refusals leave the channel mapped to the stream\""
+    );
+
+    // And the gate follows the retention back up: the same requests, against the same
+    // stream, are served once the record retains data again.
+    move_retention(&router, name, "INCREASE_DATA_RETENTION", 1).await;
+    assert_eq!(
+        stored_retention(&router, name).await,
+        1,
+        "case \"the retention taken back up\": the stream reports the wrong retention"
+    );
+
+    for write in retention_gated_writes() {
+        let case = format!("the retention taken back up: {}", write.case);
+        let answer = call(
+            &router,
+            write.path,
+            (write.request)(name, &stream_arn, &channel_arn),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} {:?}",
+            answer.status, answer.body
+        );
+        if write.path == "/startEdgeConfigurationUpdate" {
+            poll_until_edge_synced(&router, name).await;
+        }
+    }
+
+    // The served rows really wrote: the last row for each of the two configurations is
+    // the CLEARING form, so both read back absent, and the mapping the media-storage row
+    // re-stated is still the one pair.
+    for (read_path, member) in [
+        ("/describeNotificationConfiguration", "NotificationConfiguration"),
+        ("/describeImageGenerationConfiguration", "ImageGenerationConfiguration"),
+    ] {
+        let answer = call(
+            &router,
+            read_path,
+            serde_json::json!({ "StreamName": name }),
+        )
+        .await;
+        assert!(
+            answer.status == 200 && answer.reports_null(member),
+            "case \"the clearing write once the stream retains data again\": expected \
+             {member} absent, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+    assert_eq!(
+        mapped_resource_arns(&router, name).await,
+        vec![channel_arn],
+        "case \"the media storage write once the stream retains data again\""
+    );
+}
