@@ -16,10 +16,12 @@
 //!    rule was read from). The header stays wherever the output's OWN members bind it, which
 //!    is the media type a `HEAD` reports for the stored object
 //!    (`HeadObjectOutput$ContentType`), and wherever a member IS written into the body, which
-//!    is the document that response carries. The rule is keyed on the output SCHEMA, so the
-//!    rows below that are a `HEAD` of a BUCKET follow from it rather than from a recording of
-//!    their own: `HeadBucketOutput` binds every member to a header and none to a body, so
-//!    there is no document for a media type to describe.
+//!    is the document that response carries. A `HEAD` is the one request that answers no body
+//!    and still DESCRIBES one: "the server SHOULD send the same header fields in response to a
+//!    HEAD request as it would have sent if the request method had been GET" (RFC 9110
+//!    §9.3.2), so a metadata read of a BUCKET reports the media type a read of that bucket
+//!    answers — this service's documents are XML — and a metadata read of an OBJECT reports the
+//!    stored object's own.
 //! 2. `CompleteMultipartUploadOutput$Location`, "the URI that identifies the newly created
 //!    object", is that URI in VIRTUAL-HOSTED form: the bucket as a label of the host, and
 //!    the WHOLE object key as one percent-encoded path segment, so a `/` inside a key prefix
@@ -74,7 +76,9 @@ enum Envelope {
     Nothing,
     /// One of this service's XML documents, described as such.
     Document,
-    /// No body, and the media type the output's own member reports for the stored object.
+    /// No body, and the media type describing the representation a `GET` of the same target
+    /// would have sent — the stored object's for a metadata read of an object, this service's
+    /// document media type for one of a bucket.
     MediaTypeOf(&'static str),
 }
 
@@ -118,10 +122,11 @@ async fn a_success_that_sends_no_document_describes_no_media_type() {
     envelope_fixture(&router).await;
 
     // The rows differ along what the rule generalises over: whether the operation's output
-    // binds anything to the BODY (a write, a create, a delete, a sub-resource write and two
-    // HEADs bind nothing; a copy, a listing and a tag-set read bind a document), and — for
-    // the one output that binds the header itself — what media type the stored object
-    // carries.
+    // binds anything to the BODY (a write, a create, a delete and a sub-resource write bind
+    // nothing; a copy, a listing and a tag-set read bind a document), whether the request was
+    // a HEAD — which answers no body and still describes the representation a GET would have
+    // sent — and, for the one output that binds the header itself, what media type the stored
+    // object carries.
     let rows: &[EnvelopeRow<'_>] = &[
         EnvelopeRow {
             case: "PutObject — ETag and VersionId are headers",
@@ -164,12 +169,12 @@ async fn a_success_that_sends_no_document_describes_no_media_type() {
             envelope: Envelope::Nothing,
         },
         EnvelopeRow {
-            case: "HeadBucket — every member is a header",
+            case: "HeadBucket — no body, and the media type a read of the bucket answers",
             method: "HEAD",
             uri: "/envelope-contract-bucket",
             headers: &[],
             body: b"",
-            envelope: Envelope::Nothing,
+            envelope: Envelope::MediaTypeOf(XML_MEDIA_TYPE),
         },
         EnvelopeRow {
             case: "HeadObject of an object stored with a media type of its own",
@@ -246,8 +251,8 @@ async fn a_success_that_sends_no_document_describes_no_media_type() {
                 assert_eq!(
                     answer.header("content-type").as_deref(),
                     Some(media_type),
-                    "case {case:?}: expected the stored object's media type {media_type:?}, \
-                     got {:?}",
+                    "case {case:?}: expected the media type {media_type:?} of the \
+                     representation a GET would have sent, got {:?}",
                     answer.header("content-type")
                 );
             }

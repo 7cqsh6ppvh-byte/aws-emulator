@@ -171,7 +171,9 @@
 //! every such operation answers the same way; an output with a payload member or a member
 //! written into the envelope keeps the document that IS its response. A response that sends
 //! no document describes none either: the `content-type` the serializer derived for the
-//! envelope goes with the envelope, leaving the header to an output that BINDS one.
+//! envelope goes with the envelope, leaving the header to an output that BINDS one — except on
+//! the one request that answers no body and still describes one, a `HEAD`, whose headers are
+//! the headers a `GET` of the same target would have carried.
 //!
 //! ## A BODY that is not XML: the media type it is described by
 //!
@@ -3495,6 +3497,37 @@ fn forget_any_unanswered_encryption_context() {
     let _ = reported_encryption_context();
 }
 
+/// The HTTP method a request for its target's METADATA ALONE is made with, which this model
+/// binds both of its metadata reads to
+/// (`smithy_query(query="operation",operation="HeadBucket,HeadObject")` reports
+/// `http {method: "HEAD"}` for each).
+const HEAD_REQUEST_METHOD: &str = "HEAD";
+
+::std::thread_local! {
+    /// Whether the request this thread is answering asked for its target's metadata ALONE.
+    ///
+    /// A request-scoped note, recorded for EVERY request this service deserializes — a request
+    /// that is no `HEAD` records `false` rather than leaving the previous one's note behind —
+    /// under the same discipline as the address notes beside it
+    /// ([`crate::state::addressed_bucket`]). It exists because the thing this answers
+    /// ([`without_unbound_body`]) is handed the OUTPUT and not the request, while whether a
+    /// response carries representation metadata for a body it does not send is a fact of the
+    /// METHOD.
+    static ANSWERING_HEAD_REQUEST: ::std::cell::Cell<bool> = const { ::std::cell::Cell::new(false) };
+}
+
+/// Record whether the request now being read asked for its target's metadata alone — see
+/// [`ANSWERING_HEAD_REQUEST`].
+fn remember_request_method(method: &str) {
+    let head = method.eq_ignore_ascii_case(HEAD_REQUEST_METHOD);
+    ANSWERING_HEAD_REQUEST.with(|slot| slot.set(head));
+}
+
+/// Whether the response now being serialized answers a `HEAD`.
+fn answering_head_request() -> bool {
+    ANSWERING_HEAD_REQUEST.with(::std::cell::Cell::get)
+}
+
 /// `response` with the encryption context the answer reports about its object
 /// ([`crate::state::sse_kms::ENCRYPTION_CONTEXT_HEADER`]), for a response whose handler
 /// recorded one, and unchanged for every other.
@@ -3985,18 +4018,30 @@ fn with_json_payload_content_type(mut response: Response) -> Response {
 /// media type as "there is a document here" otherwise parses an empty body and fails out of a
 /// SUCCESS: that is what a write answers 200 with nothing in it.
 ///
-/// The header is left to an output whose OWN members bind it: a HEAD reports the media type a
-/// `GET` of the same object would answer with, through the `ContentType` member bound to that
-/// header (`smithy_query(query="operation",operation="HeadObject")` reports
-/// `ContentType: {httpHeader: "Content-Type"}`), and that value describes the stored object
-/// rather than this response's absent body. Every other header the serializer wrote is left
-/// exactly as it wrote it, which is what makes a HEAD's headers worth reading at all.
+/// A `HEAD` is the one request that answers no body and still DESCRIBES one. "The HEAD method
+/// is identical to GET except that the server MUST NOT send content in the response … The
+/// server SHOULD send the same header fields in response to a HEAD request as it would have
+/// sent if the request method had been GET" (RFC 9110 §9.3.2), so the media type such a
+/// response carries is the one the corresponding `GET` would have described its body by — the
+/// media type of a representation that exists and was not sent, rather than a statement about
+/// this response's absent body. A metadata read of a BUCKET is answered the media type a read
+/// of that bucket answers (this service's documents are XML), and a metadata read of an OBJECT
+/// the stored object's own, through the `ContentType` member bound to that header
+/// (`smithy_query(query="operation",operation="HeadObject")` reports
+/// `ContentType: {httpHeader: "Content-Type"}`). A client that treats `content-type` as its
+/// dispatch key otherwise sees an untyped answer from a bucket-existence probe and cannot
+/// handle it alongside the rest of this surface. Every other header the serializer wrote is
+/// left exactly as it wrote it, which is what makes a HEAD's headers worth reading at all.
 ///
 /// Keyed on the output SCHEMA rather than on the operation, so every operation whose
 /// result is entirely header-bound answers the same way and no new one has to be added
 /// here. An output with a payload member or any member written into the envelope is
 /// untouched — its body IS the response.
-fn without_unbound_body(mut response: Response, output_schema: &Schema) -> Response {
+fn without_unbound_body(
+    mut response: Response,
+    output_schema: &Schema,
+    head_request: bool,
+) -> Response {
     let binds_nothing = output_schema.members().iter().all(|member| {
         member.http_header().is_some()
             || member.http_prefix_headers().is_some()
@@ -4006,7 +4051,7 @@ fn without_unbound_body(mut response: Response, output_schema: &Schema) -> Respo
         return response;
     }
     *response.body_mut() = SdkBody::empty();
-    if !binds_content_type(output_schema) {
+    if !head_request && !binds_content_type(output_schema) {
         response.headers_mut().remove(CONTENT_TYPE_HEADER);
     }
     response
@@ -4214,6 +4259,10 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // And the encryption context an answer about a stored object reports, under the same
         // discipline (see [`REPORTED_ENCRYPTION_CONTEXT`]).
         forget_any_unanswered_encryption_context();
+        // Whether this request asked for its target's METADATA alone, which is what decides
+        // whether the answer describes a representation it does not send (see
+        // [`ANSWERING_HEAD_REQUEST`]). Recorded for EVERY request this service reads.
+        remember_request_method(request.method());
         // The ACCESS POINT this request was addressed THROUGH, when its address reaches one
         // ([`Self::addressed_access_point`]), recorded for the decision taken on the path it
         // names: an access point has a policy of its own, and that policy governs the
@@ -4669,6 +4718,7 @@ impl ServerProtocol for UnwrappedXmlRestXml {
                 accepted,
             )),
             output_schema,
+            answering_head_request(),
         );
         Ok(with_request_correlation(
             with_encryption_context_header(served, encryption_context),

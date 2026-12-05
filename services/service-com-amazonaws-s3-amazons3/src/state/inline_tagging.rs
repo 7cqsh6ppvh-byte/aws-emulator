@@ -18,12 +18,18 @@
 //! That is a different fault from a tag set the header DID encode whose own key or value
 //! breaks one of the published tag restrictions (`InvalidTag`, [`super::TagSetRejection`]):
 //! the first says the caller has to encode the header, the second that a tag in it is not
-//! storable. Which of the two a header earns follows from WHERE the fault is: the header's
-//! own ENCODING is what cannot be decoded — an escape that names no UTF-8 text, or a tag
-//! named twice, neither of which any encoder of a tag set produces — while everything the
-//! pairs DECODE to is the tag set, so a key or a value the published restrictions refuse is
-//! that TAG's fault and not the header's. Reporting an encoding fault for a character fault
-//! would send a caller to re-encode a header it had already encoded correctly.
+//! storable. Which of the two a header earns follows from WHERE the fault is — in the text as
+//! SENT, or in the text it decodes to.
+//!
+//! The header's own ENCODING is what cannot be read: an escape that names no UTF-8 text, a tag
+//! named twice, or a value half that leaves a character LITERAL which the encoding of a tag
+//! value never leaves literal ([`leaves_literal_only_what_an_encoded_tag_value_does`]) — none of
+//! which any encoder of a tag set produces. The tag's own KEY, on the other hand, is the pair's
+//! NAME as it stands, and what the value half DECODES to is that tag's value, so a key or a
+//! value the published restrictions refuse is that TAG's fault and not the header's. Reporting
+//! an encoding fault for a decoded character would send a caller to re-encode a header it had
+//! already encoded correctly, and reporting a tag fault for an unencoded one would send it to
+//! change a tag value it never managed to deliver.
 //!
 //! ONE grammar and one reading, so every write that takes a tag set in a header — the object
 //! write, the two forms of copy, the multipart initiation and the browser-form upload — judges
@@ -48,20 +54,23 @@ pub const INLINE_TAGGING_ENCODING_MESSAGE: &str =
 /// Whether `header` is in the grammar [`INLINE_TAGGING_ENCODING_MESSAGE`] states: a URL query
 /// string of UTF-8 text that names no tag twice.
 ///
-/// Two conditions, one about each pair's VALUE half and one about the header as a whole:
+/// Three conditions, two about each pair's VALUE half and one about the header as a whole:
 ///
-/// 1. the value is the URL-ENCODED form of text at all: its escapes decode, and the bytes they
-///    decode to are UTF-8 (the text having been encoded "as UTF-8 then URLEncoded") — bytes no
-///    encoder of text produced are not the encoding of any tag value, so the header is not the
-///    URL query string it is declared to be;
-/// 2. no tag NAME appears twice, because a query string maps one parameter to one value.
+/// 1. the value half is the URL-ENCODED form of text at all: its escapes decode, and the bytes
+///    they decode to are UTF-8 (the text having been encoded "as UTF-8 then URLEncoded") —
+///    bytes no encoder of text produced are not the encoding of any tag value, so the header is
+///    not the URL query string it is declared to be;
+/// 2. the value half leaves LITERAL only what that encoding leaves literal
+///    ([`leaves_literal_only_what_an_encoded_tag_value_does`]);
+/// 3. no tag NAME appears twice, because a query string maps one parameter to one value.
 ///
-/// What the DECODED text says is not judged here, in either half of a pair: a pair's NAME is
-/// the tag's KEY as it stands and the text its VALUE decodes to is that tag's VALUE, and the
-/// published restrictions on a tag are what judge both ([`super::validate_tag_set`]) — so a
-/// key or a value carrying a character no tag may hold, or more characters than one may hold,
-/// is refused as that TAG rather than as the header's encoding. The header encoded such a tag
-/// faithfully; what the caller has to change is the tag.
+/// The NAME half is judged by neither: a pair's name is the tag's KEY as it stands, read out of
+/// the header literally, so the published restrictions on a tag are what judge it
+/// ([`super::validate_tag_set`]) and a key carrying a character no tag may hold is refused as
+/// that TAG. Nor is what the value half DECODES to judged here: that text is the tag's value, so
+/// an ESCAPE naming a character no tag may hold, or text longer than a tag may hold, is refused
+/// as that tag too — the header encoded it faithfully and what the caller has to change is the
+/// tag.
 ///
 /// An EMPTY header carries no pair, which is the empty tag set and is in the grammar.
 pub fn inline_tagging_header_is_well_formed(header: &str) -> bool {
@@ -70,9 +79,45 @@ pub fn inline_tagging_header_is_well_formed(header: &str) -> bool {
         .filter(|pair| !pair.is_empty())
         .all(|pair| {
             let encoded = pair.split_once('=').map(|(_, value)| value).unwrap_or("");
-            decoded_tag_value(encoded).is_some()
+            leaves_literal_only_what_an_encoded_tag_value_does(encoded)
+                && decoded_tag_value(encoded).is_some()
         })
         && names_each_tag_once(header)
+}
+
+/// Whether every character the VALUE half `encoded` leaves literal is one the URL-query
+/// encoding of a tag value leaves literal.
+///
+/// A tag value encoded "as UTF-8 then URLEncoded" leaves literal exactly two kinds of
+/// character: what the ENCODING itself writes — the `%` that opens an escape, the `+` that
+/// stands for a space, and the `=` a query string has already split the parameter at — and the
+/// characters a TAG may carry (the published class, [`super::tag_text_is_allowed`]), which an
+/// encoder has no reason to escape. Any OTHER character, left literal, was not produced by that
+/// encoding at all: such a value half delivers no tag value, and what S3 asks the caller for is
+/// the encoding.
+///
+/// That is what separates a caller who wrote the tag set in another SYNTAX — pairs divided by
+/// the `;` the Web's query syntax reserves as its other separator (HTML 4.01 §B.2.2) or by the
+/// `,` that divides the members of a header field value (RFC 9110 §5.6.1), a bracket or a brace
+/// from some other serialization — from a caller whose tag value really carries such a
+/// character, which arrives ESCAPED and is then judged as the tag it decodes to.
+fn leaves_literal_only_what_an_encoded_tag_value_does(encoded: &str) -> bool {
+    encoded
+        .chars()
+        .all(|character| ENCODING_CHARACTERS.contains(&character) || tag_character(character))
+}
+
+/// The characters the URL-query ENCODING itself writes, which are therefore literal in a value
+/// half a tag value was encoded into — see
+/// [`leaves_literal_only_what_an_encoded_tag_value_does`]. The `&` that divides the pairs is one
+/// of them, though a pair read between two of them carries none.
+const ENCODING_CHARACTERS: [char; 3] = ['&', '%', '+'];
+
+/// Whether `character` is one a tag key or value may carry — the published class, asked of one
+/// character through the one place it is spelled ([`super::tag_text_is_allowed`]).
+fn tag_character(character: char) -> bool {
+    let mut text = [0u8; 4];
+    super::tag_text_is_allowed(character.encode_utf8(&mut text))
 }
 
 /// The text `encoded` is the URL-encoded form of, or `None` when it is not the encoding of any
@@ -124,7 +169,7 @@ mod tests {
     #[test]
     fn the_header_is_a_url_query_string_of_utf8_naming_each_tag_once() {
         // (case, the header as sent, whether it is in the grammar)
-        let rows: [(&str, &str, bool); 16] = [
+        let rows: [(&str, &str, bool); 23] = [
             ("the example the member's documentation gives", "Key1=Value1", true),
             ("no header text at all", "", true),
             ("several pairs", "zeta=3&alpha=1&middle=2", true),
@@ -136,14 +181,27 @@ mod tests {
             ("an escaped non-ASCII pair", "k%C3%A9y=v%C3%A4lue", true),
             ("punctuation a tag value may carry", "path=logs/2026:01@host", true),
             ("a space, which a tag value may carry", "summary=two words", true),
-            // Both halves of a pair are read as the TAG's, so a character no tag may carry
-            // says nothing about the header's encoding: such a header encoded its pair
-            // faithfully and it is the tag the published restrictions refuse.
-            ("a bracket in the name", "summary[q3]=yes", true),
-            ("a bracket in the value", "summary=two[words]", true),
+            // The `=` beyond the first is one a tag may carry, so a query string's own split at
+            // the FIRST one leaves the rest as the value's text.
+            ("a second = left literal", "expression=a=b", true),
             ("an escape cut short", "project=two%2", false),
             ("an escape that is not hexadecimal", "project=two%zzwords", false),
             ("the same tag name twice", "project=first&project=second", false),
+            // A character the encoding of a tag VALUE never leaves literal: the caller wrote
+            // the tag set in another syntax rather than URL-encoding it.
+            ("pairs divided by a semicolon", "summary=q3;owner=amy", false),
+            ("a semicolon left literal in a value", "summary=q3;q4", false),
+            ("pairs divided by a comma", "summary=q3,owner=amy", false),
+            ("a bracket in the value", "summary=two[words]", false),
+            ("a parenthesis in the value", "summary=quarterly(q3)", false),
+            // The pair's NAME is the tag's key as it stands, so a character no tag may carry
+            // there is that TAG's fault and says nothing about the header's encoding.
+            ("a bracket in the name", "summary[q3]=yes", true),
+            // And the same characters in a value, delivered the way an encoder delivers them:
+            // the header is the URL query string it is declared to be, so what the escapes
+            // decode to is the tag's.
+            ("an escaped semicolon", "summary=q3%3Bq4", true),
+            ("an escaped bracket", "summary=two%5Bwords%5D", true),
         ];
         for (case, header, expected) in rows {
             let actual = inline_tagging_header_is_well_formed(header);

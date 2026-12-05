@@ -14,22 +14,24 @@
 //! > example, "Key1=Value1")" (`PutObjectRequest$Tagging`, and the same sentence on
 //! > `CopyObjectRequest$Tagging` and `CreateMultipartUploadRequest$Tagging`) — so each pair of
 //! > the header NAMES a tag and gives its value as the URL-ENCODED form of that tag's value.
-//! > A pair whose value half is not the encoding of any TEXT — an escape that is not a
-//! > complete `%XX`, or escapes whose bytes are not UTF-8 — and a header naming one tag twice
-//! > encode no tag set at all, and are refused for the HEADER: `InvalidArgument` (400) with
-//! > the sentence stating that grammar, `<ArgumentName>` naming the header and
-//! > `<ArgumentValue>` echoing it as sent. What the pairs DECODE to is the tag set, so a key
-//! > or a value the published tag restrictions refuse is the other refusal — `InvalidTag`
-//! > about that tag, with the sentence of the half at fault and the `<TagKey>` / `<TagValue>`
-//! > pair naming it — and a header whose pairs break neither is stored.
+//! > A value half that is not the encoding of any TEXT — an escape that is not a complete
+//! > `%XX`, or escapes whose bytes are not UTF-8 — one that leaves a character LITERAL which
+//! > that encoding never leaves literal, and a header naming one tag twice encode no tag set
+//! > at all, and are refused for the HEADER: `InvalidArgument` (400) with the sentence stating
+//! > that grammar, `<ArgumentName>` naming the header and `<ArgumentValue>` echoing it as
+//! > sent. The pair's NAME is the tag's key as it stands and what the value half DECODES to is
+//! > that tag's value, so a key or a value the published tag restrictions refuse is the other
+//! > refusal — `InvalidTag` about that tag, with the sentence of the half at fault and the
+//! > `<TagKey>` / `<TagValue>` pair naming it — and a header whose pairs break neither is
+//! > stored.
 //!
 //! The rows differ along what the grammar generalises over: how many pairs the header
 //! carries, how a value is escaped (percent escapes, `+` for a space, escaped reserved
 //! characters, an escaped non-ASCII pair), the degenerate forms a query string allows (an
 //! empty value, a pair with no `=`), each way a value half can be outside the grammar — an
-//! escape that is cut short or is not hexadecimal, and the same tag name twice — and, on the
-//! other side of that line, a character no tag may carry in either half of a pair, which is
-//! that TAG's fault and is refused as one.
+//! escape that is cut short or is not hexadecimal, a character left unescaped, and the same tag
+//! name twice — and, on the other side of that line, a character no tag may carry in the key
+//! half or in what a value half decodes to, which is that TAG's fault and is refused as one.
 //!
 //! Each row is driven through BOTH writes that take a tag set in that header — `PutObject`
 //! and the `CopyObject` that replaces the destination's tag set — so one grammar decides
@@ -82,7 +84,7 @@ type HeaderRow = (&'static str, &'static str, Outcome);
 
 /// The headers every write delivering a tag set is judged over — see the rows' own classes in
 /// this file's header.
-const HEADER_ROWS: [HeaderRow; 16] = [
+const HEADER_ROWS: [HeaderRow; 17] = [
     ("the example the member's documentation gives", "Key1=Value1", Outcome::Stored),
     ("several pairs", "zeta=3&alpha=1&middle=2", Outcome::Stored),
     ("a pair with an empty value", "emptied=", Outcome::Stored),
@@ -106,8 +108,13 @@ const HEADER_ROWS: [HeaderRow; 16] = [
         Outcome::Stored,
     ),
     (
-        "a character no tag may carry in the value",
+        "a character no tag may carry, left literal in the value",
         "summary=quarterly(results)",
+        Outcome::HeaderOutsideTheGrammar,
+    ),
+    (
+        "that same character escaped, which the tag restrictions then refuse",
+        "summary=quarterly%28results%29",
         Outcome::TagNotStorable {
             message: INVALID_TAG_VALUE_MESSAGE,
             key: "summary",

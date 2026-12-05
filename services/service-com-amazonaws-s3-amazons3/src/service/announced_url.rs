@@ -25,7 +25,8 @@
 //! reached.
 //!
 //! The assembled object's `Location` is the exception, because the member publishes a FORM and
-//! not merely a reachable address: see [`announced_object_uri`].
+//! not merely a reachable address — and only as far as the endpoint this emulator is reached at
+//! can carry that form: see [`announced_object_uri`].
 
 use ::smithy_server_runtime::{http, OperationContext};
 
@@ -85,9 +86,11 @@ pub fn announced_bucket_url(ctx: &OperationContext<'_>, bucket: &str, key_path: 
     }
 }
 
-/// The URI this emulator announces for the object at `key` in `bucket`, in the
-/// VIRTUAL-HOSTED form `CompleteMultipartUploadOutput$Location` publishes: the bucket as the
-/// leading label of the host, and the whole object key as ONE percent-encoded path segment.
+/// The URI this emulator announces for the object at `key` in `bucket`: the whole object key
+/// as ONE percent-encoded path segment, under the bucket addressed the way the endpoint
+/// serving the request can be addressed — as the leading LABEL of its host, the VIRTUAL-HOSTED
+/// form `CompleteMultipartUploadOutput$Location` publishes, or as the first PATH segment
+/// beneath an authority no label can be prefixed to.
 ///
 /// "The URI that identifies the newly created object" is published in that form — Amazon S3's
 /// own value for an assembled object names the bucket as a host-name label
@@ -101,6 +104,16 @@ pub fn announced_bucket_url(ctx: &OperationContext<'_>, bucket: &str, key_path: 
 /// module header gives — a URL under `amazonaws.com` resolves away from this process — and the
 /// bucket label in front of it is the virtual-hosted address of that same endpoint, which is
 /// an address this service itself claims and serves (`super::addressed_in_host`).
+///
+/// That form needs an authority that is a NAME: a label is prefixed to a DNS name, and the
+/// result is a name a resolver answers. An endpoint reached at an IP ADDRESS has no name to
+/// prefix one to — `<bucket>.127.0.0.1:9297` is no address at all, and a client that fetches
+/// the value resolves nothing — so such an endpoint is published the PATH-STYLE address of the
+/// same object, "both the virtual-hosted-style requests and the path-style requests are
+/// supported" (`GetObject`'s own documentation) and this member publishes the URI the object is
+/// identified by, which above all has to be one a client can fetch it at. Only the ADDRESSING
+/// STYLE differs: the key is the same one percent-encoded path segment either way, so the value
+/// still addresses the object it was stored at whatever the key carries.
 pub fn announced_object_uri(ctx: &OperationContext<'_>, bucket: &str, key: &str) -> String {
     let base = announced_base(ctx);
     let (scheme, authority) = match base.split_once("//") {
@@ -112,7 +125,29 @@ pub fn announced_object_uri(ctx: &OperationContext<'_>, bucket: &str, key: &str)
         None => (DEFAULT_SCHEME, base.as_str()),
     };
     let path = crate::state::url_encoded_key(key);
-    format!("{scheme}//{bucket}.{authority}/{path}")
+    match authority_names_a_host(authority) {
+        true => format!("{scheme}//{bucket}.{authority}/{path}"),
+        false => format!("{scheme}//{authority}/{bucket}/{path}"),
+    }
+}
+
+/// Whether `authority` names a HOST a label can be prefixed to — a name, rather than the IP
+/// address of an interface.
+///
+/// An IP literal names no zone and admits no further label (`announced_zone_of_authority`
+/// carries the same reading of an authority for the names a service announces), so a
+/// virtual-hosted address cannot be composed out of one. The host is read off the authority
+/// through the tree's one reading of that question
+/// (`service_common::data_plane_addressing::host_only`), with the brackets and any zone id an
+/// IPv6 literal carries removed, since neither is part of an address a resolver answers.
+fn authority_names_a_host(authority: &str) -> bool {
+    let host = ::service_common::data_plane_addressing::host_only(authority)
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split('%')
+        .next()
+        .unwrap_or_default();
+    !host.is_empty() && host.parse::<::std::net::IpAddr>().is_err()
 }
 
 /// The EMULATOR'S OWN endpoint this request reached — an address or a loopback name, which is

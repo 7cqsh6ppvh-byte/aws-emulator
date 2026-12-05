@@ -14,7 +14,10 @@
 //! * `CompleteMultipartUploadOutput$Location`, "the URI that identifies the newly created
 //!   object" — published in the VIRTUAL-HOSTED form, the bucket as a label of the host and
 //!   the whole key as one percent-encoded path segment, so the ROOT that answer carries is
-//!   the bucket's own address on the serving endpoint ([`virtual_hosted_root`]);
+//!   the bucket's own address on the serving endpoint ([`virtual_hosted_root`]); an endpoint
+//!   reached at an IP ADDRESS has no name a label can be prefixed to, so the bucket is
+//!   addressed PATH-STYLE beneath that authority instead, which is an address a client can
+//!   fetch ([`completion_location`] carries both forms);
 //! * the `Location` of the `PostResponse` document a browser-form upload is answered with.
 //!
 //! A URL naming one of AWS's own hosts resolves away from this process: a client that
@@ -38,6 +41,13 @@ use smithy_server_runtime::{EndpointUrl, MultiServiceRouter, UNSERVED_URL_BASE};
 use super::bucket_lifecycle::{send_bytes_signed, Answer};
 use super::post_object_form_upload::{form_document, form_media_type};
 
+/// The bytes the one part of every upload in this suite carries, and so the bytes the
+/// assembled object holds.
+///
+/// `pub(crate)`: a suite that FETCHES a published `Location` compares what it got against
+/// this.
+pub(crate) const ASSEMBLED_BYTES: &[u8] = b"assembled";
+
 /// The Region every request in this suite is signed for, and the one its buckets are created
 /// in. Deliberately NOT `us-east-1`: a create in the default Region reports the path form of
 /// `CreateBucketOutput$Location`, which names no host at all, so it would not exercise the
@@ -60,7 +70,13 @@ fn authorization() -> String {
 
 /// One emulator, served at `base` — the URL the data port publishes, which is what
 /// `OperationContext::endpoint` reports — or served on no port at all when `base` is `None`.
-fn router_served_at(base: Option<&str>) -> MultiServiceRouter {
+/// One emulator, served at `base` — the URL the data port publishes, which is what
+/// `OperationContext::endpoint` reports — or served on no port at all when `base` is `None`.
+///
+/// `pub(crate)`: a suite whose cases vary the ENDPOINT this emulator is served at
+/// ([`super::response_metadata_and_refusal_classification`]) mounts it through this one
+/// harness rather than standing up a second one.
+pub(crate) fn router_served_at(base: Option<&str>) -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -87,7 +103,11 @@ async fn send_to(
 
 /// `PUT /<bucket>` carrying the location constraint that places the bucket in [`REGION`] —
 /// `CreateBucket`, which answers the new bucket's `Location` header.
-async fn create_bucket(router: &MultiServiceRouter, host: &str, bucket: &str) -> Answer {
+pub(crate) async fn create_bucket(
+    router: &MultiServiceRouter,
+    host: &str,
+    bucket: &str,
+) -> Answer {
     let body = format!(
         "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
          <LocationConstraint>{REGION}</LocationConstraint>\
@@ -116,7 +136,10 @@ async fn create_bucket(router: &MultiServiceRouter, host: &str, bucket: &str) ->
 /// `UploadPart` and `CompleteMultipartUpload`, answering the completion. `host` addresses
 /// every leg, and `path` is the request path the bucket is addressed by (the bucket and the
 /// key for a path-style request, the key alone for a virtual-hosted-style one).
-async fn complete_upload(
+///
+/// The part's bytes are [`ASSEMBLED_BYTES`], so a suite that FETCHES the `Location` this
+/// completion published knows what the assembled object holds.
+pub(crate) async fn complete_upload(
     router: &MultiServiceRouter,
     host: &str,
     path: &str,
@@ -139,7 +162,7 @@ async fn complete_upload(
         "PUT",
         &format!("{path}?partNumber=1&uploadId={upload_id}&x-id=UploadPart"),
         &[],
-        b"assembled",
+        ASSEMBLED_BYTES,
     )
     .await;
     assert_eq!(
@@ -202,8 +225,10 @@ async fn post_form(router: &MultiServiceRouter, host: &str, bucket: &str, key: &
 }
 
 /// One row of the endpoint table: the case, the base this emulator is served at (`None` for
-/// one served on no port), and the root every URL it announces must carry.
-type EndpointRow<'a> = (&'a str, Option<&'a str>, &'a str);
+/// one served on no port), the root every URL it announces must carry, and whether that root's
+/// authority is a NAME a bucket label can be prefixed to — which is what decides whether the
+/// completion's `Location` is published virtual-hosted or path-style.
+type EndpointRow<'a> = (&'a str, Option<&'a str>, &'a str, bool);
 
 /// `root` with `bucket` put in front of its host as a label — the VIRTUAL-HOSTED address of
 /// that bucket on the same endpoint, which is the root
@@ -220,6 +245,19 @@ pub(crate) fn virtual_hosted_root(root: &str, bucket: &str) -> String {
     format!("{scheme}//{bucket}.{authority}")
 }
 
+/// The `Location` a completion announces for one key, where `key_path` is the key as the
+/// member publishes it (the whole key as ONE percent-encoded path segment): the
+/// VIRTUAL-HOSTED form on an endpoint whose authority is a name a label can be prefixed to
+/// ([`virtual_hosted_root`]), and the path-style address of the same object — the bucket as
+/// the first path segment — on one reached at an IP address, which admits no further label.
+/// Only the addressing STYLE differs; the key is published the same way either way.
+fn completion_location(root: &str, bucket: &str, key_path: &str, virtual_hosted: bool) -> String {
+    match virtual_hosted {
+        true => format!("{}/{key_path}", virtual_hosted_root(root, bucket)),
+        false => format!("{root}/{bucket}/{key_path}"),
+    }
+}
+
 /// RULE: every absolute URL this service announces for a resource is rooted on the endpoint
 /// serving the request, with the bucket and the key beneath it — never on a host under
 /// `amazonaws.com`, which resolves away from this emulator.
@@ -230,21 +268,24 @@ pub(crate) fn virtual_hosted_root(root: &str, bucket: &str) -> String {
 #[tokio::test]
 async fn every_announced_url_names_the_endpoint_serving_the_request() {
     let rows: [EndpointRow<'_>; 4] = [
-        ("served on no port at all", None, UNSERVED_URL_BASE),
+        ("served on no port at all", None, UNSERVED_URL_BASE, true),
         (
             "a loopback address with a port",
             Some("https://127.0.0.1:39355"),
             "https://127.0.0.1:39355",
+            false,
         ),
         (
             "a bracketed IPv6 address with a port",
             Some("https://[::1]:9297"),
             "https://[::1]:9297",
+            false,
         ),
         (
             "a name with a port",
             Some("https://emulator.example:8443"),
             "https://emulator.example:8443",
+            true,
         ),
     ];
 
@@ -273,7 +314,7 @@ async fn every_announced_url_names_the_endpoint_serving_the_request() {
         ),
     ];
 
-    for (case, base, root) in rows {
+    for (case, base, root, virtual_hosted) in rows {
         let router = router_served_at(base);
 
         let bucket = "announced-bucket";
@@ -294,7 +335,7 @@ async fn every_announced_url_names_the_endpoint_serving_the_request() {
                 key,
             )
             .await;
-            let expected = format!("{}/{completed_path}", virtual_hosted_root(root, bucket));
+            let expected = completion_location(root, bucket, completed_path, virtual_hosted);
             assert_eq!(
                 completed.element("Location").as_deref(),
                 Some(expected.as_str()),
@@ -348,8 +389,9 @@ async fn no_announced_url_names_a_public_aws_host() {
 }
 
 /// One row of the addressing table: the case, the host the request is addressed to, the
-/// path the bucket is addressed by, and the root the announced URL must carry.
-type AddressingRow<'a> = (&'a str, &'a str, &'a str, &'a str);
+/// path the bucket is addressed by, the root the announced URL must carry, and whether that
+/// root's authority is a name the completion's `Location` can prefix the bucket to.
+type AddressingRow<'a> = (&'a str, &'a str, &'a str, &'a str, bool);
 
 /// RULE: the announced root is the emulator's own endpoint the request REACHED when the
 /// request reached one, and the endpoint this process is served at otherwise — so a client
@@ -361,7 +403,7 @@ type AddressingRow<'a> = (&'a str, &'a str, &'a str, &'a str);
 /// address of the same emulator, one of AWS's own regional hosts, and the bucket's own
 /// virtual-hosted address — and the create's own `Location` addresses the bucket path-style
 /// under that root either way, while the completion's addresses it as a label of the same
-/// root's host.
+/// root's host wherever that root names a host at all.
 #[tokio::test]
 async fn the_announced_root_is_the_endpoint_the_request_reached() {
     const SERVED: &str = "https://127.0.0.1:39355";
@@ -374,28 +416,32 @@ async fn the_announced_root_is_the_endpoint_the_request_reached() {
             "127.0.0.1:39355",
             "path",
             "https://127.0.0.1:39355",
+            false,
         ),
         (
             "another address of the same emulator",
             "localhost:39355",
             "path",
             "https://localhost:39355",
+            true,
         ),
         (
             "one of AWS's own regional hosts falls back to the served endpoint",
             AWS_REGIONAL_HOST,
             "path",
             SERVED,
+            false,
         ),
         (
             "the bucket's own virtual-hosted address falls back to the served endpoint",
             "reached-endpoint-bucket.localhost:39355",
             "host",
             SERVED,
+            false,
         ),
     ];
 
-    for (case, host, style, root) in rows {
+    for (case, host, style, root, virtual_hosted) in rows {
         // One emulator per row: each row creates the same bucket, so the create under test
         // is a fresh one rather than a re-create.
         let router = router_served_at(Some(SERVED));
@@ -417,7 +463,7 @@ async fn the_announced_root_is_the_endpoint_the_request_reached() {
             _ => format!("/{bucket}/{key}"),
         };
         let completed = complete_upload(&router, host, &path, key).await;
-        let expected = format!("{}/{key}", virtual_hosted_root(root, bucket));
+        let expected = completion_location(root, bucket, key, virtual_hosted);
         assert_eq!(
             completed.element("Location").as_deref(),
             Some(expected.as_str()),

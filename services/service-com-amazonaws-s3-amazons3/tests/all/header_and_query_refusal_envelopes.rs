@@ -442,12 +442,24 @@ async fn an_inline_tag_value_outside_the_tag_charset_is_refused_as_that_tag_not_
     // The header DECODES — each pair is a tag — and it is the tag's VALUE that carries a
     // character the published tag restrictions do not allow, so the refusal is about the TAG:
     // `InvalidTag`, the value half's own sentence, and the `<TagKey>` / `<TagValue>` pair
-    // naming the tag the caller has to change. The rows differ along the character and along
-    // whether it was percent-escaped in the header.
+    // naming the tag the caller has to change. The character arrives percent-ESCAPED in every
+    // row, which is what makes the header the URL query string it is declared to be and the
+    // text it decodes to the tag's; the rows differ along the character and along which pair
+    // carries it. One left UNESCAPED is the other refusal, below.
     let expected = "The TagValue you have provided is invalid";
     let rows: [(&str, &str, &str, &str); 4] = [
-        ("a bracket", "summary=two[words]", "summary", "two[words]"),
-        ("a parenthesis", "note=quarterly(q3)", "note", "quarterly(q3)"),
+        (
+            "an escaped bracket",
+            "summary=two%5Bwords%5D",
+            "summary",
+            "two[words]",
+        ),
+        (
+            "an escaped parenthesis",
+            "note=quarterly%28q3%29",
+            "note",
+            "quarterly(q3)",
+        ),
         ("an escaped emoji", "mood=%F0%9F%98%80", "mood", "\u{1F600}"),
         (
             "a character in the second pair",
@@ -493,8 +505,11 @@ async fn an_inline_tag_value_outside_the_tag_charset_is_refused_as_that_tag_not_
         }
     }
 
-    // A header that cannot be DECODED at all is the other refusal: the caller has to encode
-    // the header, which is what that sentence says.
+    // A header that cannot be READ as the URL query string it is declared to be is the other
+    // refusal: the caller has to encode the header, which is what that sentence says. A value
+    // half whose escapes decode to no text, a tag named twice, and a value half that left a
+    // character LITERAL which the encoding never leaves literal — the `;` and `,` another
+    // syntax divides pairs with, and a bracket or a parenthesis from some other serialization.
     let encoding = "The header 'x-amz-tagging' shall be encoded as UTF-8 then URLEncoded URL \
                     query parameters without tag name duplicates.";
     for (case, header) in [
@@ -502,6 +517,10 @@ async fn an_inline_tag_value_outside_the_tag_charset_is_refused_as_that_tag_not_
         ("an escape that is not hexadecimal", "project=two%zz"),
         ("an escape naming no UTF-8 text", "project=%FF"),
         ("the same tag name twice", "project=first&project=second"),
+        ("pairs divided by a semicolon", "summary=q3;owner=amy"),
+        ("pairs divided by a comma", "summary=q3,owner=amy"),
+        ("a bracket left literal", "summary=two[words]"),
+        ("a parenthesis left literal", "note=quarterly(q3)"),
     ] {
         let written = put_object(
             &router,
