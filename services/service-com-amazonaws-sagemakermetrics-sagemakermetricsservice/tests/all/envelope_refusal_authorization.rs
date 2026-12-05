@@ -117,6 +117,25 @@ pub(crate) async fn call_as(
     path: &str,
     body: &str,
 ) -> Answer {
+    call_bytes_as(
+        router,
+        access_key_id,
+        method,
+        path,
+        bytes::Bytes::from(body.to_owned()),
+    )
+    .await
+}
+
+/// As [`call_as`], with the body sent as the BYTES it is: a suite whose case is a body that is
+/// not text at all sends one through here, and `call_as` is this call with the text encoded.
+pub(crate) async fn call_bytes_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    method: &str,
+    path: &str,
+    body: bytes::Bytes,
+) -> Answer {
     let request = http::Request::builder()
         .method(method)
         .uri(format!(
@@ -128,7 +147,7 @@ pub(crate) async fn call_as(
             "authorization",
             authorization_header(access_key_id, REGION, ACTION_PREFIX),
         )
-        .body(bytes::Bytes::from(body.to_owned()))
+        .body(body)
         .expect("build the request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();

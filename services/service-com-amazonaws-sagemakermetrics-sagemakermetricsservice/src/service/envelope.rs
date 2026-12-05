@@ -24,7 +24,7 @@
 //!   parses — this layer asks what the codec asks ([`reads_into`]). A body carrying SEVERAL
 //!   such values is refused for the one the request carries FIRST, as the codec stops at the
 //!   first value it cannot read: the body is walked in the order its own text declares its
-//!   members ([`submitted_members`] reads it as the document it arrived as), so one request
+//!   members ([`submitted_body`] reads it as the document it arrived as), so one request
 //!   earns one sentence rather than one decided by how its keys sort;
 //! * a `BatchPutMetrics` that names no trial component to associate the metrics with:
 //!   HTTP 400 with the constant [`INVALID_RESOURCE`] in the body member spelled `message`;
@@ -89,6 +89,15 @@
 //! on the resources the submitted body addresses
 //! (`crate::service::authorization::resources_submitted`), before any refusal above is
 //! worded. A caller the decision permits is answered exactly the refusal this layer derived.
+//!
+//! That gate is owed to every request this service answers, including one no INPUT is ever
+//! built from — a body that is not the JSON object an input is read from, whether it is a JSON
+//! value of another class or text no reader reads ([`refuses`]): no handler runs for it, so
+//! this layer answers it too, for the decision alone. Such a body declares no member, so the
+//! request addresses no resource of its own and is decided against the wildcard IAM writes for
+//! one, exactly as a request that states nothing is; a caller the decision permits is served
+//! exactly as the routing table would serve it, which is the framework's own rendering of the
+//! body it cannot read.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
@@ -366,25 +375,36 @@ impl SerializableStruct for NoDetail {
     }
 }
 
-/// Whether this layer refuses `req`.
-pub(super) fn refuses(definition: &dyn ErasedServiceDefinition, req: &RtRequest) -> bool {
-    refusal(definition, req).is_some()
-}
-
-/// This layer's refusal of `req`, or `None` when its envelope is one this service serves.
+/// Whether this layer answers `req` in front of the modelled operation.
 ///
-/// `None` covers several outcomes deliberately: the envelope is serviceable; the body is
-/// not a JSON object, so no member of it can be named (the framework's own rendering of a
-/// body it cannot read stands); or the request names no operation this service serves,
-/// which is the router's routing failure to answer.
-fn refusal(definition: &dyn ErasedServiceDefinition, req: &RtRequest) -> Option<Refusal> {
-    let (_, input, members) = addressed(definition, req)?;
-    refusal_of(input, &members)
+/// Two kinds of request are answered here, and the second is why this asks the service rather
+/// than only its definition:
+///
+/// * one whose envelope this layer refuses ([`refusal_of`]) — the refusals this module states;
+/// * one NO INPUT is ever built from, which is a body that is not the JSON object an input is
+///   read from: a JSON value of another class ([`SubmittedBody::NoObject`]), or text no reader
+///   reads at all ([`builds_no_input`]). Such a body names no member, so this layer words no
+///   refusal of its own about it — but no handler runs for such a request either, so this is
+///   the only place the IAM decision every path of this crate takes first can be taken for it.
+///   A caller that decision permits is served exactly as the routing table would serve it,
+///   which is the framework's own rendering of the body it cannot read.
+///
+/// `false` for a request that names no operation this service serves: that is the router's
+/// routing failure to answer.
+pub(super) fn refuses(svc: &dyn Service, req: &RtRequest) -> bool {
+    let Some((_, input, body)) = addressed(svc.definition(), req) else {
+        return false;
+    };
+    match body {
+        SubmittedBody::Members(members) => refusal_of(input, &members).is_some(),
+        SubmittedBody::NoObject => true,
+        SubmittedBody::Unread => builds_no_input(svc, req, input),
+    }
 }
 
 /// What `req` addresses and what it carried, read ONCE: the operation its routing key names,
-/// that operation's input shape, and the members its body carries. `None` for the same three
-/// outcomes [`refusal`] states.
+/// that operation's input shape, and what its body states ([`submitted_body`]). `None` when
+/// the request names no operation this service serves.
 ///
 /// One reading, because every layer that answers in front of the modelled operation needs the
 /// same three — the authorization decision taken on the resources the body addresses as much
@@ -392,12 +412,55 @@ fn refusal(definition: &dyn ErasedServiceDefinition, req: &RtRequest) -> Option<
 fn addressed<'d>(
     definition: &'d dyn ErasedServiceDefinition,
     req: &'d RtRequest,
-) -> Option<(&'d str, &'static Schema, Document)> {
+) -> Option<(&'d str, &'static Schema, SubmittedBody)> {
     let key = definition.protocol().routing_key(req).ok()?;
     let input = super::input_schema(key)?;
-    let members = submitted_members(req)?;
-    Some((key, input, members))
+    Some((key, input, submitted_body(req)))
 }
+
+/// Whether the codec builds NO input for `input` from `req` — the question that separates a
+/// request a handler answers, and so decides at the IAM layer for itself, from one no handler
+/// ever runs for.
+///
+/// Asked of the codec itself, through the protocol the request is READ with (the service's own
+/// reading of a batch item, [`super::unset_members`], when it states one, else the model's):
+/// the walk below is the one the generated operation takes — the input's struct read, each
+/// member the body declares read as the value it is — so a body this answers `false` for is
+/// one the operation goes on to read, and this layer leaves it to the operation and the
+/// handler it reaches. Nothing of the walk is kept: the question is whether the read SUCCEEDS,
+/// and the operation reads the body again into its own input.
+///
+/// Asked only of a body no reader of this layer read ([`SubmittedBody::Unread`]), because that
+/// is the only body whose fate this layer cannot tell from what it already read — so a request
+/// this service serves pays for one reading of its body and no more.
+fn builds_no_input(svc: &dyn Service, req: &RtRequest, input: &Schema) -> bool {
+    let protocol = svc
+        .override_protocol()
+        .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
+    let Ok(mut read) = protocol.deserialize_input(req, input) else {
+        return true;
+    };
+    read.read_struct(input, &mut |_member, value| {
+        value.read_document(&ANY_VALUE_SCHEMA).map(|_| ())
+    })
+    .is_err()
+}
+
+/// The shape one member's value is read under while asking whether the codec reads the body at
+/// all ([`builds_no_input`]): a DOCUMENT, the shape every JSON value reads into, so the walk
+/// asks only whether each value IS a value and nothing about what the member means.
+///
+/// In the `smithy.framework` namespace for the reason the refusal shapes above are: the shape
+/// is in no service's model, so it must not collide with a modelled one.
+static ANY_VALUE_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#SubmittedValue",
+        "smithy.framework",
+        "SubmittedValue",
+    ),
+    ShapeType::Document,
+    &[],
+);
 
 /// This layer's refusal of a request already read, in the order the refusals are stated.
 fn refusal_of(input: &Schema, members: &Document) -> Option<Refusal> {
@@ -441,7 +504,21 @@ fn asks_for_more_items_than_served(input: &Schema, members: &Document) -> bool {
     })
 }
 
-/// The members `req`'s body carries, or `None` when the body is not a JSON object.
+/// What a request's BODY states for the layers that answer in front of the modelled operation.
+enum SubmittedBody {
+    /// The members the body carries: the object it is, or no member at all for the request
+    /// that states nothing.
+    Members(Document),
+    /// A JSON value of another class. It declares no member, so it names no member of an input
+    /// and no member of it can be named either — and no input is read from it, because an
+    /// input is read from an object.
+    NoObject,
+    /// Text this layer read no JSON document from. Whether an input is built from it is the
+    /// codec's own reading ([`builds_no_input`]), which is more lenient than this one.
+    Unread,
+}
+
+/// What `req`'s body states ([`SubmittedBody`]).
 ///
 /// Read as the DOCUMENT it arrived as (`service_common::ordered_json`, the workspace's one
 /// reading of a JSON document that keeps its members where the text put them), because this
@@ -453,16 +530,17 @@ fn asks_for_more_items_than_served(input: &Schema, members: &Document) -> bool {
 ///
 /// A request with no body at all carries no member rather than being unreadable: it is the
 /// request that states nothing, which is what the unset-member rules below answer. A body that
-/// is not UTF-8 text is no JSON document either, so it is left to the framework's own
-/// rendering exactly as a body that does not parse is.
-fn submitted_members(req: &RtRequest) -> Option<Document> {
+/// is not UTF-8 text is no JSON document either, so it is as unread here as text that does not
+/// parse.
+fn submitted_body(req: &RtRequest) -> SubmittedBody {
     let bytes = req.body().bytes().unwrap_or_default();
     if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Some(Document::Object(Vec::new()));
+        return SubmittedBody::Members(Document::Object(Vec::new()));
     }
-    match Document::read(::std::str::from_utf8(bytes).ok()?) {
-        Ok(members @ Document::Object(_)) => Some(members),
-        _ => None,
+    match ::std::str::from_utf8(bytes).map(Document::read) {
+        Ok(Ok(members @ Document::Object(_))) => SubmittedBody::Members(members),
+        Ok(Ok(_)) => SubmittedBody::NoObject,
+        Ok(Err(_)) | Err(_) => SubmittedBody::Unread,
     }
 }
 
@@ -587,7 +665,7 @@ fn unreadable_in_items(member: &Schema, held: &Document) -> Option<Refusal> {
 /// own schema, in the order the request carries them.
 ///
 /// The ORDER is the submitted document's own, at every depth, because that is what
-/// `submitted` is ([`submitted_members`] reads the body as the document it arrived as): a
+/// `submitted` is ([`submitted_body`] reads the body as the document it arrived as): a
 /// pass that words a refusal from the first value earning one names the value the request
 /// stated first, in this build and in every other. A key the body declares twice is walked
 /// twice, as the text carries it.
@@ -735,10 +813,17 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RefusedEnvelope<Eng> {
         let read = addressed(definition, req);
         // IAM first, as AWS decides it in front of the service: a request this gate refuses
         // never reached the service, so it is told nothing about what it named and nothing of
-        // this layer's own judgement of it is worded. A request that named no operation of
-        // this service, or carried no JSON object to read members from, names no action and no
-        // resources to decide: the paths below answer it.
-        if let Some((operation, _, members)) = read.as_ref() {
+        // this layer's own judgement of it is worded. A request whose body carried no member
+        // to read a reference from addresses no resource this service can name, so it is
+        // decided against the wildcard IAM writes for one, exactly as a request that states
+        // nothing is (`crate::service::authorization::refusal`). A request that named no
+        // operation of this service names no action to decide: the paths below answer it.
+        let no_members = Document::Object(Vec::new());
+        if let Some((operation, _, body)) = read.as_ref() {
+            let members = match body {
+                SubmittedBody::Members(members) => members,
+                SubmittedBody::NoObject | SubmittedBody::Unread => &no_members,
+            };
             if let Some(denied) =
                 authorization_refusal(&*self.engine, definition, operation, members, ctx)
             {
@@ -746,12 +831,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RefusedEnvelope<Eng> {
             }
         }
         // The same decision `Service::override_operation` made, re-derived from the same
-        // request: this operation is reached only when it answered `Some`, so the refusal
-        // is found again. Were it somehow not, the request is served exactly as the
-        // generated routing table would serve it rather than refused in words nothing
-        // decided.
+        // request: this operation is reached only when it answered `Some`, so a refusal this
+        // layer words is found again. A request claimed for the decision alone — one no
+        // member could be read from, which this layer refuses nothing for — falls through
+        // here, and so is served exactly as the generated routing table would serve it: the
+        // framework's own rendering of a body it cannot read stands.
         let refused = read
-            .and_then(|(_, input, members)| refusal_of(input, &members))
+            .and_then(|(_, input, body)| match body {
+                SubmittedBody::Members(members) => refusal_of(input, &members),
+                SubmittedBody::NoObject | SubmittedBody::Unread => None,
+            })
             .and_then(|refusal| refusal.response(definition));
         match refused {
             Some(response) => Box::pin(std::future::ready(response)),

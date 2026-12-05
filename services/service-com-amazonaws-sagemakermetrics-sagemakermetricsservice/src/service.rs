@@ -158,8 +158,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // Answering here does NOT move this service's judgement of the request in front of
         // the IAM decision: what serves such a request takes that decision first, as every
-        // handler does and for the same reason ([`authorization`]).
-        envelope::refuses(self.definition(), req).then_some(&self.refused_envelope as _)
+        // handler does and for the same reason ([`authorization`]). That gate is why a
+        // request this service refuses NOTHING about is answered here too, when no input is
+        // ever built from its body: no handler runs for it, so nothing else would take the
+        // decision, and a caller it permits is served exactly as the routing table would
+        // serve it ([`envelope::refuses`]).
+        envelope::refuses(self, req).then_some(&self.refused_envelope as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
