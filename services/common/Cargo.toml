@@ -123,9 +123,12 @@ aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
 # `stable_hex_id`'s mixing function: a maintained digest, so a derived id that travels on
 # the wire is reproducible across builds rather than tied to the algorithm `std`'s default
-# hasher happens to use. `posix_shell_text_filters`: the digest the `sha256sum`/`sha512sum`
-# utilities of a shell session answer with.
+# hasher happens to use. `posix_shell_text_filters`: the digest the SHA-2 members of a shell
+# session's message-digest utilities (`sha224sum` through `sha512sum`) answer with.
 sha2 = { workspace = true }
+# `posix_shell_text_filters`: the digest the `md5sum` member of that same family answers
+# with, from the maintained implementation of the algorithm.
+md-5 = "0.10"
 # ... and the lowercase hexadecimal those utilities write that digest as, from the maintained
 # encoder this workspace already encodes one with rather than a loop here.
 hex = { workspace = true }
@@ -210,6 +213,7 @@ rusqlite = { version = "0.41", features = [
 sqlparser = "0.59"
 # `sql_wire_planes`: `sha1` is the digest the MySQL `mysql_native_password` handshake is
 # defined in terms of, and the only form a native-password login can be verified against.
+# `posix_shell_text_filters`: the digest the `sha1sum` member of that family answers with.
 sha1 = "0.10"
 # ... and `getrandom` draws the per-connection nonce that handshake challenges a client
 # with from the operating system's own entropy, so the proof the client answers with cannot

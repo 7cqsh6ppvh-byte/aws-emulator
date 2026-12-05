@@ -147,6 +147,13 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # way a client builds one (`CreateRole`, `PutRolePolicy`, `CreateInstanceProfile`,
 # `AddRoleToInstanceProfile`).
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The digest a step's command-line pipeline computes is asserted against one this suite
+# computes itself over the bytes it uploaded, so the expectation is a function of the input
+# rather than a value read back out of the emulator: `md-5` and `sha1` are the maintained
+# implementations of the two members of that utility family this crate does not already
+# depend on (`sha2` covers the rest).
+md-5 = "0.10"
+sha1 = "0.10"
 
 [lints]
 workspace = true

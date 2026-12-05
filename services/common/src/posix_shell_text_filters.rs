@@ -45,8 +45,14 @@
 //!   characters it names — which is how a program keeps only the characters it wants
 //!   (`tr -dc 0-9.`). A set is written as the utility writes one: its literal characters, a
 //!   `a-z` range, the `\n`/`\t`/`\r`/`\\` escapes, and the `[:class:]` character classes;
-//! * `sha256sum` / `sha512sum` — the digest of its input, written as the lowercase hexadecimal
-//!   digest, two spaces and the name of what was read (`-` for standard input);
+//! * `md5sum` / `sha1sum` / `sha224sum` / `sha256sum` / `sha384sum` / `sha512sum` — the digest
+//!   of its input under the algorithm the utility is named for, written as the lowercase
+//!   hexadecimal digest, two spaces and the name of what was read (`-` for standard input).
+//!   The whole message-digest family coreutils ships is performed, because which of them a
+//!   command line digests with is the command's choice and every one of them follows from the
+//!   input's bytes alone — in the PLAIN form alone: an invocation naming an option (the `-c`
+//!   check mode, which reads a digest list and compares it, and the flags that change the form
+//!   of what is written) is not performed, as this module's closing paragraphs say;
 //! * `base64` / `base64 -d` — "Base64 encode or decode FILE, or standard input, to standard
 //!   output": the encoding wrapped after [`DEFAULT_BASE64_WRAP`] characters, or after the
 //!   `-w COLS` an invocation names (`0` disabling the wrapping), and the decoding of its
@@ -144,7 +150,14 @@ pub const TEXT_FILTER_COMMANDS: &[&str] = &[
     "sort",
     "uniq",
     TRANSLATE_COMMAND,
+    // The message-digest family, each entry of [`DIGEST_COMMANDS`]; the invariant that the two
+    // lists name the same utilities is under test
+    // ([`tests::every_digest_utility_is_one_the_session_invokes`]).
+    "md5sum",
+    "sha1sum",
+    "sha224sum",
     "sha256sum",
+    "sha384sum",
     "sha512sum",
     "base64",
     GREP_COMMAND,
@@ -202,14 +215,34 @@ enum Count {
     Words,
 }
 
-/// Which digest a checksum invocation writes.
+/// Which digest a checksum invocation writes: the message-digest utilities coreutils ships,
+/// each named for the algorithm it computes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Digester {
+    /// `md5sum`.
+    Md5,
+    /// `sha1sum`.
+    Sha1,
+    /// `sha224sum`.
+    Sha224,
     /// `sha256sum`.
     Sha256,
+    /// `sha384sum`.
+    Sha384,
     /// `sha512sum`.
     Sha512,
 }
+
+/// Each digest utility by the name a command line invokes it under, which is also the whole
+/// list of them this module performs.
+const DIGEST_COMMANDS: [(&str, Digester); 6] = [
+    ("md5sum", Digester::Md5),
+    ("sha1sum", Digester::Sha1),
+    ("sha224sum", Digester::Sha224),
+    ("sha256sum", Digester::Sha256),
+    ("sha384sum", Digester::Sha384),
+    ("sha512sum", Digester::Sha512),
+];
 
 /// What one `cut` invocation selects out of each line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,7 +359,7 @@ enum Work {
     Uniq(UniqWork),
     /// `tr`, writing each character of its input as the sets say.
     Translate(TranslateWork),
-    /// `sha256sum` / `sha512sum`.
+    /// One of the message-digest utilities ([`DIGEST_COMMANDS`]).
     Digest(Digester),
     /// `base64`, encoding or decoding.
     Base64(Base64Work),
@@ -521,8 +554,6 @@ impl Filter {
             "tail" => Work::Tail(head_extent(&options)?),
             "sort" => Work::Sort(sort_work(&options)?),
             "uniq" => Work::Uniq(uniq_work(&options)?),
-            "sha256sum" => Work::Digest(Digester::Sha256),
-            "sha512sum" => Work::Digest(Digester::Sha512),
             "base64" => Work::Base64(base64_work(&options)?),
             PASTE_COMMAND => Work::Paste(paste_work(&options)?),
             CALCULATOR_COMMAND => {
@@ -532,7 +563,20 @@ impl Filter {
                 Work::Calculate
             }
             DUMP_COMMAND => Work::Dump(dump_work(&options)?),
-            _ => return None,
+            // The message-digest utilities, which differ only in the algorithm each is named
+            // for. Every one of them is performed in the ONE form whose output follows from its
+            // input alone: the plain digest of what it read. An invocation carrying an option —
+            // the check mode that READS a digest list and compares it (`-c`), a different output
+            // form (`--tag`), a mode flag (`-b`/`--text`) or one that silences part of what it
+            // writes (`--quiet`/`--status`) — is a form this module performs nothing of, and is
+            // refused rather than answered with a plain digest the invocation did not ask for.
+            _ => {
+                let digester = digester_named(name)?;
+                if !options.is_empty() {
+                    return None;
+                }
+                Work::Digest(digester)
+            }
         };
         Some(Self { work, file })
     }
@@ -2216,17 +2260,47 @@ fn translated(work: &TranslateWork, input: &str) -> String {
     written
 }
 
-/// The lowercase hexadecimal digest of `input`.
+/// The digest utility `name` invokes, and `None` for a name that is no digest utility.
+fn digester_named(name: &str) -> Option<Digester> {
+    DIGEST_COMMANDS
+        .iter()
+        .find(|(command, _)| *command == name)
+        .map(|(_, digester)| *digester)
+}
+
+/// The lowercase hexadecimal digest of `input` under `digester`'s own algorithm, computed by
+/// the maintained implementation of it rather than by anything written here.
 fn digest_of(digester: Digester, input: &str) -> String {
+    let bytes = input.as_bytes();
     match digester {
+        Digester::Md5 => {
+            let mut hasher = ::md5::Md5::new();
+            hasher.update(bytes);
+            ::hex::encode(hasher.finalize())
+        }
+        Digester::Sha1 => {
+            let mut hasher = ::sha1::Sha1::new();
+            hasher.update(bytes);
+            ::hex::encode(hasher.finalize())
+        }
+        Digester::Sha224 => {
+            let mut hasher = ::sha2::Sha224::new();
+            hasher.update(bytes);
+            ::hex::encode(hasher.finalize())
+        }
         Digester::Sha256 => {
             let mut hasher = ::sha2::Sha256::new();
-            hasher.update(input.as_bytes());
+            hasher.update(bytes);
+            ::hex::encode(hasher.finalize())
+        }
+        Digester::Sha384 => {
+            let mut hasher = ::sha2::Sha384::new();
+            hasher.update(bytes);
             ::hex::encode(hasher.finalize())
         }
         Digester::Sha512 => {
             let mut hasher = ::sha2::Sha512::new();
-            hasher.update(input.as_bytes());
+            hasher.update(bytes);
             ::hex::encode(hasher.finalize())
         }
     }
@@ -2239,6 +2313,34 @@ mod tests {
     /// One invocation, as a command line's words.
     fn words(arguments: &[&str]) -> Vec<String> {
         arguments.iter().map(|word| (*word).to_string()).collect()
+    }
+
+    /// RULE: every message-digest utility the module computes a digest for is one a command
+    /// line can invoke, and every digest name a command line can invoke resolves to one — so a
+    /// pipeline's digest stage is never a name the session takes and then computes nothing for.
+    #[test]
+    fn every_digest_utility_is_one_the_session_invokes() {
+        for (name, digester) in DIGEST_COMMANDS {
+            assert!(
+                TEXT_FILTER_COMMANDS.contains(&name),
+                "case {name:?}: expected the session's catalog to invoke it, got \
+                 {TEXT_FILTER_COMMANDS:?}"
+            );
+            let resolved = digester_named(name);
+            assert_eq!(
+                resolved,
+                Some(digester),
+                "case {name:?}: expected it to resolve to {digester:?}, got {resolved:?}"
+            );
+            let read = Filter::read(name, &words(&[]));
+            assert!(
+                matches!(
+                    read.as_ref().map(|filter| &filter.work),
+                    Some(Work::Digest(_))
+                ),
+                "case {name:?}: expected a digest invocation to be read, got {read:?}"
+            );
+        }
     }
 
     /// RULE: a filter writes what it computed over its ONE input, in the output form its own
@@ -2453,6 +2555,54 @@ mod tests {
                 "abc",
                 "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a8\
                  36ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f  -\n"
+                    .to_string(),
+            ),
+            (
+                // "abc", whose MD5 is the vector the algorithm's own test suite publishes
+                // (RFC 1321 appendix A.5).
+                "md5sum of standard input",
+                "md5sum",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "abc",
+                "900150983cd24fb0d6963f7d28e17f72  -\n".to_string(),
+            ),
+            (
+                // The same suite's digest of no bytes at all.
+                "md5sum names the file it read",
+                "md5sum",
+                words(&["payload.txt"]),
+                "payload.txt",
+                "",
+                "d41d8cd98f00b204e9800998ecf8427e  payload.txt\n".to_string(),
+            ),
+            (
+                // "abc", whose SHA-1 is the vector published with the algorithm.
+                "sha1sum of standard input",
+                "sha1sum",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "abc",
+                "a9993e364706816aba3e25717850c26c9cd0d89d  -\n".to_string(),
+            ),
+            (
+                // "abc", whose SHA-224 is the vector published with the algorithm.
+                "sha224sum of standard input",
+                "sha224sum",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "abc",
+                "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7  -\n".to_string(),
+            ),
+            (
+                // "abc", whose SHA-384 is the vector published with the algorithm.
+                "sha384sum of standard input",
+                "sha384sum",
+                words(&[]),
+                STANDARD_INPUT_LABEL,
+                "abc",
+                "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc\
+                 2358baeca134c825a7  -\n"
                     .to_string(),
             ),
             (
@@ -2799,6 +2949,13 @@ mod tests {
             ),
             ("tr with an unterminated class", "tr", words(&["[:upper", "x"])),
             ("base64 with an option it has none of", "base64", words(&["-x"])),
+            // A digest utility is performed in the plain form alone: the check mode reads a
+            // digest list and compares it, and the other options change the form of what it
+            // writes — none of which is the digest of one input.
+            ("a digest asked to check a list", "md5sum", words(&["-c"])),
+            ("a digest asked for a different output form", "sha1sum", words(&["--tag"])),
+            ("a digest with an option it has none of", "sha256sum", words(&["-x"])),
+            ("a digest asked to write only a status", "sha512sum", words(&["--status"])),
             ("base64 with a width that is not one", "base64", words(&["-w", "wide"])),
             ("paste with an option it has none of", PASTE_COMMAND, words(&["-z"])),
             (
