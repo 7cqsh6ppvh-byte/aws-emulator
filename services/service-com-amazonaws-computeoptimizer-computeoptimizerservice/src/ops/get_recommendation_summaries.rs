@@ -348,17 +348,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly the instances `GetEC2InstanceRecommendations` reports at this endpoint, at
         // the findings it reports for them, so the two cannot disagree about how many there
         // are or about any one's finding, risk or cost. Compute Optimizer is regional, so the
-        // instances summarised are the ones of the region the request was signed for.
-        let instances: Vec<crate::state::AnalysedResource> = crate::state::analysed_instances(
+        // instances summarised are the ones of the region the request was signed for, and each
+        // is priced under the preferences in force FOR IT
+        // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::analysed_instance_resources`]),
+        // so what this summary says adopting the recommendations saves is what that reader
+        // reports for the same instances.
+        let observed_instances = crate::state::analysed_instances(
             &*self.engine,
             &guard,
             &crate::state::request_region(ctx),
             &account_id,
             crate::state::now_secs(),
-        )
-        .iter()
-        .map(crate::state::ObservedInstance::to_analysed_resource)
-        .collect();
+        );
+        let instances: Vec<crate::state::AnalysedResource> = guard
+            .analysed_instance_resources(&observed_instances, &crate::state::request_region(ctx));
+        // The Auto Scaling groups the account owns, by the crate's one rule for it
+        // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::analysed_auto_scaling_group_resources`]):
+        // a summary of the account's groups counts exactly the groups
+        // `GetAutoScalingGroupRecommendations` reports at this endpoint, each priced under the
+        // preferences in force for it, so the two cannot disagree about how many there are or
+        // about any one's finding, risk or cost.
+        let groups: Vec<crate::state::AnalysedResource> = guard
+            .analysed_auto_scaling_group_resources(
+                &crate::state::request_region(ctx),
+                &account_id,
+            );
         // The records a caller can read, grouped by resource type: the rightsizing catalog
         // and the idle analysis. A caller sees either only once the analysis its enrollment
         // started is due
@@ -396,6 +410,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         analysed.insert(
             crate::state::SOURCE_TYPE_EC2_INSTANCE,
             instances.iter().collect(),
+        );
+        // The Auto Scaling group rows are the analysed groups above, for the same reason: the
+        // analysis of a group is this store's own, but what a reader prices of it follows the
+        // preferences in force when the read happens, so the rows are projected then rather
+        // than recorded in the catalog.
+        analysed.insert(
+            crate::state::SOURCE_TYPE_AUTO_SCALING_GROUP,
+            groups.iter().collect(),
         );
         let idle = guard.idle_analyses_by_source_type(&account_id);
         // One summary per resource type this service TRACKS — every value of the

@@ -3925,15 +3925,16 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// something a reader writes on first use: `GetAutoScalingGroupRecommendations` REPORTS
     /// this analysis and must not mutate the store (see
     /// [`seed_auto_scaling_group_analyses`]). It is the SINGLE source for a group: the Auto
-    /// Scaling group rows of [`Self::analysed_resources`] are projected from it.
+    /// Scaling group rows a findings reader aggregates are projected from it when that read
+    /// asks for them ([`Self::analysed_auto_scaling_group_resources`]).
     pub auto_scaling_group_analyses: Vec<AnalyzedAutoScalingGroup>,
     /// The resources Compute Optimizer has analysed, in catalog order. Part of the
     /// store's initial value rather than something a reader writes on first use, so every
-    /// findings reader serves the same rows and none of them mutates the store. The Auto
-    /// Scaling group rows are PROJECTED from [`Self::auto_scaling_group_analyses`]
-    /// ([`seed_analysed_resources`]), so the
-    /// two readers of one resource cannot disagree about its finding, its risk or what it
-    /// costs.
+    /// findings reader serves the same rows and none of them mutates the store. A resource
+    /// type whose analysis this service holds elsewhere — or computes from another service's
+    /// inventory — has no row here at all and is projected from that analysis when a read asks
+    /// for it ([`seed_analysed_resources`]), so no two readers of one resource can disagree
+    /// about its finding, its risk or what it costs.
     pub analysed_resources: Vec<AnalysedResource>,
     /// The resources Compute Optimizer's analysis found IDLE, which
     /// `GetIdleRecommendations` reports. Part of the store's initial value rather than
@@ -4006,26 +4007,23 @@ impl Default for ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
 /// [`lambda_inventory::analysed_functions`] and
 /// [`ecs_recommendations::analysed_ecs_service_resources`]) rather than seeded here, which is
 /// what keeps a summary of such a group counting exactly what its reader reports.
+///
+/// An Auto Scaling group has no row here either, for the same reason one step further in: its
+/// analysis IS this store's ([`Self::auto_scaling_group_analyses`]), but what a reader prices
+/// of it depends on the preferences in force when the read happens, so the row is projected
+/// then ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::analysed_auto_scaling_group_resources`])
+/// rather than fixed when the store is built — a row fixed then could never move with a
+/// preference stored later.
 fn seed_analysed_resources() -> Vec<AnalysedResource> {
-    // The Auto Scaling group rows are the SAME analysis
-    // `GetAutoScalingGroupRecommendations` reports, projected onto the findings row
-    // ([`AnalyzedAutoScalingGroup::to_analysed_resource`]) rather than stated a second
-    // time here, so a summary of the account's Auto Scaling groups counts exactly the
-    // groups that reader reports and agrees with it on each one's finding, risk and cost.
-    seed_auto_scaling_group_analyses()
+    // The commercial software license rows are the SAME observation
+    // `GetLicenseRecommendations` reports, projected onto the findings row
+    // ([`ObservedLicensedInstance::to_analysed_resource`]) rather than stated a second time
+    // here, so a summary of the account's licenses counts exactly the licenses that reader
+    // reports and agrees with it on each one's finding, whichever of the three
+    // `LicenseFinding` classifications that reader reports for it.
+    observed_licensed_instances()
         .iter()
-        .map(AnalyzedAutoScalingGroup::to_analysed_resource)
-        // The commercial software license rows are the SAME observation
-        // `GetLicenseRecommendations` reports, projected the same way
-        // ([`ObservedLicensedInstance::to_analysed_resource`]), so a summary of the account's
-        // licenses counts exactly the licenses that reader reports and agrees with it on each
-        // one's finding, whichever of the three `LicenseFinding` classifications that reader
-        // reports for it.
-        .chain(
-            observed_licensed_instances()
-                .iter()
-                .map(ObservedLicensedInstance::to_analysed_resource),
-        )
+        .map(ObservedLicensedInstance::to_analysed_resource)
         .collect()
 }
 

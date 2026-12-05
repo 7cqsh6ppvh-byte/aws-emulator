@@ -500,9 +500,45 @@ impl ObservedInstance {
     }
 
     /// The top-ranked candidate the analysis found, or `None` for an instance it would leave
-    /// as it is — which is also the configuration a cost or a saving is computed against.
+    /// as it is — the candidate the FINDING follows, which is a statement about the instance's
+    /// own specifications and so is made whether or not a preference reports that candidate as
+    /// an option ([`Self::recommended_option`] is what a reader prices).
     pub fn recommended_configuration(&self) -> Option<&InstanceConfiguration> {
         self.candidates.first()
+    }
+
+    /// The option a reader of this instance's recommendation reports FIRST under `preferences`
+    /// — "the top recommendation option is ranked as 1" — or `None` where the preferences in
+    /// force leave it no option at all, which is the empty `recommendationOptions` such a read
+    /// reports.
+    ///
+    /// The one option every reader of this analysis prices: it is the first of the same
+    /// admitted set ([`Self::admitted_options`]) the recommendation reader, the projection of
+    /// an option's metrics and the export file report, so what the summary of a group says
+    /// adopting its recommendations saves is what those readers say for the instances in it.
+    /// There is no architecture to restrict by here: a `cpuVendorArchitectures` preference is
+    /// something a REQUEST carries, and a reader that carries none restricts nothing
+    /// ([`architecture_admitted`]).
+    pub fn recommended_option(
+        &self,
+        preferences: &EffectivePreferences,
+    ) -> Option<&InstanceConfiguration> {
+        self.admitted_options(preferences, &[]).into_iter().next()
+    }
+
+    /// The `InferredWorkloadType`s a reader REPORTS for this instance under `preferences`:
+    /// "the applications that might be running on the instance as inferred by Compute
+    /// Optimizer", and none at all once the account deactivated the inference with the
+    /// inferred-workload-types preference — the member the recommendation reader then omits.
+    pub fn reported_inferred_workload_types(
+        &self,
+        preferences: &EffectivePreferences,
+    ) -> Vec<String> {
+        if preferences.infers_workload_types() {
+            self.inferred_workload_types.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     /// The instance's `Finding`.
@@ -560,15 +596,17 @@ impl ObservedInstance {
     }
 
     /// This instance as a row of the findings catalog, i.e. as `GetRecommendationSummaries`
-    /// aggregates it: the finding the analysis reached, what the instance costs today and
-    /// what the top-ranked candidate would cost — "the top recommendation option is ranked as
-    /// 1" — or its own cost where the analysis found no candidate.
+    /// aggregates it: the finding the analysis reached, what the instance costs today and what
+    /// the option a reader REPORTS under `preferences` would cost — the top admitted one
+    /// ([`Self::recommended_option`]) — or its own cost where those preferences leave it no
+    /// option, which is the read that reports no saving for it either.
     ///
     /// The projection is what keeps one instance's analysis in ONE place: the summary reader
-    /// and every reader of an instance recommendation answer from this observation, so they
-    /// cannot disagree about an instance's finding, its performance risk or what adopting its
-    /// recommendation saves.
-    pub fn to_analysed_resource(&self) -> AnalysedResource {
+    /// and every reader of an instance recommendation answer from this observation under the
+    /// preferences in force for the instance, so they cannot disagree about an instance's
+    /// finding, its performance risk, what adopting its recommendation saves or which workload
+    /// types it runs.
+    pub fn to_analysed_resource(&self, preferences: &EffectivePreferences) -> AnalysedResource {
         AnalysedResource {
             account_id: self.account_id.clone(),
             resource_type: SOURCE_TYPE_EC2_INSTANCE.to_string(),
@@ -581,13 +619,38 @@ impl ObservedInstance {
             current_performance_risk: self.current_performance_risk.clone(),
             current_monthly_cost: self.current.monthly_cost(),
             recommended_monthly_cost: self
-                .recommended_configuration()
+                .recommended_option(preferences)
                 .unwrap_or(&self.current)
                 .monthly_cost(),
-            inferred_workload_types: self.inferred_workload_types.clone(),
+            inferred_workload_types: self.reported_inferred_workload_types(preferences),
             // An instance is not a database, so there is no database configuration to record.
             rds_database: None,
         }
+    }
+}
+
+impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
+    /// The findings-catalog rows of `instances` as the endpoint in `region` reports them: each
+    /// instance projected under the preferences in force FOR IT
+    /// ([`Self::effective_preferences_for`], the one scope precedence this service resolves a
+    /// preference with), so a summary aggregating these rows prices exactly the options
+    /// `GetEC2InstanceRecommendations` reports for the same instances.
+    pub fn analysed_instance_resources(
+        &self,
+        instances: &[ObservedInstance],
+        region: &str,
+    ) -> Vec<AnalysedResource> {
+        instances
+            .iter()
+            .map(|instance| {
+                let preferences = self.effective_preferences_for(
+                    &instance.instance_arn(region),
+                    RESOURCE_TYPE_EC2_INSTANCE,
+                    &instance.account_id,
+                );
+                instance.to_analysed_resource(&preferences)
+            })
+            .collect()
     }
 }
 

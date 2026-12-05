@@ -36,13 +36,17 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
+    findings_reported_for, RESOURCE_TYPE_AUTO_SCALING_GROUP, SOURCE_TYPE_AUTO_SCALING_GROUP,
+    SOURCE_TYPE_EC2_INSTANCE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     admits, analysed_emulator, call, cell, create_bucket, effective_for,
     exported_recommendation_rows_asking, group_recommendations, narrowed_group_options,
     preferred_resource_entry, put_preference, reported_group_options, store_for_each_group,
-    strings, ACCOUNT,
+    strings, summary_of, summary_set, ACCOUNT,
 };
 
 /// The destination bucket the export fixture writes to. Compute Optimizer does not create it,
@@ -729,4 +733,437 @@ async fn every_surface_of_the_analysis_admits_the_same_architecture_options() {
         "the analysis must hold a group with a candidate configuration of each architecture, or \
          the group half of the table proves nothing"
     );
+}
+
+/// What ONE reader reports about ONE resource, as the summary of that resource type has to roll
+/// it up: the finding it carries, what adopting the option the reader ranks FIRST saves per month
+/// — nothing at all where the preferences leave it no option — and the workload types the reader
+/// reports for it, `None` where it reports that member not at all.
+#[derive(Debug, Clone)]
+struct ReportedRecommendation {
+    finding: String,
+    top_savings: f64,
+    inferred_workload_types: Option<Vec<String>>,
+}
+
+/// How far apart two money figures may be and still be the same figure: both sides are rounded
+/// to the cent, so anything below one is rounding and nothing else.
+const CENT: f64 = 0.01;
+
+/// How many entries `inferredWorkloadSavings` reports: "The array contains the top five savings
+/// opportunites for the instances that run inferred workload types"
+/// (`RecommendationSummary$inferredWorkloadSavings`).
+const TOP_INFERRED_WORKLOAD_SAVINGS: usize = 5;
+
+/// Every recommendation one reader's answer carries, keyed by the resource's ARN — read the same
+/// way for either resource type, since both report their options under `recommendationOptions`
+/// with the saving of each on its own `savingsOpportunity`.
+fn reported_recommendations(
+    case: &str,
+    body: &Value,
+    items: &str,
+    identity: &str,
+) -> BTreeMap<String, ReportedRecommendation> {
+    body[items]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: {items} must be a list, got {body}"))
+        .iter()
+        .map(|recommendation| {
+            let arn = recommendation[identity]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let options = recommendation["recommendationOptions"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            // "The top recommendation option is ranked as 1", which is the option adopting the
+            // recommendation means adopting.
+            let top = options
+                .iter()
+                .find(|option| option["rank"] == json!(1))
+                .or_else(|| options.first());
+            let top_savings = top.map_or(0.0, |option| {
+                option["savingsOpportunity"]["estimatedMonthlySavings"]["value"]
+                    .as_f64()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: the top option of {arn} states what it saves, got \
+                             {option}"
+                        )
+                    })
+            });
+            let reported = ReportedRecommendation {
+                finding: recommendation["finding"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                top_savings,
+                inferred_workload_types: recommendation["inferredWorkloadTypes"]
+                    .as_array()
+                    .map(|_| strings(&recommendation["inferredWorkloadTypes"])),
+            };
+            (arn, reported)
+        })
+        .collect()
+}
+
+/// Every Amazon EC2 instance recommendation the account holds, keyed by instance ARN.
+async fn reported_instances(
+    router: &MultiServiceRouter,
+    case: &str,
+) -> BTreeMap<String, ReportedRecommendation> {
+    let body = instance_recommendations(router, case).await;
+    reported_recommendations(case, &body, "instanceRecommendations", "instanceArn")
+}
+
+/// Every Auto Scaling group recommendation the account holds, keyed by group ARN.
+async fn reported_groups(
+    router: &MultiServiceRouter,
+    case: &str,
+) -> BTreeMap<String, ReportedRecommendation> {
+    let body = group_recommendations(router, case).await;
+    reported_recommendations(
+        case,
+        &body,
+        "autoScalingGroupRecommendations",
+        "autoScalingGroupArn",
+    )
+}
+
+/// What adopting the reported recommendations saves per month: the saving of the option each
+/// reader ranks first, summed over the resources it reports.
+fn reported_monthly_savings(reported: &BTreeMap<String, ReportedRecommendation>) -> f64 {
+    reported.values().map(|row| row.top_savings).sum()
+}
+
+/// The savings the reported recommendations group into by inferred workload type: what the
+/// resources running the exact same set of workload types save together, largest first, at most
+/// [`TOP_INFERRED_WORKLOAD_SAVINGS`] of them, and no group for a set that saves nothing — "if the
+/// `inferredWorkloadTypes` list contains multiple entries, then the savings are the sum of the
+/// monthly savings from instances that run the exact combination of the inferred workload types"
+/// (`InferredWorkloadSaving`).
+fn reported_workload_savings(
+    reported: &BTreeMap<String, ReportedRecommendation>,
+) -> Vec<(Vec<String>, f64)> {
+    let mut by_workload: BTreeMap<Vec<String>, f64> = BTreeMap::new();
+    for row in reported.values() {
+        let Some(types) = row.inferred_workload_types.as_ref() else {
+            continue;
+        };
+        if types.is_empty() {
+            continue;
+        }
+        *by_workload.entry(types.clone()).or_insert(0.0) += row.top_savings;
+    }
+    let mut savings: Vec<(Vec<String>, f64)> = by_workload
+        .into_iter()
+        .filter(|(_, value)| *value > 0.0)
+        .collect();
+    savings.sort_by(|left, right| right.1.total_cmp(&left.1));
+    savings.truncate(TOP_INFERRED_WORKLOAD_SAVINGS);
+    savings
+}
+
+/// The savings one summary group states, and the savings it groups by inferred workload type.
+fn summarised_savings(case: &str, summary: &Value) -> (f64, f64, Vec<(Vec<String>, f64)>) {
+    let opportunity = &summary["savingsOpportunity"];
+    let value = opportunity["estimatedMonthlySavings"]["value"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("case {case:?}: a rightsized group states its saving, got {summary}"));
+    let percentage = opportunity["savingsOpportunityPercentage"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("case {case:?}: a saving states its percentage, got {summary}"));
+    let workload_savings = summary["inferredWorkloadSavings"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            let value = entry["estimatedMonthlySavings"]["value"]
+                .as_f64()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: a workload saving states its amount, got {entry}")
+                });
+            (strings(&entry["inferredWorkloadTypes"]), value)
+        })
+        .collect();
+    (value, percentage, workload_savings)
+}
+
+/// Every statement one resource type's summary owes the reader of its own recommendations: the
+/// saving it reports is what adopting the options that reader ranks first saves, the percentage
+/// beside it is zero exactly when the saving is, the counts by finding are the findings that
+/// reader reports, and the savings grouped by inferred workload type are the groups that reader's
+/// own `inferredWorkloadTypes` fall into.
+fn assert_summary_rolls_up(
+    case: &str,
+    resource_type: &str,
+    summary: &Value,
+    reported: &BTreeMap<String, ReportedRecommendation>,
+) {
+    let expected = reported_monthly_savings(reported);
+    let (value, percentage, workload_savings) = summarised_savings(case, summary);
+    assert!(
+        (value - expected).abs() < CENT,
+        "case {case:?}/{resource_type}: the summary saves what the readers of the same \
+         recommendations report, expected {expected}, got {value} from {summary}"
+    );
+    assert_eq!(
+        percentage == 0.0,
+        value == 0.0,
+        "case {case:?}/{resource_type}: a percentage is zero exactly when the saving is, got \
+         {percentage} for {value}"
+    );
+
+    // The counts come from the same rows the savings do, so a resource the preference left no
+    // option of is still one of the account's, counted at the finding its reader reports.
+    for (finding, reported_as) in findings_reported_for(resource_type) {
+        let counted = reported
+            .values()
+            .filter(|row| row.finding == *finding)
+            .count() as f64;
+        let entry = summary["summaries"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .find(|entry| entry["name"] == json!(reported_as))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}/{resource_type}: {reported_as} must be counted, got {summary}"
+                )
+            });
+        let at_finding = entry["value"].as_f64().unwrap_or_default();
+        assert!(
+            (at_finding - counted).abs() < CENT,
+            "case {case:?}/{resource_type}: expected {counted} resources at {reported_as}, got \
+             {at_finding}"
+        );
+    }
+
+    let expected_workloads = reported_workload_savings(reported);
+    assert_eq!(
+        workload_savings.len(),
+        expected_workloads.len(),
+        "case {case:?}/{resource_type}: expected the workload groups {expected_workloads:?}, got \
+         {workload_savings:?}"
+    );
+    for (reported_entry, expected_entry) in workload_savings.iter().zip(&expected_workloads) {
+        assert_eq!(
+            reported_entry.0, expected_entry.0,
+            "case {case:?}/{resource_type}: expected the workload types {:?}, got {:?}",
+            expected_entry.0, reported_entry.0
+        );
+        assert!(
+            (reported_entry.1 - expected_entry.1).abs() < CENT,
+            "case {case:?}/{resource_type}: expected {:?} to save {}, got {}",
+            expected_entry.0,
+            expected_entry.1,
+            reported_entry.1
+        );
+    }
+}
+
+/// Store the preferred-resource entry `written` for the account's instances and for every group
+/// in `group_arns`, each at the scope its resource type admits.
+async fn store_preferred_resources(
+    router: &MultiServiceRouter,
+    group_arns: &[String],
+    written: &Value,
+) {
+    put_preference(
+        router,
+        &json!({
+            "resourceType": "Ec2Instance",
+            "scope": account_scope(),
+            "preferredResources": [written.clone()],
+        }),
+    )
+    .await;
+    store_for_each_group(router, group_arns, written).await;
+}
+
+/// The `GetRecommendationSummaries` reader is a reader of the SAME analysis as
+/// `GetEC2InstanceRecommendations` and `GetAutoScalingGroupRecommendations`, so it rolls up the
+/// options THOSE readers report under the stored preference: a group's savings opportunity is what
+/// adopting each resource's top option saves, and nothing for a resource the preference leaves no
+/// option of. A summary that priced an excluded candidate would report a saving for an instance
+/// type every other answer about the same resource leaves out.
+///
+/// The ORACLE of every row is what those readers report in the SAME store, so nothing here
+/// restates an instance type, a price or a saving the analysis happens to hold. The rows span the
+/// forms a preferred-resource preference takes, up to one that leaves no candidate at all.
+#[tokio::test]
+async fn the_summary_rolls_up_the_options_its_resource_readers_report() {
+    // (case, includeList, excludeList)
+    let rows: [(&str, &[&str], &[&str]); 5] = [
+        ("no preference at all", &[], &[]),
+        ("an exclude list naming one candidate family", &[], &["m5"]),
+        (
+            "an exclude list naming the other candidate family",
+            &[],
+            &["m6g"],
+        ),
+        ("an include list naming one family", &["m5"], &[]),
+        ("an exclude list that leaves no candidate at all", &[], &["*"]),
+    ];
+
+    let mut instance_savings: Vec<(&str, f64)> = Vec::new();
+    let mut group_savings: Vec<(&str, f64)> = Vec::new();
+    for (case, included, excluded) in rows {
+        // A fresh emulator per row: what each row reads is its own write, not the last row's.
+        let router = analysed_emulator().await;
+        let group_arns: Vec<String> = reported_groups(&router, case).await.into_keys().collect();
+        assert!(
+            !group_arns.is_empty(),
+            "case {case:?}: the analysis must hold an Auto Scaling group, or the group half \
+             proves nothing"
+        );
+        if let Some(written) = preferred_resource_entry(included, excluded) {
+            store_preferred_resources(&router, &group_arns, &written).await;
+        }
+
+        let instances = reported_instances(&router, case).await;
+        let groups = reported_groups(&router, case).await;
+        let summaries = summary_set(&router, case, json!({})).await;
+        assert_summary_rolls_up(
+            case,
+            SOURCE_TYPE_EC2_INSTANCE,
+            summary_of(case, &summaries, SOURCE_TYPE_EC2_INSTANCE),
+            &instances,
+        );
+        assert_summary_rolls_up(
+            case,
+            SOURCE_TYPE_AUTO_SCALING_GROUP,
+            summary_of(case, &summaries, SOURCE_TYPE_AUTO_SCALING_GROUP),
+            &groups,
+        );
+        instance_savings.push((case, reported_monthly_savings(&instances)));
+        group_savings.push((case, reported_monthly_savings(&groups)));
+    }
+
+    // The table has teeth only where the preferences it writes move what the readers report: a
+    // summary that priced the unfiltered top candidate could follow neither move.
+    for (what, savings) in [
+        ("the instances", &instance_savings),
+        ("the Auto Scaling groups", &group_savings),
+    ] {
+        let baseline = savings
+            .first()
+            .expect("the table holds at least the baseline row")
+            .1;
+        assert!(
+            baseline > CENT,
+            "with no preference stored, adopting the recommendations of {what} must save \
+             something, or the table proves nothing: got {savings:?}"
+        );
+        assert!(
+            savings
+                .iter()
+                .any(|(_, value)| (value - baseline).abs() > CENT),
+            "a stored preference must change what adopting the recommendations of {what} saves, \
+             or the table proves nothing: got {savings:?} against the baseline {baseline}"
+        );
+        assert!(
+            savings.iter().any(|(_, value)| *value < CENT),
+            "a preference that leaves no candidate must leave {what} nothing to save, got \
+             {savings:?}"
+        );
+    }
+}
+
+/// The same agreement for the OTHER preference a summary's figures follow: the workload types a
+/// summary groups its savings by are the ones the per-resource reader reports, which it reports
+/// none of once the account deactivated the inference — "the inferred workload type feature is
+/// active by default. To deactivate it, create a recommendation preference"
+/// (`PutRecommendationPreferences$inferredWorkloadTypes`).
+#[tokio::test]
+async fn the_summary_groups_savings_by_the_workload_types_its_readers_report() {
+    // (case, whether the inference stays active, the excludeList written beside it)
+    let rows: [(&str, bool, &[&str]); 4] = [
+        ("the inference left active", true, &[]),
+        ("the inference deactivated", false, &[]),
+        (
+            "the inference active beside an exclude list",
+            true,
+            &["m5"],
+        ),
+        (
+            "the inference deactivated beside an exclude list",
+            false,
+            &["m5"],
+        ),
+    ];
+
+    let mut saw_a_workload_group = false;
+    let mut saw_no_workload_group = false;
+    for (case, infers, excluded) in rows {
+        // A fresh emulator per row: what each row reads is its own write, not the last row's.
+        let router = analysed_emulator().await;
+        let group_arns: Vec<String> = reported_groups(&router, case).await.into_keys().collect();
+        if let Some(written) = preferred_resource_entry(&[], excluded) {
+            store_preferred_resources(&router, &group_arns, &written).await;
+        }
+        if !infers {
+            deactivate_the_inference(&router, &group_arns).await;
+        }
+
+        let instances = reported_instances(&router, case).await;
+        let groups = reported_groups(&router, case).await;
+        let summaries = summary_set(&router, case, json!({})).await;
+        let mut groups_reported = 0;
+        for (resource_type, reported) in [
+            (SOURCE_TYPE_EC2_INSTANCE, &instances),
+            (SOURCE_TYPE_AUTO_SCALING_GROUP, &groups),
+        ] {
+            let summary = summary_of(case, &summaries, resource_type);
+            assert_summary_rolls_up(case, resource_type, summary, reported);
+            groups_reported += reported_workload_savings(reported).len();
+        }
+        // A resource type whose reader reports no workload type at all leaves the summary no
+        // group to report: the member is then absent rather than keyed by a type no answer
+        // mentions.
+        if !infers {
+            assert_eq!(
+                groups_reported, 0,
+                "case {case:?}: with the inference deactivated no saving is grouped by workload \
+                 type, got {groups_reported} group(s)"
+            );
+        }
+        saw_a_workload_group |= groups_reported > 0;
+        saw_no_workload_group |= groups_reported == 0;
+    }
+
+    assert!(
+        saw_a_workload_group && saw_no_workload_group,
+        "the table must hold a row whose savings fall into a workload group and one whose do not, \
+         or it proves nothing"
+    );
+}
+
+/// Deactivate the workload-type inference for the account's instances and for every group in
+/// `group_arns`, each at the scope its resource type admits. `Inactive` is the other value of the
+/// model's `InferredWorkloadTypesPreference` enum.
+async fn deactivate_the_inference(router: &MultiServiceRouter, group_arns: &[String]) {
+    put_preference(
+        router,
+        &json!({
+            "resourceType": "Ec2Instance",
+            "scope": account_scope(),
+            "inferredWorkloadTypes": "Inactive",
+        }),
+    )
+    .await;
+    for arn in group_arns {
+        put_preference(
+            router,
+            &json!({
+                "resourceType": RESOURCE_TYPE_AUTO_SCALING_GROUP,
+                "scope": {"name": "ResourceArn", "value": arn},
+                "inferredWorkloadTypes": "Inactive",
+            }),
+        )
+        .await;
+    }
 }

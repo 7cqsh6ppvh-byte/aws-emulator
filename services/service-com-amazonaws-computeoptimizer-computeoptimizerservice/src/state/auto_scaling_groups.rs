@@ -194,17 +194,23 @@ impl AnalyzedAutoScalingGroup {
     }
 
     /// This group as a row of the findings catalog, i.e. as `GetRecommendationSummaries`
-    /// aggregates it: the finding and the costs the analysis reached, with the RECOMMENDED
-    /// cost being the top-ranked candidate's — "the top recommendation option is ranked as
-    /// 1" — or the group's own cost where the analysis found no other candidate.
+    /// aggregates it: the finding the analysis reached, what the group costs today and what the
+    /// option a reader REPORTS under `preferences` would cost — the top admitted one
+    /// ([`Self::admitted_options`]) — or the group's own cost where those preferences leave it
+    /// no option, which is the read that reports no saving for it either.
     ///
     /// The projection is what keeps one group's analysis in ONE place: the summary reader
-    /// and `GetAutoScalingGroupRecommendations` both answer from this row's source, so
-    /// they cannot disagree about a group's finding, its performance risk or what adopting
-    /// its recommendation saves. An Auto Scaling group recommendation reports no finding
-    /// reason codes (`AutoScalingGroupRecommendation` declares no such member), so the
-    /// row carries none.
-    pub fn to_analysed_resource(&self) -> AnalysedResource {
+    /// and `GetAutoScalingGroupRecommendations` both answer from this row's source under the
+    /// preferences in force for the group, so they cannot disagree about a group's finding, its
+    /// performance risk, what adopting its recommendation saves or which workload types it
+    /// runs. An Auto Scaling group recommendation reports no finding reason codes
+    /// (`AutoScalingGroupRecommendation` declares no such member), so the row carries none.
+    ///
+    /// There is no architecture to restrict the options by here: a `cpuVendorArchitectures`
+    /// preference is something a REQUEST carries, and a reader that carries none restricts
+    /// nothing ([`architecture_admitted`]).
+    pub fn to_analysed_resource(&self, preferences: &EffectivePreferences) -> AnalysedResource {
+        let reported_option = self.admitted_options(preferences, &[]).into_iter().next();
         AnalysedResource {
             account_id: self.account_id.clone(),
             resource_type: SOURCE_TYPE_AUTO_SCALING_GROUP.to_string(),
@@ -217,15 +223,50 @@ impl AnalyzedAutoScalingGroup {
             finding_reason_codes: Vec::new(),
             current_performance_risk: self.current_performance_risk.clone(),
             current_monthly_cost: self.current.monthly_cost(),
-            recommended_monthly_cost: self
-                .candidates
-                .first()
-                .unwrap_or(&self.current)
-                .monthly_cost(),
-            inferred_workload_types: self.inferred_workload_types.clone(),
+            recommended_monthly_cost: reported_option.unwrap_or(&self.current).monthly_cost(),
+            // "The applications that might be running on the instances in the Auto Scaling
+            // group as inferred by Compute Optimizer" — none at all once the account
+            // deactivated the inference with the inferred-workload-types preference, which is
+            // the member the recommendation reader then omits.
+            inferred_workload_types: if preferences.infers_workload_types() {
+                self.inferred_workload_types.clone()
+            } else {
+                Vec::new()
+            },
             // A group is not a database, so there is no database configuration to record.
             rds_database: None,
         }
+    }
+}
+
+impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
+    /// The findings-catalog rows of the Auto Scaling groups `account_id` owns, as the endpoint
+    /// in `region` reports them: every group a caller can read
+    /// ([`Self::visible_auto_scaling_group_analyses`]) projected under the preferences in force
+    /// FOR IT ([`Self::effective_preferences_for`], the one scope precedence this service
+    /// resolves a preference with) — "you can create recommendation preferences for Auto
+    /// Scaling groups only at the resource level", so each group resolves its own.
+    ///
+    /// Projected here rather than recorded with the store, so a summary aggregating these rows
+    /// prices exactly the options `GetAutoScalingGroupRecommendations` reports for the same
+    /// groups, whenever a preference was stored.
+    pub fn analysed_auto_scaling_group_resources(
+        &self,
+        region: &str,
+        account_id: &str,
+    ) -> Vec<AnalysedResource> {
+        self.visible_auto_scaling_group_analyses()
+            .iter()
+            .filter(|group| group.account_id == account_id)
+            .map(|group| {
+                let preferences = self.effective_preferences_for(
+                    &group.arn_in(region),
+                    RESOURCE_TYPE_AUTO_SCALING_GROUP,
+                    account_id,
+                );
+                group.to_analysed_resource(&preferences)
+            })
+            .collect()
     }
 }
 
