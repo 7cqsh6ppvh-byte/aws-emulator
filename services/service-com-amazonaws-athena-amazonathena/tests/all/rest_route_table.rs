@@ -6,64 +6,33 @@
 //! which HTTP method and URI template `restJson1` names it by. A suite's call is only a call to
 //! the operation it names if that row agrees with the model — a row naming the wrong template
 //! would quietly drive another operation, or none — so the table is checked against the
-//! contract the scaffold renders from the model (`OPERATIONS.md`) rather than trusted.
+//! contract the scaffold renders from the model (`crate::harness::operation_contracts`, the one
+//! reader of that document) rather than trusted.
 //!
 //! The document is read at COMPILE time, so this suite cannot drift from the crate it checks.
-
-/// The operation contract, as the scaffold renders it from this service's Smithy model.
-const OPERATIONS: &str = include_str!("../../OPERATIONS.md");
-
-/// The method and URI template `OPERATIONS` gives each operation it lists.
-///
-/// The document names each operation in an `## <Operation>` heading and gives its route in the
-/// `- **Route:** `<METHOD> <URI> -> <status>`` line under it, so the parse pairs each route
-/// line with the heading above it.
-fn modelled_routes() -> Vec<(String, String, String)> {
-    let mut routes: Vec<(String, String, String)> = Vec::new();
-    let mut operation: Option<&str> = None;
-    for line in OPERATIONS.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
-            operation = Some(heading.trim());
-            continue;
-        }
-        let Some(route) = line.strip_prefix("- **Route:** `") else {
-            continue;
-        };
-        let route = route.trim_end_matches('`');
-        let route = route.split(" -> ").next().unwrap_or(route);
-        let (method, uri) = route
-            .split_once(' ')
-            .unwrap_or_else(|| panic!("the route {route:?} names a method and a URI"));
-        let operation = operation
-            .unwrap_or_else(|| panic!("the route {route:?} sits under an operation heading"));
-        routes.push((
-            operation.to_string(),
-            method.to_string(),
-            uri.to_string(),
-        ));
-    }
-    routes
-}
 
 /// RULE: the harness holds exactly one row per operation the model binds, with that
 /// operation's own method and URI template.
 #[test]
 fn the_harness_route_table_is_the_models_own() {
-    let modelled = modelled_routes();
+    let modelled = crate::harness::operation_contracts();
     assert!(
         modelled.len() > 1,
         "the operation contract must list routes, got {}",
         modelled.len()
     );
 
-    for (operation, method, uri) in &modelled {
+    for contract in &modelled {
+        let operation = contract.operation.as_str();
         let row = crate::harness::route_of(operation).unwrap_or_else(|| {
             panic!("case {operation:?}: the harness must hold a route for every bound operation")
         });
         assert_eq!(
             (row.method, row.uri),
-            (method.as_str(), uri.as_str()),
-            "case {operation:?}: expected the route {method} {uri}, got {} {}",
+            (contract.method.as_str(), contract.uri.as_str()),
+            "case {operation:?}: expected the route {} {}, got {} {}",
+            contract.method,
+            contract.uri,
             row.method,
             row.uri
         );
@@ -71,7 +40,7 @@ fn the_harness_route_table_is_the_models_own() {
 
     let names: Vec<&str> = modelled
         .iter()
-        .map(|(operation, _, _)| operation.as_str())
+        .map(|contract| contract.operation.as_str())
         .collect();
     for row in crate::harness::ROUTES {
         assert!(
@@ -128,20 +97,12 @@ fn every_member_a_row_routes_is_one_the_model_binds_there() {
     }
 }
 
-/// The `Input:` line `OPERATIONS` gives `operation`, or the empty string for an operation whose
+/// The `Input:` line the contract gives `operation`, or the empty string for an operation whose
 /// input has no members at all.
 fn operation_input(operation: &str) -> String {
-    let mut named = false;
-    for line in OPERATIONS.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
-            named = heading.trim() == operation;
-            continue;
-        }
-        if named {
-            if let Some(input) = line.strip_prefix("- **Input:** ") {
-                return input.to_string();
-            }
-        }
-    }
-    String::new()
+    crate::harness::operation_contracts()
+        .into_iter()
+        .find(|contract| contract.operation == operation)
+        .map(|contract| contract.input)
+        .unwrap_or_default()
 }

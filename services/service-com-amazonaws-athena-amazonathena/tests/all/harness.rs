@@ -36,6 +36,19 @@ use smithy_server_runtime::MultiServiceRouter;
 /// published credential is in.
 pub const ACCOUNT_ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
 
+/// The `X-Amz-Target` prefix a client names THIS service by: the Smithy service shape's local
+/// name, `com.amazonaws.athena#AmazonAthena`
+/// (`smithy_query(query="service_info",model_path="services/service-com-amazonaws-athena-amazonathena/smithy-model/com-amazonaws-athena-amazonathena.json")`).
+pub const TARGET_PREFIX: &str = "AmazonAthena";
+
+/// The media type the awsJson `1.1` form carries its bodies under, and the one its answers are
+/// announced with.
+pub const RPC_MEDIA_TYPE: &str = "application/x-amz-json-1.1";
+
+/// The operation contract, as the scaffold renders it from this service's Smithy model: the
+/// source every suite whose expectation is the MODEL's reads it from.
+const OPERATIONS: &str = include_str!("../../OPERATIONS.md");
+
 /// Where one modelled operation's input members go on this service's `restJson1` wire.
 ///
 /// `uri` carries one `{Member}` placeholder per `@httpLabel` member; `query` names the
@@ -590,6 +603,121 @@ fn authorization_for(access_key_id: &str, service: &str) -> String {
 /// it.
 pub fn router() -> MultiServiceRouter {
     engine_and_router().1
+}
+
+/// Invoke one operation of THIS service in the awsJson RPC form — `POST /`, the operation in
+/// `X-Amz-Target`, the whole input in the body — and answer with the status, the media type the
+/// answer was announced under, and the answer itself.
+///
+/// Shared here because that form is the one an AWS SDK and the AWS CLI address this service in,
+/// so every suite driving it goes over one builder and one dispatch.
+pub async fn rpc(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Option<String>, Value) {
+    let response = router
+        .dispatch(aws_json_request("athena", TARGET_PREFIX, operation, body))
+        .await;
+    let status = response.status().as_u16();
+    let media_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(ToString::to_string);
+    let parsed = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    (status, media_type, parsed)
+}
+
+/// What [`OPERATIONS`] states about ONE operation this service binds.
+pub struct OperationContract {
+    /// The operation's shape name, as its `## <Operation>` heading gives it.
+    pub operation: String,
+    /// The HTTP method its `Route:` line names.
+    pub method: String,
+    /// The URI template that line names.
+    pub uri: String,
+    /// Its `Input:` line verbatim, empty for an input with no members at all — which carries,
+    /// per member, the shape, the constraints, the binding and whether it is `required`.
+    pub input: String,
+    /// The errors its `Errors:` line names, each with the HTTP status the model gives it.
+    pub errors: Vec<(String, u16)>,
+}
+
+impl OperationContract {
+    /// Whether this operation's input declares a member the request must carry.
+    pub fn requires_a_member(&self) -> bool {
+        self.input.contains(", required)")
+    }
+}
+
+/// Every operation [`OPERATIONS`] lists, in the order it lists them.
+///
+/// The ONE reader of that generated document for this whole test binary, so no two suites can
+/// read the contract differently. An operation is a `## <Operation>` heading whose section
+/// carries a `- **Route:**` line (the document's other heading describes the wire protocol and
+/// carries none); the `- **Input:**` and `- **Errors:**` lines of that section give the rest.
+/// Read at COMPILE time, so a suite cannot drift from the crate it checks.
+pub fn operation_contracts() -> Vec<OperationContract> {
+    let mut contracts: Vec<OperationContract> = Vec::new();
+    let mut section: Option<OperationContract> = None;
+    for line in OPERATIONS.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            if let Some(previous) = section.take() {
+                if !previous.method.is_empty() {
+                    contracts.push(previous);
+                }
+            }
+            section = Some(OperationContract {
+                operation: heading.trim().to_string(),
+                method: String::new(),
+                uri: String::new(),
+                input: String::new(),
+                errors: Vec::new(),
+            });
+            continue;
+        }
+        let Some(current) = section.as_mut() else {
+            continue;
+        };
+        if let Some(route) = line.strip_prefix("- **Route:** `") {
+            let route = route.trim_end_matches('`');
+            let route = route.split(" -> ").next().unwrap_or(route);
+            let (method, uri) = route
+                .split_once(' ')
+                .unwrap_or_else(|| panic!("the route {route:?} names a method and a URI"));
+            current.method = method.to_string();
+            current.uri = uri.to_string();
+        } else if let Some(input) = line.strip_prefix("- **Input:** ") {
+            current.input = input.to_string();
+        } else if let Some(errors) = line.strip_prefix("- **Errors:** ") {
+            current.errors = modelled_errors(errors);
+        }
+    }
+    if let Some(last) = section {
+        if !last.method.is_empty() {
+            contracts.push(last);
+        }
+    }
+    contracts
+}
+
+/// The `(error shape, HTTP status)` pairs an `- **Errors:**` line names, each as
+/// `` `<Shape> (HTTP <status>)` ``.
+fn modelled_errors(line: &str) -> Vec<(String, u16)> {
+    line.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|entry| {
+            let (shape, status) = entry.split_once(" (HTTP ")?;
+            let status = status.trim_end_matches(')').trim().parse().ok()?;
+            Some((shape.trim().to_string(), status))
+        })
+        .collect()
 }
 
 /// The buckets the suites that share this harness write their query results into.

@@ -14,11 +14,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{aws_json_request, error_code, router};
-
-/// The `X-Amz-Target` prefix a client names this service by: the Smithy service shape's local
-/// name, as `smithy_query(query="service_info")` reports it (`AmazonAthena`).
-const TARGET_PREFIX: &str = "AmazonAthena";
+use crate::harness::{error_code, router, rpc};
 
 /// The Region the harness signs its requests for, and so the Region in the ARN of a resource
 /// those requests address.
@@ -46,15 +42,7 @@ fn work_group_arn(name: &str) -> String {
 /// Invoke one operation in the RPC form — `POST /`, the operation in `X-Amz-Target`, the whole
 /// input in the body — through the harness's shared builder for that form.
 async fn rpc_call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let response = router
-        .dispatch(aws_json_request("athena", TARGET_PREFIX, operation, body))
-        .await;
-    let status = response.status().as_u16();
-    let parsed = if response.body().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-    };
+    let (status, _media_type, parsed) = rpc(router, operation, body).await;
     (status, parsed)
 }
 

@@ -21,41 +21,12 @@
 //! and which form the call that wrote the state arrived in.
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{aws_json_request, call, error_code, message, router};
-
-/// The `X-Amz-Target` prefix a client names this service by: the Smithy service shape's local
-/// name, `com.amazonaws.athena#AmazonAthena`
-/// (`smithy_query(query="service_info",model_path="services/service-com-amazonaws-athena-amazonathena/smithy-model/com-amazonaws-athena-amazonathena.json")`).
-const TARGET_PREFIX: &str = "AmazonAthena";
-
-/// The media type the awsJson `1.1` form announces its answers under.
-const RPC_MEDIA_TYPE: &str = "application/x-amz-json-1.1";
-
-/// One call in the RPC form: `POST /`, the operation in the target header, the whole input in
-/// the body. Answers the status, the media type the answer was announced under, and its body.
-async fn rpc(
-    router: &MultiServiceRouter,
-    operation: &str,
-    body: &Value,
-) -> (u16, Option<String>, Value) {
-    let response = router
-        .dispatch(aws_json_request("athena", TARGET_PREFIX, operation, body))
-        .await;
-    let status = response.status().as_u16();
-    let media_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .map(ToString::to_string);
-    let parsed = if response.body().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-    };
-    (status, media_type, parsed)
-}
+// One call in the RPC form — `POST /`, the operation in the target header, the whole input in
+// the body — is built and dispatched by the harness's shared builder for that form
+// ([`crate::harness::rpc`]), which answers the status, the media type the answer was announced
+// under, and its body.
+use crate::harness::{call, error_code, message, router, rpc, RPC_MEDIA_TYPE};
 
 /// RULE: a call in the RPC form is served by the operation its target names, reading every
 /// input member out of the JSON body, and is answered under that form's media type.
