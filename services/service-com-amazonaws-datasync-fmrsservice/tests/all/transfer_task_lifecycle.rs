@@ -282,6 +282,10 @@ async fn transfer_task_lifecycle_round_trips_over_http() {
             "DestinationLocationArn": destination,
             "Name": "demo-task",
             "Includes": [{ "FilterType": "SIMPLE_PATTERN", "Value": "/keep" }],
+            // A task that asks for logs names the log group they are published to.
+            "CloudWatchLogGroupArn": format!(
+                "arn:aws:logs:{SIGNED_REGION}:{ACCOUNT}:log-group:/aws/datasync:*"
+            ),
             "Options": { "LogLevel": "TRANSFER", "BytesPerSecond": 1_048_576 },
         }),
         case,
@@ -1054,6 +1058,11 @@ async fn task_options_resolve_to_the_modelled_defaults_and_overlays() {
             "SourceLocationArn": location,
             "DestinationLocationArn": destination,
             "Name": format!("options-row-{index}"),
+            // Every row's task names a log group, so a row that asks for logs has
+            // somewhere to publish them.
+            "CloudWatchLogGroupArn": format!(
+                "arn:aws:logs:{SIGNED_REGION}:{ACCOUNT}:log-group:/aws/datasync:*"
+            ),
         });
         if let Some(task_mode) = row.task_mode {
             request["TaskMode"] = serde_json::json!(task_mode);

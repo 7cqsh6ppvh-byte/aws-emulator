@@ -300,6 +300,11 @@ async fn an_update_reports_every_member_it_named_and_leaves_the_rest_alone() {
             update: json!({
                 "Name": "renamed-and-refiltered",
                 "Includes": [{ "FilterType": "SIMPLE_PATTERN", "Value": "/both" }],
+                // An update that turns logging on names the log group the logs go to.
+                "CloudWatchLogGroupArn": format!(
+                    "arn:aws:logs:{SIGNED_REGION}:{account}:log-group:/aws/datasync:*",
+                    account = engine::emulator_account_id()
+                ),
                 "Options": { "LogLevel": "TRANSFER" },
             }),
             reports: json!({

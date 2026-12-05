@@ -243,11 +243,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // Three cross-member rules the shapes cannot state, each refused before anything is
+        // Four cross-member rules the shapes cannot state, each refused before anything is
         // stored. A task copies one location onto another, so the two `LocationArn`
         // members must name two locations; the options in effect must not name a
-        // combination this service refuses, whichever half of it the request spelled; and
-        // they must not ask for a verification the task's MODE does not support.
+        // combination this service refuses, whichever half of it the request spelled; they
+        // must not ask for a verification the task's MODE does not support; and they must
+        // not ask for logs to be published with no log group to publish them to.
         if input.source_location_arn == input.destination_location_arn {
             let code = Some(crate::state::DEST_LOC_SAME_AS_SRC_LOC_CODE.to_string());
             return Err(CreateTaskErrorModeled::InvalidRequestException(
@@ -260,28 +261,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        if let Some(message) = crate::state::unsupported_verify_mode(&options, &task_mode) {
-            let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
-            return Err(CreateTaskErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(message),
-                    error_code: code.clone(),
-                    datasync_error_code: code,
-                },
-            )
-            .into());
+        if let Some(refusal) = crate::state::unsupported_verify_mode(&options, &task_mode) {
+            return Err(CreateTaskErrorModeled::InvalidRequestException(refusal).into());
         }
 
-        if let Some(message) = crate::state::conflicting_options(&options, &task_mode) {
-            let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
-            return Err(CreateTaskErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(message),
-                    error_code: code.clone(),
-                    datasync_error_code: code,
-                },
-            )
-            .into());
+        if let Some(refusal) = crate::state::conflicting_options(&options, &task_mode) {
+            return Err(CreateTaskErrorModeled::InvalidRequestException(refusal).into());
+        }
+
+        if let Some(refusal) = crate::state::log_level_without_log_group(
+            &options,
+            input.cloud_watch_log_group_arn.as_deref(),
+        ) {
+            return Err(CreateTaskErrorModeled::InvalidRequestException(refusal).into());
         }
 
         if let Some(message) = store.at_capacity(crate::state::ResourceStore::Tasks) {

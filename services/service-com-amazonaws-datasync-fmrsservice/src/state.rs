@@ -2241,12 +2241,14 @@ struct OptionConflict {
     basic_mode_only: bool,
 }
 
-/// Every `Options` combination this service refuses.
+/// Every `Options` combination this service refuses, in the order it reports them.
 ///
-/// * `TransferMode ALL` with `OverwriteMode NEVER`: a transfer that "copies everything
-///   in the source to the destination without comparing differences between the
-///   locations" cannot at the same time "not overwrite data in the destination", so the
-///   two options cancel each other out and DataSync refuses the pair.
+/// A set of options can name more than one refused pair at once, and DataSync names ONE
+/// of them: the pair whose dependency it documents between the two members, which is why
+/// the entries grounded in a member's own documentation come before the ones only the
+/// service's behaviour shows. [`conflicting_options`] reports the first entry here that
+/// the options match.
+///
 /// * `TransferMode ALL` with `PreserveDeletedFiles REMOVE`: "If you set this parameter
 ///   to REMOVE, you can't set TransferMode to ALL. When you transfer all data, DataSync
 ///   doesn't scan your destination location and doesn't know what to delete"
@@ -2255,12 +2257,13 @@ struct OptionConflict {
 ///   "If Atime is set to BEST_EFFORT, Mtime must be set to PRESERVE… If Atime is set to
 ///   NONE, Mtime must also be NONE" (`Atime`'s own documentation), which applies to
 ///   Basic mode tasks.
+/// * `TransferMode ALL` with `OverwriteMode NEVER`: a transfer that "copies everything
+///   in the source to the destination without comparing differences between the
+///   locations" cannot at the same time "not overwrite data in the destination", so the
+///   two options cancel each other out and DataSync refuses the pair. No member documents
+///   the dependency, so it is ranked last: a set of options naming this pair AND a
+///   documented one earns the documented pair's refusal.
 const OPTION_CONFLICTS: &[OptionConflict] = &[
-    OptionConflict {
-        first: ("TransferMode", "ALL"),
-        second: ("OverwriteMode", "NEVER"),
-        basic_mode_only: false,
-    },
     OptionConflict {
         first: ("TransferMode", "ALL"),
         second: ("PreserveDeletedFiles", "REMOVE"),
@@ -2276,18 +2279,24 @@ const OPTION_CONFLICTS: &[OptionConflict] = &[
         second: ("Mtime", "PRESERVE"),
         basic_mode_only: true,
     },
+    OptionConflict {
+        first: ("TransferMode", "ALL"),
+        second: ("OverwriteMode", "NEVER"),
+        basic_mode_only: false,
+    },
 ];
 
 /// The refusal the EFFECTIVE options of a task or of a task execution earn for naming a
 /// contradictory combination, if they do.
 ///
-/// `Some` is the message the calling operation reports through its own modelled client
-/// error, with the members and their values named the way DataSync names them, so every
-/// operation that resolves a set of options words this refusal identically. The options
-/// passed in are the resolved ones — the request's values over the defaults — because a
-/// combination is contradictory whether the caller spelled both halves of it or took one
-/// from a default.
-pub fn conflicting_options(options: &Options, task_mode: &str) -> Option<String> {
+/// `Some` is the whole modelled client error the calling operation reports, with the
+/// members and their values named the way DataSync names them and the sync-option class
+/// ([`INVALID_SYNC_OPTION_CODE`]) in both code members — a contradictory PAIR is a rule
+/// about the options as a whole, not one bad value — so every operation that resolves a
+/// set of options refuses one identically. The options passed in are the resolved ones —
+/// the request's values over the defaults — because a combination is contradictory whether
+/// the caller spelled both halves of it or took one from a default.
+pub fn conflicting_options(options: &Options, task_mode: &str) -> Option<InvalidRequestException> {
     let value = |member: &str| -> &str {
         match member {
             "TransferMode" => options.transfer_mode.as_deref(),
@@ -2307,13 +2316,18 @@ pub fn conflicting_options(options: &Options, task_mode: &str) -> Option<String>
                 && value(conflict.second.0) == conflict.second.1
         })
         .map(|conflict| {
-            format!(
-                "Invalid SyncOption value. Option: {first},{second}, Value: {first_value},{second_value}.",
-                first = conflict.first.0,
-                second = conflict.second.0,
-                first_value = conflict.first.1,
-                second_value = conflict.second.1,
-            )
+            let code = Some(INVALID_SYNC_OPTION_CODE.to_string());
+            InvalidRequestException {
+                message: Some(format!(
+                    "Invalid SyncOption value. Option: {first},{second}, Value: {first_value},{second_value}.",
+                    first = conflict.first.0,
+                    second = conflict.second.0,
+                    first_value = conflict.first.1,
+                    second_value = conflict.second.1,
+                )),
+                error_code: code.clone(),
+                datasync_error_code: code,
+            }
         })
 }
 
@@ -2345,12 +2359,61 @@ const VERIFY_MODE_WITHOUT_ENHANCED_SUPPORT_MESSAGE: &str =
 /// one above is documented as not supported by the parallel mode. The options passed in are
 /// the resolved ones — the request's values over the defaults — because the mode does not
 /// support that verification whether the caller spelled it or inherited it, and `Some` is the
-/// message the calling operation reports through its own modelled client error, so every
-/// operation that resolves a set of options against a mode words this refusal identically.
-pub fn unsupported_verify_mode(options: &Options, task_mode: &str) -> Option<String> {
+/// whole modelled client error the calling operation reports — one member's value the
+/// operation will not take, so the bad-parameter class ([`INVALID_PARAMETER_CODE`]) in both
+/// code members — so every operation that resolves a set of options against a mode refuses
+/// this identically.
+pub fn unsupported_verify_mode(
+    options: &Options,
+    task_mode: &str,
+) -> Option<InvalidRequestException> {
     (task_mode == ENHANCED_TASK_MODE
         && options.verify_mode.as_deref() == Some(VERIFY_MODE_WITHOUT_ENHANCED_SUPPORT))
-        .then(|| VERIFY_MODE_WITHOUT_ENHANCED_SUPPORT_MESSAGE.to_string())
+    .then(|| {
+        let code = Some(INVALID_PARAMETER_CODE.to_string());
+        InvalidRequestException {
+            message: Some(VERIFY_MODE_WITHOUT_ENHANCED_SUPPORT_MESSAGE.to_string()),
+            error_code: code.clone(),
+            datasync_error_code: code,
+        }
+    })
+}
+
+/// The `LogLevel` that publishes nothing: `Options$LogLevel` documents `OFF` as "No logs
+/// are published", so it is the one value that asks DataSync for no logging at all.
+pub const LOG_LEVEL_OFF: &str = "OFF";
+
+/// The refusal a configuration that asks DataSync to PUBLISH logs with no log group to
+/// publish them to earns, if it does.
+///
+/// `Options$LogLevel` "[s]pecifies the type of logs that DataSync publishes to a Amazon
+/// CloudWatch Logs log group. To specify the log group, see CloudWatchLogGroupArn", and the
+/// one value that publishes nothing is [`LOG_LEVEL_OFF`] — so every other value depends on a
+/// log group being in force, a dependency between a member of `Options` and a member beside
+/// it that no shape can state. `log_group_arn` is the group in force where the options are
+/// resolved: the one the request declares, else the one the task already holds. The message
+/// names the level that was asked for — the caller reads back the value it has to change, or
+/// give a group for — and both code members carry the class this service reports for a
+/// request whose members it will not accept ([`INVALID_PARAMETER_CODE`]), which is the class
+/// for exactly this kind of fault: a dependency between members that the shapes alone cannot
+/// state.
+pub fn log_level_without_log_group(
+    options: &Options,
+    log_group_arn: Option<&str>,
+) -> Option<InvalidRequestException> {
+    let level = options.log_level.as_deref()?;
+    if level == LOG_LEVEL_OFF || log_group_arn.is_some_and(|arn| !arn.is_empty()) {
+        return None;
+    }
+    let code = Some(INVALID_PARAMETER_CODE.to_string());
+    Some(InvalidRequestException {
+        message: Some(format!(
+            "No LogLevel may be set without a CloudWatch Log Group ARN. \
+             LogLevel was set to {level}."
+        )),
+        error_code: code.clone(),
+        datasync_error_code: code,
+    })
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

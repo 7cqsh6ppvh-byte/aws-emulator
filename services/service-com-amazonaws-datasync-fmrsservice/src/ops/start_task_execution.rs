@@ -255,36 +255,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .task_report_config
             .or_else(|| task.task_report_config.clone());
         let task_mode = task.task_mode.clone();
+        // The log group in force for this run is the task's own: the run surface takes no
+        // log group of its own, so an override that asks for logs is judged against the
+        // group the task was configured with.
+        let log_group_arn = task.cloud_watch_log_group_arn.clone();
 
         // The options in effect for this run are the ones the execution is judged by, so
-        // an override that makes them contradictory, or that asks for a verification the
-        // task's mode does not support, is refused here for the same reason `CreateTask`
-        // refuses one: the run would be configured in a way the service never permits.
-        // The two are different refusal CLASSES — a contradictory PAIR of sync options is
-        // the option-combination class, where an unsupported verification value is a bad
-        // parameter.
-        if let Some(message) = crate::state::conflicting_options(&options, &task_mode) {
-            let code = Some(crate::state::INVALID_SYNC_OPTION_CODE.to_string());
-            return Err(StartTaskExecutionErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(message),
-                    error_code: code.clone(),
-                    datasync_error_code: code,
-                },
-            )
-            .into());
+        // an override that makes them contradictory, that asks for a verification the
+        // task's mode does not support, or that asks for logs with nowhere to publish them
+        // is refused here for the same reason `CreateTask` refuses one: the run would be
+        // configured in a way the service never permits. Each is a refusal CLASS of its
+        // own — a contradictory PAIR of sync options is the option-combination class,
+        // where an unsupported verification value and a log level with no log group are
+        // each one member the service will not take.
+        if let Some(refusal) = crate::state::conflicting_options(&options, &task_mode) {
+            return Err(StartTaskExecutionErrorModeled::InvalidRequestException(refusal).into());
         }
 
-        if let Some(message) = crate::state::unsupported_verify_mode(&options, &task_mode) {
-            let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
-            return Err(StartTaskExecutionErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(message),
-                    error_code: code.clone(),
-                    datasync_error_code: code,
-                },
-            )
-            .into());
+        if let Some(refusal) = crate::state::unsupported_verify_mode(&options, &task_mode) {
+            return Err(StartTaskExecutionErrorModeled::InvalidRequestException(refusal).into());
+        }
+
+        if let Some(refusal) =
+            crate::state::log_level_without_log_group(&options, log_group_arn.as_deref())
+        {
+            return Err(StartTaskExecutionErrorModeled::InvalidRequestException(refusal).into());
         }
 
         // A task runs one execution at a time. A task this service accepted is validated

@@ -217,35 +217,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not one default per update.
         let options = crate::state::overlay_options(&task.options, input.options.as_ref());
 
-        // The options in effect after this update are the ones every later run of the
-        // task is judged by, so a combination this service refuses is refused here for
-        // the same reason `CreateTask` refuses one: the task would hold two options that
-        // cancel out. Nothing has been written yet, so a refused update changes nothing.
-        if let Some(message) = crate::state::conflicting_options(&options, &task.task_mode) {
-            let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
-            return Err(UpdateTaskErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(message),
-                    error_code: code.clone(),
-                    datasync_error_code: code,
-                },
-            )
-            .into());
+        // The options in effect after this update are the ones every later run of the task
+        // is judged by, so each rule `CreateTask` judges a task's configuration by is
+        // judged here against those options and the log group this update leaves in force
+        // — the one it declares, else the one the task already holds. Nothing has been
+        // written yet, so a refused update changes nothing, whichever rule refused it.
+        //
+        // A combination this service refuses is refused for the same reason `CreateTask`
+        // refuses one: the task would hold two options that cancel out.
+        if let Some(refusal) = crate::state::conflicting_options(&options, &task.task_mode) {
+            return Err(UpdateTaskErrorModeled::InvalidRequestException(refusal).into());
         }
 
-        // And for the same reason, an update that leaves the task asking for a
-        // verification its MODE does not support is refused: a task's mode is fixed when
-        // it is created, so the options an update writes are judged against that mode.
-        if let Some(message) = crate::state::unsupported_verify_mode(&options, &task.task_mode) {
-            let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
-            return Err(UpdateTaskErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(message),
-                    error_code: code.clone(),
-                    datasync_error_code: code,
-                },
-            )
-            .into());
+        // An update that leaves the task asking for a verification its MODE does not
+        // support is refused: a task's mode is fixed when it is created, so the options an
+        // update writes are judged against that mode.
+        if let Some(refusal) = crate::state::unsupported_verify_mode(&options, &task.task_mode) {
+            return Err(UpdateTaskErrorModeled::InvalidRequestException(refusal).into());
+        }
+
+        // And one that leaves it publishing logs with no log group to publish them to is
+        // refused as well.
+        let log_group_arn = input
+            .cloud_watch_log_group_arn
+            .as_deref()
+            .or(task.cloud_watch_log_group_arn.as_deref());
+        if let Some(refusal) = crate::state::log_level_without_log_group(&options, log_group_arn) {
+            return Err(UpdateTaskErrorModeled::InvalidRequestException(refusal).into());
         }
 
         task.options = options;

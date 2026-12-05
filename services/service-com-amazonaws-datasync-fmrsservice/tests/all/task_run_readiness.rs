@@ -249,6 +249,10 @@ async fn a_created_task_is_ready_to_run_on_its_first_read() {
             case: "a schedule and a bandwidth cap",
             extra: json!({
                 "Schedule": { "ScheduleExpression": "rate(1 hour)" },
+                // A task that asks for logs names the log group they go to.
+                "CloudWatchLogGroupArn": format!(
+                    "arn:aws:logs:{SIGNED_REGION}:{ACCOUNT}:log-group:/aws/datasync:*"
+                ),
                 "Options": { "BytesPerSecond": 1_048_576, "LogLevel": "TRANSFER" },
             }),
         },
