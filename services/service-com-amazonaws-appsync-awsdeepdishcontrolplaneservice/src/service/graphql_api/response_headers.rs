@@ -18,8 +18,9 @@
 //! the response does not carry it — and what the two helpers differ in is what they SAY about
 //! one: copying is the caller asking for what it may carry, so a restricted field is simply
 //! left out, while STATING one is the caller naming that field and nothing else, so the field
-//! being resolved reports the refusal beside its own value. Neither ends the resolver: the
-//! field still resolves.
+//! being resolved reports the refusal beside its own value — classed as the denial of a stated
+//! response field that it is ([`RESTRICTED_HEADER_ERROR_TYPE`]), naming the field the call
+//! stated ([`restricted_header_message`]). Neither ends the resolver: the field still resolves.
 //!
 //! Nothing here reads or writes any state: a helper is a transformation of the value the call
 //! was made with, and the field a call states travels back to the caller of the evaluation as
@@ -101,8 +102,8 @@ fn stated(name: &str, value: &Json) -> Result<Stated, String> {
     }
     if restricted(field) {
         return Ok(Stated::Refused(Raised {
-            message: format!("{RESTRICTED_HEADER} {field}"),
-            error_type: Some(super::super::data_source_role::REQUEST_FAULT_ERROR_TYPE.to_string()),
+            message: restricted_header_message(field),
+            error_type: Some(RESTRICTED_HEADER_ERROR_TYPE.to_string()),
             ..Raised::default()
         }));
     }
@@ -207,8 +208,23 @@ const ADD_RESPONSE_HEADER: &str = "addResponseHeader";
 /// See [`COPY_HEADERS`].
 const ADD_RESPONSE_HEADERS: &str = "addResponseHeaders";
 
+/// The class AppSync reports a field a resolver may not state under — the one a client
+/// branching on `errorType` reads such a denial as, which is the helper family's own and not
+/// the class a calling data source states for a fault of the resolver's code.
+pub const RESTRICTED_HEADER_ERROR_TYPE: &str = "ResponseHeaderError";
+
+/// The sentence that denial states: fixed text either side of the ONE part that varies, which
+/// is the name the call stated, taken as the call wrote it.
+#[must_use]
+pub fn restricted_header_message(name: &str) -> String {
+    format!("{RESTRICTED_HEADER_OPENING}{name}{RESTRICTED_HEADER_CLOSING}")
+}
+
 /// The sentences a refusal of one of these calls states.
-const RESTRICTED_HEADER: &str = "The response header is restricted and cannot be set:";
+const RESTRICTED_HEADER_OPENING: &str = "The header name ";
+/// See [`RESTRICTED_HEADER_OPENING`].
+const RESTRICTED_HEADER_CLOSING: &str =
+    " is restricted and cannot be included as a custom header.";
 const NO_HEADER_NAME: &str = "A response header is stated under a name, and this one names \
                               nothing.";
 const NOT_A_HEADER_MAP: &str = "This value is not a map of response headers.";

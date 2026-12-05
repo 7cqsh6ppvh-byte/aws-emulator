@@ -708,33 +708,35 @@ async fn a_resolver_states_the_response_fields_it_may_and_reports_the_ones_it_ma
              {fields:?}"
         );
         let reported = answered["errors"].as_array().cloned().unwrap_or_default();
-        let refusals: Vec<(Option<&str>, Option<&str>)> = reported
+        let mut refusals: Vec<(String, String)> = reported
             .iter()
             .map(|entry| {
                 (
-                    entry["errorType"].as_str(),
-                    entry["message"].as_str(),
+                    entry["errorType"].as_str().unwrap_or_default().to_string(),
+                    entry["message"].as_str().unwrap_or_default().to_string(),
                 )
             })
             .collect();
+        refusals.sort();
+        // Each denial names the field the call stated, under the class AppSync reports a
+        // restricted response field by — the suite that states the rule over a span of names
+        // is [`crate::graphql_api_util_helper_fidelity`].
+        let denied = |name: &str| {
+            (
+                "ResponseHeaderError".to_string(),
+                format!(
+                    "The header name {name} is restricted and cannot be included as a custom \
+                     header."
+                ),
+            )
+        };
+        let mut expected = vec![denied("content-length"), denied("x-amz-sim-note")];
+        expected.sort();
         assert_eq!(
-            refusals.len(),
-            2,
-            "case {case:?} for {note:?}: each field the resolver may not state is reported, \
-             got {answered}"
+            refusals, expected,
+            "case {case:?} for {note:?}: each field the resolver may not state is reported \
+             under its own class and sentence, got {answered}"
         );
-        for (class, message) in refusals {
-            assert_eq!(
-                class,
-                Some("Code"),
-                "case {case:?} for {note:?}: every error entry carries the class it is of, \
-                 got {answered}"
-            );
-            assert!(
-                message.is_some_and(|stated| stated.contains("restricted")),
-                "case {case:?} for {note:?}: the refusal names the restriction, got {answered}"
-            );
-        }
         for entry in &reported {
             assert_eq!(
                 entry["path"],

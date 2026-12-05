@@ -404,10 +404,15 @@ fn clause(
             }) else {
                 return Err(format!("{A_RANGE_IS_TWO_VALUES} {member}."));
             };
+            // The two ends of a range are two operands of ONE comparison, so each names the
+            // END it states beside the operator ([`RANGE_START`], [`RANGE_END`]) rather than
+            // taking the next free placeholder of the comparison's own stem: the published
+            // dialect's placeholders are read by callers, which tell the low bound from the
+            // high one by name.
             Ok(dialect.held(format!(
                 "{path} BETWEEN {} AND {}",
-                parameters.value(&low)?,
-                parameters.value(&high)?
+                parameters.value_of_part(&low, operator, RANGE_START)?,
+                parameters.value_of_part(&high, operator, RANGE_END)?
             )))
         }
         "beginsWith" => Ok(dialect.held(dialect.called(
@@ -606,6 +611,24 @@ impl Parameters {
         Ok(self.marshalled(super::attribute_of(value)))
     }
 
+    /// Bind one operand of a comparison whose operands each state a PART of it rather than the
+    /// whole of it — the two ends of a range — and answer its placeholder, which the published
+    /// dialect names after the attribute, the operator and that part
+    /// (`:size_between_start`).
+    ///
+    /// The indexed dialect numbers its placeholders, so for it this is binding the operand.
+    fn value_of_part(
+        &mut self,
+        value: &Json,
+        operator: &str,
+        part: &str,
+    ) -> Result<String, String> {
+        let held = self.operator.replace(format!("{operator}{part}"));
+        let placeholder = self.value(value);
+        self.operator = held;
+        placeholder
+    }
+
     /// Bind an operand that is ALREADY an attribute value — one this module wrote itself, such
     /// as the zero an increment counts from — and answer its placeholder.
     fn marshalled(&mut self, value: Json) -> String {
@@ -646,6 +669,15 @@ impl Parameters {
         }
     }
 }
+
+/// What the published dialect names the two ends of a RANGE after, beside the attribute and
+/// the operator: the end each operand states, so the low bound and the high bound of one range
+/// travel under placeholders a caller reading them can tell apart. Source: the `between`
+/// clause the AppSync transformation helpers reference publishes
+/// (`:<attribute>_between_start` / `:<attribute>_between_end`).
+const RANGE_START: &str = "_start";
+/// See [`RANGE_START`].
+const RANGE_END: &str = "_end";
 
 /// `name` as the text a published placeholder is named after: its own characters, with every
 /// one a DynamoDB placeholder cannot carry replaced, so the name itself always travels in

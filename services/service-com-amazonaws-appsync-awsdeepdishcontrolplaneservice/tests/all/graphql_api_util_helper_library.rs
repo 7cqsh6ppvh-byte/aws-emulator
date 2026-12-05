@@ -566,8 +566,8 @@ async fn a_filter_transformation_answers_its_expression_document_or_a_classified
 /// own example, which states `{"title":{"contains":"Hello World"}}` as
 /// `(contains(#title,:title_contains))` over `{"#title":"title"}` and
 /// `{":title_contains":{"S":"Hello World"}}` — the attribute under `#<attribute>` and the
-/// operand under `:<attribute>_<operator>`, with a second operand of the same comparison
-/// taking the next free name.
+/// operand under `:<attribute>_<operator>`, with the two ends of a RANGE naming those ends
+/// (`:<attribute>_between_start` / `:<attribute>_between_end`).
 ///
 /// A row's response template renders the helper's answer as it stands, which is the JSON text
 /// of the document; the one `Encoded` row passes it through `$util.toJson` instead, so the
@@ -610,15 +610,15 @@ fn filters(token: &str) -> Vec<Filter> {
             })),
         },
         Filter {
-            case: "a range, whose two bounds each travel under a placeholder",
+            case: "a range, whose two bounds each travel under a placeholder of their end",
             field: "ranged",
             response: built("{\"votes\": {\"between\": [1, 9]}}"),
             expected: Expected::Document(json!({
-                "expression": "(#votes BETWEEN :votes_between AND :votes_between_1)",
+                "expression": "(#votes BETWEEN :votes_between_start AND :votes_between_end)",
                 "expressionNames": {"#votes": "votes"},
                 "expressionValues": {
-                    ":votes_between": {"N": 1},
-                    ":votes_between_1": {"N": 9},
+                    ":votes_between_start": {"N": 1},
+                    ":votes_between_end": {"N": 9},
                 },
             })),
         },
