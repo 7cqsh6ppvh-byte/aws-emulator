@@ -584,18 +584,18 @@ impl ComAmazonawsInvoicingInvoicingState {
         }
     }
 
-    /// Every account this service may be answered about: the requester's OWN account, and
-    /// the LINKED accounts of the requester's organization that stored configurations name.
+    /// Every account this service may be answered about: the LINKED accounts of the
+    /// requester's organization that stored configurations name, and nothing else.
     ///
     /// `BatchGetInvoiceProfile` is documented "the accounts must be linked accounts under
-    /// the requester management account organization", so what an account OTHER than the
-    /// requester's own needs is a stored configuration linking it into that organization.
-    /// The account a request is signed for is the organization's MANAGEMENT account, whose
-    /// own invoicing configuration is the one the requester administers: a requester is
-    /// authorized for its own account's resources whatever this service's state holds, so
-    /// its own account id is always readable, while every other id is readable exactly
-    /// when a configuration links it. An account id outside that set is one the requester
-    /// holds no access to, and is what such an operation refuses
+    /// the requester management account organization", and the model states no exemption
+    /// for the account a request is signed for — the management account a caller
+    /// authenticates as is not itself a linked account of the organization it manages. So
+    /// what admits an account id here is a stored configuration linking it into that
+    /// organization and nothing else: an identity admits no account, not even the one it
+    /// authenticates as, and a recorded refusal of this operation names the account a
+    /// request is signed for as the account it may not read. An account id outside the set
+    /// is one the requester holds no access to, and is what such an operation refuses
     /// ([`not_authorized_for_account`]).
     ///
     /// A read never widens the set: membership is what stored configurations link, so
@@ -619,9 +619,6 @@ impl ComAmazonawsInvoicingInvoicingState {
     /// only record either way.
     pub fn accounts_the_requester_may_read(&self) -> BTreeSet<String> {
         let mut accounts = BTreeSet::new();
-        // The requester's own account: the management account of the organization this
-        // emulator presents, which a requester is authorized for whatever state holds.
-        accounts.insert(::engine::emulator_account_id().to_string());
         for unit in self.live_invoice_units() {
             accounts.insert(unit.invoice_receiver.clone());
             for version in std::iter::once(&unit.current).chain(unit.superseded.iter()) {

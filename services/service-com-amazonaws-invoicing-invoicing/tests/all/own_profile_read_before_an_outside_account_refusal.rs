@@ -8,10 +8,11 @@
 //! `MultiServiceRouter` the production router uses).
 //!
 //! The rule under test: the account the caller authenticates as is answered with an invoice
-//! profile whatever this service's state holds — it is the management account of the
-//! organization the requester administers, and the operation is documented for "the accounts
-//! \[that\] must be linked accounts under the requester management account organization"
-//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`) — while an account id the
+//! profile exactly where this service's state links it — it is the management account of the
+//! organization the requester administers rather than a linked account of it, and the operation
+//! is documented for "the accounts \[that\] must be linked accounts under the requester
+//! management account organization"
+//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`) — while any account id the
 //! organization does not contain refuses the request WHOLE with the modelled 403
 //! `AccessDeniedException`, whose two variable parts are the account the caller
 //! authenticates as and the FIRST id in request order that is not readable. Neither answer
@@ -164,9 +165,9 @@ async fn create_unit(router: &MultiServiceRouter, name: &str, receiver: &str, li
     .await;
 }
 
-/// What this service's state holds when the sequence runs. The caller's own account is
-/// answered in every one of them, which is what makes the arrangement irrelevant to the
-/// first half of the rule.
+/// What this service's state holds when the sequence runs. Whether it links the account the
+/// caller authenticates as is what decides the first half of the rule, since nothing else
+/// admits an account.
 #[derive(Debug, Clone, Copy)]
 enum Organization {
     /// Nothing stored at all: no invoice unit names any account, which is the state a
@@ -269,14 +270,18 @@ async fn assert_refused(
         actual, expected,
         "case {label}: expected the message {expected:?}, got {actual:?}"
     );
-    // The two variable parts are different accounts: the requester, and the account the
-    // request named that the organization does not contain. A refusal that fills both with
-    // the caller's own account tells a client it may not read itself.
-    assert_ne!(
-        actual,
-        not_authorized_message(&own, &own),
-        "case {label}: the refusal must name the account the request may not read, not the \
-         caller in both parts, got {actual:?}"
+    // The two variable parts are read back out of the sentence the way a client parses it:
+    // the requester, and the account the request named that the organization does not
+    // contain — which is the id a client asks for in order to learn which one it may not
+    // read.
+    let named = actual
+        .strip_prefix("Account ")
+        .and_then(|tail| tail.split_once(" is not authorized to access resources for account "));
+    assert_eq!(
+        named,
+        Some((own.as_str(), refused)),
+        "case {label}: the refusal must name the requester and the account it may not read, \
+         got {actual:?}"
     );
     assert!(
         body.get("Profiles").is_none(),
@@ -286,10 +291,11 @@ async fn assert_refused(
 }
 
 /// RULE: a client that resolves the account it authenticates as and asks for that account's
-/// invoice profile is answered, whatever this service's state holds; adding an account id the
-/// organization does not contain refuses the WHOLE request with the modelled 403 naming that
-/// id; and the first read answers exactly the same way afterwards, because neither call
-/// writes.
+/// invoice profile is answered exactly where a stored configuration links that account, and
+/// refused naming it where none does; adding an account id the organization does not contain
+/// refuses the WHOLE request with the modelled 403 naming the first id in request order the
+/// requester may not read; and the first read answers exactly the same way afterwards, because
+/// neither call writes.
 #[tokio::test]
 async fn the_caller_reads_its_own_profile_and_an_outside_id_refuses_the_batch_by_name() {
     let own = own_account();
@@ -298,28 +304,44 @@ async fn the_caller_reads_its_own_profile_and_an_outside_id_refuses_the_batch_by
     for organization in ORGANIZATIONS {
         let router = emulator();
         let linked = arrange(&router, organization).await;
+        let own_is_linked = matches!(organization, Organization::AUnitLinkingTheOwnAccount);
+        // Exactly what this arrangement left readable, which is what every row below is
+        // held against.
+        let mut readable = linked.clone();
+        if own_is_linked {
+            readable.push(own.clone());
+        }
 
         // The first call of the sequence: the caller's own account, alone.
-        let own_alone = assert_reported(
-            &router,
-            &format!("{organization:?}, the caller's own account alone"),
-            std::slice::from_ref(&own),
-            std::slice::from_ref(&own),
-        )
-        .await;
+        let own_alone = if own_is_linked {
+            assert_reported(
+                &router,
+                &format!("{organization:?}, the caller's own account alone"),
+                std::slice::from_ref(&own),
+                std::slice::from_ref(&own),
+            )
+            .await
+        } else {
+            assert_refused(
+                &router,
+                &format!("{organization:?}, the caller's own account alone"),
+                std::slice::from_ref(&own),
+                &own,
+            )
+            .await
+        };
 
         // The second call, once per row: the caller's own account with ids beside it that
-        // the organization does not contain, in each arrangement of the batch.
-        let mut rows: Vec<(String, Vec<String>, String)> = vec![
+        // the organization does not contain, in each arrangement of the batch. Whichever id
+        // of the batch comes first without being readable is the one the refusal names.
+        let mut rows: Vec<(String, Vec<String>)> = vec![
             (
                 "an outside id after the own account".to_string(),
                 vec![own.clone(), outsiders[0].clone()],
-                outsiders[0].clone(),
             ),
             (
                 "an outside id before the own account".to_string(),
                 vec![outsiders[1].clone(), own.clone()],
-                outsiders[1].clone(),
             ),
             (
                 "several outside ids, the first of them named".to_string(),
@@ -329,7 +351,6 @@ async fn the_caller_reads_its_own_profile_and_an_outside_id_refuses_the_batch_by
                     outsiders[3].clone(),
                     outsiders[0].clone(),
                 ],
-                outsiders[2].clone(),
             ),
             (
                 // `AccountIdList` carries no `@uniqueItems`, so a repeat is admitted.
@@ -341,7 +362,6 @@ async fn the_caller_reads_its_own_profile_and_an_outside_id_refuses_the_batch_by
                     own.clone(),
                     outsiders[1].clone(),
                 ],
-                outsiders[3].clone(),
             ),
             (
                 "an outside id last of a batch at the modelled list maximum".to_string(),
@@ -350,36 +370,36 @@ async fn the_caller_reads_its_own_profile_and_an_outside_id_refuses_the_batch_by
                     batch.push(outsiders[0].clone());
                     batch
                 },
-                outsiders[0].clone(),
             ),
         ];
         if let Some(member) = linked.first() {
             rows.push((
                 "an outside id after the own account and a linked account".to_string(),
                 vec![own.clone(), member.clone(), outsiders[1].clone()],
-                outsiders[1].clone(),
             ));
             rows.push((
                 "an outside id before the own account and a linked account".to_string(),
                 vec![outsiders[2].clone(), own.clone(), member.clone()],
-                outsiders[2].clone(),
             ));
         }
 
-        for (shape, requested, refused) in rows {
+        for (shape, requested) in rows {
             let label = format!("{organization:?}, {shape}");
+            let refused = requested
+                .iter()
+                .find(|id| !readable.contains(id))
+                .unwrap_or_else(|| panic!("case {label}: the row must carry an unreadable id"))
+                .clone();
             assert_refused(&router, &label, &requested, &refused).await;
         }
 
-        // The accounts this arrangement links are readable beside the caller's own, which is
-        // what makes the refusal above about those ids rather than about the batch's size or
-        // its shape.
-        if !linked.is_empty() {
-            let mut readable = vec![own.clone()];
-            readable.extend(linked.iter().cloned());
+        // The accounts this arrangement links are readable, which is what makes the refusals
+        // above about the ids the organization does not contain rather than about the batch's
+        // size or its shape.
+        if !readable.is_empty() {
             assert_reported(
                 &router,
-                &format!("{organization:?}, the own account and every linked account"),
+                &format!("{organization:?}, every account state links"),
                 &readable,
                 &readable,
             )
@@ -388,13 +408,23 @@ async fn the_caller_reads_its_own_profile_and_an_outside_id_refuses_the_batch_by
 
         // Neither half of the sequence wrote: the first call answers exactly as it did, and
         // the invoice units are what they were.
-        let own_again = assert_reported(
-            &router,
-            &format!("{organization:?}, the caller's own account after the refusals"),
-            std::slice::from_ref(&own),
-            std::slice::from_ref(&own),
-        )
-        .await;
+        let own_again = if own_is_linked {
+            assert_reported(
+                &router,
+                &format!("{organization:?}, the caller's own account after the refusals"),
+                std::slice::from_ref(&own),
+                std::slice::from_ref(&own),
+            )
+            .await
+        } else {
+            assert_refused(
+                &router,
+                &format!("{organization:?}, the caller's own account after the refusals"),
+                std::slice::from_ref(&own),
+                &own,
+            )
+            .await
+        };
         assert_eq!(
             own_alone, own_again,
             "case {organization:?}: the own-account read must answer identically after the \
@@ -403,10 +433,10 @@ async fn the_caller_reads_its_own_profile_and_an_outside_id_refuses_the_batch_by
     }
 }
 
-/// RULE, the state half: an account id OTHER than the caller's own is readable exactly when a
-/// stored configuration links it into the organization, so a create is what turns the very
-/// same refused batch into an answer, while the caller's own account needed no configuration
-/// — and a delete takes that account's membership with it again.
+/// RULE, the state half: an account id is readable exactly when a stored configuration links it
+/// into the organization, so a create is what turns the very same refused batch into an answer
+/// — for the account the caller authenticates as exactly as for any other id — and a delete
+/// takes that membership with it again.
 #[tokio::test]
 async fn a_configuration_is_what_admits_an_id_beside_the_callers_own() {
     let router = emulator();
@@ -414,7 +444,26 @@ async fn a_configuration_is_what_admits_an_id_beside_the_callers_own() {
     let subject = outside_accounts()[0].clone();
     let batch = [own.clone(), subject.clone()];
 
-    assert_refused(&router, "before any configuration", &batch, &subject).await;
+    // Nothing links either account yet, so the batch is refused naming the first of them.
+    assert_refused(&router, "before any configuration", &batch, &own).await;
+
+    // A configuration linking the account the caller authenticates as admits that one, and
+    // the batch is then refused naming the other.
+    create_unit(
+        &router,
+        "links-the-own-account",
+        &account(2),
+        std::slice::from_ref(&own),
+    )
+    .await;
+    assert_reported(
+        &router,
+        "the own account after a create links it",
+        std::slice::from_ref(&own),
+        std::slice::from_ref(&own),
+    )
+    .await;
+    assert_refused(&router, "before the subject is linked", &batch, &subject).await;
 
     let created = ok(
         &router,
@@ -443,8 +492,8 @@ async fn a_configuration_is_what_admits_an_id_beside_the_callers_own() {
     )
     .await;
 
-    // The unit is gone, so its accounts left the organization with it — and the caller's own
-    // account is still answered, because its identity is what grants it.
+    // The unit is gone, so its accounts left the organization with it — while the account the
+    // caller authenticates as is still answered, because the unit that links IT is untouched.
     assert_refused(&router, "after the delete retires the unit", &batch, &subject).await;
     assert_reported(
         &router,
