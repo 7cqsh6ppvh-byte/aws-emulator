@@ -153,10 +153,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ///
     /// A `NextToken` is honoured only when THIS store minted it ([`encode_page_token`]):
     /// the position it names travels inside it behind an authenticator, so a value a
-    /// caller wrote itself names no position and is refused. Only the member's ABSENCE
-    /// names the beginning of the list — a value no mint can produce is refused even when
-    /// it carries nothing at all, because what starts a walk is asking for a page without a
-    /// token, not passing a token that happens to say nothing.
+    /// caller wrote itself names no position and is refused. Honoured means the value is
+    /// what the mint WRITES, character for character — a respelling of a minted token's
+    /// own bytes is a string the mint never emits, so it names no position either. Only
+    /// the member's ABSENCE names the beginning of the list — a value no mint can produce
+    /// is refused even when it carries nothing at all, because what starts a walk is
+    /// asking for a page without a token, not passing a token that happens to say nothing.
     ///
     /// Each report on the page is the stored record projected onto the wire shape by
     /// [`crate::state::StoredReport::wire_definition`] — the definition as supplied plus
@@ -242,6 +244,10 @@ const DEFAULT_PAGE_SIZE: usize = 5;
 /// A position is a few digits, so the rendered token stays well inside `NextToken`'s
 /// modelled length of 0..256 — which the report NAME it used to carry (itself up to 256
 /// characters) would not.
+///
+/// One position renders as exactly ONE string: `hex::encode` writes lower-case digits, so
+/// this is the only spelling of a token this operation ever hands out, and
+/// [`resolve_page_token`] honours no other.
 fn encode_page_token(key: crate::state::PageTokenKey, resume_at: usize) -> String {
     hex::encode(key.mint(&resume_at.to_string()))
 }
@@ -252,10 +258,19 @@ fn encode_page_token(key: crate::state::PageTokenKey, resume_at: usize) -> Strin
 /// one that is not hex, one too short to carry an authenticator (the empty string, which
 /// the modelled length of 0..256 admits, among them), one whose authenticator does not
 /// match the position it travels with (so one minted under another store's key as well),
-/// one whose position is no number, and one naming a position past the end of a store that
-/// has since shrunk: refusing is what keeps a 501 (which would claim the operation is
-/// unimplemented) and a silent restart from the first report (which would hand a
-/// paginating client the same reports twice) off the wire.
+/// one whose position is no number, one spelled otherwise than [`encode_page_token`]
+/// writes it, and one naming a position past the end of a store that has since shrunk:
+/// refusing is what keeps a 501 (which would claim the operation is unimplemented) and a
+/// silent restart from the first report (which would hand a paginating client the same
+/// reports twice) off the wire.
+///
+/// The accepted set is exactly the mint's OUTPUT set and nothing wider, which is why the
+/// decoded position is minted again and compared with the string that arrived: reading a
+/// token is more permissive than writing one — `hex::decode` reads the upper- and
+/// mixed-case digits `hex::encode` never emits, and a position parses back from spellings
+/// its own rendering never takes — and every such value is a token this operation never
+/// handed out, however exactly it denotes a minted one's bytes. Re-minting is what keeps
+/// the read the exact inverse of the mint whatever either is spelled in.
 ///
 /// A position the shrunken store exactly REACHES is still honoured, and answers the empty
 /// last page: the reports that page would have held were deleted, which is the walk ending
@@ -274,6 +289,7 @@ fn resolve_page_token(
         .ok()
         .and_then(|bytes| key.cursor_of(&bytes))
         .and_then(|cursor| cursor.parse().ok())
+        .filter(|resume_at| encode_page_token(key, *resume_at) == token)
         .ok_or_else(invalid)?;
     if resume_at > store.reports.len() {
         return Err(invalid());
