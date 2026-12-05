@@ -70,10 +70,17 @@ pub const TYPE_GENERAL_PURPOSE: &str = "GENERAL_PURPOSE";
 pub const TYPE_INTUNE: &str = "INTUNE";
 
 /// The resource KIND vocabulary this service's errors speak: the two kinds of resource it
-/// owns, as `ResourceType`'s own doc spells them ("can be either `Connector` or
-/// `Challenge`"). A call ADDRESSED AT a resource reports the kind it was asked about
-/// ([`resource_not_found`]); so do a conflict over a connector and a quota counted in
-/// connectors.
+/// owns, as `ResourceType`'s own doc spells them ("can be either `Connector` or `Challenge`" —
+/// the same domain in each of the three error shapes that model that member, smithy_query:
+/// shapes ResourceNotFoundException, ConflictException, ServiceQuotaExceededException).
+///
+/// Every refusal ABOUT a resource of this service reports the kind of that resource, whichever
+/// of the two it is: the kind a call was addressed at ([`resource_not_found`]), the kind of the
+/// resource a reused `ClientToken` already created, and the kind the exceeded quota counts
+/// (connectors per Region, challenges per connector). The one refusal that is not about a
+/// resource of this service — a create whose REFERENCE to another resource resolved to nothing
+/// — is about the request member instead, and reports that member's name
+/// ([`reference_not_found`]).
 ///
 /// Spelled from [`ResourceKind`], the type that holds that vocabulary, so the words a response
 /// carries and the values the builders accept have ONE source.
