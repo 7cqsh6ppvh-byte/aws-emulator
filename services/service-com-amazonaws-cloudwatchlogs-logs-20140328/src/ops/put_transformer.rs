@@ -2,10 +2,12 @@
 
 //! @op PutTransformer
 //! Implemented: validates `transformerConfig` as a transformer pipeline — each element names
-//! exactly one processor, the first is a parse-type processor and a parser for an AWS-vended
-//! log format appears nowhere else — then stores the log-group level transformer it
-//! describes on the log group `logGroupIdentifier` names, so `GetTransformer` reports it back
-//! and the group's ingest applies it. This is the ONLY file to touch for this operation.
+//! exactly one processor, the first is a parse-type processor, a parser for an AWS-vended
+//! log format appears nowhere else, and a `grok` processor's match pattern names only patterns
+//! the grok library defines, each no more often than its published maximum — then stores the
+//! log-group level transformer it describes on the log group `logGroupIdentifier` names, so
+//! `GetTransformer` reports it back and the group's ingest applies it. This is the ONLY file
+//! to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -191,6 +193,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the log group it is created for, which `input` names.
         let _ = ctx;
 
+        // What a transformer's PIPELINE has to satisfy is the same wherever one is configured —
+        // each element names exactly one processor, a parser for an AWS-vended log format
+        // appears nowhere but first, a `grok` processor names only patterns the grok library
+        // defines and no more often than it may, and the first element is a parse-type
+        // processor — so the request is judged by that one answer
+        // ([`crate::state::transformer_pipeline::problem`]), whose sentence states which rule
+        // this configuration broke and what it broke it with.
+        //
+        // The shape of `transformerConfig` is checked BEFORE the log group is looked up — and
+        // before the store is reached at all, so judging one request's configuration holds no
+        // guard the other requests of this service wait on — the way the modelled constraints on
+        // the same member are: a request the service cannot read as a transformer is refused for
+        // that, whether or not the group it names happens to exist, so the refusal does not
+        // depend on store contents.
+        if let Some(message) =
+            crate::state::transformer_pipeline::problem(&input.transformer_config)
+        {
+            return Err(PutTransformerErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             PutTransformerError::from(
                 PutTransformerErrorModeled::ServiceUnavailableException(
@@ -201,73 +228,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         let mut store = state.lock();
-
-        // Every processor in the pipeline names exactly one transformation: `Processor` is
-        // "the information about one processor in a log transformer" and the config is "an
-        // array of processors, where each processor applies one type of transformation".
-        // The refusal is built from the request — it names the processor's position and
-        // what that processor named — because no modelled constraint can express it.
-        //
-        // The shape of `transformerConfig` is checked BEFORE the log group is looked up,
-        // the way the modelled constraints on the same member are: a request the service
-        // cannot read as a transformer is refused for that, whether or not the group it
-        // names happens to exist, so the refusal does not depend on store contents.
-        for (at, processor) in input.transformer_config.iter().enumerate() {
-            let named = crate::state::processor_transformations(processor);
-            if named.len() != 1 {
-                let listed = if named.is_empty() {
-                    "none".to_string()
-                } else {
-                    named.join(", ")
-                };
-                return Err(PutTransformerErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(format!(
-                            "transformerConfig[{at}] must name exactly one processor, named {listed}"
-                        )),
-                    },
-                )
-                .into());
-            }
-            // A parser for an AWS-vended log format "always processes the entire log event
-            // message", and the model states on each of them that "if you use this
-            // processor, it must be the first processor in your transformer", so one at any
-            // later position is refused.
-            let leading_only = named
-                .first()
-                .copied()
-                .filter(|named| crate::state::LEADING_ONLY_PROCESSORS.contains(named));
-            if let Some(named) = leading_only.filter(|_| at > 0) {
-                return Err(PutTransformerErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(crate::state::transformer_leading_only_message(named)),
-                    },
-                )
-                .into());
-            }
-        }
-
-        // A transformer "must have at least one parse-type processor" (`ParseJSON`), and the
-        // pipeline runs "one after another, in the order that you list them": a first
-        // processor that is a mutation step has no structured event to mutate, so a
-        // configuration that does not BEGIN with a parser is refused rather than installed.
-        // Checked over the same catalogue of parse-type kinds wherever a `Processors` list
-        // is accepted (`crate::state::PARSE_TYPE_PROCESSORS`).
-        if let Some(leading) = input
-            .transformer_config
-            .first()
-            .map(crate::state::processor_transformations)
-            .and_then(|named| named.first().copied())
-        {
-            if !crate::state::is_parse_type_processor(leading) {
-                return Err(PutTransformerErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(crate::state::transformer_leading_parser_message(leading)),
-                    },
-                )
-                .into());
-            }
-        }
 
         // The identifier is read as whichever of the two forms it is BEFORE anything is looked
         // up: a NAME longer than a log group name may be names no log group, so it is refused

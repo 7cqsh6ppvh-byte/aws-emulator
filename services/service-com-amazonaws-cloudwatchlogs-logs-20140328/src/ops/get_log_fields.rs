@@ -636,19 +636,15 @@ fn apply_processor(
         }
     }
 
-    // `moveKeys` moves a field to a second key: the target takes the source's type and the
-    // source is gone — unless the target is occupied and the entry does not overwrite it,
-    // in which case nothing moves.
+    // `moveKeys` moves a field INTO a second key: the key keeps its own name under the field the
+    // entry names as its target ([`crate::state::transformer::moved_key`], the one reading of
+    // where a move lands), that key takes the source's type and the source is gone — unless the
+    // key is occupied there and the entry does not overwrite it, in which case nothing moves.
     if let Some(move_keys) = move_keys {
         for entry in &move_keys.entries {
             if let Some(schema) = read_path(fields, &entry.source) {
-                if write_path(
-                    fields,
-                    &entry.target,
-                    schema,
-                    entry.overwrite_if_exists,
-                    budget,
-                ) {
+                let moved = crate::state::transformer::moved_key(&entry.source, &entry.target);
+                if write_path(fields, &moved, schema, entry.overwrite_if_exists, budget) {
                     take_path(fields, &entry.source);
                 }
             }

@@ -590,8 +590,8 @@ async fn the_pipeline_a_group_carries_modifies_the_reported_fields() {
             with(&["count", "level"], &[("count", json!({"type": "string"}))]),
         ),
         (
-            "moveKeys reports the field under a nested key",
-            json!([{"moveKeys": {"entries": [{"source": "count", "target": "metrics.count"}]}}]),
+            "moveKeys reports the field under the key it was moved into",
+            json!([{"moveKeys": {"entries": [{"source": "count", "target": "metrics"}]}}]),
             with(
                 &["count"],
                 &[(

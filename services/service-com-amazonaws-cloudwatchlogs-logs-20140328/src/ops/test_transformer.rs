@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TestTransformer
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TestTransformer`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TestTransformer::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: judges `transformerConfig` as a transformer pipeline — the same rules a put of
+//! one is judged by ([`crate::state::transformer_pipeline`]) — then RUNS that pipeline over
+//! each message of `logEventMessages` and reports, per event, the message as it was handed in
+//! beside the version the pipeline produced from it. Nothing is stored: this operation tests a
+//! configuration, so no log group and no transformer is touched. This is the ONLY file to touch
+//! for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +145,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TestTransformer` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TestTransformerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TestTransformer"))
+        // "You enter the transformer configuration and a set of log events to test with": both
+        // are the request's, this operation reads no stored resource, and `ctx` carries only
+        // request metadata.
+        let _ = (ctx, &self.engine);
+
+        // The configuration is judged as the pipeline it describes, by the same rules a
+        // `PutTransformer` of it is judged by — a transformer that could not be created cannot
+        // be tested either ([`crate::state::transformer_pipeline::problem`]).
+        if let Some(message) =
+            crate::state::transformer_pipeline::problem(&input.transformer_config)
+        {
+            return Err(TestTransformerErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // The pipeline is prepared ONCE for the whole set of events, the way an ingest prepares
+        // the transformer in force for a batch ([`crate::state::transformer::Pipeline`]), and
+        // each message is then run through it.
+        let pipeline = crate::state::transformer::Pipeline::of(&input.transformer_config);
+        let mut transformed_logs = Vec::with_capacity(input.log_event_messages.len());
+        for (at, message) in input.log_event_messages.iter().enumerate() {
+            let transformation = pipeline.transformation(message);
+            // A TEST answers what the configuration does to the events it was handed, so a
+            // `grok` processor whose match pattern reads NO field off one of them is the
+            // parameter being specified incorrectly rather than a transformed event to report:
+            // that pattern captures nothing from that event
+            // ([`crate::state::grok_patterns::NO_CAPTURE_MESSAGE`]). An INGEST of the same event
+            // stores it untransformed instead — there is no caller to answer there.
+            if !transformation.grok_captured {
+                return Err(TestTransformerErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(
+                            crate::state::grok_patterns::NO_CAPTURE_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into());
+            }
+            transformed_logs.push(TransformedLogRecord {
+                // "An array where each member of the array includes both the original version
+                // and the transformed version of one of the log events that you input": the
+                // events are numbered in the order they were handed in, from one.
+                event_number: i64::try_from(at.saturating_add(1)).unwrap_or(i64::MAX),
+                event_message: Some(message.clone()),
+                // The version the pipeline produced. A message no processor put a field on has
+                // no transformed version at all, and then the message stands exactly as it was
+                // handed in — the same answer the ingest path stores for such an event.
+                transformed_event_message: Some(
+                    transformation.message.unwrap_or_else(|| message.clone()),
+                ),
+            });
+        }
+
+        Ok(TestTransformerOutput {
+            transformed_logs: Some(transformed_logs),
+        })
     }
 }

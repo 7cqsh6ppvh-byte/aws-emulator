@@ -114,6 +114,12 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # carries — are protobuf, so this maintained codec encodes and decodes them
 # (`state::open_telemetry`).
 prost = "0.14"
+# `grok`: the published grok pattern library and its matcher, behind a transformer's `grok`
+# processor — a `matchPattern`'s pattern names are resolved, and the captures it names read off
+# an ingested event, by this maintained implementation rather than by a hand-written subset.
+# Backed by the workspace's linear-time `regex` engine, so matching an untrusted log event
+# against a caller's pattern cannot backtrack.
+grok = { version = "2.4", default-features = false, features = ["regex"] }
 # `base64`: the protobuf JSON mapping the OpenTelemetry protocol adopts carries a bytes-valued
 # attribute as base64, which is how a record that arrived as protobuf is projected onto that
 # encoding (`state::open_telemetry`).

@@ -27,17 +27,18 @@
 //!
 //! The processors applied here are the ones whose output is fixed by their own configuration
 //! and the event's content: the configurable parsers that structure a message (`parseJSON`,
-//! `parseKeyValue`, `csv`), the vended parsers whose log type's record layout is PUBLISHED
-//! (`parseVPC` and `parseWAF`, which read the VPC flow log record and the WAF vended record
-//! held in [`super::log_transformer`]), and the mutate processors that move, rewrite and
-//! retype the fields a parser produced — `dateTimeConverter` among them, whose patterns are
-//! read as the letter notation they are written in ([`super::date_time_patterns`]). The
-//! remaining kinds each need a published catalogue that is not in this model and is not
-//! written down beside it — a grok pattern library for `grok`, the per-source record layout
-//! of the other AWS-vended log types for `parseCloudfront` / `parseRoute53` /
-//! `parsePostgres`, and the OCSF event mapping for `parseToOCSF` — so they leave the event as
-//! they found it rather than inventing fields nothing derived. They are still ACCEPTED by
-//! `PutTransformer`, which is what a client observes of them.
+//! `parseKeyValue`, `csv`, and `grok`, whose match pattern is read against the published grok
+//! pattern library in [`super::grok_patterns`]), the vended parsers whose log type's record
+//! layout is PUBLISHED (`parseVPC` and `parseWAF`, which read the VPC flow log record and the
+//! WAF vended record held in [`super::log_transformer`]), and the mutate processors that move,
+//! rewrite and retype the fields a parser produced — `dateTimeConverter` among them, whose
+//! patterns are read as the letter notation they are written in
+//! ([`super::date_time_patterns`]). The remaining kinds each need a published catalogue that is
+//! not in this model and is not written down beside it — the per-source record layout of the
+//! other AWS-vended log types for `parseCloudfront` / `parseRoute53` / `parsePostgres`, and the
+//! OCSF event mapping for `parseToOCSF` — so they leave the event as they found it rather than
+//! inventing fields nothing derived. They are still ACCEPTED by `PutTransformer`, which is what
+//! a client observes of them.
 //!
 //! What one transformation costs is bounded by the event itself: a key path is followed at
 //! most [`MAX_PATH_SEGMENTS`] segments, and an event holds at most [`MAX_EVENT_FIELDS`] names
@@ -157,6 +158,10 @@ pub struct Pipeline {
     /// `None` for a processor that is no `dateTimeConverter`, and for one whose
     /// configuration converts nothing.
     conversions: Vec<Option<super::date_time_patterns::Conversion>>,
+    /// One entry per processor, holding its `grok` processor's `matchPattern` compiled against
+    /// the grok pattern library ([`super::grok_patterns::Matcher`]): `None` for a processor
+    /// that is no `grok`, and for a match pattern that does not compile.
+    matchers: Vec<Option<super::grok_patterns::Matcher>>,
 }
 
 impl Pipeline {
@@ -197,10 +202,20 @@ impl Pipeline {
                 })
             })
             .collect();
+        let matchers = processors
+            .iter()
+            .map(|processor| {
+                processor
+                    .grok
+                    .as_ref()
+                    .and_then(|grok| super::grok_patterns::Matcher::of(&grok.r#match))
+            })
+            .collect();
         Self {
             processors: processors.to_vec(),
             substitutions,
             conversions,
+            matchers,
         }
     }
 
@@ -214,20 +229,59 @@ impl Pipeline {
     /// leaves the event with no field at all — an event nothing structured has no transformed
     /// version, so the ingested message is what every reader sees.
     pub fn transform(&self, message: &str) -> Option<String> {
+        self.transformation(message).message
+    }
+
+    /// What running this pipeline over one event PRODUCED: the transformed version of the
+    /// message, and whether every `grok` processor the pipeline carries read a field off the
+    /// event ([`Transformation`]).
+    ///
+    /// An INGEST only needs the message — an event a processor read nothing off keeps what it
+    /// had — while a TEST of the transformer answers for the configuration itself, and a match
+    /// pattern that captures nothing from the event it is handed is a configuration that does
+    /// not apply to it.
+    pub fn transformation(&self, message: &str) -> Transformation {
         if self.is_empty() {
-            return None;
+            return Transformation {
+                message: None,
+                grok_captured: true,
+            };
         }
         let mut event = Event::of(message);
-        for ((processor, substitutions), conversion) in self
+        let mut grok_captured = true;
+        for (((processor, substitutions), conversion), matcher) in self
             .processors
             .iter()
             .zip(&self.substitutions)
             .zip(&self.conversions)
+            .zip(&self.matchers)
         {
-            apply(&mut event, processor, substitutions, conversion.as_ref());
+            if !apply(
+                &mut event,
+                processor,
+                substitutions,
+                conversion.as_ref(),
+                matcher.as_ref(),
+            ) {
+                grok_captured = false;
+            }
         }
-        event.into_message()
+        Transformation {
+            message: event.into_message(),
+            grok_captured,
+        }
     }
+}
+
+/// What running a [`Pipeline`] over one log event produced.
+#[derive(Debug)]
+pub struct Transformation {
+    /// The transformed version of the message, and `None` for an event the pipeline left with
+    /// no field at all.
+    pub message: Option<String>,
+    /// Whether every `grok` processor of the pipeline read at least one field off the event. A
+    /// pipeline carrying no `grok` processor captured everything it had to.
+    pub grok_captured: bool,
 }
 
 /// One log event under transformation: the fields it carries, and the message it was
@@ -478,6 +532,11 @@ fn scalar_text(value: &Value) -> Option<String> {
 /// state already compiled and the conversion its `dateTimeConverter` configures already
 /// prepared ([`Pipeline`]).
 ///
+/// Answers whether the processor CAPTURED what it reads the event by: `false` only for a `grok`
+/// processor whose match pattern read no field off the event ([`Transformation::grok_captured`]).
+/// Every other processor writes what its configuration names and captures nothing, so it
+/// answers `true`.
+///
 /// Destructured EXHAUSTIVELY — no `..` — so a processor kind the model gains is a COMPILE
 /// error here rather than a transformation this function silently cannot see.
 fn apply(
@@ -485,15 +544,15 @@ fn apply(
     processor: &Processor,
     substitutions: &[Option<::regex::Regex>],
     conversion: Option<&super::date_time_patterns::Conversion>,
-) {
+    matcher: Option<&super::grok_patterns::Matcher>,
+) -> bool {
     let Processor {
         add_keys,
         copy_value,
         csv,
         date_time_converter,
         delete_keys,
-        // `grok` matches against a named pattern library this model does not publish.
-        grok: _,
+        grok,
         list_to_map,
         lower_case_string,
         move_keys,
@@ -536,6 +595,24 @@ fn apply(
     if parse_waf.is_some() {
         for (name, value) in super::log_transformer::waf_record_fields(event.message) {
             event.write(&name, value, true);
+        }
+    }
+
+    // `grok` "uses grok patterns to extract fields from a log event": the text at its source
+    // is matched against the `matchPattern` it configures, compiled once per batch against the
+    // published pattern library ([`super::grok_patterns`]), and every capture that match names
+    // a field for is written at that field's key path. Text the pattern does not match names no
+    // field, so the event keeps exactly what it already carried, and this processor reports that
+    // it captured nothing.
+    let mut grok_captured = true;
+    if let Some(grok) = grok {
+        let captures = match (matcher, event.source_text(grok.source.as_deref())) {
+            (Some(matcher), Some(text)) => matcher.captures(&text),
+            _ => Vec::new(),
+        };
+        grok_captured = !captures.is_empty();
+        for (field, value) in captures {
+            event.write(&field, value, true);
         }
     }
 
@@ -690,15 +767,20 @@ fn apply(
         }
     }
 
-    // `moveKeys` moves "the key to move" to "the key to move to": the source is gone once
-    // the target took it, and nothing moves where the target is occupied and the entry does
-    // not overwrite it.
+    // `moveKeys` "moves a key from one field to another. The original key is deleted": the key
+    // keeps its own NAME and is moved UNDER the field the entry names as its target, so moving
+    // `level` to `meta` writes `meta.level` — a move between fields rather than a rename, which
+    // is what `renameKeys` below does. "Whether to overwrite the value if the destination key
+    // already exists" decides a destination a field already occupies, and a move that does not
+    // happen leaves the key where it was.
     if let Some(move_keys) = move_keys {
         for entry in &move_keys.entries {
-            if let Some(value) = event.read(&entry.source).cloned() {
-                if event.write(&entry.target, value, entry.overwrite_if_exists) {
-                    event.take(&entry.source);
-                }
+            let Some(value) = event.read(&entry.source).cloned() else {
+                continue;
+            };
+            let moved = moved_key(&entry.source, &entry.target);
+            if event.write(&moved, value, entry.overwrite_if_exists) {
+                event.take(&entry.source);
             }
         }
     }
@@ -823,6 +905,8 @@ fn apply(
             }
         }
     }
+
+    grok_captured
 }
 
 /// The key path `name` sits at under `destination`: "the path to the parent field to put
@@ -833,6 +917,18 @@ fn under(destination: Option<&str>, name: &str) -> String {
         Some(destination) => format!("{destination}.{name}"),
         None => name.to_string(),
     }
+}
+
+/// The key path a `moveKeys` entry moves the key at `source` TO: the key's own name — the last
+/// segment of its path — under the field the entry names as its `target`, because the processor
+/// "moves a key from one field to another" and the key it moves keeps the name it had.
+///
+/// The ONE reading of where a move lands, so the projection that reports which FIELDS a
+/// transformed event carries ([`crate::ops::get_log_fields`]) names the same key the
+/// transformation writes.
+pub fn moved_key(source: &str, target: &str) -> String {
+    let name = source.rsplit('.').next().unwrap_or(source);
+    under(Some(target), name)
 }
 
 /// The single byte a one-character CSV setting names, or `fallback` where it names none.

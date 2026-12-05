@@ -402,6 +402,12 @@ pub(super) fn transformer_policy_processor_blocks(
     }
 }
 
+/// How many processor blocks a `TRANSFORMER_POLICY` document may carry: `Processors` is
+/// `@length(1..20)` wherever a transformer is accepted, so a document naming more blocks than
+/// that names more than one transformer can hold, and the document is refused rather than
+/// installed with the excess left unread.
+const MAX_TRANSFORMER_POLICY_PROCESSORS: usize = 20;
+
 /// Judge a `TRANSFORMER_POLICY` document: "A transformer policy must include one JSON
 /// block with the array of processors and their configurations." Which processors exist,
 /// and how each is configured, is the catalogue `PutTransformer` owns, so what is judged
@@ -417,6 +423,15 @@ pub(super) fn check_transformer_policy_document(document: &str) -> Result<(), St
         transformer_policy_processor_blocks(document).ok_or_else(|| expected.clone())?;
     if processors.is_empty() || !processors.iter().all(serde_json::Value::is_object) {
         return Err(expected);
+    }
+    // A transformer holds at most `MAX_TRANSFORMER_POLICY_PROCESSORS` processors wherever it is
+    // configured, so a document naming more blocks than that is refused here rather than
+    // installed with the blocks past that length never judged.
+    if processors.len() > MAX_TRANSFORMER_POLICY_PROCESSORS {
+        return Err(format!(
+            "policyDocument for a transformer policy must include at most \
+             {MAX_TRANSFORMER_POLICY_PROCESSORS} processors"
+        ));
     }
     let leading = processors
         .first()
@@ -439,6 +454,22 @@ pub(super) fn check_transformer_policy_document(document: &str) -> Result<(), St
         .find(|named| LEADING_ONLY_PROCESSORS.contains(&named.as_str()))
     {
         return Err(transformer_leading_only_message(misplaced));
+    }
+    // A `grok` block's match pattern is bounded the same way wherever a transformer is
+    // configured: it may name only patterns the grok library defines, each no more often than
+    // that pattern's published maximum ([`super::grok_patterns::check`]).
+    //
+    // Every block of the document is judged, the document itself having been held to the length
+    // a transformer may be above, and each block's own names are capped by that check — so what
+    // judging one document costs is bounded by the pipeline's length and not by the document's.
+    for pattern in processors
+        .iter()
+        .filter_map(serde_json::Value::as_object)
+        .filter_map(|block| block.get("grok"))
+        .filter_map(|grok| grok.get("match"))
+        .filter_map(serde_json::Value::as_str)
+    {
+        super::grok_patterns::check(pattern)?;
     }
     Ok(())
 }

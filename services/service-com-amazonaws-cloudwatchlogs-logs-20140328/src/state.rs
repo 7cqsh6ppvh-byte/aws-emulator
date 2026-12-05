@@ -250,6 +250,13 @@ pub mod log_transformer;
 /// The transformation a log group's transformer applies to an ingested log event.
 pub mod transformer;
 
+/// The grok pattern library a `grok` processor's `matchPattern` is written against: which
+/// pattern names it may name, how often, and the fields one match reads off an event.
+pub mod grok_patterns;
+
+/// What a transformer's pipeline has to satisfy to be accepted, wherever one is configured.
+pub mod transformer_pipeline;
+
 /// The values the service fills in on a transformer's processors when the put that configured
 /// them omitted one, materialised where the pipeline is stored.
 pub mod transformer_defaults;

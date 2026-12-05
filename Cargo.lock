@@ -5594,6 +5594,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "grok"
+version = "2.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ddab6a9c8bb998cb2fc3101fde8ef561b7c4970db3957be7a8eee1e168f666b"
+dependencies = [
+ "glob",
+ "regex",
+]
+
+[[package]]
 name = "group"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13542,6 +13552,7 @@ dependencies = [
  "cron",
  "csv",
  "flate2",
+ "grok",
  "hex",
  "http",
  "prost 0.14.6",
