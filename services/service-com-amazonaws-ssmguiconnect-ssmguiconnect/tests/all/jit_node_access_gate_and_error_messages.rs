@@ -20,6 +20,11 @@
 //!    not-found TEMPLATE naming the resource, and a `@length` bound is reported as one
 //!    sentence naming the member path and the bound it broke — with no aggregated
 //!    `N validation error(s) detected` prefix and no echo of the offending value.
+//! 4. THE ORDER THOSE STAGES RUN IN, from the other side: every refusal an earlier stage
+//!    owes is answered ahead of any condition of this service's own stored record — the
+//!    emulator's own inability to reach that store included — so the three operations
+//!    answer one caller alike and the store branch is reached only by a call nothing
+//!    earlier refused.
 //!
 //! Every case drives real HTTP through the production
 //! [`MultiServiceRouter`](smithy_server_runtime::MultiServiceRouter), so what is
@@ -808,6 +813,165 @@ async fn the_absent_singleton_is_reported_through_the_not_found_template() {
                 expected,
                 "case {case:?} (read {read}): expected the not-found template, got {got:?}"
             );
+        }
+    }
+}
+
+/// An engine this service holds no state of its own in.
+///
+/// `EmulatedService` is generic over the engine type and this crate resolves its store
+/// only for the shared in-memory engine, so a service mounted over this type reaches no
+/// store of its own — the one configuration in which the store branch of an operation
+/// (the modelled `InternalServerException`, 500) is reachable at all.
+#[derive(Debug, Default)]
+struct EngineWithoutThisServicesStore;
+
+/// A router carrying this service over [`EngineWithoutThisServicesStore`].
+fn store_less_router() -> MultiServiceRouter {
+    let mut router = MultiServiceRouter::new();
+    // Signature verification is the framework's job and is exercised elsewhere.
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::new(
+        EngineWithoutThisServicesStore,
+    )));
+    router
+}
+
+/// One row of the staged-decision table: the case, the operation asked for, the request
+/// body, and the status and error code an earlier stage owes that call when one does.
+type StagedRow<'a> = (&'a str, &'a str, serde_json::Value, Option<(u16, &'a str)>);
+
+/// RULE: a call is decided in STAGES — the request's own shape first, then the caller's
+/// identity-based policies, then the account-level precondition the feature is gated on,
+/// and only then this service's own stored record — so a refusal an earlier stage owes is
+/// what the caller gets, ahead of every condition of that store, this emulator's own
+/// inability to reach the store included. Only a call no earlier stage refuses can be
+/// answered from the store at all.
+///
+/// Each row is served TWICE: over a service whose store does not resolve
+/// ([`store_less_router`]) and over one carrying the ordinary shared engine. A row an
+/// earlier stage refuses must get the very same status, code and sentence from both — the
+/// store cannot change it; a row every stage passes is the only kind the store-less
+/// service answers 500 to, and the ordinary one answers from its record instead.
+///
+/// The rows differ along what the rule generalises over: the OPERATION asked for (the
+/// write, the read and the delete), the STAGE that owes the refusal (the framework's own
+/// boundary walk, this handler's re-check of a constraint the boundary cannot compile, and
+/// the account-level gate) and, for the shape stage, the form of the offending value.
+#[tokio::test]
+async fn an_unreachable_store_is_reported_only_to_a_call_no_earlier_stage_refuses() {
+    // (case, operation, request body, what an earlier stage owes it: status and code)
+    let rows: [StagedRow<'_>; 7] = [
+        (
+            "a bucket name carrying a label outside the pattern's character set",
+            UPDATE,
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "Rdp-Recordings", KEY_ARN),
+                "ClientToken": "stageless-1",
+            }),
+            Some((400, "ValidationException")),
+        ),
+        (
+            "an IPv4-shaped bucket name, which the pattern's negative lookahead refuses",
+            UPDATE,
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "192.168.0.1", KEY_ARN),
+                "ClientToken": "stageless-2",
+            }),
+            Some((400, "ValidationException")),
+        ),
+        (
+            "a bucket name one character under the length the pattern admits",
+            UPDATE,
+            serde_json::json!({
+                "ConnectionRecordingPreferences": preferences("123456789012", "ab", KEY_ARN),
+                "ClientToken": "stageless-3",
+            }),
+            Some((400, "ValidationException")),
+        ),
+        (
+            "a required member absent, which the boundary walk refuses before any handler",
+            UPDATE,
+            serde_json::json!({ "ClientToken": "stageless-4" }),
+            Some((400, "ValidationException")),
+        ),
+        (
+            "a well-formed write on an account the enrollment gate refuses",
+            UPDATE,
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "rdp-recordings", KEY_ARN),
+                "ClientToken": "stageless-5",
+            }),
+            Some((403, "AccessDeniedException")),
+        ),
+        ("the read, which no earlier stage refuses", GET, serde_json::json!({}), None),
+        (
+            "the delete, which no earlier stage refuses",
+            DELETE,
+            serde_json::json!({ "ClientToken": "stageless-6" }),
+            None,
+        ),
+    ];
+
+    for (case, operation, body, owed) in rows {
+        let store_less = store_less_router();
+        // The ordinary service, over its own fresh engine: the account starts as AWS
+        // leaves one, so the enrollment gate is the same for both services.
+        let ordinary = router();
+        let (store_less_status, store_less_body) =
+            call(&store_less, operation, body.clone()).await;
+        let (ordinary_status, ordinary_body) = call(&ordinary, operation, body).await;
+        match owed {
+            Some((status, code)) => {
+                assert_eq!(
+                    (store_less_status, error_code(&store_less_body).as_str()),
+                    (status, code),
+                    "case {case:?}: expected the earlier stage's {status} {code} even with no \
+                     store to reach, got {store_less_status} with {store_less_body:?}"
+                );
+                assert_eq!(
+                    (
+                        store_less_status,
+                        error_code(&store_less_body),
+                        error_message(&store_less_body)
+                    ),
+                    (
+                        ordinary_status,
+                        error_code(&ordinary_body),
+                        error_message(&ordinary_body)
+                    ),
+                    "case {case:?}: expected the same answer whether or not the store resolves, \
+                     got {store_less_body:?} against {ordinary_body:?}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    (store_less_status, error_code(&store_less_body).as_str()),
+                    (500, "InternalServerException"),
+                    "case {case:?}: expected the store branch to answer a call nothing earlier \
+                     refused, got {store_less_status} with {store_less_body:?}"
+                );
+                // The ordinary service answers the very same call from its own store:
+                // nothing is configured there, so the read reports the absent singleton
+                // and the `@idempotent` delete succeeds.
+                let expected = if operation == GET { 404 } else { 200 };
+                assert_eq!(
+                    ordinary_status, expected,
+                    "case {case:?}: expected the ordinary service to answer {expected} from its \
+                     own store, got {ordinary_status} with {ordinary_body:?}"
+                );
+                if operation == GET {
+                    assert_eq!(
+                        error_code(&ordinary_body),
+                        "ResourceNotFoundException",
+                        "case {case:?}: expected the absent singleton's own error, got \
+                         {ordinary_body:?}"
+                    );
+                }
+            }
         }
     }
 }

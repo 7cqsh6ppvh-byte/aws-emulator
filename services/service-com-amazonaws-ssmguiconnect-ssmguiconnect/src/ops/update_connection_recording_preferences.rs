@@ -41,6 +41,11 @@
 //! Reach the store through [`crate::state::service_state`] and read and write it
 //! through the guard it hands back; never construct an engine in a handler.
 //!
+//! That handle is resolved LAST, after each gate above, because every one of them is a
+//! question about the request, the caller or the account rather than about the stored
+//! record: so a store this emulator cannot reach is reported to a call nothing earlier
+//! refused, and never in place of the refusal an earlier stage owes.
+//!
 //! `ctx` ([`smithy_server_runtime::OperationContext`]) carries request metadata only.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
@@ -167,17 +172,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Every branch below records its outcome through `crate::state::audit`, so a
         // call that replaces the singleton leaves an attributable trail.
-
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            audit(Self::NAME, ctx, AuditOutcome::StoreUnavailable);
-            return Err(UpdateConnectionRecordingPreferencesErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the connection recording preferences store is unavailable"
-                        .to_string(),
-                },
-            )
-            .into());
-        };
+        //
+        // THE ORDER OF THE GATES, which is the order AWS decides a request in: the
+        // request's own shape, then the caller's identity-based IAM policies, then the
+        // account-level precondition, and only THEN this service's own state. Nothing
+        // about the stored resource — including this emulator's own inability to reach
+        // the store — can therefore be reported ahead of a refusal an earlier stage
+        // owes, which is what keeps the three operations of this service answering one
+        // caller alike.
 
         // Modeled constraints the boundary validator cannot compile (see
         // `crate::state::refuse_preferences`); everything else it declares was
@@ -234,6 +236,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // THIS service's own store, reached only once every gate above has passed: the
+        // cross-crate reads those gates make are done with no guard of it held, and the
+        // handle itself is resolved no earlier, so a store this emulator cannot reach is
+        // reported only to a call nothing before it refused — and nothing is minted for a
+        // call that branch answers.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            audit(Self::NAME, ctx, AuditOutcome::StoreUnavailable);
+            return Err(UpdateConnectionRecordingPreferencesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the connection recording preferences store is unavailable"
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
         // `ClientToken` is `@idempotencyToken`: the service provides one when the
         // caller does not, and the response reports whichever value was used. Its
         // modeled `@length(1, 64)` was already enforced by the framework's boundary
@@ -256,8 +274,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let key = idempotency_key(IdempotentOperation::Update, &region, &client_token);
 
-        // THIS service's own store, taken only once every gate above has passed: the
-        // cross-crate reads those gates make are done with no guard of it held.
+        // The guard itself, taken last of all: the cross-crate reads the gates above make
+        // are done with none of it held.
         let mut store = state.lock();
 
         // This operation is `@idempotent`: a replayed token answers with the record
