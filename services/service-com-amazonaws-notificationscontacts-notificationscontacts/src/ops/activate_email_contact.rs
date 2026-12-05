@@ -241,14 +241,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `updateTime` moves only on the call that actually changes the status; a
         // matching code reaching here therefore always belongs to an inactive contact.
         let activated_at = code_matches.then(|| store.next_instant_millis());
-        if let Some(contact) = store.contact_mut(&input.arn) {
-            if let Some(token) = contact.activation_token.as_mut() {
-                token.record_attempt();
-            }
-            if let Some(activated_at) = activated_at {
-                contact.status = crate::state::STATUS_ACTIVE.to_string();
-                contact.update_time_millis = activated_at;
-            }
+        // The same record the lookup above resolved — nothing can have removed it, the
+        // one guard has been held throughout — taken mutably to persist the writes this
+        // call owes. A resolution that yields nothing is the modelled 404 for the record
+        // that could not be resolved, exactly as the sibling send answers it: the success
+        // of this operation states that the writes below LANDED, so a call that wrote
+        // nothing may never answer one.
+        let contact = store.contact_mut(&input.arn).ok_or_else(|| {
+            ActivateEmailContactErrorModeled::ResourceNotFoundException(
+                crate::state::contact_not_found(&input.arn),
+            )
+        })?;
+        // The token the block above resolved under that same guard, taken mutably to
+        // spend the attempt on it — and the modelled 404 naming the TOKEN resource if it
+        // is the one that cannot be resolved, rather than a call that spends no attempt
+        // and still reports a comparison against a token.
+        contact
+            .activation_token
+            .as_mut()
+            .ok_or_else(|| {
+                ActivateEmailContactErrorModeled::ResourceNotFoundException(
+                    crate::state::activation_token_not_found(&input.arn),
+                )
+            })?
+            .record_attempt();
+        if let Some(activated_at) = activated_at {
+            contact.status = crate::state::STATUS_ACTIVE.to_string();
+            contact.update_time_millis = activated_at;
         }
 
         if !code_matches {

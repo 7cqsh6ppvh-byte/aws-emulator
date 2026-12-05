@@ -39,6 +39,13 @@ mod state_change_attribution;
 #[path = "email_contacts/activation_code_entropy.rs"]
 mod activation_code_entropy;
 
+/// What a success of the activation slice MEANS: the writes it reports have landed, and a
+/// record the call cannot resolve is the modelled 404 instead. A child module of this
+/// suite for the same reason the siblings above are: its cases read the writes back
+/// through this one harness, the activation token out of the store it hands out.
+#[path = "email_contacts/activation_writes_are_backed.rs"]
+mod activation_writes_are_backed;
+
 /// The region every request below signs for. The modelled `EmailContactArn` carries
 /// an EMPTY region field, so no ARN may mention it.
 const REGION: &str = "us-west-2";
